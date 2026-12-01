@@ -1,0 +1,137 @@
+# The books of gatefold: the specification, kept as documents whose approval whyshelf tracks.
+#
+# `requirement` (REQ-n) is what gatefold must do, and why. `adr` (ADR-n) is a decision on the
+# specification, or a question left open until what it needs is there (`kind`). `term` (TERM-n)
+# is a word the project gives a meaning of its own.
+#
+# A link goes from the newer record to the older one. A decision hangs on the requirements it
+# decides for (`serves`).
+#
+# The code is documented in its rustdoc (CONTRIBUTING.md, "Documentation"); these books hold what
+# the code must do and what was decided, not how the code does it.
+
+[[book]]
+name = "requirement"
+dir = "books/requirement"
+key = { prefix = "REQ" }
+description = "what gatefold must do, and why"
+
+[[book.field]]
+name = "title"
+type = "text"
+required = true
+
+[[book.field]]
+name = "area"               # the part of the product it belongs to
+type = { enum = ["count", "link", "outcome", "classify", "evidence", "run"] }
+required = true
+
+[[book.field]]
+name = "basis"              # what it rests on: a survey, a measurement, a decision of a person
+type = "list"
+
+[[book.link]]
+name = "after"
+target = "requirement"
+count = "many"
+means = "depends"
+
+[[book.link]]
+name = "replaces"
+target = "requirement"
+count = "optional"
+means = "replaces"
+
+[[book]]
+name = "adr"
+dir = "books/adr"
+key = { prefix = "ADR" }
+description = "a decision on the specification (what was chosen, on what grounds, what was rejected), or a question left open with what it needs to be decided"
+
+[[book.field]]
+name = "title"
+type = "text"
+required = true
+
+[[book.field]]
+name = "kind"               # decision: something was chosen. open: not decided; `needs` says what it waits for
+type = { enum = ["decision", "open"] }
+required = true
+
+[[book.field]]
+name = "chosen"
+type = "text"
+
+[[book.field]]
+name = "rejected"
+type = "list"
+
+[[book.field]]
+name = "materials"          # what it rests on
+type = "list"
+
+[[book.field]]
+name = "needs"              # for an open question: what must be there before it can be decided
+type = "text"
+
+[[book.field]]
+name = "when"               # for an open question: the stage of the work at which it is decided
+type = "text"
+
+[[book.link]]
+name = "serves"             # depends: the requirements it decides for
+target = "requirement"
+count = "many"
+means = "depends"
+
+[[book.link]]
+name = "replaces"
+target = "adr"
+count = "optional"
+means = "replaces"
+
+[[book.link]]
+name = "amends"             # informs: the earlier decisions this one overrides in part
+target = "adr"
+count = "many"
+means = "informs"
+
+[[book]]
+name = "term"
+dir = "books/term"
+key = { prefix = "TERM" }
+description = "a glossary entry, one per concept: the preferred label, the admitted and deprecated labels, the definition and where it holds"
+
+[[book.field]]
+name = "title"              # the preferred label
+type = "text"
+required = true
+
+[[book.field]]
+name = "admitted"
+type = "list"
+
+[[book.field]]
+name = "deprecated"         # deprecated labels; the replacement is this entry's title
+type = "list"
+
+[[book.field]]
+name = "definition"
+type = "text"
+required = true
+
+[[book.field]]
+name = "scope"
+type = "text"
+
+[[book.link]]
+name = "related"
+target = "term"
+count = "many"
+means = "informs"
+
+[[book.link]]
+name = "decided_by"
+target = "adr"
+count = "many"
+means = "depends"

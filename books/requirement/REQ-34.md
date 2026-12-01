@@ -1,0 +1,10 @@
+---
+id: "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+key: "REQ-34"
+area: "run"
+title: "It runs locally as one binary and one file (SQLite), with no server beside it"
+---
+## Requirement
+
+- gatefold runs as one binary with one local file.
+- It needs no other server or outside service to run.
