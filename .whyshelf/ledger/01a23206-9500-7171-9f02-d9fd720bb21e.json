@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796135621794,
+  "expires": null,
+  "frame": [],
+  "id": "01a23206-9500-7171-9f02-d9fd720bb21e",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "First approval of the specification as imported on 2026-12-01, with ADR-34 and ADR-35 decided and ADR-37 opened; approved in one run at the author's instruction",
+  "revision": "a252c43380ca1fc15cff75ec14d0dca0bf6b8476",
+  "seen": "sha256:dcc181953318a8971367bd15d2e36bacd2634412f7f6c47542d8c6be8e8629ab",
+  "seen_address": "b9095a2290184948a48c4eff7891b3ba08930bab",
+  "subject": "01a2318a-3c40-77c8-8dbf-9ab08d498646",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796135621794,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0484ad31aaaf85d71bbcfd035876108d100e03c6",
+      "hash": "sha256:935743a110192cb669767c370246da279bbcbd133853ab0240862ff4c59a568b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaffb0673d8"
+    },
+    {
+      "address": "b9095a2290184948a48c4eff7891b3ba08930bab",
+      "hash": "sha256:dcc181953318a8971367bd15d2e36bacd2634412f7f6c47542d8c6be8e8629ab",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab08d498646"
+    }
+  ],
+  "id": "01a23206-95c6-73cb-a445-0712353a600b",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "First approval of the specification as imported on 2026-12-01, with ADR-34 and ADR-35 decided and ADR-37 opened; approved in one run at the author's instruction",
+  "revision": "a252c43380ca1fc15cff75ec14d0dca0bf6b8476",
+  "seen": "sha256:86f28c6423b0069739e9a2ae107fa567877614ce105f4f35aed0c20d9e9a6cb7",
+  "seen_address": "fac308614d53eac28659d2418ef03c5225c7fe13",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec4dd12556b5",
+  "v": 1,
+  "verb": "approve"
+}

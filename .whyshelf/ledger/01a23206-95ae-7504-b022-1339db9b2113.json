@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796135621794,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a0f2f0f697bf5369c8a5f9507893debbc6f962c5",
+      "hash": "sha256:087f02b3e4d48056b674f344ee09b12e9bc3073143cd296e74fed28889012c30",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "7ccd685a9398a21e40364535192245eafc51b888",
+      "hash": "sha256:8174d132a1e4e18463a35f436e4c4ee0dd878c59c21dd2227739d51d8f37d9ea",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "21"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab464083ffc"
+    }
+  ],
+  "id": "01a23206-95ae-7504-b022-1339db9b2113",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "First approval of the specification as imported on 2026-12-01, with ADR-34 and ADR-35 decided and ADR-37 opened; approved in one run at the author's instruction",
+  "revision": "a252c43380ca1fc15cff75ec14d0dca0bf6b8476",
+  "seen": "sha256:f8563c7131990fb124ea3cc8c1b30eeed282b9605c144249957bb243642dd59d",
+  "seen_address": "f10fd42ea7849f9856d0248cc88bb5aa8eecf040",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec49bf8d4d8f",
+  "v": 1,
+  "verb": "approve"
+}
