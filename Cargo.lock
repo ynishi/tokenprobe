@@ -196,20 +196,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gatefold"
-version = "0.1.0"
-dependencies = [
- "gatefold-core",
-]
-
-[[package]]
-name = "gatefold-core"
-version = "0.1.0"
-dependencies = [
- "arch-lint",
-]
-
-[[package]]
 name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -780,6 +766,20 @@ dependencies = [
  "displaydoc",
  "serde_core",
  "zerovec",
+]
+
+[[package]]
+name = "tokenprobe"
+version = "0.1.0"
+dependencies = [
+ "tokenprobe-core",
+]
+
+[[package]]
+name = "tokenprobe-core"
+version = "0.1.0"
+dependencies = [
+ "arch-lint",
 ]
 
 [[package]]

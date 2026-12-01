@@ -6,5 +6,5 @@ title: "By default nothing is sent anywhere; anything sent is turned on by the u
 ---
 ## Requirement
 
-- By default nothing leaves the machine, including update checks and telemetry about gatefold itself.
+- By default nothing leaves the machine, including update checks and telemetry about tokenprobe itself.
 - A feature that sends something runs only after the user turned it on.

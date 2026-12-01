@@ -1,4 +1,4 @@
-//! Core (SDK) of gatefold: Trace what agent work cost to what it produced, with every number carrying its evidence
+//! Core (SDK) of tokenprobe: Trace what agent work cost to what it produced, with every number carrying its evidence
 //!
 //! Three layers, inner to outer. `arch-lint.toml` at the workspace root states
 //! them, and `cargo test` (`tests/architecture.rs`) fails when code breaks them.

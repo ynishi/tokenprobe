@@ -7,7 +7,7 @@ title: "What counts as an outcome is defined by the user as rules; the tool fixe
 ## Requirement
 
 - An outcome definition is written by the user, as rules.
-- gatefold does not fix one definition of an outcome.
+- tokenprobe does not fix one definition of an outcome.
 
 ## Why
 

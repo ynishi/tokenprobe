@@ -1,4 +1,4 @@
-# gatefold — pointers for coding agents
+# tokenprobe — pointers for coding agents
 
 - What the project is and promises, and the crate layout: [README.md](README.md)
 - The specification — what the project must do (`books/requirement`), what

@@ -7,5 +7,5 @@ title: "What was counted stays when the source record is gone"
 ---
 ## Requirement
 
-- Facts received are kept in gatefold's own ledger.
+- Facts received are kept in tokenprobe's own ledger.
 - A figure does not change when the provider deletes the record it came from.

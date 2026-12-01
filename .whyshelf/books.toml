@@ -1,6 +1,6 @@
-# The books of gatefold: the specification, kept as documents whose approval whyshelf tracks.
+# The books of tokenprobe: the specification, kept as documents whose approval whyshelf tracks.
 #
-# `requirement` (REQ-n) is what gatefold must do, and why. `adr` (ADR-n) is a decision on the
+# `requirement` (REQ-n) is what tokenprobe must do, and why. `adr` (ADR-n) is a decision on the
 # specification, or a question left open until what it needs is there (`kind`). `term` (TERM-n)
 # is a word the project gives a meaning of its own.
 #
@@ -14,7 +14,7 @@
 name = "requirement"
 dir = "books/requirement"
 key = { prefix = "REQ" }
-description = "what gatefold must do, and why"
+description = "what tokenprobe must do, and why"
 
 [[book.field]]
 name = "title"

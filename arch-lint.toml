@@ -1,6 +1,6 @@
 #:schema https://raw.githubusercontent.com/ynishi/arch-lint/v0.11.0/schema/arch-lint.schema.json
 #
-# Architecture rules, run by `cargo test` (crates/gatefold-core/tests/architecture.rs).
+# Architecture rules, run by `cargo test` (crates/tokenprobe-core/tests/architecture.rs).
 # When a review catches a structural mistake, add the rule here so it is never caught by hand again.
 # A layer that does not fit is deleted together with its scope below.
 #
@@ -17,15 +17,15 @@ enabled = false
 
 [[scopes]]
 name = "domain"
-paths = ["crates/gatefold-core/src/domain/**"]
+paths = ["crates/tokenprobe-core/src/domain/**"]
 
 [[scopes]]
 name = "app"
-paths = ["crates/gatefold-core/src/app/**"]
+paths = ["crates/tokenprobe-core/src/app/**"]
 
 [[scopes]]
 name = "infra"
-paths = ["crates/gatefold-core/src/infra/**"]
+paths = ["crates/tokenprobe-core/src/infra/**"]
 
 # Top layer first. infra may use app and domain, app may use domain, domain uses neither.
 # Set `adjacent_only = true` to also forbid infra reaching past app straight into domain.

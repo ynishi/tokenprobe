@@ -1,6 +1,6 @@
 # Security policy
 
-gatefold is maintained by one person. This document says where to send a vulnerability report, what happens
+tokenprobe is maintained by one person. This document says where to send a vulnerability report, what happens
 after you do, and what is in scope.
 
 ## Reporting
@@ -41,13 +41,13 @@ bounty; nothing here is offered in exchange for a report.
 
 ## Scope
 
-In scope: behaviour of gatefold itself that lets input it does not
+In scope: behaviour of tokenprobe itself that lets input it does not
 control reach memory, resources, or data it should not — including a panic the
 API does not document — and a dependency with a known vulnerability that
-gatefold actually exercises.
+tokenprobe actually exercises.
 
 Out of scope: anything that assumes the attacker already controls the
-application embedding gatefold, and bugs in third-party software — report
+application embedding tokenprobe, and bugs in third-party software — report
 those upstream.
 
 ## Safe harbour

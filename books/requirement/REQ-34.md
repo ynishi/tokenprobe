@@ -6,5 +6,5 @@ title: "It runs locally as one binary and one file (SQLite), with no server besi
 ---
 ## Requirement
 
-- gatefold runs as one binary with one local file.
+- tokenprobe runs as one binary with one local file.
 - It needs no other server or outside service to run.

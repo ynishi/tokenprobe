@@ -10,4 +10,4 @@ title: "The first use is the project's own development under the cvr workflow"
 ---
 ## Decision
 
-gatefold is used on its authors' own development first, so that its figures are checked against records they know. The templates are built in this order: a task landed by cvr, a commit on the default branch, a commit in a tag, a merged pull request.
+tokenprobe is used on its authors' own development first, so that its figures are checked against records they know. The templates are built in this order: a task landed by cvr, a commit on the default branch, a commit in a tag, a merged pull request.

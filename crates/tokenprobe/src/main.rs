@@ -1,4 +1,4 @@
-//! The `gatefold` command: parses arguments, calls the library,
+//! The `tokenprobe` command: parses arguments, calls the library,
 //! prints the result. It is built only with the `cli` feature (on by default).
 //!
 //! The argument parser's definition (clap's derive types, once added, as an
@@ -11,7 +11,7 @@
 //! "Command line" section of the crate doc in `src/lib.rs`. A long-running
 //! process of the same user (a daemon, a watcher) is a subcommand of this
 //! command. A server that someone hosts for others is a package of its own,
-//! `gatefold-server`, with its own binary, added when it is needed.
+//! `tokenprobe-server`, with its own binary, added when it is needed.
 //!
 //! A library with no command deletes this file, the `[[bin]]` and the `cli`
 //! feature, and the "Command line" section.

@@ -7,6 +7,6 @@ title: "An estimated value is never added to a measured one"
 ---
 ## Requirement
 
-- What the provider returned (measured) and what gatefold worked out (estimated) are separate fields.
+- What the provider returned (measured) and what tokenprobe worked out (estimated) are separate fields.
 - An estimate is never added into a measured total.
 - A value that could not be counted is held as absent, not as 0.

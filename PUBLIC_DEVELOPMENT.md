@@ -1,6 +1,6 @@
 # Public development and information boundaries
 
-gatefold develops in public wherever the information is ours to disclose. This
+tokenprobe develops in public wherever the information is ours to disclose. This
 document defines what may cross from private planning into public issues, pull
 requests, code, and documentation. It is also the policy that coding agents use
 when deciding whether a reference is a disclosure problem.
@@ -27,7 +27,7 @@ is already published — where removing it is no longer the remedy.
 ## Default
 
 Product strategy, roadmaps, competitive analysis, design choices, code, and
-implementation plans are public by default when gatefold can decide their
+implementation plans are public by default when tokenprobe can decide their
 disclosure without exposing information entrusted to us by someone else.
 
 Private does not mean "commercial" or "important." It means that another person
@@ -170,7 +170,7 @@ than a footnote. Then meet the obligations the _content_ carries, which are not
 the repository's to waive:
 
 - **Personal data** requires determining the applicable law, the relevant
-  jurisdiction, and whether gatefold or another party is acting as controller or
+  jurisdiction, and whether tokenprobe or another party is acting as controller or
   processor. Where the GDPR applies to the controller, notification to the
   supervisory authority is made without undue delay and, where feasible, within
   72 hours of becoming aware — aware, not finished investigating, and staged if

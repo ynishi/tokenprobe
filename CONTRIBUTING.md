@@ -75,7 +75,7 @@ warnings denied, so a broken link fails it.
 
 What goes where:
 
-- **Crate doc** of the umbrella crate (`crates/gatefold/src/lib.rs`, the one
+- **Crate doc** of the umbrella crate (`crates/tokenprobe/src/lib.rs`, the one
   users depend on): what the project is, a glossary of its words, one worked
   example of use from start to end, a map of which crate and module holds which
   topic, a diagram of the layers and of the dependencies between the crates,
@@ -98,7 +98,7 @@ the library and for `cargo install`. What only the command needs is an
 optional dependency of the `cli` feature (Cargo has no per-target
 dependencies), and a library user writes `default-features = false`. A daemon
 of the same user is a subcommand; a server that someone hosts for others is a
-package of its own, `gatefold-server`, with its own binary.
+package of its own, `tokenprobe-server`, with its own binary.
 
 Diagrams are ASCII in a ` ```text ` block, so they read the same in the
 source and in `cargo doc`. Write about this project only: no state of a task in
