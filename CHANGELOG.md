@@ -38,7 +38,13 @@ and this project adheres to
   reasons, and exits with 1 when a call does not agree.
 - Pricing in the domain of `tokenprobe-core`: a price table as a value, the
   computed cost of a call or the reason it is unpriced, and totals that carry
-  the computed cost with the table it came from. No command reads a table yet.
+  the computed cost with the table it came from.
+- `tokenprobe report --prices <FILE>`: reads a price table the user wrote and
+  reports the computed cost of the calls, in all and per run, exactly and with
+  the table it came from; calls that cannot be priced are counted by reason.
+  In the JSON output `cost.computed` then has the state `computed` and no
+  reason, and the totals and each run gain a `computed_cost` member. Without
+  the option the output is unchanged. tokenprobe ships no prices.
 
 ### Fixed
 

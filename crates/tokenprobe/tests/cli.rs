@@ -764,3 +764,559 @@ fn a_figure_that_counted_nothing_is_null_and_the_member_stays() {
     }
     assert_ne!(prompts["totals"]["tokens"]["value"], Value::Null);
 }
+
+// ---- report --prices --------------------------------------------------------
+
+/// The made-up price table `name` of the core's fixtures (see their README, which
+/// works the costs below out by hand).
+fn prices_fixture(name: &str) -> PathBuf {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tokenprobe-core/tests/fixtures/prices"
+    ))
+    .join(name)
+}
+
+/// The path as text.
+fn text_of(path: &Path) -> &str {
+    path.to_str().expect("a text path")
+}
+
+/// The SHA-256 of the table's file as 64 lowercase hexadecimal digits, as the
+/// core read it.
+fn digest_of(table: &Path) -> String {
+    let table = tokenprobe::infra::prices::read(table).expect("a table");
+    table
+        .reference()
+        .digest()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The six members that count the calls left out, by reason, in the order the
+/// reasons are tried.
+const UNPRICED: [&str; 6] = [
+    "tokens_absent",
+    "time_absent",
+    "model_not_in_table",
+    "not_in_effect",
+    "split_absent",
+    "split_mismatch",
+];
+
+/// The `unpriced` object as the numbers of `UNPRICED`, in that order. A parsed
+/// object does not keep the order of its members, so only the set of members is
+/// checked here; the order they are written in is `members_in_order`'s.
+fn unpriced_of(computed: &Value) -> [u64; 6] {
+    let object = computed["unpriced"].as_object().expect("an object");
+    assert_eq!(object.len(), UNPRICED.len());
+    UNPRICED.map(|name| object[name].as_u64().expect("a count"))
+}
+
+/// Every `unpriced` object in the output text writes its six members in the
+/// order the reasons are tried.
+fn members_in_order(stdout: &str) -> usize {
+    let mut objects = 0;
+    for part in stdout.split(r#""unpriced":{"#).skip(1) {
+        let object = &part[..part.find('}').expect("the object ends")];
+        let positions: Vec<usize> = UNPRICED
+            .iter()
+            .map(|name| object.find(&format!("\"{name}\":")).expect(name))
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{object}"
+        );
+        objects += 1;
+    }
+    objects
+}
+
+/// A table written for the test `name`, from `content`.
+fn written_table(name: &str, content: &str) -> PathBuf {
+    let path = fresh_dir(name).join("prices.json");
+    fs::write(&path, content).expect("the table is written");
+    path
+}
+
+/// The example table of the core's fixtures, with `from` changed to `to`.
+fn changed_table(name: &str, from: &str, to: &str) -> PathBuf {
+    let original = fs::read_to_string(prices_fixture("example-2026-12.json")).expect("readable");
+    assert!(original.contains(from), "{from:?} is not in the table");
+    written_table(name, &original.replacen(from, to, 1))
+}
+
+#[test]
+fn a_report_with_a_price_table_has_a_computed_cost_with_its_table_in_the_totals_and_each_run() {
+    let ledger = imported("prices_nested", "nested");
+    let table = prices_fixture("example-2026-12.json");
+    let sha256 = digest_of(&table);
+    let output = in_ledger(&ledger, true, &["report", "--prices", text_of(&table)]);
+    let report = document(&output);
+
+    assert_eq!(report["v"], 1);
+    // `cost.computed` says the state and nothing more: no reason, no table.
+    assert_eq!(
+        report["cost"]["computed"],
+        serde_json::json!({"state": "computed"})
+    );
+    assert_eq!(report["cost"]["notice"], NOTICE);
+
+    let expected_table = serde_json::json!({
+        "version": "example-2026-12",
+        "date": "2026-12-01",
+        "currency": "usd",
+        "sha256": sha256,
+    });
+    assert_eq!(sha256.len(), 64);
+    assert!(
+        sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+
+    // The whole report: 22.5 + 470 + 4700 + 47000 millionths.
+    let all = &report["totals"]["computed_cost"];
+    assert_eq!(all["table"], expected_table);
+    assert_eq!(
+        all["value"],
+        serde_json::json!({"currency": "usd", "amount": "0.0521925"})
+    );
+    assert_eq!(all["counted"], 4);
+    assert_eq!(all["absent"], 0);
+    assert_eq!(unpriced_of(all), [0; 6]);
+
+    // Each run carries its own, with its own table.
+    let runs = report["runs"].as_array().expect("runs is a list");
+    assert_eq!(runs.len(), 3);
+    for (run, (amount, calls)) in runs
+        .iter()
+        .zip([("0.0000225", 1), ("0.00517", 2), ("0.047", 1)])
+    {
+        let computed = &run["computed_cost"];
+        assert_eq!(computed["table"], expected_table);
+        assert_eq!(computed["value"]["amount"], amount);
+        assert_eq!(computed["value"]["currency"], "usd");
+        assert_eq!(computed["counted"], calls);
+        assert_eq!(computed["absent"], 0);
+        assert_eq!(unpriced_of(computed), [0; 6]);
+    }
+
+    // The reasons are written in the order they are tried, in all four objects.
+    assert_eq!(members_in_order(&output.stdout), 4);
+    // Written after the three figures of a scope, and in a run before its findings.
+    assert_eq!(
+        output
+            .stdout
+            .matches(r#""computed_cost":{"table":"#)
+            .count(),
+        4,
+        "{}",
+        output.stdout
+    );
+    let first_run = &output.stdout[output.stdout.find(r#""runs":["#).expect("runs")..];
+    let computed_at = first_run
+        .find(r#""computed_cost""#)
+        .expect("a computed cost");
+    assert!(first_run.find(r#""reported_cost""#).expect("reported") < computed_at);
+    assert!(computed_at < first_run.find(r#""findings""#).expect("findings"));
+}
+
+#[test]
+fn the_computed_cost_does_not_change_anything_else_of_the_report() {
+    let ledger = imported("prices_unchanged", "nested");
+    let table = prices_fixture("example-2026-12.json");
+    let plain_output = in_ledger(&ledger, true, &["report"]);
+    // Without a table nothing of a computed cost is written.
+    assert!(!plain_output.stdout.contains("computed_cost"));
+    assert!(plain_output.stdout.contains(concat!(
+        r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
+        r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#
+    )));
+    let plain = document(&plain_output);
+
+    let mut priced = report(&ledger, &["--prices", text_of(&table)]);
+    priced["totals"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("computed_cost");
+    for run in priced["runs"].as_array_mut().expect("runs is a list") {
+        run.as_object_mut()
+            .expect("an object")
+            .remove("computed_cost");
+    }
+    priced["cost"]["computed"] =
+        serde_json::json!({"state": "not_computed", "reason": "no price table"});
+    assert_eq!(priced, plain);
+}
+
+#[test]
+fn the_text_of_a_report_with_a_price_table_names_the_table_once() {
+    let ledger = imported("prices_text", "nested");
+    let table = prices_fixture("example-2026-12.json");
+    let sha256 = digest_of(&table);
+    let output = in_ledger(&ledger, false, &["report", "--prices", text_of(&table)]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert_eq!(output.stderr, "");
+    let text = &output.stdout;
+
+    has_line(
+        text,
+        "reported cost: none counted (0 calls counted, 4 not counted)",
+    );
+    has_line(
+        text,
+        "computed cost: 0.0521925 usd (4 calls counted, 0 not counted)",
+    );
+    has_line(
+        text,
+        &format!("price table: example-2026-12 of 2026-12-01, usd, sha256 {sha256}"),
+    );
+    assert!(!text.contains("not computed"), "{text}");
+    has_line(text, &format!("notice: {NOTICE}"));
+    // Each run has its own line, and none repeats the table.
+    has_line(
+        text,
+        "  computed cost: 0.0000225 usd (1 call counted, 0 not counted)",
+    );
+    has_line(
+        text,
+        "  computed cost: 0.00517 usd (2 calls counted, 0 not counted)",
+    );
+    has_line(
+        text,
+        "  computed cost: 0.047 usd (1 call counted, 0 not counted)",
+    );
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.contains("price table:"))
+            .count(),
+        1
+    );
+    assert_eq!(text.matches(&sha256).count(), 1);
+    // The line comes after the reported cost and before the notice.
+    let lines: Vec<&str> = text.lines().collect();
+    let position = |wanted: &str| {
+        lines
+            .iter()
+            .position(|line| line.starts_with(wanted))
+            .expect(wanted)
+    };
+    assert!(position("reported cost:") < position("computed cost:"));
+    assert!(position("computed cost:") < position("price table:"));
+    assert!(position("price table:") < position("notice:"));
+}
+
+#[test]
+fn a_report_of_one_session_with_a_price_table_has_the_costs_of_that_session() {
+    let ledger = imported("prices_session", "two_sessions");
+    let table = prices_fixture("example-2026-12.json");
+    let whole = report(&ledger, &["--prices", text_of(&table)]);
+    let one = report(
+        &ledger,
+        &["--session", SESSION_A, "--prices", text_of(&table)],
+    );
+    let other = report(
+        &ledger,
+        &["--session", "no-such-session", "--prices", text_of(&table)],
+    );
+    assert_eq!(whole["calls"], 5);
+    assert_eq!(one["calls"], 3);
+    // The runs of the session are the runs of the whole report that belong to it.
+    let whole_runs = whole["runs"].as_array().expect("runs is a list");
+    assert_eq!(&one["runs"], &Value::from(whole_runs[..2].to_vec()));
+    // A session with no call has a computed cost of no call, still with the table.
+    let none = &other["totals"]["computed_cost"];
+    assert_eq!(other["calls"], 0);
+    assert_eq!(none["value"], Value::Null);
+    assert_eq!(none["counted"], 0);
+    assert_eq!(none["absent"], 0);
+    assert_eq!(none["table"], whole["totals"]["computed_cost"]["table"]);
+    assert_eq!(other["runs"], Value::Array(Vec::new()));
+    assert_eq!(other["cost"]["computed"]["state"], "computed");
+}
+
+#[test]
+fn the_runs_computed_costs_add_up_to_the_whole_in_every_case() {
+    // Four sessions' worth of runs, priced and partly not: the amounts add up
+    // exactly, and so do the calls counted, those left out and the reasons.
+    for (name, case) in [
+        ("sum_nested", "nested"),
+        ("sum_two_sessions", "two_sessions"),
+        ("sum_split", "split"),
+        ("sum_prompts", "prompts"),
+    ] {
+        let ledger = imported(name, case);
+        let table = prices_fixture("example-2026-12.json");
+        let report = report(&ledger, &["--prices", text_of(&table)]);
+        let all = &report["totals"]["computed_cost"];
+        let runs = report["runs"].as_array().expect("runs is a list");
+        for key in ["counted", "absent"] {
+            let sum: u64 = runs
+                .iter()
+                .map(|run| run["computed_cost"][key].as_u64().expect("a count"))
+                .sum();
+            assert_eq!(Value::from(sum), all[key], "{case} {key}");
+        }
+        let mut by_reason = [0u64; 6];
+        for run in runs {
+            for (sum, number) in by_reason.iter_mut().zip(unpriced_of(&run["computed_cost"])) {
+                *sum += number;
+            }
+        }
+        assert_eq!(by_reason, unpriced_of(all), "{case}");
+        // The calls left out are the sum of the reasons, in each scope.
+        for scope in runs.iter().map(|run| &run["computed_cost"]).chain([all]) {
+            let reasons: u64 = unpriced_of(scope).iter().sum();
+            assert_eq!(Value::from(reasons), scope["absent"], "{case}");
+        }
+        // The amounts, as the decimals they are, add up to the whole.
+        let amount = |scope: &Value| -> u128 {
+            // Every amount of these fixtures has at most 9 digits after the
+            // point, so it is a whole number of nanounits.
+            match scope["value"]["amount"].as_str() {
+                None => 0,
+                Some(text) => {
+                    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+                    // Past 9 digits the padding below would give a wrong number.
+                    assert!(fraction.len() <= 9, "{text}");
+                    format!("{whole}{fraction:0<9}").parse().expect("digits")
+                }
+            }
+        };
+        let sum: u128 = runs.iter().map(|run| amount(&run["computed_cost"])).sum();
+        assert_eq!(sum, amount(all), "{case}");
+    }
+}
+
+#[test]
+fn calls_that_cannot_be_priced_are_counted_and_named_by_reason_and_cost_nothing() {
+    // `split`: a call priced, a call with cache writes and no split to price them
+    // by (the two lifetimes cost differently), and a call with no time.
+    let ledger = imported("prices_split", "split");
+    let table = prices_fixture("example-2026-12.json");
+    let report = report(&ledger, &["--prices", text_of(&table)]);
+    let all = &report["totals"]["computed_cost"];
+    assert_eq!(
+        all["value"],
+        serde_json::json!({"currency": "usd", "amount": "0.000353"})
+    );
+    assert_eq!(all["counted"], 1);
+    assert_eq!(all["absent"], 2);
+    assert_eq!(unpriced_of(all), [0, 1, 0, 0, 1, 0]);
+
+    let text = in_ledger(&ledger, false, &["report", "--prices", text_of(&table)]);
+    has_line(
+        &text.stdout,
+        "computed cost: 0.000353 usd (1 call counted, 2 not counted: time absent 1, cache write split absent 1)",
+    );
+
+    // A table with no entry for the model: no call is priced, none costs 0.
+    let table = prices_fixture("example-other-models.json");
+    let ledger = imported("prices_other_models", "nested");
+    let other = report_of(&ledger, &table);
+    let all = &other["totals"]["computed_cost"];
+    assert_eq!(all["value"], Value::Null);
+    assert_eq!(all["counted"], 0);
+    assert_eq!(all["absent"], 4);
+    assert_eq!(unpriced_of(all), [0, 0, 4, 0, 0, 0]);
+    for run in other["runs"].as_array().expect("runs is a list") {
+        assert_eq!(run["computed_cost"]["value"], Value::Null);
+        assert_eq!(run["computed_cost"]["counted"], 0);
+    }
+    let text = in_ledger(&ledger, false, &["report", "--prices", text_of(&table)]);
+    has_line(
+        &text.stdout,
+        "computed cost: none counted (0 calls counted, 4 not counted: model not in table 4)",
+    );
+
+    // A table whose prices for the model ended before the calls.
+    let table = prices_fixture("example-ended.json");
+    let ended = report_of(&ledger, &table);
+    let all = &ended["totals"]["computed_cost"];
+    assert_eq!(all["value"], Value::Null);
+    assert_eq!(all["absent"], 4);
+    assert_eq!(unpriced_of(all), [0, 0, 0, 4, 0, 0]);
+    // Another table is another reference.
+    assert_eq!(all["table"]["version"], "example-ended");
+    assert_ne!(
+        all["table"]["sha256"],
+        other["totals"]["computed_cost"]["table"]["sha256"]
+    );
+}
+
+/// The JSON report of `ledger` computed with the table at `table`.
+fn report_of(ledger: &Path, table: &Path) -> Value {
+    report(ledger, &["--prices", text_of(table)])
+}
+
+#[test]
+fn a_report_of_an_empty_ledger_with_a_price_table_has_a_computed_cost_of_no_call() {
+    let ledger = fresh_dir("prices_empty");
+    let table = prices_fixture("example-2026-12.json");
+    let report = report_of(&ledger, &table);
+    assert_eq!(report["calls"], 0);
+    let all = &report["totals"]["computed_cost"];
+    assert_eq!(all["value"], Value::Null);
+    assert_eq!(
+        (&all["counted"], &all["absent"]),
+        (&Value::from(0), &Value::from(0))
+    );
+    assert_eq!(all["table"]["version"], "example-2026-12");
+    assert_eq!(report["runs"], Value::Array(Vec::new()));
+}
+
+// ---- report --prices: a table that cannot be used ----------------------------
+
+/// A report with `table` is refused: exit 2, nothing on standard output, one line
+/// on standard error that names the table's file. Returns the line.
+fn refused_table(ledger: &Path, table: &Path) -> String {
+    let mut lines = Vec::new();
+    for json in [false, true] {
+        let run = in_ledger(ledger, json, &["report", "--prices", text_of(table)]);
+        let line = failure(&run).to_owned();
+        assert!(
+            line.contains("prices.json") || line.contains("no-such"),
+            "{line}"
+        );
+        lines.push(line);
+    }
+    // The error is the same whichever output was asked for.
+    assert_eq!(lines[0], lines[1]);
+    lines.remove(0)
+}
+
+#[test]
+fn a_price_table_that_does_not_exist_is_exit_2_and_names_the_file() {
+    let ledger = imported("prices_missing", "dedupe");
+    let missing = fresh_dir("prices_missing_table").join("no-such-table.json");
+    let line = refused_table(&ledger, &missing);
+    assert!(line.starts_with("tokenprobe: the price table "), "{line}");
+    assert!(line.contains("no-such-table.json cannot be read"), "{line}");
+}
+
+#[test]
+fn a_price_table_with_a_wrong_member_is_exit_2_and_names_the_member_and_the_entry() {
+    let ledger = imported("prices_wrong", "dedupe");
+    // A price written as a number, in the third entry.
+    let table = changed_table("prices_a_number", r#""input": "1.25""#, r#""input": 1.25"#);
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`prices[2].input`"), "{line}");
+    assert!(line.contains("is not a price"), "{line}");
+
+    // A price with a sign.
+    let table = changed_table("prices_negative", r#""output": "5""#, r#""output": "-5""#);
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`prices[2].output`"), "{line}");
+
+    // A price with more digits after the point than a price may have.
+    let table = changed_table(
+        "prices_digits",
+        r#""cache_read": "0.5""#,
+        r#""cache_read": "0.123456789012345678901""#,
+    );
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`prices[0].cache_read`"), "{line}");
+    assert!(line.contains("at most 20 digits"), "{line}");
+
+    // A time that is not in UTC.
+    let table = changed_table(
+        "prices_time",
+        r#""from": "2026-01-01T00:00:00Z""#,
+        r#""from": "2026-01-01T00:00:00+09:00""#,
+    );
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`prices[0].from`"), "{line}");
+
+    // A date the calendar does not have.
+    let table = changed_table(
+        "prices_date",
+        r#""date": "2026-12-01""#,
+        r#""date": "2026-02-30""#,
+    );
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`date`"), "{line}");
+}
+
+#[test]
+fn a_price_table_of_the_wrong_form_is_exit_2() {
+    let ledger = imported("prices_form", "dedupe");
+    let cases = [
+        // A member the format does not know.
+        changed_table("prices_unknown", r#""unit":"#, r#""extra": 1, "unit":"#),
+        // Another version of the format.
+        changed_table("prices_v2", r#""v": 1"#, r#""v": 2"#),
+        // Another unit, and another currency.
+        changed_table("prices_unit", r#""per_million_tokens""#, r#""per_token""#),
+        changed_table("prices_currency", r#""usd""#, r#""eur""#),
+        // Not JSON, and no entry.
+        written_table("prices_not_json", "prices: [1, 2]"),
+        written_table(
+            "prices_no_entry",
+            r#"{"v":1,"version":"x","date":"2026-12-01","currency":"usd","unit":"per_million_tokens","prices":[]}"#,
+        ),
+    ];
+    for table in &cases {
+        let line = refused_table(&ledger, table);
+        assert!(line.starts_with("tokenprobe: "), "{line}");
+    }
+}
+
+#[test]
+fn two_entries_of_one_model_in_effect_at_once_are_exit_2_and_name_the_model() {
+    let ledger = imported("prices_overlap", "dedupe");
+    // The later period of model-a starts a nanosecond before the first ends.
+    let table = changed_table(
+        "prices_overlap_table",
+        r#""from": "2026-12-02T04:00:03Z""#,
+        r#""from": "2026-12-02T04:00:02.999999999Z""#,
+    );
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("do not make a table"), "{line}");
+    assert!(line.contains("model-a"), "{line}");
+    assert!(line.contains("entries 0 and 1"), "{line}");
+
+    // A period that does not start before it ends.
+    let table = changed_table(
+        "prices_empty_period",
+        r#""until": "2026-12-02T04:00:03Z""#,
+        r#""until": "2026-01-01T00:00:00Z""#,
+    );
+    let line = refused_table(&ledger, &table);
+    assert!(line.contains("`prices[0]`"), "{line}");
+    assert!(line.contains("is not a period"), "{line}");
+}
+
+#[test]
+fn a_report_that_is_refused_for_its_table_prints_nothing_of_the_report() {
+    // The ledger has calls; a table that is wrong gives no partial report.
+    let ledger = imported("prices_nothing", "nested");
+    let table = changed_table("prices_nothing_table", r#""v": 1"#, r#""v": 2"#);
+    for json in [false, true] {
+        let run = in_ledger(&ledger, json, &["report", "--prices", text_of(&table)]);
+        failure(&run);
+    }
+}
+
+#[test]
+fn reconcile_takes_no_price_table() {
+    let ledger = imported("prices_reconcile", "dedupe");
+    let table = prices_fixture("example-2026-12.json");
+    let run = in_ledger(&ledger, true, &["reconcile", "--prices", text_of(&table)]);
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("--prices"), "{}", run.stderr);
+}
+
+#[test]
+fn a_price_table_in_a_directory_that_does_not_exist_creates_no_ledger() {
+    let parent = fresh_dir("prices_no_ledger");
+    let ledger = parent.join("absent");
+    let table = prices_fixture("example-2026-12.json");
+    let run = in_ledger(&ledger, true, &["report", "--prices", text_of(&table)]);
+    let line = failure(&run);
+    assert!(line.contains("no ledger"), "{line}");
+    assert!(!ledger.exists());
+}

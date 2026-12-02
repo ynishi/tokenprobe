@@ -37,7 +37,9 @@
 //! Claude Code's session records into it (`infra::claude_code`, used through
 //! `infra::ledger::Ledger::import_transcripts`), and the events it exports
 //! (`infra::claude_code::decode`, used through
-//! `infra::ledger::Ledger::receive_events`).
+//! `infra::ledger::Ledger::receive_events`), and the price table a user writes
+//! (`infra::prices::read`, which makes the table the domain prices calls with,
+//! and `infra::rfc3339`, the one place a date or a time is read from text).
 //!
 //! # Command line
 //!
@@ -124,7 +126,7 @@
 //! | `without_prompt` | facts read by this import, repeats of stored ones included, whose prompt id could not be found; not the same number as the `without_prompt` of the report, which counts calls |
 //! | `lines_not_about_a_call` | lines that yielded no call: `other_kinds` (a user line, say), `without_call_key` (a response with no request id or no usage) and `repeated` (a response line that repeats an earlier one) |
 //!
-//! ## `report [--session <ID>]`
+//! ## `report [--session <ID>] [--prices <FILE>]`
 //!
 //! Reports what the ledger holds, for every session or for the one given. The
 //! report puts every figure beside what it rests on: how many calls were
@@ -132,7 +134,9 @@
 //! the value (a call without a value is never added as zero). With `--session`
 //! only the calls of that session are in the report; an id the ledger holds no
 //! call of gives a report of 0 calls, and an id the ledger refuses (see
-//! [`domain::ids::SessionId`]) is an error.
+//! [`domain::ids::SessionId`]) is an error. With `--prices` the report also
+//! computes a cost from a price table you wrote (see "With a price table"
+//! below); without it the output is as described here and no cost is computed.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger report
@@ -205,10 +209,98 @@
 //! | `findings` | how many calls carry each kind of finding; a finding marks a figure and never removes one |
 //! | `without_prompt` | calls whose prompt id is absent |
 //! | `unreadable_records` | records of unreadable input the ledger holds (for the whole ledger, whatever the session) |
-//! | `cost` | `computed` says no cost is computed (`state`) and why (`reason`), and `notice` is the sentence every report carries |
+//! | `cost` | `computed` says whether a cost was computed (`state`: `not_computed`, and then `reason` says why, or `computed`, and then there is no `reason`), and `notice` is the sentence every report carries |
 //!
 //! Counts are JSON integers. On a report of an empty ledger `calls` is 0 and
 //! `runs` is empty.
+//!
+//! ### With a price table
+//!
+//! `--prices <FILE>` names a price table (see "The price table file" below) and
+//! makes the report compute a cost from it, for every call, with the totals of
+//! the whole report and of each run. One run of the command uses one table. The
+//! computed cost is an estimate worked out from prices you wrote; it is kept
+//! apart from the reported cost and never added to it, and neither is a bill.
+//!
+//! A call is priced at the entry of its model whose period holds the time of the
+//! call (the period includes its first moment and not its last), with each kind
+//! of token at its price. Cache writes are priced by lifetime (5 minutes and 1
+//! hour) when the call has cache writes and the entry prices the two lifetimes
+//! differently; when the two prices are equal, the split does not matter. A
+//! call that cannot be priced is counted as not counted, never as 0, and is
+//! counted under the first reason that applies, in this order:
+//!
+//! | `unpriced` member | the call is not priced because |
+//! |-------------------|--------------------------------|
+//! | `tokens_absent` | its tokens are absent (as in the `tokens` figure) |
+//! | `time_absent` | the time it happened is absent |
+//! | `model_not_in_table` | the table has no entry for its model; a model matches when its name equals the entry's, exactly |
+//! | `not_in_effect` | the table has entries for its model, and no period holds its time |
+//! | `split_absent` | its cache writes have to be priced by lifetime and the split is absent |
+//! | `split_mismatch` | its cache writes have to be priced by lifetime and the split does not add up to them (it carries the `split_mismatch` finding) |
+//!
+//! A computed cost is exact: prices are decimals, never floats, and nothing is
+//! rounded, in the text as well. A call of which the two paths give different
+//! tokens is priced from the event's tokens, as the other figures are, and keeps
+//! its finding. With `--prices` a report adds a `computed_cost` to `totals` and
+//! to each entry of `runs`, after the three figures and, in a run, before its
+//! `findings`:
+//!
+//! ```text
+//! "totals":{<figures>,"computed_cost":<computed>},
+//! "runs":[{"session":…,"run":…,"calls":1,<figures>,"computed_cost":<computed>,"findings":{<findings>}}, …],
+//! …
+//! "cost":{"computed":{"state":"computed"},
+//!         "notice":"Neither the reported cost nor a computed cost is a bill."}
+//!
+//! <computed> =
+//!  {"table":{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"<64 hex digits>"},
+//!   "value":{"currency":"usd","amount":"0.0521925"},"counted":4,"absent":0,
+//!   "unpriced":{"tokens_absent":0,"time_absent":0,"model_not_in_table":0,
+//!               "not_in_effect":0,"split_absent":0,"split_mismatch":0}}
+//! ```
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `computed_cost` | the computed cost of the scope, in `totals` and in each entry of `runs`; it is not written when no table was given, and the output is then what it is without the option |
+//! | `table` | the table the cost was computed from, in each `computed_cost` and not only once: its `version` and `date` as the file gives them, its `currency` and the `sha256` of the file's bytes, which tells two files with one version apart |
+//! | `value` | the sum of the costs of the calls that were priced, in the table's currency, as a decimal string; `null` when no call was priced |
+//! | `counted`, `absent` | calls priced, and calls left out; they add up to the calls of the scope |
+//! | `unpriced` | how many calls were left out for each reason above; they add up to `absent` |
+//!
+//! The computed costs of the runs add up to that of the whole report: `value`,
+//! `counted`, `absent` and each reason. In the text the cost of the report is
+//! the line `computed cost:` after the reported cost, the table is named once in
+//! the line `price table:` after it, and each run has a `computed cost:` line
+//! after its reported cost:
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger report --prices prices.json
+//! …
+//! reported cost: none counted (0 calls counted, 4 not counted)
+//! computed cost: 0.0521925 usd (4 calls counted, 0 not counted)
+//! price table: example-2026-12 of 2026-12-01, usd, sha256 <64 hex digits>
+//! notice: Neither the reported cost nor a computed cost is a bill.
+//! …
+//! run: main (session e1000000-0000-4000-8000-000000000000)
+//!   …
+//!   reported cost: none counted (0 calls counted, 1 not counted)
+//!   computed cost: 0.0000225 usd (1 call counted, 0 not counted)
+//! …
+//! computed cost: none counted (0 calls counted, 2 not counted: model not in table 2)
+//! ```
+//!
+//! The last line shows a scope where no call could be priced: a reason is listed
+//! only when some call has it. A table that cannot be used (it cannot be read,
+//! or is not valid) is an error, exit code 2, and nothing is computed from part
+//! of it.
+//!
+//! ## The price table file
+//!
+//! A price table is a JSON file you write, of the prices of the models you use;
+//! the project ships none and states no price. Its form, with an example, every
+//! member, every check and every error, is defined in the module doc of
+//! [`infra::prices`] and nowhere else.
 //!
 //! ## `reconcile [--session <ID>]`
 //!
@@ -416,7 +508,7 @@
 //! |------|---------|
 //! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), and so is a `listen` that was stopped by a signal |
 //! | 1 | the command answered no: `reconcile` found a call the two paths do not agree about. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` or `reconcile` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, a total does not fit, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` or `reconcile` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total does not fit (a computed cost included: a price or a count of a size no real table has), or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -433,7 +525,9 @@
 //!
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
-//! It reads the transcripts at the path given to `import`, and reads and
+//! It reads the transcripts at the path given to `import`, the price table at
+//! the path given to `report --prices` (and nowhere else: no environment variable
+//! or setting names a table), and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
 //! connection, sends nothing anywhere and checks for no update (REQ-35). The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
@@ -450,6 +544,12 @@
 //! process wrote, and is received as such. `setup` only prints; it sets nothing
 //! and reads nothing.
 //!
+//! A price table is written by the user and is never stored in the ledger. What
+//! of it reaches an output is, with each computed cost, its `version`, its `date`,
+//! its currency and the SHA-256 of its file's bytes; its path and its prices do
+//! not. An error about a table names its path and may quote the part of the file
+//! that is wrong, which is the user's own text.
+//!
 //! A transcript path given by the user can appear in an error message (naming
 //! the file that could not be read) and is not stored: the ledger keeps what the
 //! records say about calls, and for a line that cannot be read only its digest,
@@ -458,9 +558,20 @@
 //!
 //! # Limitations
 //!
-//! - There is no computed cost: the report carries the cost the provider
-//!   reported, summed exactly, and says that no cost is computed. Neither is a
-//!   bill.
+//! - The report carries the cost the provider reported, summed exactly, and,
+//!   when it is given a price table, a cost computed from it. Neither is a
+//!   bill; the computed cost is an estimate that is as good as the table.
+//! - No price is shipped: the table is the user's to write and keep right, and
+//!   the project states nothing about what any model costs. A model's entry is
+//!   found by its name being equal to the model's name, with no alias and no
+//!   prefix, so a model named another way is unpriced, with the reason.
+//! - A computed cost is never rounded. A price with more digits after the point
+//!   than the limit (20 per million tokens) is refused, and a sum or a product
+//!   too large for the decimal type makes the report fail with exit code 2.
+//! - Which path gives a call's time and model when the paths differ is not
+//!   decided (ADR-51), and a difference in time is not marked: a call whose two
+//!   paths give times on either side of the end of a period is priced in one of
+//!   the two periods, without a finding.
 //! - The bytes of an input that could not be read are not kept, and there is
 //!   no option to keep them; the ledger holds its digest, size and reason.
 //! - Only the session transcripts and the events of one provider, Claude Code,

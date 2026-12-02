@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "version": "example-2026-12",
+  "date": "2026-12-01",
+  "currency": "usd",
+  "unit": "per_million_tokens",
+  "prices": [
+    {
+      "model": "model-a",
+      "from": "2026-01-01T00:00:00Z",
+      "until": "2026-12-02T04:00:03Z",
+      "input": "1",
+      "output": "2",
+      "cache_read": "0.5",
+      "cache_write_5m": "3",
+      "cache_write_1h": "5"
+    },
+    {
+      "model": "model-a",
+      "from": "2026-12-02T04:00:03Z",
+      "input": "2",
+      "output": "4",
+      "cache_read": "1",
+      "cache_write_5m": "6",
+      "cache_write_1h": "10"
+    },
+    {
+      "model": "example-model-small",
+      "from": "2026-01-01T00:00:00Z",
+      "until": "2026-07-01T00:00:00Z",
+      "input": "1.25",
+      "output": "5",
+      "cache_read": "0.125",
+      "cache_write_5m": "1.5",
+      "cache_write_1h": "2.5"
+    },
+    {
+      "model": "example-model-small",
+      "from": "2026-07-01T00:00:00Z",
+      "input": "1",
+      "output": "4",
+      "cache_read": "0.1",
+      "cache_write_5m": "1.25",
+      "cache_write_1h": "2"
+    }
+  ]
+}

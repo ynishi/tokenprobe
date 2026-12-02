@@ -29,8 +29,14 @@
 //! - `Calls` and `Unreadable`: the ledger holds a file that cannot be read
 //!   back (damaged, from a newer version, or not the ledger's own) and it
 //!   appeared after the ledger was opened. The source names the file.
+//! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
+//!   price table. The message names the file and, for a member that is wrong,
+//!   the member and the entry it is in; what each case means and how to fix it
+//!   is in the module doc of `tokenprobe::infra::prices`. The table is never
+//!   used in part.
 //! - `Totals`: a sum does not fit in its type; the counts come from a wrong
-//!   field.
+//!   field, or, with a price table, a price or a count is of the wrong size
+//!   (the source says `a computed cost failed`).
 //! - `Runtime`, `Signals`, `Bind` and `Serve`: `listen` could not build its
 //!   runtime, install the handlers of the stop signals, listen on the port
 //!   (in use, or not allowed: choose another with `--port`) or keep serving.
@@ -52,6 +58,7 @@ use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::OpenError;
+use tokenprobe::infra::prices::PriceFileError;
 
 use super::location::LocationError;
 
@@ -107,6 +114,9 @@ pub(crate) enum CliError {
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
+    /// The price table cannot be read or is not valid. The error says it whole.
+    #[error(transparent)]
+    PriceTable(#[from] PriceFileError),
     /// A total cannot be formed.
     #[error("a total cannot be formed")]
     Totals(#[from] TotalsError),
@@ -202,6 +212,26 @@ mod tests {
         assert_eq!(
             error.line(),
             "127.0.0.1:4318 cannot be listened on: address in use"
+        );
+    }
+
+    #[test]
+    fn a_price_table_error_is_its_own_message_then_its_causes() {
+        let error = CliError::from(PriceFileError::Io {
+            path: PathBuf::from("t.json"),
+            source: io::Error::other("denied"),
+        });
+        assert_eq!(
+            error.line(),
+            "the price table t.json cannot be read: denied"
+        );
+        let error = CliError::from(PriceFileError::Format {
+            path: PathBuf::from("t.json"),
+            reason: "`v` is 2, and this reader reads only 1".to_owned(),
+        });
+        assert_eq!(
+            error.line(),
+            "the price table t.json has the wrong form: `v` is 2, and this reader reads only 1"
         );
     }
 

@@ -112,7 +112,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
-use super::shape::{Member, Obj, kept, opens_an_object, unreadable_of};
+use super::shape::{Member, kept, opens_an_object, unreadable_of};
 use crate::app::ports::{AdapterId, AdapterIdError, EventBatch, IgnoredEvents, UnreadableInput};
 use crate::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::domain::cost::{Currency, Decimal, DecimalError, ReportedCost};
@@ -121,6 +121,7 @@ use crate::domain::measured::{AbsentReason, Measured};
 use crate::domain::observation::{Fact, ObservationKey, RunRef};
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::{CacheWriteSplit, TokenCounts};
+use crate::infra::object::Obj;
 
 /// The name the adapter reads facts under.
 const ADAPTER_NAME: &str = "claude-code-events";
