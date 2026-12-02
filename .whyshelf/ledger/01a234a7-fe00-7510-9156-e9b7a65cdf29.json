@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796179754440,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bfac71bee2db7fa6331715fa151ab96a2718a9ea",
+      "hash": "sha256:7140e0960314d1dd47a1f8d03816f80aa0279243f4c848321a6963162a1c2a80",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec443eaf0ef5"
+    },
+    {
+      "address": "70573695e5207baa3e6b83836a28c1e1c95bb7dd",
+      "hash": "sha256:e8d2929187c42dfc194d0657e993962f3101858ec97d272677962d09a1e6532d",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    }
+  ],
+  "id": "01a234a7-fe00-7510-9156-e9b7a65cdf29",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Two questions of the first stage are opened instead of answered without a measurement (ADR-43, ADR-44); ADR-40 says what is done with a differing second observation meanwhile, and ADR-41 covers several transcript observations with no event; REQ-8's gap for transcript-only calls is stated as the author instructed on 2026-12-02; the terms that depend on ADR-40 are approved again",
+  "revision": "879116d98e36f9b8d57368588a3064972a8915d5",
+  "seen": "sha256:3f7d0a129856066bf6c022f1032a1e9c50b22b1b93aa96749579fa7cf6614ec8",
+  "seen_address": "30a6810a1d8a9be382741495e88685b141340d83",
+  "subject": "01a23496-4253-77fa-a928-524a885a1aed",
+  "v": 1,
+  "verb": "approve"
+}

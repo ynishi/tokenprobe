@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796179754440,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bfac71bee2db7fa6331715fa151ab96a2718a9ea",
+      "hash": "sha256:7140e0960314d1dd47a1f8d03816f80aa0279243f4c848321a6963162a1c2a80",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec443eaf0ef5"
+    },
+    {
+      "address": "8d0bd501fb67a1d41a445ea13ce35f50dc72918c",
+      "hash": "sha256:55b6166e8ca40273c3cf0504a92e98b98d2c7188a85bb2dea6222147524a5a44",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4764835fda"
+    },
+    {
+      "address": "70573695e5207baa3e6b83836a28c1e1c95bb7dd",
+      "hash": "sha256:e8d2929187c42dfc194d0657e993962f3101858ec97d272677962d09a1e6532d",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    }
+  ],
+  "id": "01a234a7-fdec-750b-b57a-ed81c9fb12b3",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Two questions of the first stage are opened instead of answered without a measurement (ADR-43, ADR-44); ADR-40 says what is done with a differing second observation meanwhile, and ADR-41 covers several transcript observations with no event; REQ-8's gap for transcript-only calls is stated as the author instructed on 2026-12-02; the terms that depend on ADR-40 are approved again",
+  "revision": "879116d98e36f9b8d57368588a3064972a8915d5",
+  "seen": "sha256:f6a9125e71a719913458072e5fd1bcb56ed86e8a603c570c755bd17114b66f9b",
+  "seen_address": "972b46b22232825332a977c6025103ce59af1deb",
+  "subject": "01a2318a-3cbe-74a5-9c0b-4621924465b3",
+  "v": 1,
+  "verb": "approve"
+}

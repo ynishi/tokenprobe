@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796179754440,
+  "expires": null,
+  "frame": [],
+  "id": "01a234a7-fe07-71ea-ad48-784f65f8642f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Two questions of the first stage are opened instead of answered without a measurement (ADR-43, ADR-44); ADR-40 says what is done with a differing second observation meanwhile, and ADR-41 covers several transcript observations with no event; REQ-8's gap for transcript-only calls is stated as the author instructed on 2026-12-02; the terms that depend on ADR-40 are approved again",
+  "revision": "879116d98e36f9b8d57368588a3064972a8915d5",
+  "seen": "sha256:cb6d5d7165770225fc75a75369a9353959c3da44d777e29caf0b86cb4c1dd11a",
+  "seen_address": "0e3355e366477fdef11221bad56ac8adee802be4",
+  "subject": "01a234a5-85dc-730c-ba31-e0ed5f0b4bcf",
+  "v": 1,
+  "verb": "approve"
+}
