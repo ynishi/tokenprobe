@@ -7,18 +7,29 @@
 //! up to the whole (REQ-3), a run being a [`Run`].
 //!
 //! ```text
-//! Calls --Totals::of--> Totals
-//!                         |-- all()    RunTotals   every call
-//!                         `-- by_run() { Run -> RunTotals }   the same calls, split
-//!                                        Run = session + place (RunRef)
+//! Calls --Totals::of(calls, pricing)--> Totals
+//!                                         |-- all()    ScopeView   every call
+//!                                         `-- runs()   Runs        the same calls, split:
+//!                                                      (&Run, ScopeView) for each run,
+//!                                                      Run = session + place (RunRef)
 //!
-//! RunTotals { calls, without_prompt,                     counts of the scope
-//!             tokens, cache_write_split, reported_cost } each a Figure
+//! ScopeView { totals: RunTotals,                          counts of the scope
+//!             cost:   ScopeCost }
+//! RunTotals { calls, without_prompt,
+//!             tokens, cache_write_split, reported_cost }  each a Figure
+//! ScopeCost = NotComputed                                 no price table was given
+//!           | Computed { table, figure: ComputedCostFigure }
+//! ComputedCostFigure { figure: Figure<Decimal>, unpriced: UnpricedCounts }
 //!
 //! per call, per figure:
 //!   value Present -> added into the value      counted += 1
 //!   value Absent  -> not added                 absent  += 1
 //!   findings of the call -> counted by kind (whether added or not)
+//!
+//! per call, with a table (the computed cost):
+//!   PriceTable::price -> Priced   -> amount added into the value   counted += 1
+//!                     -> Unpriced -> not added                     absent  += 1,
+//!                                    and counted under its reason
 //! ```
 //!
 //! Invariants:
@@ -27,13 +38,25 @@
 //!   (REQ-4). `counted + absent` is the number of calls in the scope.
 //! - Every call is in the whole and in exactly one run, so the figures of the
 //!   runs add up to the figure of the whole (REQ-3, REQ-8). The same holds for
-//!   the number of calls and the number without a prompt id.
+//!   the number of calls and the number without a prompt id, and for the
+//!   computed cost: its value, its counts and its counts by reason. One loop,
+//!   generic over what it adds, puts each call in the whole and in its run, so
+//!   this holds whether or not a table was given.
+//! - Whether a cost was computed is decided once for the whole [`Totals`], by
+//!   the [`Pricing`] it was made with: every scope has a computed cost or none
+//!   does, and the scopes never differ.
+//! - A computed cost is the sum of the calls that were priced; a call that was
+//!   not is counted as absent and under its reason, so that `absent` is the sum
+//!   of the counts by reason (REQ-4, REQ-31). It is a figure of its own and is
+//!   never added to the reported cost (REQ-6, ADR-7). It names the table it came
+//!   from (REQ-27, ADR-47).
 //! - A call without a prompt id is one whose prompt is absent
 //!   ([`Measured::is_absent`]); it is counted here, once, so that nothing
 //!   outside the domain counts calls (REQ-8, ADR-44).
 //! - The token total and the cache-write split total are separate figures: the
 //!   split is not folded into the tokens.
-//! - Reported costs are summed exactly, with no float (REQ-6).
+//! - Reported costs are summed exactly, with no float (REQ-6). So are computed
+//!   costs, and nothing is rounded (ADR-49).
 //!
 //! # Errors
 //!
@@ -43,13 +66,17 @@
 //!   that size are not real; look for a count read from the wrong field.
 //! - `Cost`: a reported-cost sum does not fit the decimal type. Look for a
 //!   cost read from the wrong field.
+//! - `ComputedCost`: pricing a call or summing the computed costs does not fit
+//!   the decimal type. Look for a price, or a count, of the wrong size.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map;
 
 use super::call::{Call, Calls, FindingCounts, increment};
 use super::cost::{Currency, Decimal, DecimalError, ReportedCost};
 use super::measured::Measured;
 use super::observation::Run;
+use super::price::{PriceTable, Pricing, TableCost, TableRef, UnpricedCounts};
 use super::tokens::{CacheWriteSplit, TokenCounts, TokenError};
 
 /// Why a total cannot be formed.
@@ -60,7 +87,10 @@ pub enum TotalsError {
     Tokens(#[from] TokenError),
     /// A reported-cost sum does not fit.
     #[error("a cost sum failed")]
-    Cost(#[from] DecimalError),
+    Cost(#[source] DecimalError),
+    /// A computed cost, or a sum of them, does not fit.
+    #[error("a computed cost failed")]
+    ComputedCost(#[source] DecimalError),
 }
 
 /// A number together with what it rests on (REQ-27).
@@ -133,15 +163,111 @@ impl RunTotals {
     }
 }
 
+/// The computed cost of one scope: the sum of what the calls priced came to, and
+/// how many calls were not priced, and why.
+///
+/// The currency of the sum is the table's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputedCostFigure {
+    figure: Figure<Decimal>,
+    unpriced: UnpricedCounts,
+}
+
+impl ComputedCostFigure {
+    /// The sum over the calls that were priced (`counted`), with the calls that
+    /// were not (`absent`).
+    pub fn figure(&self) -> &Figure<Decimal> {
+        &self.figure
+    }
+
+    /// How many calls were not priced, for each kind of reason. They add up to
+    /// the `absent` of [`ComputedCostFigure::figure`].
+    pub fn unpriced(&self) -> &UnpricedCounts {
+        &self.unpriced
+    }
+}
+
+/// What a scope has of a computed cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeCost<'a> {
+    /// No table was given, so no cost was computed.
+    NotComputed,
+    /// A table was given: the cost computed from it, and the table.
+    Computed {
+        /// The table the cost was computed from.
+        table: &'a TableRef,
+        /// The computed cost of the scope.
+        figure: &'a ComputedCostFigure,
+    },
+}
+
+/// One scope, the whole range or a run: its counts and its computed cost, which
+/// belong together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopeView<'a> {
+    totals: &'a RunTotals,
+    cost: ScopeCost<'a>,
+}
+
+impl<'a> ScopeView<'a> {
+    /// The counts and the figures of the scope.
+    pub fn totals(&self) -> &'a RunTotals {
+        self.totals
+    }
+
+    /// The computed cost of the scope, or that none was computed.
+    pub fn cost(&self) -> ScopeCost<'a> {
+        self.cost
+    }
+}
+
 /// The totals of a range of calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Totals {
-    all: RunTotals,
-    by_run: BTreeMap<Run, RunTotals>,
+pub struct Totals(Inner);
+
+/// The totals of the two ways a range is made: with no table, and with one. A
+/// scope of the second has a computed cost without fail, and one of the first
+/// has none to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Inner {
+    NotComputed {
+        all: Box<RunTotals>,
+        by_run: BTreeMap<Run, RunTotals>,
+    },
+    Computed {
+        table: TableRef,
+        all: Box<Priced>,
+        by_run: BTreeMap<Run, Priced>,
+    },
+}
+
+/// A scope's counts with its computed cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Priced {
+    totals: RunTotals,
+    cost: ComputedCostFigure,
+}
+
+impl Priced {
+    fn view<'a>(&'a self, table: &'a TableRef) -> ScopeView<'a> {
+        ScopeView {
+            totals: &self.totals,
+            cost: ScopeCost::Computed {
+                table,
+                figure: &self.cost,
+            },
+        }
+    }
 }
 
 /// A running sum for one scope.
-struct Accumulator {
+trait ScopeAccumulator {
+    /// Adds one call.
+    fn add(&mut self, call: &Call) -> Result<(), TotalsError>;
+}
+
+/// The running sum of the counts of a scope: tokens, split, reported cost.
+struct PlainAcc {
     calls: u64,
     without_prompt: u64,
     tokens: TokenCounts,
@@ -156,7 +282,7 @@ struct Accumulator {
     findings: FindingCounts,
 }
 
-impl Accumulator {
+impl PlainAcc {
     fn new() -> Self {
         Self {
             calls: 0,
@@ -172,36 +298,6 @@ impl Accumulator {
             cost_absent: 0,
             findings: FindingCounts::default(),
         }
-    }
-
-    fn add(&mut self, call: &Call) -> Result<(), TotalsError> {
-        increment(&mut self.calls);
-        if call.prompt().is_absent() {
-            increment(&mut self.without_prompt);
-        }
-        match call.tokens() {
-            Measured::Present(tokens) => {
-                self.tokens = self.tokens.checked_add(tokens)?;
-                increment(&mut self.tokens_counted);
-            }
-            Measured::Absent(_) => increment(&mut self.tokens_absent),
-        }
-        match call.cache_write_split() {
-            Measured::Present(split) => {
-                self.split = self.split.checked_add(split)?;
-                increment(&mut self.split_counted);
-            }
-            Measured::Absent(_) => increment(&mut self.split_absent),
-        }
-        match call.reported_cost() {
-            Measured::Present(cost) => {
-                self.cost = self.cost.checked_add(cost)?;
-                increment(&mut self.cost_counted);
-            }
-            Measured::Absent(_) => increment(&mut self.cost_absent),
-        }
-        self.findings.tally(call.findings());
-        Ok(())
     }
 
     fn finish(self) -> RunTotals {
@@ -230,38 +326,217 @@ impl Accumulator {
     }
 }
 
-impl Totals {
-    /// Sums the calls, for the whole range and for each run (REQ-3).
-    pub fn of(calls: &Calls) -> Result<Totals, TotalsError> {
-        let mut all = Accumulator::new();
-        let mut by_run: BTreeMap<Run, Accumulator> = BTreeMap::new();
-        for call in calls.iter() {
-            all.add(call)?;
-            by_run
-                .entry(call.in_run())
-                .or_insert_with(Accumulator::new)
-                .add(call)?;
+impl ScopeAccumulator for PlainAcc {
+    fn add(&mut self, call: &Call) -> Result<(), TotalsError> {
+        increment(&mut self.calls);
+        if call.prompt().is_absent() {
+            increment(&mut self.without_prompt);
         }
-        Ok(Totals {
-            all: all.finish(),
-            by_run: by_run
-                .into_iter()
-                .map(|(run, accumulator)| (run, accumulator.finish()))
-                .collect(),
-        })
-    }
-
-    /// The figures over every call in range.
-    pub fn all(&self) -> &RunTotals {
-        &self.all
-    }
-
-    /// The figures of each run, for every run that has a call, in the order of
-    /// [`Run`]: by session id, as text, then by place. They add up to [`Totals::all`].
-    pub fn by_run(&self) -> &BTreeMap<Run, RunTotals> {
-        &self.by_run
+        match call.tokens() {
+            Measured::Present(tokens) => {
+                self.tokens = self.tokens.checked_add(tokens)?;
+                increment(&mut self.tokens_counted);
+            }
+            Measured::Absent(_) => increment(&mut self.tokens_absent),
+        }
+        match call.cache_write_split() {
+            Measured::Present(split) => {
+                self.split = self.split.checked_add(split)?;
+                increment(&mut self.split_counted);
+            }
+            Measured::Absent(_) => increment(&mut self.split_absent),
+        }
+        match call.reported_cost() {
+            Measured::Present(cost) => {
+                self.cost = self.cost.checked_add(cost).map_err(TotalsError::Cost)?;
+                increment(&mut self.cost_counted);
+            }
+            Measured::Absent(_) => increment(&mut self.cost_absent),
+        }
+        self.findings.tally(call.findings());
+        Ok(())
     }
 }
+
+/// The running sum of a scope that is priced: the counts, and the computed cost.
+struct PricedAcc<'t> {
+    plain: PlainAcc,
+    table: &'t PriceTable,
+    sum: Decimal,
+    counted: u64,
+    absent: u64,
+    unpriced: UnpricedCounts,
+}
+
+impl<'t> PricedAcc<'t> {
+    fn new(table: &'t PriceTable) -> Self {
+        Self {
+            plain: PlainAcc::new(),
+            table,
+            sum: Decimal::zero(),
+            counted: 0,
+            absent: 0,
+            unpriced: UnpricedCounts::default(),
+        }
+    }
+
+    fn finish(self) -> Priced {
+        let findings = self.plain.findings.clone();
+        Priced {
+            totals: self.plain.finish(),
+            cost: ComputedCostFigure {
+                figure: Figure {
+                    value: self.sum,
+                    counted: self.counted,
+                    absent: self.absent,
+                    findings,
+                },
+                unpriced: self.unpriced,
+            },
+        }
+    }
+}
+
+impl ScopeAccumulator for PricedAcc<'_> {
+    fn add(&mut self, call: &Call) -> Result<(), TotalsError> {
+        self.plain.add(call)?;
+        match self.table.price(call).map_err(TotalsError::ComputedCost)? {
+            TableCost::Priced(cost) => {
+                self.sum = self
+                    .sum
+                    .checked_add(cost.amount())
+                    .map_err(TotalsError::ComputedCost)?;
+                increment(&mut self.counted);
+            }
+            TableCost::Unpriced(unpriced) => {
+                increment(&mut self.absent);
+                self.unpriced.tally(unpriced.reason());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Puts every call in the whole and in its run, in one loop: the only place a
+/// call is put in a run, whatever is added.
+fn accumulate<A: ScopeAccumulator>(
+    calls: &Calls,
+    make: impl Fn() -> A,
+) -> Result<(A, BTreeMap<Run, A>), TotalsError> {
+    let mut all = make();
+    let mut by_run: BTreeMap<Run, A> = BTreeMap::new();
+    for call in calls.iter() {
+        all.add(call)?;
+        by_run
+            .entry(call.in_run())
+            .or_insert_with(&make)
+            .add(call)?;
+    }
+    Ok((all, by_run))
+}
+
+/// Finishes the sum of every run.
+fn finish_runs<A, T>(by_run: BTreeMap<Run, A>, finish: impl Fn(A) -> T) -> BTreeMap<Run, T> {
+    by_run
+        .into_iter()
+        .map(|(run, accumulator)| (run, finish(accumulator)))
+        .collect()
+}
+
+impl Totals {
+    /// Sums the calls, for the whole range and for each run (REQ-3).
+    ///
+    /// With [`Pricing::NoTable`] no cost is computed, in any scope. With a table
+    /// every scope has a computed cost, and every call is priced by the table's
+    /// [`PriceTable::price`].
+    pub fn of(calls: &Calls, pricing: &Pricing<'_>) -> Result<Totals, TotalsError> {
+        match *pricing {
+            Pricing::NoTable => {
+                let (all, by_run) = accumulate(calls, PlainAcc::new)?;
+                Ok(Totals(Inner::NotComputed {
+                    all: Box::new(all.finish()),
+                    by_run: finish_runs(by_run, PlainAcc::finish),
+                }))
+            }
+            Pricing::Table(table) => {
+                let (all, by_run) = accumulate(calls, || PricedAcc::new(table))?;
+                Ok(Totals(Inner::Computed {
+                    table: table.reference().clone(),
+                    all: Box::new(all.finish()),
+                    by_run: finish_runs(by_run, PricedAcc::finish),
+                }))
+            }
+        }
+    }
+
+    /// The figures, and the computed cost, over every call in range.
+    pub fn all(&self) -> ScopeView<'_> {
+        match &self.0 {
+            Inner::NotComputed { all, .. } => ScopeView {
+                totals: all,
+                cost: ScopeCost::NotComputed,
+            },
+            Inner::Computed { table, all, .. } => all.view(table),
+        }
+    }
+
+    /// Each run that has a call, with its figures and its computed cost, in the
+    /// order of [`Run`]: by session id, as text, then by place. The runs add up
+    /// to [`Totals::all`].
+    pub fn runs(&self) -> Runs<'_> {
+        Runs(match &self.0 {
+            Inner::NotComputed { by_run, .. } => RunsInner::NotComputed(by_run.iter()),
+            Inner::Computed { table, by_run, .. } => RunsInner::Computed {
+                table,
+                runs: by_run.iter(),
+            },
+        })
+    }
+}
+
+/// The runs of a [`Totals`], each with its [`ScopeView`], in the order of
+/// [`Run`].
+#[derive(Debug, Clone)]
+pub struct Runs<'a>(RunsInner<'a>);
+
+#[derive(Debug, Clone)]
+enum RunsInner<'a> {
+    NotComputed(btree_map::Iter<'a, Run, RunTotals>),
+    Computed {
+        table: &'a TableRef,
+        runs: btree_map::Iter<'a, Run, Priced>,
+    },
+}
+
+impl<'a> Iterator for Runs<'a> {
+    type Item = (&'a Run, ScopeView<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            RunsInner::NotComputed(runs) => runs.next().map(|(run, totals)| {
+                (
+                    run,
+                    ScopeView {
+                        totals,
+                        cost: ScopeCost::NotComputed,
+                    },
+                )
+            }),
+            RunsInner::Computed { table, runs } => {
+                runs.next().map(|(run, priced)| (run, priced.view(table)))
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            RunsInner::NotComputed(runs) => runs.size_hint(),
+            RunsInner::Computed { runs, .. } => runs.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for Runs<'_> {}
 
 #[cfg(test)]
 mod tests {
@@ -269,11 +544,17 @@ mod tests {
 
     use super::*;
     use crate::domain::call::FindingKind;
-    use crate::domain::ids::SessionId;
+    use crate::domain::ids::{ModelId, SessionId};
     use crate::domain::measured::AbsentReason;
     use crate::domain::observation::RunRef;
     use crate::domain::observation::fixtures::{FactSpec, agent, request};
     use crate::domain::observation::{ObservationKey, Parent};
+    use crate::domain::price::{
+        ModelPrices, Period, PriceEntry, TableDate, TableDigest, TableVersion, UnpricedKind,
+    };
+    use crate::domain::time::Timestamp;
+
+    const SMALL: &str = "example-model-small";
 
     fn run_in(session: &str, place: &RunRef) -> Run {
         Run::new(
@@ -298,15 +579,31 @@ mod tests {
         text.parse().expect("valid decimal")
     }
 
+    /// The totals of `calls` with no price table.
+    fn totals_of(calls: &Calls) -> Totals {
+        Totals::of(calls, &Pricing::NoTable).expect("fits")
+    }
+
+    /// The figures of the run `place` of `session`.
+    fn totals_of_run<'a>(totals: &'a Totals, session: &str, place: &RunRef) -> &'a RunTotals {
+        let wanted = run_in(session, place);
+        totals
+            .runs()
+            .find(|(run, _)| **run == wanted)
+            .map(|(_, view)| view.totals())
+            .expect("run present")
+    }
+
     // ---- token sums -----------------------------------------------------
 
     #[test]
     fn a_total_over_no_calls_is_zero_with_nothing_counted() {
-        let totals = Totals::of(&calls_of(&[])).expect("fits");
-        assert_eq!(totals.all().tokens().value(), &TokenCounts::new(0, 0, 0, 0));
-        assert_eq!(totals.all().tokens().counted(), 0);
-        assert_eq!(totals.all().tokens().absent(), 0);
-        assert!(totals.by_run().is_empty());
+        let totals = totals_of(&calls_of(&[]));
+        let all = totals.all().totals();
+        assert_eq!(all.tokens().value(), &TokenCounts::new(0, 0, 0, 0));
+        assert_eq!(all.tokens().counted(), 0);
+        assert_eq!(all.tokens().absent(), 0);
+        assert_eq!(totals.runs().count(), 0);
     }
 
     #[test]
@@ -315,8 +612,8 @@ mod tests {
             FactSpec::event("r1").tokens(1, 2, 3, 4).split(2, 2),
             FactSpec::event("r2").tokens(10, 20, 30, 40).split(20, 20),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        let tokens = totals.all().tokens();
+        let totals = totals_of(&calls);
+        let tokens = totals.all().totals().tokens();
         assert_eq!(tokens.value(), &TokenCounts::new(11, 22, 33, 44));
         assert_eq!(tokens.value().input(), 11);
         assert_eq!(tokens.counted(), 2);
@@ -329,7 +626,7 @@ mod tests {
             FactSpec::event("r2").tokens(1, 0, 0, 0).no_split(),
         ]);
         assert_eq!(
-            Totals::of(&calls),
+            Totals::of(&calls, &Pricing::NoTable),
             Err(TotalsError::Tokens(TokenError::Overflow))
         );
     }
@@ -344,12 +641,12 @@ mod tests {
             FactSpec::transcript("m1", "r2").tokens(5, 5, 5, 5),
             FactSpec::transcript("m2", "r2").tokens(6, 5, 5, 5),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        let tokens = totals.all().tokens();
+        let totals = totals_of(&calls);
+        let tokens = totals.all().totals().tokens();
         assert_eq!(tokens.value(), &TokenCounts::new(1, 1, 1, 2));
         assert_eq!(tokens.counted(), 1);
         assert_eq!(tokens.absent(), 1);
-        let split = totals.all().cache_write_split();
+        let split = totals.all().totals().cache_write_split();
         assert_eq!(split.value(), &CacheWriteSplit::new(1, 1));
         assert_eq!(split.counted(), 1);
         assert_eq!(split.absent(), 1);
@@ -376,15 +673,15 @@ mod tests {
             ],
             &differing,
         );
-        let totals = Totals::of(&calls).expect("fits");
-        let findings = totals.all().tokens().findings();
+        let totals = totals_of(&calls);
+        let findings = totals.all().totals().tokens().findings();
         assert_eq!(findings.get(FindingKind::DifferingReceived), 1);
         assert_eq!(findings.get(FindingKind::TokensDiffer), 1);
         assert_eq!(findings.get(FindingKind::SeveralTranscriptObservations), 1);
         assert_eq!(findings.get(FindingKind::SplitMismatch), 1);
         assert_eq!(findings.get(FindingKind::FieldsDiffer), 0);
         // the absent call (r3) is counted in the findings too
-        assert_eq!(totals.all().tokens().absent(), 1);
+        assert_eq!(totals.all().totals().tokens().absent(), 1);
     }
 
     #[test]
@@ -395,17 +692,11 @@ mod tests {
             &[FactSpec::event("r1").tokens(4, 3, 2, 1).no_split()],
             &differing,
         );
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().tokens().value(), &TokenCounts::new(4, 3, 2, 1));
-        assert_eq!(totals.all().tokens().counted(), 1);
-        assert_eq!(
-            totals
-                .all()
-                .tokens()
-                .findings()
-                .get(FindingKind::DifferingReceived),
-            1
-        );
+        let totals = totals_of(&calls);
+        let tokens = totals.all().totals().tokens();
+        assert_eq!(tokens.value(), &TokenCounts::new(4, 3, 2, 1));
+        assert_eq!(tokens.counted(), 1);
+        assert_eq!(tokens.findings().get(FindingKind::DifferingReceived), 1);
     }
 
     #[test]
@@ -414,17 +705,18 @@ mod tests {
             FactSpec::event("r1").tokens(1, 1, 1, 5).split(3, 2),
             FactSpec::event("r2").tokens(1, 1, 1, 7).split(4, 3),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().tokens().value().cache_write(), 12);
-        let split = totals.all().cache_write_split().value();
+        let totals = totals_of(&calls);
+        let all = totals.all().totals();
+        assert_eq!(all.tokens().value().cache_write(), 12);
+        let split = all.cache_write_split().value();
         assert_eq!((split.five_minutes(), split.one_hour()), (7, 5));
     }
 
     #[test]
     fn a_figure_carries_the_same_finding_counts_for_every_figure_of_the_scope() {
         let calls = calls_of(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)]);
-        let totals = Totals::of(&calls).expect("fits");
-        let all = totals.all();
+        let totals = totals_of(&calls);
+        let all = totals.all().totals();
         assert_eq!(all.tokens().findings(), all.cache_write_split().findings());
         assert_eq!(all.tokens().findings(), all.reported_cost().findings());
         assert_eq!(all.tokens().findings().get(FindingKind::SplitMismatch), 1);
@@ -470,15 +762,10 @@ mod tests {
                 .tokens(6, 5, 5, 5)
                 .run(child.clone()),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
+        let totals = totals_of(&calls);
 
-        assert_eq!(totals.by_run().len(), 3);
-        let per_run = |place: &RunRef| {
-            totals
-                .by_run()
-                .get(&run_in("s1", place))
-                .expect("run present")
-        };
+        assert_eq!(totals.runs().len(), 3);
+        let per_run = |place: &RunRef| totals_of_run(&totals, "s1", place);
         assert_eq!(
             per_run(&RunRef::Main).tokens().value(),
             &TokenCounts::new(1, 2, 3, 4)
@@ -501,7 +788,8 @@ mod tests {
         let (mut counted, mut absent) = (0, 0);
         let (mut split_counted, mut split_absent) = (0, 0);
         let (mut cost_counted, mut cost_absent) = (0, 0);
-        for run_totals in totals.by_run().values() {
+        for (_, view) in totals.runs() {
+            let run_totals = view.totals();
             tokens = tokens
                 .checked_add(run_totals.tokens().value())
                 .expect("fits");
@@ -518,7 +806,7 @@ mod tests {
             cost_counted += run_totals.reported_cost().counted();
             cost_absent += run_totals.reported_cost().absent();
         }
-        let all = totals.all();
+        let all = totals.all().totals();
         assert_eq!(&tokens, all.tokens().value());
         assert_eq!(tokens, TokenCounts::new(1111, 2222, 3333, 4444));
         assert_eq!(&split, all.cache_write_split().value());
@@ -569,9 +857,9 @@ mod tests {
                 .tokens(1000, 2000, 3000, 4000)
                 .split(1000, 3000),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
+        let totals = totals_of(&calls);
 
-        let runs: Vec<&Run> = totals.by_run().keys().collect();
+        let runs: Vec<&Run> = totals.runs().map(|(run, _)| run).collect();
         assert_eq!(
             runs,
             [
@@ -581,7 +869,7 @@ mod tests {
             ]
         );
         let tokens_of = |session: &str, place: &RunRef| {
-            *totals.by_run()[&run_in(session, place)].tokens().value()
+            *totals_of_run(&totals, session, place).tokens().value()
         };
         assert_eq!(
             tokens_of("sa", &RunRef::Main),
@@ -595,11 +883,15 @@ mod tests {
             tokens_of("sb", &RunRef::Main),
             TokenCounts::new(1000, 2000, 3000, 4000)
         );
-        assert_eq!(totals.by_run()[&run_in("sa", &RunRef::Main)].calls(), 2);
-        assert_eq!(totals.by_run()[&run_in("sb", &RunRef::Main)].calls(), 1);
+        assert_eq!(totals_of_run(&totals, "sa", &RunRef::Main).calls(), 2);
+        assert_eq!(totals_of_run(&totals, "sb", &RunRef::Main).calls(), 1);
 
         // Every call of a scope is counted or absent in its token figure.
-        for run_totals in totals.by_run().values().chain([totals.all()]) {
+        for run_totals in totals
+            .runs()
+            .map(|(_, view)| view.totals())
+            .chain([totals.all().totals()])
+        {
             assert_eq!(
                 run_totals.tokens().counted() + run_totals.tokens().absent(),
                 run_totals.calls()
@@ -609,15 +901,17 @@ mod tests {
         // The runs add up to the whole: tokens, calls and the figures' counts.
         let mut sum = TokenCounts::new(0, 0, 0, 0);
         let (mut counted, mut count) = (0, 0);
-        for run_totals in totals.by_run().values() {
+        for (_, view) in totals.runs() {
+            let run_totals = view.totals();
             sum = sum.checked_add(run_totals.tokens().value()).expect("fits");
             counted += run_totals.tokens().counted();
             count += run_totals.calls();
         }
-        assert_eq!(&sum, totals.all().tokens().value());
+        let all = totals.all().totals();
+        assert_eq!(&sum, all.tokens().value());
         assert_eq!(sum, TokenCounts::new(1111, 2222, 3333, 4444));
-        assert_eq!(counted, totals.all().tokens().counted());
-        assert_eq!(count, totals.all().calls());
+        assert_eq!(counted, all.tokens().counted());
+        assert_eq!(count, all.calls());
         assert_eq!(count, 4);
     }
 
@@ -638,28 +932,29 @@ mod tests {
             FactSpec::event("r5").session("sb").run(child.clone()),
             FactSpec::event("r6").session("sb").run(child.clone()),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().calls(), 6);
-        assert_eq!(totals.all().without_prompt(), 3);
+        let totals = totals_of(&calls);
+        let all = totals.all().totals();
+        assert_eq!(all.calls(), 6);
+        assert_eq!(all.without_prompt(), 3);
         let of = |session: &str, place: &RunRef| {
-            let run_totals = &totals.by_run()[&run_in(session, place)];
+            let run_totals = totals_of_run(&totals, session, place);
             (run_totals.calls(), run_totals.without_prompt())
         };
         assert_eq!(of("sa", &RunRef::Main), (2, 1));
         assert_eq!(of("sb", &RunRef::Main), (1, 1));
         assert_eq!(of("sb", &child), (3, 1));
         let (calls_sum, without_sum) = totals
-            .by_run()
-            .values()
+            .runs()
+            .map(|(_, view)| view.totals())
             .fold((0, 0), |(c, w), t| (c + t.calls(), w + t.without_prompt()));
         assert_eq!((calls_sum, without_sum), (6, 3));
     }
 
     #[test]
     fn a_total_over_no_calls_has_no_calls_and_none_without_a_prompt() {
-        let totals = Totals::of(&calls_of(&[])).expect("fits");
-        assert_eq!(totals.all().calls(), 0);
-        assert_eq!(totals.all().without_prompt(), 0);
+        let totals = totals_of(&calls_of(&[]));
+        assert_eq!(totals.all().totals().calls(), 0);
+        assert_eq!(totals.all().totals().without_prompt(), 0);
     }
 
     #[test]
@@ -675,9 +970,10 @@ mod tests {
                 .no_split()
                 .run(child),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().tokens().value().input(), 3);
-        assert_eq!(totals.all().tokens().counted(), 2);
+        let totals = totals_of(&calls);
+        let tokens = totals.all().totals().tokens();
+        assert_eq!(tokens.value().input(), 3);
+        assert_eq!(tokens.counted(), 2);
     }
 
     // ---- cost -----------------------------------------------------------
@@ -688,8 +984,8 @@ mod tests {
             FactSpec::event("r1").no_split().cost("0.1"),
             FactSpec::event("r2").no_split().cost("0.02"),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        let cost = totals.all().reported_cost();
+        let totals = totals_of(&calls);
+        let cost = totals.all().totals().reported_cost();
         assert_eq!(cost.value().amount(), &dec("0.12"));
         assert_eq!(cost.value().currency(), Currency::Usd);
         assert_eq!(cost.counted(), 2);
@@ -705,8 +1001,8 @@ mod tests {
             // event with no cost
             FactSpec::event("r3").no_split(),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        let cost = totals.all().reported_cost();
+        let totals = totals_of(&calls);
+        let cost = totals.all().totals().reported_cost();
         assert_eq!(cost.value().amount(), &dec("0.5"));
         assert_eq!(cost.counted(), 1);
         assert_eq!(cost.absent(), 2);
@@ -721,7 +1017,7 @@ mod tests {
             FactSpec::event("r2").no_split().cost(&big),
         ]);
         assert_eq!(
-            Totals::of(&calls),
+            Totals::of(&calls, &Pricing::NoTable),
             Err(TotalsError::Cost(DecimalError::Overflow))
         );
     }
@@ -729,8 +1025,8 @@ mod tests {
     #[test]
     fn a_range_with_no_reported_cost_has_a_zero_value_and_every_call_absent() {
         let calls = calls_of(&[FactSpec::event("r1").no_split()]);
-        let totals = Totals::of(&calls).expect("fits");
-        let cost = totals.all().reported_cost();
+        let totals = totals_of(&calls);
+        let cost = totals.all().totals().reported_cost();
         assert_eq!(cost.value().amount(), &Decimal::zero());
         assert_eq!(cost.counted(), 0);
         assert_eq!(cost.absent(), 1);
@@ -747,16 +1043,10 @@ mod tests {
                 .tokens(999, 0, 0, 0)
                 .no_split(),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().tokens().value().input(), 10);
-        assert_eq!(
-            totals
-                .all()
-                .tokens()
-                .findings()
-                .get(FindingKind::TokensDiffer),
-            1
-        );
+        let totals = totals_of(&calls);
+        let tokens = totals.all().totals().tokens();
+        assert_eq!(tokens.value().input(), 10);
+        assert_eq!(tokens.findings().get(FindingKind::TokensDiffer), 1);
     }
 
     #[test]
@@ -776,9 +1066,9 @@ mod tests {
             first.cache_write_split(),
             &Measured::Absent(AbsentReason::NotCarried)
         );
-        let totals = Totals::of(&calls).expect("fits");
-        assert_eq!(totals.all().cache_write_split().absent(), 2);
-        assert_eq!(totals.all().cache_write_split().counted(), 0);
+        let totals = totals_of(&calls);
+        assert_eq!(totals.all().totals().cache_write_split().absent(), 2);
+        assert_eq!(totals.all().totals().cache_write_split().counted(), 0);
     }
 
     // ---- findings of the fields and the split ---------------------------
@@ -793,10 +1083,11 @@ mod tests {
             FactSpec::event("r3").no_split(),
             FactSpec::transcript("m1", "r3").no_split(),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
+        let totals = totals_of(&calls);
         assert_eq!(
             totals
                 .all()
+                .totals()
                 .tokens()
                 .findings()
                 .get(FindingKind::FieldsDiffer),
@@ -812,8 +1103,8 @@ mod tests {
             FactSpec::event("r2").split(1, 1),
             FactSpec::transcript("m1", "r2").split(1, 1),
         ]);
-        let totals = Totals::of(&calls).expect("fits");
-        let all = totals.all();
+        let totals = totals_of(&calls);
+        let all = totals.all().totals();
         assert_eq!(
             all.cache_write_split()
                 .findings()
@@ -823,5 +1114,383 @@ mod tests {
         assert_eq!(all.tokens().findings().get(FindingKind::TokensDiffer), 0);
         // The call keeps the event's split in the total.
         assert_eq!(all.cache_write_split().value(), &CacheWriteSplit::new(2, 2));
+    }
+
+    // ---- the computed cost ----------------------------------------------
+
+    fn per_million(text: &str) -> Decimal {
+        dec(text).scaled_down(6).expect("fits")
+    }
+
+    fn reference(version: &str) -> TableRef {
+        TableRef::new(
+            TableVersion::try_from(version).expect("valid version"),
+            TableDate::new(20_000).expect("in range"),
+            Currency::Usd,
+            TableDigest::from_sha256(&[3; 32]),
+        )
+    }
+
+    /// One model for all time, at 1.25, 5, 0.125, 1.5 and 2.5 per million
+    /// tokens: input, output, cache read, cache write for five minutes and for
+    /// an hour.
+    fn table() -> PriceTable {
+        PriceTable::new(
+            reference("example-2026-12"),
+            vec![PriceEntry::new(
+                ModelId::try_from(SMALL).expect("valid model id"),
+                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
+                ModelPrices::new(
+                    per_million("1.25"),
+                    per_million("5"),
+                    per_million("0.125"),
+                    per_million("1.5"),
+                    per_million("2.5"),
+                )
+                .expect("prices within the scale limit"),
+            )],
+        )
+        .expect("a table")
+    }
+
+    fn small(spec: FactSpec) -> FactSpec {
+        spec.model(SMALL)
+    }
+
+    /// Six calls in four runs, one of them (r5) seen twice. At the table's
+    /// prices, r1 costs 0.00021, r2 0.00022 and r4 nothing; r3 is for a model
+    /// the table lacks, r5 has no tokens and r6 no time.
+    fn calls_with_grandchildren() -> Calls {
+        let child = RunRef::Agent {
+            id: agent("child"),
+            parent: Parent::Main,
+        };
+        let grandchild = RunRef::Agent {
+            id: agent("grand"),
+            parent: Parent::Agent(agent("child")),
+        };
+        let mut without_time = small(FactSpec::event("r6")).session("s2");
+        without_time.occurred_at = Measured::Absent(AbsentReason::NotCarried);
+        calls_of(&[
+            small(FactSpec::event("r1"))
+                .tokens(10, 20, 300, 40)
+                .split(40, 0),
+            small(FactSpec::event("r2"))
+                .tokens(10, 20, 300, 40)
+                .split(30, 10)
+                .run(child.clone()),
+            FactSpec::event("r3")
+                .model("example-model-unknown")
+                .run(child.clone()),
+            small(FactSpec::event("r4"))
+                .tokens(0, 0, 0, 0)
+                .split(0, 0)
+                .run(grandchild),
+            small(FactSpec::transcript("m1", "r5"))
+                .tokens(5, 5, 5, 5)
+                .run(child.clone()),
+            small(FactSpec::transcript("m2", "r5"))
+                .tokens(6, 5, 5, 5)
+                .run(child),
+            without_time,
+        ])
+    }
+
+    fn computed_of(view: ScopeView<'_>) -> (&TableRef, &ComputedCostFigure) {
+        match view.cost() {
+            ScopeCost::Computed { table, figure } => (table, figure),
+            ScopeCost::NotComputed => panic!("a computed cost was expected"),
+        }
+    }
+
+    fn unpriced_numbers(figure: &ComputedCostFigure) -> Vec<u64> {
+        UnpricedKind::ALL
+            .into_iter()
+            .map(|kind| figure.unpriced().get(kind))
+            .collect()
+    }
+
+    #[test]
+    fn runs_are_the_same_with_a_table_and_without_one_and_only_the_cost_differs() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let without = Totals::of(&calls, &Pricing::NoTable).expect("fits");
+        let with = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+
+        let runs_without: Vec<&Run> = without.runs().map(|(run, _)| run).collect();
+        let runs_with: Vec<&Run> = with.runs().map(|(run, _)| run).collect();
+        let child = RunRef::Agent {
+            id: agent("child"),
+            parent: Parent::Main,
+        };
+        let grandchild = RunRef::Agent {
+            id: agent("grand"),
+            parent: Parent::Agent(agent("child")),
+        };
+        assert_eq!(runs_without, runs_with);
+        assert_eq!(
+            runs_with,
+            [
+                &run_in("s1", &RunRef::Main),
+                &run_in("s1", &child),
+                &run_in("s1", &grandchild),
+                &run_in("s2", &RunRef::Main),
+            ]
+        );
+        for ((_, a), (_, b)) in without.runs().zip(with.runs()) {
+            assert_eq!(a.totals(), b.totals());
+        }
+        assert_eq!(without.all().totals(), with.all().totals());
+        assert_eq!(with.all().totals().calls(), 6);
+    }
+
+    #[test]
+    fn every_scope_has_the_computed_cost_of_the_table_or_none_of_them_does() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let without = Totals::of(&calls, &Pricing::NoTable).expect("fits");
+        assert_eq!(without.all().cost(), ScopeCost::NotComputed);
+        assert_eq!(without.runs().len(), 4);
+        for (_, view) in without.runs() {
+            assert_eq!(view.cost(), ScopeCost::NotComputed);
+        }
+
+        let with = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let (all_table, _) = computed_of(with.all());
+        assert_eq!(all_table, table.reference());
+        assert_eq!(with.runs().len(), 4);
+        for (_, view) in with.runs() {
+            let (run_table, _) = computed_of(view);
+            assert_eq!(run_table, table.reference());
+        }
+    }
+
+    #[test]
+    fn the_runs_are_a_named_type_whose_calls_add_up_to_the_whole() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let totals = Totals::of(&calls, &pricing).expect("fits");
+            let runs: Runs<'_> = totals.runs();
+            assert_eq!(runs.len(), 4, "one run for each that has a call");
+            let per_run: Vec<u64> = runs.map(|(_, view)| view.totals().calls()).collect();
+            assert_eq!(per_run, [1, 3, 1, 1]);
+            assert_eq!(per_run.iter().sum::<u64>(), totals.all().totals().calls());
+        }
+    }
+
+    #[test]
+    fn the_computed_cost_counts_priced_calls_and_leaves_the_others_out_with_their_reason() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let (_, cost) = computed_of(totals.all());
+        let figure = cost.figure();
+        assert_eq!(figure.value(), &dec("0.00043"));
+        assert_eq!((figure.counted(), figure.absent()), (3, 3));
+        // tokens absent, time absent, model not in the table, in the order of
+        // `UnpricedKind::ALL`.
+        assert_eq!(unpriced_numbers(cost), [1, 1, 1, 0, 0, 0]);
+
+        let want = [
+            ("s1", RunRef::Main, "0.00021", (1, 0), [0, 0, 0, 0, 0, 0]),
+            (
+                "s1",
+                RunRef::Agent {
+                    id: agent("child"),
+                    parent: Parent::Main,
+                },
+                "0.00022",
+                (1, 2),
+                [1, 0, 1, 0, 0, 0],
+            ),
+            (
+                "s1",
+                RunRef::Agent {
+                    id: agent("grand"),
+                    parent: Parent::Agent(agent("child")),
+                },
+                "0",
+                (1, 0),
+                [0, 0, 0, 0, 0, 0],
+            ),
+            ("s2", RunRef::Main, "0", (0, 1), [0, 1, 0, 0, 0, 0]),
+        ];
+        let runs: Vec<_> = totals.runs().collect();
+        assert_eq!(runs.len(), want.len());
+        for ((run, view), (session, place, value, (counted, absent), by_reason)) in
+            runs.into_iter().zip(want)
+        {
+            assert_eq!(run, &run_in(session, &place));
+            let (_, cost) = computed_of(view);
+            assert_eq!(cost.figure().value(), &dec(value), "{run:?}");
+            assert_eq!(
+                (cost.figure().counted(), cost.figure().absent()),
+                (counted, absent),
+                "{run:?}"
+            );
+            assert_eq!(unpriced_numbers(cost), by_reason, "{run:?}");
+        }
+    }
+
+    #[test]
+    fn a_priced_call_of_zero_is_counted_and_an_unpriced_call_is_never_added_as_zero() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let runs: Vec<_> = totals.runs().collect();
+        // The grandchild's call costs 0 and counts; the second session's call
+        // could not be priced and does not.
+        let (_, grandchild) = computed_of(runs[2].1);
+        assert_eq!(grandchild.figure().value(), &Decimal::zero());
+        assert_eq!(grandchild.figure().counted(), 1);
+        let (_, unpriced) = computed_of(runs[3].1);
+        assert_eq!(unpriced.figure().value(), &Decimal::zero());
+        assert_eq!(unpriced.figure().counted(), 0);
+        assert_eq!(unpriced.figure().absent(), 1);
+    }
+
+    #[test]
+    fn in_every_scope_the_calls_are_counted_or_absent_and_absent_is_the_sum_of_the_reasons() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let views = std::iter::once(totals.all()).chain(totals.runs().map(|(_, view)| view));
+        for view in views {
+            let (_, cost) = computed_of(view);
+            let figure = cost.figure();
+            assert_eq!(figure.counted() + figure.absent(), view.totals().calls());
+            assert_eq!(figure.absent(), unpriced_numbers(cost).iter().sum::<u64>());
+        }
+    }
+
+    #[test]
+    fn the_computed_cost_of_the_runs_adds_up_to_that_of_the_whole() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let mut value = Decimal::zero();
+        let (mut counted, mut absent) = (0, 0);
+        let mut by_reason = vec![0u64; UnpricedKind::ALL.len()];
+        for (_, view) in totals.runs() {
+            let (_, cost) = computed_of(view);
+            value = value.checked_add(cost.figure().value()).expect("fits");
+            counted += cost.figure().counted();
+            absent += cost.figure().absent();
+            for (sum, number) in by_reason.iter_mut().zip(unpriced_numbers(cost)) {
+                *sum += number;
+            }
+        }
+        let (_, whole) = computed_of(totals.all());
+        assert_eq!(&value, whole.figure().value());
+        assert_eq!(value, dec("0.00043"));
+        assert_eq!(counted, whole.figure().counted());
+        assert_eq!(absent, whole.figure().absent());
+        assert_eq!(by_reason, unpriced_numbers(whole));
+    }
+
+    #[test]
+    fn the_computed_cost_carries_the_findings_of_its_calls_like_the_other_figures() {
+        let calls = calls_of(&[
+            small(FactSpec::event("r1"))
+                .tokens(10, 20, 300, 40)
+                .split(40, 0),
+            // The same call seen by a transcript that reports other tokens: the
+            // call is priced at the event's tokens and carries the finding.
+            small(FactSpec::transcript("m1", "r1"))
+                .tokens(999, 20, 300, 40)
+                .split(40, 0),
+        ]);
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let (_, cost) = computed_of(totals.all());
+        assert_eq!(cost.figure().value(), &dec("0.00021"));
+        assert_eq!(cost.figure().counted(), 1);
+        assert_eq!(cost.figure().findings().get(FindingKind::TokensDiffer), 1);
+        assert_eq!(
+            cost.figure().findings(),
+            totals.all().totals().tokens().findings()
+        );
+    }
+
+    #[test]
+    fn a_total_over_no_calls_with_a_table_is_zero_with_nothing_counted() {
+        let table = table();
+        let totals = Totals::of(&calls_of(&[]), &Pricing::Table(&table)).expect("fits");
+        let (named, cost) = computed_of(totals.all());
+        assert_eq!(named, table.reference());
+        assert_eq!(cost.figure().value(), &Decimal::zero());
+        assert_eq!((cost.figure().counted(), cost.figure().absent()), (0, 0));
+        assert_eq!(totals.runs().count(), 0);
+    }
+
+    /// A table whose one entry prices an input token at `input` per million
+    /// tokens and every other kind at 1.
+    fn table_with_input_price(input: &str) -> PriceTable {
+        PriceTable::new(
+            reference("example-v"),
+            vec![PriceEntry::new(
+                ModelId::try_from(SMALL).expect("valid model id"),
+                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
+                ModelPrices::new(
+                    per_million(input),
+                    per_million("1"),
+                    per_million("1"),
+                    per_million("1"),
+                    per_million("1"),
+                )
+                .expect("prices within the scale limit"),
+            )],
+        )
+        .expect("a table")
+    }
+
+    #[test]
+    fn a_product_that_does_not_fit_in_one_call_is_a_computed_cost_error() {
+        // About 10^20 per million tokens, for 2^64 - 1 tokens: the mantissa of
+        // the product is about 10^39, more than the type holds.
+        let huge = table_with_input_price("99999999999999999999");
+        let calls = calls_of(&[small(FactSpec::event("r1"))
+            .tokens(u64::MAX, 0, 0, 0)
+            .split(0, 0)]);
+        assert_eq!(
+            Totals::of(&calls, &Pricing::Table(&huge)),
+            Err(TotalsError::ComputedCost(DecimalError::Overflow))
+        );
+        assert!(Totals::of(&calls, &Pricing::NoTable).is_ok());
+    }
+
+    #[test]
+    fn a_computed_cost_sum_that_does_not_fit_is_an_error_of_its_own() {
+        // The price per token has a mantissa of 1.99... x 10^38, which fits, so
+        // each call's cost fits; two of them added are about 4 x 10^38, which
+        // does not.
+        let big = format!("1{}", "9".repeat(38));
+        let huge = table_with_input_price(&big);
+        let calls = calls_of(&[
+            small(FactSpec::event("r1")).tokens(1, 0, 0, 0).split(0, 0),
+            small(FactSpec::event("r2")).tokens(1, 0, 0, 0).split(0, 0),
+        ]);
+        assert_eq!(
+            Totals::of(&calls, &Pricing::Table(&huge)),
+            Err(TotalsError::ComputedCost(DecimalError::Overflow))
+        );
+        // The same calls with no table sum fine: the failure is the computed
+        // cost's alone.
+        assert!(Totals::of(&calls, &Pricing::NoTable).is_ok());
+    }
+
+    #[test]
+    fn a_computed_cost_is_not_added_into_the_reported_cost() {
+        let calls = calls_of(&[small(FactSpec::event("r1"))
+            .tokens(10, 20, 300, 40)
+            .split(40, 0)
+            .cost("0.5")]);
+        let table = table();
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        let all = totals.all();
+        assert_eq!(all.totals().reported_cost().value().amount(), &dec("0.5"));
+        let (_, cost) = computed_of(all);
+        assert_eq!(cost.figure().value(), &dec("0.00021"));
     }
 }

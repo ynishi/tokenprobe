@@ -1,22 +1,39 @@
-//! Money the provider reported, as exact decimals.
+//! Money as exact decimals: the cost a provider reported, and the amounts a
+//! price table computes.
 //!
-//! A cost a provider reports is kept exactly: parsed from text, added digit by
-//! digit, printed back as text. It never goes through a binary float, so
-//! `0.1 + 0.02` is `0.12` and a total has no rounding error to explain.
-//! Trailing zeros of the fraction are not kept: `0.10` prints as `0.1`. A
-//! reported cost is what the provider said, not a bill and not a price computed
-//! here (REQ-6).
+//! A cost is kept exactly: parsed from text, added digit by digit, printed back
+//! as text. It never goes through a binary float, so `0.1 + 0.02` is `0.12` and
+//! a total has no rounding error to explain. Trailing zeros of the fraction are
+//! not kept: `0.10` prints as `0.1`. A reported cost is what the provider said,
+//! not a bill and not a computed cost (see [`super::price`], REQ-6).
 //!
 //! ```text
 //! "0.0421" --FromStr--> Decimal --checked_add--> Decimal --Display--> "0.0421"
 //! Decimal + Currency::Usd --ReportedCost::new--> ReportedCost
+//!
+//! price per million tokens --scaled_down(6)--> price per token
+//! price per token --checked_mul_count(tokens)--> amount
 //! ```
 //!
 //! Invariants: a [`Decimal`] is unsigned and held as an integer count of
 //! digits with a scale, with trailing zeros removed, so equal values are equal
-//! (`0.10` and `0.1` are the same). Its printed form always parses back to the
-//! same value. There is one currency, so adding two costs can never mix
-//! currencies.
+//! (`0.10` and `0.1` are the same, and every zero is [`Decimal::zero`]). Its
+//! printed form always parses back to the same value. Moving the point and
+//! multiplying by a count are exact: neither rounds. There is one currency, so
+//! adding two costs can never mix currencies.
+//!
+//! # The scale of a price
+//!
+//! A [`Decimal`] holds its digits in a `u128`, which is at most about
+//! 3.4×10^38. A sum is made at the larger scale of its two terms, so a value
+//! with `s` digits after the point leaves an integer part of only about
+//! 3.4×10^(38−s) before a sum with it overflows. A computed cost has the scale
+//! of its price, because multiplying by a count does not change the scale.
+//! [`PRICE_SCALE_LIMIT`] caps the scale of a price per token at 26, which
+//! leaves an integer part of about 3.4×10^12 in a sum, twelve digits and more.
+//! A price per million tokens moves its point six places, so it may have 20
+//! digits after the point. Every price is checked against the limit in one
+//! place, whether it is made by moving the point or given as it is.
 //!
 //! # Errors
 //!
@@ -28,7 +45,11 @@
 //!   digit on each side of it. A sign, an exponent, a thousands separator or
 //!   a second point is refused; rewrite the number in plain form at the edge.
 //! - `Overflow`: the value has more digits than the type holds (about 38), or
-//!   a sum would. Costs of that size are not real; check the source field.
+//!   a sum or a product would. Costs of that size are not real; check the
+//!   source field.
+//! - `TooManyDigits`: a price per token would have more than
+//!   [`PRICE_SCALE_LIMIT`] digits after the point. Prices are refused, never
+//!   rounded; write the price with fewer digits.
 
 use std::fmt;
 use std::str::FromStr;
@@ -42,10 +63,19 @@ pub enum DecimalError {
     /// The text is not plain unsigned digits with an optional decimal point.
     #[error("a decimal is plain digits with at most one decimal point")]
     Invalid,
-    /// The value or the sum has more digits than the type holds.
+    /// The value, the sum or the product has more digits than the type holds.
     #[error("a decimal does not fit")]
     Overflow,
+    /// A price per token would have more digits after the point than
+    /// [`PRICE_SCALE_LIMIT`] allows.
+    #[error("a price has too many digits after the point")]
+    TooManyDigits,
 }
+
+/// The most digits after the point a price per token may have.
+///
+/// The module doc gives the reason.
+pub const PRICE_SCALE_LIMIT: usize = 26;
 
 /// An unsigned decimal number that never passes through a float.
 ///
@@ -101,6 +131,43 @@ impl Decimal {
             .checked_add(other.at_scale(scale)?)
             .ok_or(DecimalError::Overflow)?;
         Ok(Self::normalized(sum, scale))
+    }
+
+    /// Moves the point `digits` places to the left, which divides by
+    /// `10^digits` exactly. A price per million tokens becomes a price per
+    /// token with `scaled_down(6)`.
+    ///
+    /// The result is normalized, and it is an error when it has more than
+    /// [`PRICE_SCALE_LIMIT`] digits after the point.
+    pub fn scaled_down(&self, digits: u32) -> Result<Decimal, DecimalError> {
+        if self.mantissa == 0 {
+            return Ok(Self::zero());
+        }
+        let digits = usize::try_from(digits).map_err(|_| DecimalError::Overflow)?;
+        let scale = self
+            .scale
+            .checked_add(digits)
+            .ok_or(DecimalError::Overflow)?;
+        Self::normalized(self.mantissa, scale).within_price_scale()
+    }
+
+    /// The value itself when it has at most [`PRICE_SCALE_LIMIT`] digits after
+    /// the point, and `TooManyDigits` when it has more. This is the one place
+    /// the limit is applied.
+    pub(crate) fn within_price_scale(self) -> Result<Decimal, DecimalError> {
+        if self.scale > PRICE_SCALE_LIMIT {
+            return Err(DecimalError::TooManyDigits);
+        }
+        Ok(self)
+    }
+
+    /// Multiplies by a count of tokens, exactly, and normalizes the product.
+    pub fn checked_mul_count(&self, count: u64) -> Result<Decimal, DecimalError> {
+        let mantissa = self
+            .mantissa
+            .checked_mul(u128::from(count))
+            .ok_or(DecimalError::Overflow)?;
+        Ok(Self::normalized(mantissa, self.scale))
     }
 }
 
@@ -355,5 +422,138 @@ mod tests {
             format!("2{}", "0".repeat(38)).parse().expect("fits"),
         );
         assert_eq!(big.checked_add(&big), Err(DecimalError::Overflow));
+    }
+
+    // ---- prices ---------------------------------------------------------
+
+    /// A price with `digits` digits after the point, the last one a 1.
+    fn tiny(digits: usize) -> Decimal {
+        format!("0.{}1", "0".repeat(digits - 1))
+            .parse()
+            .expect("valid decimal")
+    }
+
+    #[test]
+    fn a_price_per_million_tokens_moves_six_places_to_a_price_per_token() {
+        let per_token = dec("1.25").scaled_down(6).expect("fits");
+        assert_eq!(per_token, dec("0.00000125"));
+        assert_eq!(per_token.to_string(), "0.00000125");
+    }
+
+    #[test]
+    fn moving_the_point_of_a_whole_price_drops_the_zeros_it_leaves() {
+        assert_eq!(dec("10").scaled_down(6), Ok(dec("0.00001")));
+        assert_eq!(dec("1000000").scaled_down(6), Ok(dec("1")));
+    }
+
+    #[test]
+    fn a_price_of_zero_stays_the_zero_decimal_with_no_scale_left() {
+        assert_eq!(dec("0").scaled_down(6), Ok(Decimal::zero()));
+        assert_eq!(dec("0.000").scaled_down(6), Ok(Decimal::zero()));
+        assert_eq!(dec("0").scaled_down(u32::MAX), Ok(Decimal::zero()));
+    }
+
+    #[test]
+    fn a_price_per_token_may_have_26_digits_after_the_point_and_not_27() {
+        // 20 digits per million tokens is the most that fits.
+        assert_eq!(PRICE_SCALE_LIMIT, 26);
+        let at_the_limit = tiny(20).scaled_down(6).expect("fits");
+        assert_eq!(at_the_limit, tiny(26));
+        assert_eq!(
+            tiny(21).scaled_down(6),
+            Err(DecimalError::TooManyDigits),
+            "21 digits per million tokens are 27 per token"
+        );
+    }
+
+    #[test]
+    fn zeros_that_are_not_kept_do_not_count_toward_the_limit() {
+        // 20 digits after the point once the trailing zeros of the text go.
+        let text = format!("0.{}1{}", "0".repeat(19), "0".repeat(5));
+        assert_eq!(dec(&text).scaled_down(6), Ok(tiny(26)));
+    }
+
+    #[test]
+    fn moving_the_point_a_huge_number_of_places_is_too_many_digits() {
+        assert_eq!(
+            dec("1").scaled_down(u32::MAX),
+            Err(DecimalError::TooManyDigits)
+        );
+    }
+
+    #[test]
+    fn a_scale_that_cannot_be_added_to_is_an_overflow_not_a_wrapped_scale() {
+        let wide = Decimal {
+            mantissa: 1,
+            scale: usize::MAX,
+        };
+        assert_eq!(wide.scaled_down(1), Err(DecimalError::Overflow));
+    }
+
+    #[test]
+    fn a_cost_at_the_price_scale_limit_adds_to_a_cost_with_twelve_integer_digits() {
+        let price = tiny(20).scaled_down(6).expect("fits");
+        let small = price.checked_mul_count(7).expect("fits");
+        let large = dec("999999999999.5");
+        let sum = large.checked_add(&small).expect("the sum fits");
+        assert_eq!(
+            sum.to_string(),
+            format!("999999999999.5{}7", "0".repeat(24)),
+            "the digits of both terms are kept"
+        );
+    }
+
+    #[test]
+    fn the_limit_is_the_last_scale_at_which_a_twelve_digit_integer_part_still_adds() {
+        // The sum is made at the larger scale: 999999999999.5 at 26 digits
+        // after the point is about 10^38 and fits; at 27 it is about 10^39 and
+        // does not.
+        let large = dec("999999999999.5");
+        assert!(large.checked_add(&tiny(PRICE_SCALE_LIMIT)).is_ok());
+        assert_eq!(
+            large.checked_add(&tiny(PRICE_SCALE_LIMIT + 1)),
+            Err(DecimalError::Overflow)
+        );
+    }
+
+    #[test]
+    fn a_price_is_within_the_scale_limit_at_26_digits_and_not_at_27() {
+        assert_eq!(tiny(26).within_price_scale(), Ok(tiny(26)));
+        assert_eq!(
+            tiny(27).within_price_scale(),
+            Err(DecimalError::TooManyDigits)
+        );
+        assert_eq!(dec("12").within_price_scale(), Ok(dec("12")));
+    }
+
+    #[test]
+    fn a_count_of_zero_tokens_costs_the_zero_decimal() {
+        let price = dec("1.25").scaled_down(6).expect("fits");
+        assert_eq!(price.checked_mul_count(0), Ok(Decimal::zero()));
+    }
+
+    #[test]
+    fn a_price_of_zero_costs_the_zero_decimal_for_any_count() {
+        let free = dec("0").scaled_down(6).expect("fits");
+        assert_eq!(free.checked_mul_count(1_000_000), Ok(Decimal::zero()));
+        assert_eq!(free.checked_mul_count(u64::MAX), Ok(Decimal::zero()));
+    }
+
+    #[test]
+    fn a_product_is_exact_and_normalized() {
+        // 0.1 per million tokens, 3 tokens.
+        let price = dec("0.1").scaled_down(6).expect("fits");
+        let cost = price.checked_mul_count(3).expect("fits");
+        assert_eq!(cost, dec("0.0000003"));
+        assert_eq!(cost.to_string(), "0.0000003");
+        // 0.25 per token, 4 tokens: the product ends in zeros that go.
+        assert_eq!(dec("0.25").checked_mul_count(4), Ok(dec("1")));
+    }
+
+    #[test]
+    fn a_product_that_does_not_fit_overflows() {
+        let wide = "9".repeat(38).parse::<Decimal>().expect("fits");
+        assert_eq!(wide.checked_mul_count(10), Err(DecimalError::Overflow));
+        assert!(wide.checked_mul_count(3).is_ok());
     }
 }

@@ -17,18 +17,22 @@
 //!                      |            RunRef (a place in a session), Run (a
 //!                      |            session and a place: one run)
 //!                     call          Calls: observations joined by request id
-//!                    /    \
-//!               totals   reconcile  Figures with what they rest on, per Run;
-//!                                   agreement between the two paths
+//!                    /  |  \
+//!               totals  |   reconcile  Figures with what they rest on, per Run;
+//!                  |    |              agreement between the two paths
+//!                  `--- price          a price table, and the cost it computes
+//!                                      for a call
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
 //! ([`observation::Fact::compare`]), whether two token counts are the same
 //! ([`tokens::TokenCounts::diff`]), which observations are one call and what
 //! the call rests on ([`call::Calls::from_observations`]), whether a call
-//! agrees ([`call::Call::agrees`]), the totals ([`totals::Totals::of`]) and the
+//! agrees ([`call::Call::agrees`]), what a call costs by a table
+//! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
 //! reconciliation ([`reconcile::Reconciliation::of`]). The totals and the
-//! reconciliation only count what a call carries; they never compare tokens.
+//! reconciliation only count what a call carries; they never compare tokens, and
+//! the totals add what the table made of each call without pricing it again.
 //!
 //! Types here carry no serialisation: the shape a value is stored or sent in
 //! belongs to the edge, which maps to and from these types.
@@ -40,6 +44,7 @@ pub mod ids;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;
+pub mod price;
 pub mod reconcile;
 pub mod time;
 pub mod tokens;

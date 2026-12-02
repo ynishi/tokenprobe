@@ -16,6 +16,7 @@ use tokenprobe_core::domain::call::{Call, Calls, FindingKind};
 use tokenprobe_core::domain::ids::{AgentId, PromptId, SessionId};
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
 use tokenprobe_core::domain::observation::{Parent, Run, RunRef};
+use tokenprobe_core::domain::price::Pricing;
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe_core::domain::totals::Totals;
@@ -267,7 +268,7 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
 
     let calls = calls_of(&ledger);
     assert_eq!(calls.len(), 5);
-    let totals = Totals::of(&calls).expect("totals");
+    let totals = Totals::of(&calls, &Pricing::NoTable).expect("totals");
 
     let main_a = run_in(SESSION_A, RunRef::Main);
     let agent_a = run_in(
@@ -280,12 +281,15 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
         RunRef::from_ids(Some(agent("a6666666666666666")), None).expect("a run"),
     );
     // By session, and within a session the main run first.
-    let runs: Vec<&Run> = totals.by_run().keys().collect();
+    let runs: Vec<&Run> = totals.runs().map(|(run, _)| run).collect();
     assert_eq!(runs, [&main_a, &agent_a, &main_b, &agent_b]);
 
-    let figures = |run: &Run| {
-        let run_totals = &totals.by_run()[run];
-        (run_totals.calls(), *run_totals.tokens().value())
+    let figures = |wanted: &Run| {
+        let (_, view) = totals
+            .runs()
+            .find(|(run, _)| *run == wanted)
+            .expect("the run is there");
+        (view.totals().calls(), *view.totals().tokens().value())
     };
     assert_eq!(figures(&main_a), (2, TokenCounts::new(11, 22, 33, 44)));
     assert_eq!(figures(&agent_a), (1, TokenCounts::new(100, 200, 300, 400)));
@@ -305,7 +309,7 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
     );
 
     // The runs add up to the whole.
-    let all = totals.all();
+    let all = totals.all().totals();
     assert_eq!(all.calls(), 5);
     assert_eq!(all.without_prompt(), 0);
     assert_eq!(
@@ -314,8 +318,8 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
     );
     assert_eq!(all.tokens().counted(), 5);
     let summed = totals
-        .by_run()
-        .values()
+        .runs()
+        .map(|(_, view)| view.totals())
         .fold(TokenCounts::new(0, 0, 0, 0), |sum, run_totals| {
             sum.checked_add(run_totals.tokens().value()).expect("fits")
         });
@@ -325,12 +329,12 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
     let only_a = ledger
         .calls(&Scope::Session(session(SESSION_A)))
         .expect("calls");
-    let totals_a = Totals::of(&only_a).expect("totals");
-    let runs_a: Vec<&Run> = totals_a.by_run().keys().collect();
+    let totals_a = Totals::of(&only_a, &Pricing::NoTable).expect("totals");
+    let runs_a: Vec<&Run> = totals_a.runs().map(|(run, _)| run).collect();
     assert_eq!(runs_a, [&main_a, &agent_a]);
-    assert_eq!(totals_a.all().calls(), 3);
+    assert_eq!(totals_a.all().totals().calls(), 3);
     assert_eq!(
-        totals_a.all().tokens().value(),
+        totals_a.all().totals().tokens().value(),
         &TokenCounts::new(111, 222, 333, 444)
     );
 }

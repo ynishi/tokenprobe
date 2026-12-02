@@ -22,9 +22,9 @@
 //!   the core prints it, so no float is ever made from money.
 //! - The `value` of a figure is `null` when no call was counted into it, and
 //!   the text says "none counted": an absent value is never shown as zero.
-//! - A name that both outputs show (where the location came from, the state of
-//!   the computed cost and its reason) is defined once, on its type, and both
-//!   outputs take it from there.
+//! - A name that both outputs show (where the location came from, and why a
+//!   cost is not computed) is defined once, on its type, and both outputs take
+//!   it from there.
 //! - Nothing here adds up or counts anything: the sums and the counts of calls
 //!   are the core's totals and its [`Reconciliation`], and a ratio is its two
 //!   numbers, never a quotient.
@@ -32,22 +32,25 @@
 //!   text of a run starts with a line that names both (see
 //!   [`tokenprobe::domain::observation::Run`]). The entry of a call in
 //!   `disagreeing` has the same `session` and `run`, written the same way.
-//! - The kinds of finding are named in one place, [`finding_names`]; the
-//!   members of `findings`, the labels of the text and the `kind` of a reason
-//!   of a call are those names. A reason carries the values the core's finding
-//!   carries and none it does not.
+//! - The machine-readable name of a kind of the core's (a kind of finding, why
+//!   a value is absent, which paths observed a call, the kind of a run, a
+//!   currency) is the one `tokenprobe::infra::wire_names` gives it: the members
+//!   of `findings`, the `kind` of a reason of a call and the like are those
+//!   names, and nothing here names a kind of its own. What the text says of a
+//!   kind of finding is its label, [`finding_label`]. A reason carries the
+//!   values the core's finding carries and none it does not.
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
-use tokenprobe::domain::call::{Call, CallField, Finding, FindingCounts, FindingKind, Presence};
-use tokenprobe::domain::cost::Currency;
+use tokenprobe::domain::call::{Call, Finding, FindingCounts, FindingKind, Presence};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
-use tokenprobe::domain::totals::{Figure, RunTotals, Totals, TotalsError};
+use tokenprobe::domain::totals::{Figure, RunTotals, ScopeCost, Totals, TotalsError};
+use tokenprobe::infra::wire_names;
 
 use super::listen::Tally;
 use super::location::Location;
@@ -247,22 +250,41 @@ struct RunOutput {
     findings: FindingsOutput,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum RunName {
-    Main,
-    Agent { id: String, parent: ParentName },
+/// A run's place as the outputs write it: an object whose `kind` is the kind
+/// of the place, followed, for an agent, by its `id` and its `parent`.
+#[derive(Debug, PartialEq, Eq)]
+struct RunName(RunRef);
+
+impl Serialize for RunName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", wire_names::run_kind(&self.0))?;
+        if let RunRef::Agent { id, parent } = &self.0 {
+            map.serialize_entry("id", id.as_str())?;
+            map.serialize_entry("parent", &ParentName(parent))?;
+        }
+        map.end()
+    }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum ParentName {
-    Main,
-    Agent { id: String },
+/// The parent of an agent's run, written like a place: its `kind`, and for an
+/// agent its `id`.
+#[derive(Debug, PartialEq, Eq)]
+struct ParentName<'a>(&'a Parent);
+
+impl Serialize for ParentName<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", wire_names::parent_kind(self.0))?;
+        if let Parent::Agent(id) = self.0 {
+            map.serialize_entry("id", id.as_str())?;
+        }
+        map.end()
+    }
 }
 
 /// How many calls carry each kind of finding: one member per kind, in the order
-/// of [`FindingKind::ALL`], named by [`finding_names`].
+/// of [`FindingKind::ALL`], named by `wire_names::finding`.
 #[derive(Debug, PartialEq, Eq)]
 struct FindingsOutput(Vec<(FindingKind, u64)>);
 
@@ -270,7 +292,7 @@ impl Serialize for FindingsOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
         for (kind, number) in &self.0 {
-            map.serialize_entry(finding_names(*kind).member, number)?;
+            map.serialize_entry(wire_names::finding(*kind), number)?;
         }
         map.end()
     }
@@ -297,9 +319,9 @@ enum ComputedState {
 
 impl ComputedState {
     /// The name in the JSON output.
-    const fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
-            Self::NotComputed => "not_computed",
+            Self::NotComputed => wire_names::scope_cost_state(&ScopeCost::NotComputed),
         }
     }
 
@@ -363,9 +385,7 @@ impl Figures {
             })?,
             reported_cost: counted(totals.reported_cost(), |cost| {
                 Ok(CostValue {
-                    currency: match cost.currency() {
-                        Currency::Usd => "usd",
-                    },
+                    currency: wire_names::currency(cost.currency()),
                     amount: cost.amount().to_string(),
                 })
             })?,
@@ -375,77 +395,40 @@ impl Figures {
 
 impl RunName {
     fn of(run: &RunRef) -> Self {
-        match run {
-            RunRef::Main => Self::Main,
-            RunRef::Agent { id, parent } => Self::Agent {
-                id: id.as_str().to_owned(),
-                parent: match parent {
-                    Parent::Main => ParentName::Main,
-                    Parent::Agent(parent_id) => ParentName::Agent {
-                        id: parent_id.as_str().to_owned(),
-                    },
-                },
-            },
-        }
+        Self(run.clone())
     }
 
     fn text(&self) -> String {
-        match self {
-            Self::Main => "main".to_owned(),
-            Self::Agent {
+        match &self.0 {
+            RunRef::Main => "main".to_owned(),
+            RunRef::Agent {
                 id,
-                parent: ParentName::Main,
-            } => format!("agent {id}, started by main"),
-            Self::Agent {
+                parent: Parent::Main,
+            } => format!("agent {}, started by main", id.as_str()),
+            RunRef::Agent {
                 id,
-                parent: ParentName::Agent { id: parent_id },
-            } => format!("agent {id}, started by agent {parent_id}"),
+                parent: Parent::Agent(parent_id),
+            } => format!(
+                "agent {}, started by agent {}",
+                id.as_str(),
+                parent_id.as_str()
+            ),
         }
     }
 }
 
-/// How a kind of finding is named in the two outputs.
-struct FindingNames {
-    /// The member of `findings` in the JSON, and the `kind` of a reason.
-    member: &'static str,
-    /// What the text says, in the lines of counts and in the line of a call.
-    label: &'static str,
-}
-
-/// The one place a kind of finding gets its names. The match is exhaustive, so
-/// a kind the core adds does not compile until it is named here.
-const fn finding_names(kind: FindingKind) -> FindingNames {
-    match kind {
-        FindingKind::TokensDiffer => FindingNames {
-            member: "tokens_differ",
-            label: "event and transcript tokens differ",
-        },
-        FindingKind::SplitDiffers => FindingNames {
-            member: "split_differs",
-            label: "event and transcript cache write splits differ",
-        },
-        FindingKind::SeveralTranscriptObservations => FindingNames {
-            member: "several_transcript_observations",
-            label: "several transcript observations",
-        },
-        FindingKind::FieldsDiffer => FindingNames {
-            member: "fields_differ",
-            label: "observations disagree about fields",
-        },
-        FindingKind::SplitMismatch => FindingNames {
-            member: "split_mismatch",
-            label: "cache write split does not add up",
-        },
-        FindingKind::DifferingReceived => FindingNames {
-            member: "differing_received",
-            label: "a differing observation was set apart",
-        },
-    }
-}
-
-/// What the text says of a kind of finding.
+/// What the text says of a kind of finding, in the lines of counts and in the
+/// line of a call. The match is exhaustive, so a kind the core adds does not
+/// compile until it has a label here.
 const fn finding_label(kind: FindingKind) -> &'static str {
-    finding_names(kind).label
+    match kind {
+        FindingKind::TokensDiffer => "event and transcript tokens differ",
+        FindingKind::SplitDiffers => "event and transcript cache write splits differ",
+        FindingKind::SeveralTranscriptObservations => "several transcript observations",
+        FindingKind::FieldsDiffer => "observations disagree about fields",
+        FindingKind::SplitMismatch => "cache write split does not add up",
+        FindingKind::DifferingReceived => "a differing observation was set apart",
+    }
 }
 
 impl FindingsOutput {
@@ -478,7 +461,8 @@ impl ReportOutput {
         unreadable_records: u64,
     ) -> Result<Self, TotalsError> {
         let mut runs = Vec::new();
-        for (run, run_totals) in totals.by_run() {
+        for (run, view) in totals.runs() {
+            let run_totals = view.totals();
             runs.push(RunOutput {
                 session: run.session().as_str().to_owned(),
                 run: RunName::of(run.place()),
@@ -487,15 +471,16 @@ impl ReportOutput {
                 findings: FindingsOutput::of(run_totals.tokens().findings()),
             });
         }
+        let all = totals.all().totals();
         Ok(Self {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            calls: totals.all().calls(),
-            totals: Figures::of(totals.all())?,
+            calls: all.calls(),
+            totals: Figures::of(all)?,
             runs,
-            findings: FindingsOutput::of(totals.all().tokens().findings()),
-            without_prompt: totals.all().without_prompt(),
+            findings: FindingsOutput::of(all.tokens().findings()),
+            without_prompt: all.without_prompt(),
             unreadable_records,
             cost: CostOutput {
                 computed: ComputedCost {
@@ -653,42 +638,44 @@ struct CallOutput {
     reasons: Vec<FindingOutput>,
 }
 
-/// Why a value of a call is absent, as the core says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum AbsentName {
-    NotCarried,
-    AmbiguousTranscript,
+/// Why a value of a call is absent, as the core says it: written as the name
+/// `wire_names::absent` gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AbsentName(AbsentReason);
+
+impl Serialize for AbsentName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::absent(self.0))
+    }
 }
 
 impl AbsentName {
     fn of(reason: AbsentReason) -> Self {
-        match reason {
-            AbsentReason::NotCarried => Self::NotCarried,
-            AbsentReason::AmbiguousTranscript => Self::AmbiguousTranscript,
-        }
+        Self(reason)
     }
 
     fn words(self) -> &'static str {
-        match self {
-            Self::NotCarried => "not carried",
-            Self::AmbiguousTranscript => "several transcript observations disagree",
+        match self.0 {
+            AbsentReason::NotCarried => "not carried",
+            AbsentReason::AmbiguousTranscript => "several transcript observations disagree",
         }
     }
 }
 
-/// Which paths observed a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum PresenceName {
-    EventOnly,
-    TranscriptOnly,
-    Both,
+/// Which paths observed a call: written as the name `wire_names::presence`
+/// gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PresenceName(Presence);
+
+impl Serialize for PresenceName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::presence(self.0))
+    }
 }
 
 /// One finding of a call, with the values the core's finding carries. It is
 /// written as an object whose `kind` is the member of `findings` for its kind
-/// ([`finding_names`]), then its values.
+/// (`wire_names::finding`), then its values.
 #[derive(Debug, PartialEq, Eq)]
 enum FindingOutput {
     TokensDiffer {
@@ -711,18 +698,14 @@ enum FindingOutput {
 
 impl PresenceName {
     fn of(presence: Presence) -> Self {
-        match presence {
-            Presence::EventOnly => Self::EventOnly,
-            Presence::TranscriptOnly => Self::TranscriptOnly,
-            Presence::Both => Self::Both,
-        }
+        Self(presence)
     }
 
     fn words(self) -> &'static str {
-        match self {
-            Self::EventOnly => "event only",
-            Self::TranscriptOnly => "transcript only",
-            Self::Both => "event and transcript",
+        match self.0 {
+            Presence::EventOnly => "event only",
+            Presence::TranscriptOnly => "transcript only",
+            Presence::Both => "event and transcript",
         }
     }
 }
@@ -730,7 +713,7 @@ impl PresenceName {
 impl Serialize for FindingOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("kind", finding_names(self.kind()).member)?;
+        map.serialize_entry("kind", wire_names::finding(self.kind()))?;
         match self {
             Self::TokensDiffer { event, transcript } => {
                 map.serialize_entry("event", event)?;
@@ -784,11 +767,7 @@ impl FindingOutput {
                 fields: fields
                     .as_slice()
                     .iter()
-                    .map(|field| match field {
-                        CallField::Session => "session",
-                        CallField::Run => "run",
-                        CallField::Model => "model",
-                    })
+                    .map(|field| wire_names::call_field(*field))
                     .collect(),
             },
             Finding::SplitMismatch => Self::SplitMismatch,
@@ -1107,8 +1086,25 @@ impl SetupOutput {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use tokenprobe::domain::ids::AgentId;
+
     use super::*;
     use crate::cli::location::Source;
+
+    fn agent(id: &str) -> AgentId {
+        AgentId::try_from(id).expect("valid agent id")
+    }
+
+    fn main_run() -> RunName {
+        RunName(RunRef::Main)
+    }
+
+    fn agent_run(id: &str, parent: Parent) -> RunName {
+        RunName(RunRef::Agent {
+            id: agent(id),
+            parent,
+        })
+    }
 
     fn counted_of<T>(value: Option<T>, counted: u64, absent: u64) -> Counted<T> {
         Counted {
@@ -1189,7 +1185,7 @@ mod tests {
             runs: vec![
                 RunOutput {
                     session: "s1".to_owned(),
-                    run: RunName::Main,
+                    run: main_run(),
                     calls: 2,
                     figures: Figures {
                         tokens: counted_of(tokens(1, 2, 3, 4), 2, 0),
@@ -1200,10 +1196,7 @@ mod tests {
                 },
                 RunOutput {
                     session: "s2".to_owned(),
-                    run: RunName::Agent {
-                        id: "a1".to_owned(),
-                        parent: ParentName::Main,
-                    },
+                    run: agent_run("a1", Parent::Main),
                     calls: 1,
                     figures: Figures {
                         tokens: counted_of(tokens(5, 3, 1, 4), 1, 0),
@@ -1286,12 +1279,7 @@ mod tests {
 
     #[test]
     fn an_agent_started_by_an_agent_names_its_parent() {
-        let run = RunName::Agent {
-            id: "a2".to_owned(),
-            parent: ParentName::Agent {
-                id: "a1".to_owned(),
-            },
-        };
+        let run = agent_run("a2", Parent::Agent(agent("a1")));
         assert_eq!(
             serde_json::to_string(&run).expect("serializes"),
             r#"{"kind":"agent","id":"a2","parent":{"kind":"agent","id":"a1"}}"#
@@ -1434,27 +1422,24 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
                 CallOutput {
                     request_id: "r1".to_owned(),
                     session: "s1".to_owned(),
-                    run: RunName::Main,
-                    presence: PresenceName::EventOnly,
+                    run: main_run(),
+                    presence: PresenceName(Presence::EventOnly),
                     tokens_absent: None,
                     reasons: Vec::new(),
                 },
                 CallOutput {
                     request_id: "r2".to_owned(),
                     session: "s1".to_owned(),
-                    run: RunName::Main,
-                    presence: PresenceName::TranscriptOnly,
-                    tokens_absent: Some(AbsentName::AmbiguousTranscript),
+                    run: main_run(),
+                    presence: PresenceName(Presence::TranscriptOnly),
+                    tokens_absent: Some(AbsentName(AbsentReason::AmbiguousTranscript)),
                     reasons: vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
                 },
                 CallOutput {
                     request_id: "r3".to_owned(),
                     session: "s2".to_owned(),
-                    run: RunName::Agent {
-                        id: "a1".to_owned(),
-                        parent: ParentName::Main,
-                    },
-                    presence: PresenceName::Both,
+                    run: agent_run("a1", Parent::Main),
+                    presence: PresenceName(Presence::Both),
                     tokens_absent: None,
                     reasons: vec![FindingOutput::TokensDiffer {
                         event: token_value(1, 2, 3, 4),
