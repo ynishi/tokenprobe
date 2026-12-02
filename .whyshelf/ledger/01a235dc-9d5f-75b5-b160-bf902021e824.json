@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796199980351,
+  "expires": null,
+  "frame": [
+    {
+      "address": "460b8e2cacc8f57a18e1749a450690c60bcd1c2f",
+      "hash": "sha256:1bef153abcb7d14ed374ad2b7c31a02dfde22da350e5e71a635fcc24e7339208",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa5dd29ab93"
+    },
+    {
+      "address": "b9095a2290184948a48c4eff7891b3ba08930bab",
+      "hash": "sha256:dcc181953318a8971367bd15d2e36bacd2634412f7f6c47542d8c6be8e8629ab",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab08d498646"
+    }
+  ],
+  "id": "01a235dc-9d5f-75b5-b160-bf902021e824",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for the price table, the computed cost and the JSON export (ADR-45 to ADR-50, TERM-19, TERM-20), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-51 records an open question found in that review",
+  "revision": "d42ee3df1939584283feefed6f6872b9d79f8781",
+  "seen": "sha256:4c8f849255e64b02b8fe23af1dcb9e1d343e9e96c5b25bfb2f8156fcfc9f93e0",
+  "seen_address": "d794be8de79d30305ff69fbc7249b02ffb79779a",
+  "subject": "01a235d6-6a1c-70e9-ae5c-c75a4026f7d8",
+  "v": 1,
+  "verb": "approve"
+}
