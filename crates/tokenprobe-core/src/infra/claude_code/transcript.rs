@@ -80,8 +80,9 @@
 //!   line of it can be placed.
 //! - A member that is an object is read from a JSON object only, never by
 //!   position from an array.
-//! - The time of a line is parsed here by hand, to the nanosecond, and never
-//!   rounded.
+//! - The time of a line is read to the nanosecond and never rounded, by
+//!   [`crate::infra::rfc3339::parse_time`], which is the one place a time text is
+//!   read.
 //!
 //! # Errors
 //!
@@ -98,7 +99,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::shape::{Member, Obj, digest_and_size, kept, opens_an_object, unreadable_of};
+use super::shape::{Member, digest_and_size, kept, opens_an_object, unreadable_of};
+
+use crate::infra::object::Obj;
+use crate::infra::rfc3339::parse_time;
 
 use crate::app::ports::{
     IgnoredLines, InputDigest, SourceError, TranscriptBatch, TranscriptSource, UnreadableInput,
@@ -683,9 +687,9 @@ fn call_of(
     let occurred_at = match &line.timestamp {
         Member::Missing => Measured::Absent(AbsentReason::NotCarried),
         Member::Wrong => return Err("`timestamp` is not text".to_owned()),
-        Member::Is(text) => Measured::Present(Timestamp::from_unix_nanos(
-            parse_timestamp(text).map_err(|reason| format!("`timestamp` {reason}"))?,
-        )),
+        Member::Is(text) => {
+            Measured::Present(parse_time(text).map_err(|reason| format!("`timestamp` {reason}"))?)
+        }
     };
     let tokens = TokenCounts::new(
         count_of(&usage.input_tokens, "message.usage.input_tokens")?,
@@ -931,243 +935,23 @@ fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: boo
     }
 }
 
-// ---- time ---------------------------------------------------------------
-
-/// A cursor over the bytes of a time text.
-struct Scan<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl Scan<'_> {
-    /// `count` ASCII digits as a number.
-    fn digits(&mut self, count: usize) -> Option<i64> {
-        let end = self.at.checked_add(count)?;
-        let piece = self.bytes.get(self.at..end)?;
-        let mut value: i64 = 0;
-        for byte in piece {
-            if !byte.is_ascii_digit() {
-                return None;
-            }
-            value = value * 10 + i64::from(*byte - b'0');
-        }
-        self.at = end;
-        Some(value)
-    }
-
-    /// Takes `expected` when it is next.
-    fn take(&mut self, expected: u8) -> bool {
-        if self.bytes.get(self.at) == Some(&expected) {
-            self.at += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn at_end(&self) -> bool {
-        self.at == self.bytes.len()
-    }
-}
-
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-/// The days from 1970-01-01 to the given day of the proleptic Gregorian
-/// calendar (the days-from-civil computation: years are cut into eras of 400,
-/// and the year starts in March so that the leap day ends it).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_from_march = (month + 9) % 12;
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// Nanoseconds since the Unix epoch of a time written
-/// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`, the fraction of 1 to 9 digits, or why the
-/// text is not one. The reason continues the sentence "`timestamp` ...".
-fn parse_timestamp(text: &str) -> Result<i64, &'static str> {
-    const SHAPE: &str = "is not YYYY-MM-DDTHH:MM:SS[.fraction]Z";
-    const RANGE: &str = "is a time that does not exist, or that 64 bits of nanoseconds cannot hold";
-    let mut scan = Scan {
-        bytes: text.as_bytes(),
-        at: 0,
-    };
-    let year = scan.digits(4).ok_or(SHAPE)?;
-    scan.take(b'-').then_some(()).ok_or(SHAPE)?;
-    let month = scan.digits(2).ok_or(SHAPE)?;
-    scan.take(b'-').then_some(()).ok_or(SHAPE)?;
-    let day = scan.digits(2).ok_or(SHAPE)?;
-    scan.take(b'T').then_some(()).ok_or(SHAPE)?;
-    let hour = scan.digits(2).ok_or(SHAPE)?;
-    scan.take(b':').then_some(()).ok_or(SHAPE)?;
-    let minute = scan.digits(2).ok_or(SHAPE)?;
-    scan.take(b':').then_some(()).ok_or(SHAPE)?;
-    let second = scan.digits(2).ok_or(SHAPE)?;
-    let mut fraction: i64 = 0;
-    if scan.take(b'.') {
-        let mut places: u32 = 0;
-        while let Some(digit) = scan.digits(1) {
-            places += 1;
-            if places > 9 {
-                return Err(SHAPE);
-            }
-            fraction = fraction * 10 + digit;
-        }
-        if places == 0 {
-            return Err(SHAPE);
-        }
-        for _ in places..9 {
-            fraction *= 10;
-        }
-    }
-    scan.take(b'Z').then_some(()).ok_or(SHAPE)?;
-    if !scan.at_end() {
-        return Err(SHAPE);
-    }
-    if !(1..=12).contains(&month)
-        || !(1..=days_in_month(year, month)).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return Err(RANGE);
-    }
-    let seconds = days_from_civil(year, month, day)
-        .checked_mul(86_400)
-        .and_then(|base| base.checked_add(hour * 3_600 + minute * 60 + second))
-        .ok_or(RANGE)?;
-    seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|nanos| nanos.checked_add(fraction))
-        .ok_or(RANGE)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_epoch_is_zero() {
-        assert_eq!(parse_timestamp("1970-01-01T00:00:00Z"), Ok(0));
-    }
-
-    #[test]
-    fn a_leap_day_with_a_fraction_of_one_digit() {
-        // 2000-02-29 00:00:00 UTC is 951_782_400 s; noon is 43_200 s later.
-        assert_eq!(
-            parse_timestamp("2000-02-29T12:00:00.5Z"),
-            Ok(951_825_600_500_000_000)
-        );
-    }
-
-    #[test]
-    fn a_time_of_this_era_with_milliseconds() {
-        // 2026-12-02 is day 20_789 after the epoch.
-        assert_eq!(
-            parse_timestamp("2026-12-02T03:04:05.678Z"),
-            Ok(1_796_180_645_678_000_000)
-        );
-    }
-
-    #[test]
-    fn a_fraction_of_nine_digits_keeps_every_nanosecond() {
-        assert_eq!(
-            parse_timestamp("1970-01-01T00:00:01.123456789Z"),
-            Ok(1_123_456_789)
-        );
-    }
-
-    #[test]
-    fn the_ends_of_a_century_year_and_of_a_leap_year() {
-        assert_eq!(
-            parse_timestamp("1999-12-31T23:59:59Z"),
-            Ok(946_684_799_000_000_000)
-        );
-        assert_eq!(
-            parse_timestamp("2000-01-01T00:00:00Z"),
-            Ok(946_684_800_000_000_000)
-        );
-        assert_eq!(
-            parse_timestamp("2024-02-29T23:59:59Z"),
-            Ok(1_709_251_199_000_000_000)
-        );
-        assert_eq!(
-            parse_timestamp("2024-03-01T00:00:00Z"),
-            Ok(1_709_251_200_000_000_000)
-        );
-    }
-
-    #[test]
-    fn the_29th_of_february_exists_only_in_leap_years() {
-        assert!(parse_timestamp("2000-02-29T00:00:00Z").is_ok());
-        assert!(parse_timestamp("2024-02-29T00:00:00Z").is_ok());
-        assert!(parse_timestamp("2100-02-29T00:00:00Z").is_err());
-        assert!(parse_timestamp("2023-02-29T00:00:00Z").is_err());
-    }
-
-    #[test]
-    fn days_run_to_the_end_of_their_month() {
-        assert!(parse_timestamp("2026-04-30T00:00:00Z").is_ok());
-        assert!(parse_timestamp("2026-04-31T00:00:00Z").is_err());
-        assert!(parse_timestamp("2026-12-31T23:59:59Z").is_ok());
-        assert!(parse_timestamp("2026-01-00T00:00:00Z").is_err());
-    }
-
-    #[test]
-    fn texts_of_another_shape_are_refused() {
-        for text in [
-            "",
-            "2026-12-02",
-            "2026-12-02T03:04:05",
-            "2026-12-02T03:04:05+09:00",
-            "2026-12-02 03:04:05Z",
-            "2026-12-02t03:04:05z",
-            "2026-12-02T03:04:05.Z",
-            "2026-12-02T03:04:05.1234567890Z",
-            "2026-12-02T03:04:05Zx",
-            "2026-12-02T03:04:05ZZ",
-            "26-12-02T03:04:05Z",
-            "2026-1-2T3:4:5Z",
-            "２０２６-12-02T03:04:05Z",
-            "+026-12-02T03:04:05Z",
-            "2026-12-02T03:04:05.5.5Z",
-        ] {
-            assert!(parse_timestamp(text).is_err(), "{text:?} is refused");
+    fn a_time_that_is_not_a_time_is_an_unreadable_line_that_names_the_member() {
+        // The reading of a time is `infra::rfc3339`'s, and is tested there; what
+        // this adapter adds is the member's name in front of the reason.
+        let mut placement = Placement::of(Path::new("s.jsonl"));
+        let line = br#"{"type":"assistant","uuid":"u","parentUuid":null,"timestamp":"2026-12-02","sessionId":"s","requestId":"r","message":{"id":"m","model":"x","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}}}"#;
+        match read_line(line, &mut placement) {
+            Read::Line {
+                kind: Kind::Unreadable(reason),
+                ..
+            } => assert_eq!(reason, "`timestamp` is not YYYY-MM-DDTHH:MM:SS[.fraction]Z"),
+            _ => panic!("the line should be unreadable"),
         }
-    }
-
-    #[test]
-    fn values_out_of_range_are_refused() {
-        for text in [
-            "2026-13-01T00:00:00Z",
-            "2026-00-01T00:00:00Z",
-            "2026-12-02T24:00:00Z",
-            "2026-12-02T03:60:00Z",
-            "2026-12-02T03:04:60Z",
-        ] {
-            assert!(parse_timestamp(text).is_err(), "{text:?} is refused");
-        }
-    }
-
-    #[test]
-    fn a_time_too_far_from_1970_for_64_bits_is_refused() {
-        assert!(parse_timestamp("9999-12-31T23:59:59Z").is_err());
-        assert!(parse_timestamp("0001-01-01T00:00:00Z").is_err());
     }
 
     #[test]

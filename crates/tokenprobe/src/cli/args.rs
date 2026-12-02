@@ -40,12 +40,19 @@ pub(crate) enum Command {
         path: PathBuf,
     },
     /// Report what the ledger holds: the calls, their tokens and reported cost,
-    /// and what each figure rests on. The ledger must exist; import creates it.
+    /// and what each figure rests on. With a price table, also the cost computed
+    /// from it. The ledger must exist; import creates it.
     Report {
         /// Report one session only, by its id. Without it every session is
         /// reported.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
+
+        /// A file of prices you wrote, to compute each call's cost from. The
+        /// file's form is described in the documentation; tokenprobe ships no
+        /// prices. Without it no cost is computed.
+        #[arg(long, value_name = "FILE")]
+        prices: Option<PathBuf>,
     },
     /// Match the calls received as events with the calls counted from the
     /// session records, and list the calls that do not agree, each with its
@@ -102,7 +109,55 @@ mod tests {
             .expect("parsed");
         assert!(args.json);
         assert_eq!(args.ledger, Some(PathBuf::from("d")));
-        assert!(matches!(args.command, Command::Report { session: None }));
+        assert!(matches!(
+            args.command,
+            Command::Report {
+                session: None,
+                prices: None
+            }
+        ));
+    }
+
+    #[test]
+    fn report_takes_an_optional_price_table_file() {
+        let args = Args::try_parse_from(["tokenprobe", "report", "--prices", "table.json"])
+            .expect("parsed");
+        match args.command {
+            Command::Report { session, prices } => {
+                assert_eq!(session, None);
+                assert_eq!(prices, Some(PathBuf::from("table.json")));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "report",
+            "--session",
+            "s1",
+            "--prices",
+            "t.json",
+            "--json",
+        ])
+        .expect("parsed");
+        assert!(args.json);
+        match args.command {
+            Command::Report { session, prices } => {
+                assert_eq!(session.as_deref(), Some("s1"));
+                assert_eq!(prices, Some(PathBuf::from("t.json")));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+        // The file is a value of the option: without one it is a usage error.
+        let error =
+            Args::try_parse_from(["tokenprobe", "report", "--prices"]).expect_err("refused");
+        assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn reconcile_does_not_take_a_price_table() {
+        let error = Args::try_parse_from(["tokenprobe", "reconcile", "--prices", "t.json"])
+            .expect_err("refused");
+        assert!(error.use_stderr());
     }
 
     #[test]

@@ -1,27 +1,20 @@
 //! What both adapters of Claude Code share: a member that is checked for its
-//! type, a structure that is read from a JSON object only, and the one place the
-//! digest and the size of an unreadable input are made.
+//! type, and the one place the digest and the size of an unreadable input are
+//! made.
 //!
 //! ```text
 //! a member   not there, or null ──> Member::Missing
 //!            there, of the type asked ──> Member::Is(value)
 //!            there, of another type ──> Member::Wrong        (never dropped)
 //!
-//! a structure  a JSON object ──> Obj(structure)
-//!              an array, a text, a number ──> an error, never read by position
+//! a structure  read through `crate::infra::object::Obj`: a JSON object only
 //! ```
 //!
 //! Invariants: a member of another type is a value of its own, so the caller can
 //! refuse it with a reason that names the member and not mistake it for one that
-//! is not there. A structure is read from an object only: serde would otherwise
-//! also read a struct from an array by position, and a provider's reordered
-//! array would then be read as other members.
+//! is not there. A structure is read from an object only, as `Obj` says.
 
-use std::fmt;
-use std::marker::PhantomData;
-
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
@@ -103,30 +96,5 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
             Some(Loose::Is(value)) => Member::Is(value),
             Some(Loose::Other(_)) => Member::Wrong,
         })
-    }
-}
-
-/// A structure read from a JSON object only: an array is refused, and is not
-/// read by position.
-#[derive(Default)]
-pub(super) struct Obj<T>(pub(super) T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OnlyAMap<U>(PhantomData<U>);
-
-        impl<'de, U: Deserialize<'de>> Visitor<'de> for OnlyAMap<U> {
-            type Value = Obj<U>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                U::deserialize(MapAccessDeserializer::new(map)).map(Obj)
-            }
-        }
-
-        deserializer.deserialize_map(OnlyAMap(PhantomData))
     }
 }

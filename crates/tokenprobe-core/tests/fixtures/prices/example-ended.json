@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "version": "example-ended",
+  "date": "2026-12-01",
+  "currency": "usd",
+  "unit": "per_million_tokens",
+  "prices": [
+    {
+      "model": "model-a",
+      "from": "2026-01-01T00:00:00Z",
+      "until": "2026-12-01T00:00:00Z",
+      "input": "1",
+      "output": "2",
+      "cache_read": "0.5",
+      "cache_write_5m": "3",
+      "cache_write_1h": "5"
+    }
+  ]
+}

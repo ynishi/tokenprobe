@@ -5,7 +5,8 @@
 //! main ──> Args (args) ──> run ──> location::resolve ──> ledger::open
 //!                             │
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
-//!                             ├─ report: Ledger::calls ─> Totals::of ─> ReportOutput
+//!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
+//!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
 //!                             ├─ reconcile: Ledger::calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             └─ setup:  SetupOutput   (no ledger)
@@ -30,6 +31,12 @@
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
+//! - Whether a cost is computed, and from which table, is decided once, by the
+//!   [`Pricing`] a command makes from `--prices`; it is the core's value that
+//!   says, for each scope, whether a cost was computed, how many calls were
+//!   priced and how many were not and why, and which table (`ScopeCost`), and the
+//!   output only writes it. A command that does not take `--prices` (`reconcile`)
+//!   prices nothing.
 //! - An answer of "no" is not an error. The code of a command that was able to
 //!   answer is in [`Finished`]; a [`CliError`] is only for a command that could
 //!   not, and its code is always [`EXIT_COULD_NOT`].
@@ -56,6 +63,7 @@ use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::infra::ledger::{Ledger, open};
+use tokenprobe::infra::prices as price_file;
 
 pub(crate) use args::Args;
 pub(crate) use error::{CliError, EXIT_COULD_NOT};
@@ -120,10 +128,10 @@ pub(crate) fn run(
             let output = import(&ledger, location, path)?;
             render(args.json, &output, ImportOutput::text).map(Finished::done)
         }
-        Command::Report { session } => {
+        Command::Report { session, prices } => {
             let session = parse_session(session.as_deref())?;
             let (location, ledger) = open_existing(args, environment, platform)?;
-            let output = report(&ledger, location, session.as_ref())?;
+            let output = report(&ledger, location, session.as_ref(), prices.as_deref())?;
             render(args.json, &output, ReportOutput::text).map(Finished::done)
         }
         Command::Reconcile { session } => {
@@ -201,9 +209,16 @@ fn report(
     ledger: &Ledger,
     location: Location,
     session: Option<&SessionId>,
+    prices: Option<&Path>,
 ) -> Result<ReportOutput, CliError> {
+    // The table is read before the calls, so that a table that is wrong is
+    // refused before the ledger is read, and is read once.
+    let table = prices.map(price_file::read).transpose()?;
     let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
-    let pricing = Pricing::NoTable;
+    let pricing = match &table {
+        None => Pricing::NoTable,
+        Some(table) => Pricing::Table(table),
+    };
     let totals = Totals::of(&calls, &pricing)?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     Ok(ReportOutput::new(

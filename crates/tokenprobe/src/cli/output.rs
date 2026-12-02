@@ -25,6 +25,16 @@
 //! - A name that both outputs show (where the location came from, and why a
 //!   cost is not computed) is defined once, on its type, and both outputs take
 //!   it from there.
+//! - Whether a cost was computed, from which table, for how many calls and with
+//!   how many left out and why, is read from the core's
+//!   [`tokenprobe::domain::totals::ScopeCost`] of each scope and written as it
+//!   is. A computed cost is written with the table it came from, in the same
+//!   form (`TableRefOutput`) for the whole report and for each run (ADR-47), and
+//!   its `value` is `null` when no call was priced. The text names the table
+//!   once. `cost.computed` says only the state. When no cost was computed, no
+//!   `computed_cost` member and no line of one is written.
+//! - A computed cost is never rounded (ADR-49): its amount is the decimal the
+//!   core prints.
 //! - Nothing here adds up or counts anything: the sums and the counts of calls
 //!   are the core's totals and its [`Reconciliation`], and a ratio is its two
 //!   numbers, never a quotient.
@@ -47,9 +57,13 @@ use tokenprobe::domain::call::{Call, Finding, FindingCounts, FindingKind, Presen
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
+use tokenprobe::domain::price::{TableRef, UnpricedKind};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
-use tokenprobe::domain::totals::{Figure, RunTotals, ScopeCost, Totals, TotalsError};
+use tokenprobe::domain::totals::{
+    ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
+};
+use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
 use super::listen::Tally;
@@ -165,12 +179,16 @@ pub(crate) struct ReportOutput {
     cost: CostOutput,
 }
 
-/// The three figures of a scope: the whole report, or one run.
+/// The figures of a scope: the whole report, or one run. The three figures are
+/// always there; the computed cost is there when the core computed one for the
+/// scope, which it did for every scope or for none.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Figures {
     tokens: Counted<TokenValue>,
     cache_write_split: Counted<SplitValue>,
     reported_cost: Counted<CostValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    computed_cost: Option<ComputedCostOutput>,
 }
 
 /// A value with how many calls it adds up and how many it leaves out. The value
@@ -301,60 +319,176 @@ impl Serialize for FindingsOutput {
 /// What the report says about cost besides the reported figure.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CostOutput {
-    computed: ComputedCost,
+    computed: ComputedStatus,
     notice: &'static str,
 }
 
+/// Why a cost was not computed, as both outputs say it.
+const NO_PRICE_TABLE: &str = "no price table";
+
+/// Whether a cost was computed in this report: the state only, as the core's
+/// [`ScopeCost`] says it, and why not when it was not. The table a computed cost
+/// came from is written with each computed cost ([`ComputedCostOutput`]), not
+/// here.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct ComputedCost {
-    state: ComputedState,
-    reason: ComputedReason,
+struct ComputedStatus {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
-/// Whether a cost was computed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ComputedState {
-    NotComputed,
-}
-
-impl ComputedState {
-    /// The name in the JSON output.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotComputed => wire_names::scope_cost_state(&ScopeCost::NotComputed),
+impl ComputedStatus {
+    fn of(cost: &ScopeCost<'_>) -> Self {
+        Self {
+            state: wire_names::scope_cost_state(cost),
+            reason: match cost {
+                ScopeCost::NotComputed => Some(NO_PRICE_TABLE),
+                ScopeCost::Computed { .. } => None,
+            },
         }
     }
 
-    /// The name as the text output says it.
-    fn words(self) -> String {
-        self.as_str().replace('_', " ")
+    /// The state as the text output says it.
+    fn words(&self) -> String {
+        self.state.replace('_', " ")
     }
 }
 
-impl Serialize for ComputedState {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+/// The table a computed cost was computed from (ADR-47): the one definition of
+/// how the outputs write a table's reference, for a total and for a run alike.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct TableRefOutput {
+    version: String,
+    date: String,
+    currency: &'static str,
+    sha256: String,
+}
+
+impl TableRefOutput {
+    fn of(table: &TableRef) -> Self {
+        Self {
+            version: table.version().as_str().to_owned(),
+            date: date_text(table.date()),
+            currency: wire_names::currency(table.currency()),
+            sha256: hex(table.digest().as_bytes()),
+        }
+    }
+
+    /// `example-2026-12 of 2026-12-01, usd, sha256 <64 hex>`.
+    fn words(&self) -> String {
+        format!(
+            "{} of {}, {}, sha256 {}",
+            self.version, self.date, self.currency, self.sha256
+        )
     }
 }
 
-/// Why a cost was not computed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ComputedReason {
-    NoPriceTable,
+/// Bytes as lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    // Each half of a byte is a digit below 16, so `from_digit` has a char for it.
+    bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|half| char::from_digit(u32::from(half), 16))
+        .collect()
 }
 
-impl ComputedReason {
-    /// The reason, as both outputs say it.
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoPriceTable => "no price table",
+/// The computed cost of a scope: the table it came from, the sum over the calls
+/// that were priced with how many were and were not, and how many were not for
+/// each reason. The `value` is `null` when no call was priced.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ComputedCostOutput {
+    table: TableRefOutput,
+    #[serde(flatten)]
+    figure: Counted<CostValue>,
+    unpriced: UnpricedOutput,
+}
+
+impl ComputedCostOutput {
+    fn of(table: &TableRef, computed: &ComputedCostFigure) -> Result<Self, TotalsError> {
+        Ok(Self {
+            table: TableRefOutput::of(table),
+            figure: counted(computed.figure(), |amount| {
+                Ok(CostValue {
+                    currency: wire_names::currency(table.currency()),
+                    amount: amount.to_string(),
+                })
+            })?,
+            unpriced: UnpricedOutput(
+                UnpricedKind::ALL
+                    .into_iter()
+                    .map(|kind| (kind, computed.unpriced().get(kind)))
+                    .collect(),
+            ),
+        })
+    }
+
+    /// `computed cost: 0.0421 usd (3 calls counted, 1 not counted: model not in
+    /// table 1)`, starting with `indent`. A reason is listed only when some call
+    /// has it.
+    fn line(&self, indent: &str) -> String {
+        let reasons: Vec<String> = self
+            .unpriced
+            .nonzero()
+            .into_iter()
+            .map(|(label, number)| format!("{label} {number}"))
+            .collect();
+        let counts = format!(
+            "{} counted, {} not counted",
+            calls_phrase(self.figure.counted),
+            self.figure.absent
+        );
+        let phrase = if reasons.is_empty() {
+            format!("({counts})")
+        } else {
+            format!("({counts}: {})", reasons.join(", "))
+        };
+        match &self.figure.value {
+            None => format!("{indent}computed cost: none counted {phrase}"),
+            Some(value) => format!(
+                "{indent}computed cost: {} {} {phrase}",
+                value.amount, value.currency
+            ),
         }
     }
 }
 
-impl Serialize for ComputedReason {
+/// How many calls were not priced for each reason: one member per kind, in the
+/// order of [`UnpricedKind::ALL`], named by `wire_names::unpriced`.
+#[derive(Debug, PartialEq, Eq)]
+struct UnpricedOutput(Vec<(UnpricedKind, u64)>);
+
+impl Serialize for UnpricedOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (kind, number) in &self.0 {
+            map.serialize_entry(wire_names::unpriced(*kind), number)?;
+        }
+        map.end()
+    }
+}
+
+/// What the text says of a reason a call is unpriced. The match is exhaustive,
+/// so a reason the core adds does not compile until it has a label here.
+const fn unpriced_label(kind: UnpricedKind) -> &'static str {
+    match kind {
+        UnpricedKind::TokensAbsent => "tokens absent",
+        UnpricedKind::TimeAbsent => "time absent",
+        UnpricedKind::ModelNotInTable => "model not in table",
+        UnpricedKind::NotInEffect => "not in effect",
+        UnpricedKind::SplitAbsent => "cache write split absent",
+        UnpricedKind::SplitMismatch => "cache write split does not add up",
+    }
+}
+
+impl UnpricedOutput {
+    /// The labels of the reasons that are not zero, with their counts.
+    fn nonzero(&self) -> Vec<(&'static str, u64)> {
+        self.0
+            .iter()
+            .filter(|(_, number)| *number > 0)
+            .map(|(kind, number)| (unpriced_label(*kind), *number))
+            .collect()
     }
 }
 
@@ -377,7 +511,11 @@ fn counted<V, T>(
 }
 
 impl Figures {
-    fn of(totals: &RunTotals) -> Result<Self, TotalsError> {
+    /// The figures of a scope, with its computed cost when the core computed
+    /// one: what is written follows the core's [`ScopeCost`] and decides
+    /// nothing.
+    fn of(view: ScopeView<'_>) -> Result<Self, TotalsError> {
+        let totals = view.totals();
         Ok(Self {
             tokens: counted(totals.tokens(), TokenValue::of)?,
             cache_write_split: counted(totals.cache_write_split(), |split| {
@@ -389,6 +527,12 @@ impl Figures {
                     amount: cost.amount().to_string(),
                 })
             })?,
+            computed_cost: match view.cost() {
+                ScopeCost::NotComputed => None,
+                ScopeCost::Computed { table, figure } => {
+                    Some(ComputedCostOutput::of(table, figure)?)
+                }
+            },
         })
     }
 }
@@ -467,26 +611,24 @@ impl ReportOutput {
                 session: run.session().as_str().to_owned(),
                 run: RunName::of(run.place()),
                 calls: run_totals.calls(),
-                figures: Figures::of(run_totals)?,
+                figures: Figures::of(view)?,
                 findings: FindingsOutput::of(run_totals.tokens().findings()),
             });
         }
-        let all = totals.all().totals();
+        let all = totals.all();
+        let all_totals = all.totals();
         Ok(Self {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            calls: all.calls(),
+            calls: all_totals.calls(),
             totals: Figures::of(all)?,
             runs,
-            findings: FindingsOutput::of(all.tokens().findings()),
-            without_prompt: all.without_prompt(),
+            findings: FindingsOutput::of(all_totals.tokens().findings()),
+            without_prompt: all_totals.without_prompt(),
             unreadable_records,
             cost: CostOutput {
-                computed: ComputedCost {
-                    state: ComputedState::NotComputed,
-                    reason: ComputedReason::NoPriceTable,
-                },
+                computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
         })
@@ -504,11 +646,15 @@ impl ReportOutput {
             format!("calls: {}", self.calls),
         ];
         figure_lines(&mut lines, &self.totals, "");
-        lines.push(format!(
-            "computed cost: {} ({})",
-            self.cost.computed.state.words(),
-            self.cost.computed.reason.as_str()
-        ));
+        match &self.totals.computed_cost {
+            // The computed cost is a line of the figures, above; the table it
+            // came from is named once, here (ADR-47).
+            Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
+            None => lines.push(match self.cost.computed.reason {
+                Some(reason) => format!("computed cost: {} ({reason})", self.cost.computed.words()),
+                None => format!("computed cost: {}", self.cost.computed.words()),
+            }),
+        }
         lines.push(format!("notice: {}", self.cost.notice));
         let findings = self.findings.nonzero();
         if findings.is_empty() {
@@ -596,6 +742,9 @@ fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
             counted_phrase(cost)
         ),
     });
+    if let Some(computed) = &figures.computed_cost {
+        lines.push(computed.line(indent));
+    }
 }
 
 // ---- reconcile --------------------------------------------------------------
@@ -1156,9 +1305,9 @@ mod tests {
 
     fn computed() -> CostOutput {
         CostOutput {
-            computed: ComputedCost {
-                state: ComputedState::NotComputed,
-                reason: ComputedReason::NoPriceTable,
+            computed: ComputedStatus {
+                state: "not_computed",
+                reason: Some(NO_PRICE_TABLE),
             },
             notice: NOTICE,
         }
@@ -1181,6 +1330,7 @@ mod tests {
                 tokens: counted_of(tokens(6, 5, 4, 8), 3, 0),
                 cache_write_split: counted_of(split(3, 3), 2, 1),
                 reported_cost: counted_of(cost("0.5"), 1, 2),
+                computed_cost: None,
             },
             runs: vec![
                 RunOutput {
@@ -1191,6 +1341,7 @@ mod tests {
                         tokens: counted_of(tokens(1, 2, 3, 4), 2, 0),
                         cache_write_split: counted_of(split(1, 1), 1, 1),
                         reported_cost: counted_of(cost("0.5"), 1, 1),
+                        computed_cost: None,
                     },
                     findings: findings(1, 0),
                 },
@@ -1202,6 +1353,7 @@ mod tests {
                         tokens: counted_of(tokens(5, 3, 1, 4), 1, 0),
                         cache_write_split: counted_of(split(2, 2), 1, 0),
                         reported_cost: counted_of(None, 0, 1),
+                        computed_cost: None,
                     },
                     findings: findings(0, 1),
                 },
@@ -1223,6 +1375,7 @@ mod tests {
                 tokens: counted_of(None, 0, 0),
                 cache_write_split: counted_of(None, 0, 0),
                 reported_cost: counted_of(None, 0, 0),
+                computed_cost: None,
             },
             runs: Vec::new(),
             findings: findings(0, 0),
@@ -1347,6 +1500,284 @@ findings: no findings
 calls without a prompt id: 0
 unreadable records: 0";
         assert_eq!(empty_report().text(), expected);
+    }
+
+    // ---- a report with a computed cost ------------------------------------------
+
+    /// 64 hexadecimal digits, as the digest of a table is written.
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn table_ref() -> TableRefOutput {
+        TableRefOutput {
+            version: "example-2026-12".to_owned(),
+            date: "2026-12-01".to_owned(),
+            currency: "usd",
+            sha256: SHA.to_owned(),
+        }
+    }
+
+    /// A computed cost; `unpriced` is the number of calls for each reason, in
+    /// the order of `UnpricedKind::ALL`.
+    fn computed_cost(
+        amount: Option<&str>,
+        counted: u64,
+        absent: u64,
+        unpriced: [u64; 6],
+    ) -> ComputedCostOutput {
+        ComputedCostOutput {
+            table: table_ref(),
+            figure: counted_of(amount.and_then(cost), counted, absent),
+            unpriced: UnpricedOutput(UnpricedKind::ALL.into_iter().zip(unpriced).collect()),
+        }
+    }
+
+    /// `fixed_report` with a computed cost in the totals and in each run: the
+    /// first run priced both its calls, the second had one call and could not.
+    fn computed_report() -> ReportOutput {
+        let mut report = fixed_report();
+        report.totals.computed_cost = Some(computed_cost(Some("0.04"), 2, 1, [0, 0, 1, 0, 0, 0]));
+        report.runs[0].figures.computed_cost = Some(computed_cost(Some("0.04"), 2, 0, [0; 6]));
+        report.runs[1].figures.computed_cost = Some(computed_cost(None, 0, 1, [0, 0, 1, 0, 0, 0]));
+        report.cost.computed = ComputedStatus {
+            state: "computed",
+            reason: None,
+        };
+        report
+    }
+
+    #[test]
+    fn a_report_with_a_computed_cost_writes_it_with_its_table_in_the_totals_and_in_each_run() {
+        let table = format!(
+            r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"{SHA}"}}"#
+        );
+        let expected = concat!(
+            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"calls":3,"#,
+            r#""totals":{"tokens":{"value":{"input":6,"output":5,"cache_read":4,"cache_write":8,"total":23},"counted":3,"absent":0},"#,
+            r#""cache_write_split":{"value":{"five_minutes":3,"one_hour":3},"counted":2,"absent":1},"#,
+            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":2},"#,
+            r#""computed_cost":{"table":TABLE,"value":{"currency":"usd","amount":"0.04"},"counted":2,"absent":1,"unpriced":{ONE}}},"#,
+            r#""runs":[{"session":"s1","run":{"kind":"main"},"calls":2,"#,
+            r#""tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"counted":2,"absent":0},"#,
+            r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
+            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
+            r#""computed_cost":{"table":TABLE,"value":{"currency":"usd","amount":"0.04"},"counted":2,"absent":0,"unpriced":{NONE}},"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0}},"#,
+            r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
+            r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
+            r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
+            r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
+            r#""computed_cost":{"table":TABLE,"value":null,"counted":0,"absent":1,"unpriced":{ONE}},"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1}}],"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1},"#,
+            r#""without_prompt":1,"unreadable_records":0,"#,
+            r#""cost":{"computed":{"state":"computed"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+        )
+        .replace("TABLE", &table)
+        // `NONE` first: it holds `ONE`.
+        .replace(
+            "NONE",
+            r#""tokens_absent":0,"time_absent":0,"model_not_in_table":0,"not_in_effect":0,"split_absent":0,"split_mismatch":0"#,
+        )
+        .replace(
+            "ONE",
+            r#""tokens_absent":0,"time_absent":0,"model_not_in_table":1,"not_in_effect":0,"split_absent":0,"split_mismatch":0"#,
+        );
+        assert_eq!(
+            serde_json::to_string(&computed_report()).expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_report_with_a_computed_cost_as_text_names_the_table_once() {
+        let expected = "\
+ledger: /tmp/ledger (from argument)
+session: all
+calls: 3
+tokens input: 6
+tokens output: 5
+tokens cache read: 4
+tokens cache write: 8
+tokens total: 23 (3 calls counted, 0 not counted)
+cache write split: 5 minutes 3, 1 hour 3 (2 calls counted, 1 not counted)
+reported cost: 0.5 usd (1 call counted, 2 not counted)
+computed cost: 0.04 usd (2 calls counted, 1 not counted: model not in table 1)
+price table: example-2026-12 of 2026-12-01, usd, sha256 SHA
+notice: Neither the reported cost nor a computed cost is a bill.
+findings:
+  event and transcript tokens differ: 1
+  a differing observation was set apart: 1
+calls without a prompt id: 1
+unreadable records: 0
+run: main (session s1)
+  calls: 2
+  tokens input: 1
+  tokens output: 2
+  tokens cache read: 3
+  tokens cache write: 4
+  tokens total: 10 (2 calls counted, 0 not counted)
+  cache write split: 5 minutes 1, 1 hour 1 (1 call counted, 1 not counted)
+  reported cost: 0.5 usd (1 call counted, 1 not counted)
+  computed cost: 0.04 usd (2 calls counted, 0 not counted)
+  findings:
+    event and transcript tokens differ: 1
+run: agent a1, started by main (session s2)
+  calls: 1
+  tokens input: 5
+  tokens output: 3
+  tokens cache read: 1
+  tokens cache write: 4
+  tokens total: 13 (1 call counted, 0 not counted)
+  cache write split: 5 minutes 2, 1 hour 2 (1 call counted, 0 not counted)
+  reported cost: none counted (0 calls counted, 1 not counted)
+  computed cost: none counted (0 calls counted, 1 not counted: model not in table 1)
+  findings:
+    a differing observation was set apart: 1"
+            .replace("SHA", SHA);
+        let text = computed_report().text();
+        assert_eq!(text, expected);
+        // The table is named in one line, and the name is not repeated per run.
+        assert_eq!(text.matches("price table:").count(), 1);
+        assert_eq!(text.matches(SHA).count(), 1);
+    }
+
+    #[test]
+    fn the_reasons_a_call_is_unpriced_are_written_in_the_order_they_are_tried() {
+        let reasons = UnpricedOutput(UnpricedKind::ALL.into_iter().zip(1..).collect());
+        assert_eq!(
+            serde_json::to_string(&reasons).expect("serializes"),
+            concat!(
+                r#"{"tokens_absent":1,"time_absent":2,"model_not_in_table":3,"#,
+                r#""not_in_effect":4,"split_absent":5,"split_mismatch":6}"#
+            )
+        );
+        // Each reason has a label of its own, and a count of 0 is not listed.
+        let labels: Vec<&str> = reasons
+            .nonzero()
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(labels.len(), UnpricedKind::ALL.len());
+        assert!(
+            labels
+                .iter()
+                .all(|label| labels.iter().filter(|other| other == &label).count() == 1)
+        );
+        let none = UnpricedOutput(UnpricedKind::ALL.into_iter().zip([0; 6]).collect());
+        assert!(none.nonzero().is_empty());
+    }
+
+    #[test]
+    fn the_line_of_a_computed_cost_lists_each_reason_that_has_a_call() {
+        let many = computed_cost(Some("1.5"), 1, 5, [1, 0, 2, 0, 0, 2]);
+        assert_eq!(
+            many.line("  "),
+            "  computed cost: 1.5 usd (1 call counted, 5 not counted: tokens absent 1, model not in table 2, cache write split does not add up 2)"
+        );
+        let none = computed_cost(None, 0, 0, [0; 6]);
+        assert_eq!(
+            none.line(""),
+            "computed cost: none counted (0 calls counted, 0 not counted)"
+        );
+    }
+
+    #[test]
+    fn a_state_that_is_computed_has_no_reason_and_one_that_is_not_has_one() {
+        let computed = ComputedStatus::of(&ScopeCost::Computed {
+            table: &reference(),
+            figure: &empty_figure(),
+        });
+        assert_eq!(
+            serde_json::to_string(&computed).expect("serializes"),
+            r#"{"state":"computed"}"#
+        );
+        let not_computed = ComputedStatus::of(&ScopeCost::NotComputed);
+        assert_eq!(
+            serde_json::to_string(&not_computed).expect("serializes"),
+            r#"{"state":"not_computed","reason":"no price table"}"#
+        );
+        assert_eq!(not_computed.words(), "not computed");
+    }
+
+    /// A table reference as the core makes one, for the output to write.
+    fn reference() -> TableRef {
+        use tokenprobe::domain::cost::Currency;
+        use tokenprobe::domain::price::{TableDate, TableDigest, TableVersion};
+        let mut digest = [0u8; 32];
+        digest[0] = 0xab;
+        digest[31] = 0x0f;
+        TableRef::new(
+            TableVersion::try_from("example-2026-12").expect("valid version"),
+            TableDate::new(20_788).expect("in range"),
+            Currency::Usd,
+            TableDigest::from_sha256(&digest),
+        )
+    }
+
+    /// The computed cost of no calls, as the core makes it.
+    fn empty_figure() -> ComputedCostFigure {
+        use std::collections::BTreeSet;
+        use tokenprobe::domain::call::Calls;
+        use tokenprobe::domain::price::{ModelPrices, Period, PriceEntry, PriceTable, Pricing};
+        use tokenprobe::domain::time::Timestamp;
+        let prices = ModelPrices::new(
+            "1".parse().expect("valid"),
+            "1".parse().expect("valid"),
+            "1".parse().expect("valid"),
+            "1".parse().expect("valid"),
+            "1".parse().expect("valid"),
+        )
+        .expect("prices within the limit");
+        let table = PriceTable::new(
+            reference(),
+            vec![PriceEntry::new(
+                tokenprobe::domain::ids::ModelId::try_from("example-model-small")
+                    .expect("valid model id"),
+                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
+                prices,
+            )],
+        )
+        .expect("a table");
+        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        match totals.all().cost() {
+            ScopeCost::Computed { figure, .. } => figure.clone(),
+            ScopeCost::NotComputed => panic!("a table was given"),
+        }
+    }
+
+    #[test]
+    fn the_table_of_a_computed_cost_is_written_from_the_core_s_reference() {
+        let written = TableRefOutput::of(&reference());
+        // The first byte is 0xab, the last 0x0f, and the 30 between are 0.
+        let sha = format!("ab{}0f", "00".repeat(30));
+        assert_eq!(sha.len(), 64);
+        assert_eq!(
+            serde_json::to_string(&written).expect("serializes"),
+            format!(
+                r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"{sha}"}}"#
+            )
+        );
+        assert_eq!(
+            written.words(),
+            format!("example-2026-12 of 2026-12-01, usd, sha256 {sha}")
+        );
+    }
+
+    #[test]
+    fn a_computed_cost_of_no_calls_has_a_null_value_and_names_its_table() {
+        let figure = empty_figure();
+        let written = ComputedCostOutput::of(&reference(), &figure).expect("fits");
+        assert_eq!(written.figure.value, None);
+        assert_eq!((written.figure.counted, written.figure.absent), (0, 0));
+        assert_eq!(written.table, TableRefOutput::of(&reference()));
+        assert!(written.unpriced.nonzero().is_empty());
+    }
+
+    #[test]
+    fn hexadecimal_is_lowercase_two_digits_a_byte() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
     }
 
     fn fixed_import() -> ImportOutput {

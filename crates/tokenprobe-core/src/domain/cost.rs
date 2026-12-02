@@ -221,11 +221,28 @@ impl fmt::Display for Decimal {
     }
 }
 
-/// The currency of a reported cost.
-///
-/// There is one, so a sum of costs cannot mix currencies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Currency {
+/// Declares [`Currency`] and [`Currency::ALL`] from one list of variants, so
+/// that the list of every currency cannot differ from the enum.
+macro_rules! currencies {
+    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {
+        /// The currency of a cost.
+        ///
+        /// A table and every cost computed from it have one, so a sum of costs
+        /// cannot mix currencies. [`Currency::ALL`] lists every currency.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Currency {
+            $($(#[$meta])* $name),+
+        }
+
+        impl Currency {
+            /// Every currency, in the order of the declaration.
+            pub const ALL: [Currency; [$(Currency::$name),+].len()] =
+                [$(Currency::$name),+];
+        }
+    };
+}
+
+currencies! {
     /// United States dollars.
     Usd,
 }
@@ -395,6 +412,15 @@ mod tests {
         for text in ["0", "7", "0.5", "12.0034", "0.0000001"] {
             let value = dec(text);
             assert_eq!(dec(&value.to_string()), value, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn every_currency_is_listed_once() {
+        assert!(!Currency::ALL.is_empty());
+        assert!(Currency::ALL.contains(&Currency::Usd));
+        for (at, currency) in Currency::ALL.iter().enumerate() {
+            assert!(!Currency::ALL[..at].contains(currency), "{currency:?}");
         }
     }
 

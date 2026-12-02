@@ -245,6 +245,8 @@ mod tests {
     #[test]
     fn a_currency_is_named() {
         assert_eq!(currency(Currency::Usd), "usd");
+        let names: Vec<&str> = Currency::ALL.into_iter().map(currency).collect();
+        assert!(all_distinct(&names));
     }
 
     fn table() -> PriceTable {

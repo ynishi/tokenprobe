@@ -14,6 +14,12 @@
 //! - [`ledger`]: [`ledger::Ledger`] and [`ledger::open`], the one composition of
 //!   the parts above. A caller outside the crate opens a ledger with it and
 //!   never wires the parts itself.
+//! - [`prices`]: [`prices::read`], which reads the file a user writes as a price
+//!   table (TERM-19) into a [`crate::domain::price::PriceTable`], checked.
+//! - `object`: the one type every adapter reads a structure from a JSON object
+//!   through, so that it is never read by position from an array.
+//! - [`rfc3339`]: the one place a date or a time is read from text, written
+//!   back and checked against the calendar.
 //!
 //! It also holds the vocabulary of the core's edge: the names under which the
 //! core's kinds are written to the outside ([`wire_names`]), shared by every
@@ -28,4 +34,7 @@ pub mod clock;
 pub mod fact_store;
 pub mod ids;
 pub mod ledger;
+mod object;
+pub mod prices;
+pub mod rfc3339;
 pub mod wire_names;
