@@ -6,14 +6,14 @@ kind: "decision"
 materials: ["The repository starts from a template licensed MIT OR Apache-2.0", "PUBLIC_DEVELOPMENT.md: development is public wherever the information is ours to disclose"]
 rejected: ["Keep the repository private until a first release"]
 serves: ["REQ-36"]
-title: "The license is MIT OR Apache-2.0, and the source is public from the start"
+title: "The license is MIT OR Apache-2.0, and the source is public before any release"
 ---
 ## Decision
 
-The source of everything distributed is published under MIT OR Apache-2.0, and development happens in the public repository from its first commit.
+REQ-36 is met by publishing under MIT OR Apache-2.0. The whole history, from the first commit, has been public on GitHub since 2026-12-01, and development continues there.
 
 ## Grounds
 
-A figure nobody can recompute has to be taken on trust (REQ-36). Publishing from the start keeps the way a figure is computed readable at every stage, not only after a release.
+Publishing before any release keeps the way a figure is computed readable at every stage of the work, not only once something is distributed.
 
 When the crates are published to a registry is a separate question, left open in ADR-37.

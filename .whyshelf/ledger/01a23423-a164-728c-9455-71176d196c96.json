@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796171080008,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a98bf4d5ce82c8427e15409615e1f06bbe417352",
+      "hash": "sha256:3f59573adbfa718a403675400c0cf35d7178d088a82bb69fdcb93b1b11aa56d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "36"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac3c23936a7"
+    }
+  ],
+  "id": "01a23423-a164-728c-9455-71176d196c96",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Approved again after the wording was corrected in local review, before the first push: ADR-34 no longer says the repository was public from its first commit, ADR-35 amends ADR-3 and names when cvr is looked at again, ADR-37 names the stage",
+  "revision": "7e972b9d46b2478c62d0415c167d53fa0cfe5129",
+  "seen": "sha256:f1b57f537149dffcd052c74f461952b4e72fcc3e5363eeb9fe2ea7144dc0d9d2",
+  "seen_address": "3673d5a128beb18343ce1a3e464dc3aacf90b0ae",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec61e6d71f83",
+  "v": 1,
+  "verb": "approve"
+}
