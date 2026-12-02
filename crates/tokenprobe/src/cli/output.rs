@@ -24,15 +24,17 @@
 //! - A name that both outputs show (where the location came from, the state of
 //!   the computed cost and its reason) is defined once, on its type, and both
 //!   outputs take it from there.
-//! - Nothing here adds anything up beyond counting calls (in a run, without a
-//!   prompt id); the sums are the core's.
+//! - Nothing here adds up or counts anything: the sums and the counts of calls
+//!   (in a run, without a prompt id) are the core's totals.
+//! - The entry of a run in `runs` starts with `session`, then `run`, and the
+//!   text of a run starts with a line that names both (see
+//!   [`tokenprobe::domain::observation::Run`]).
 
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
-use tokenprobe::domain::call::{Calls, FindingCounts, FindingKind};
+use tokenprobe::domain::call::{FindingCounts, FindingKind};
 use tokenprobe::domain::cost::Currency;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::measured::Measured;
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::totals::{Figure, RunTotals, Totals, TotalsError};
 
@@ -43,11 +45,6 @@ const VERSION: u8 = 1;
 
 /// The sentence every report carries about cost.
 const NOTICE: &str = "Neither the reported cost nor a computed cost is a bill.";
-
-/// Counts the items, saturating as the core's own counters do.
-fn count<T>(items: impl Iterator<Item = T>) -> u64 {
-    items.fold(0u64, |counted, _| counted.saturating_add(1))
-}
 
 /// `1 call`, `2 calls`.
 fn calls_phrase(number: u64) -> String {
@@ -192,10 +189,11 @@ struct CostValue {
     amount: String,
 }
 
-/// One run: who it is, how many calls ran in it, its figures and the findings
-/// of its calls.
+/// One run: its session and its place in it (TERM-3), how many calls ran in
+/// it, its figures and the findings of its calls.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct RunOutput {
+    session: String,
     run: RunName,
     calls: u64,
     #[serde(flatten)]
@@ -405,20 +403,20 @@ impl FindingsOutput {
 }
 
 impl ReportOutput {
-    /// The output for `calls` of one session (or of all), with their `totals`
-    /// and the number of unreadable-input records the ledger holds.
+    /// The output for the calls of one session (or of all) that `totals` sum,
+    /// with the number of unreadable-input records the ledger holds.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
-        calls: &Calls,
         totals: &Totals,
         unreadable_records: u64,
     ) -> Result<Self, TotalsError> {
         let mut runs = Vec::new();
         for (run, run_totals) in totals.by_run() {
             runs.push(RunOutput {
-                run: RunName::of(run),
-                calls: count(calls.of_run(run)),
+                session: run.session().as_str().to_owned(),
+                run: RunName::of(run.place()),
+                calls: run_totals.calls(),
                 figures: Figures::of(run_totals)?,
                 findings: FindingsOutput::of(run_totals.tokens().findings()),
             });
@@ -427,15 +425,11 @@ impl ReportOutput {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            calls: count(calls.iter()),
+            calls: totals.all().calls(),
             totals: Figures::of(totals.all())?,
             runs,
             findings: FindingsOutput::of(totals.all().tokens().findings()),
-            without_prompt: count(
-                calls
-                    .iter()
-                    .filter(|call| matches!(call.prompt(), Measured::Absent(_))),
-            ),
+            without_prompt: totals.all().without_prompt(),
             unreadable_records,
             cost: CostOutput {
                 computed: ComputedCost {
@@ -480,7 +474,7 @@ impl ReportOutput {
         ));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
         for run in &self.runs {
-            lines.push(format!("run: {}", run.run.text()));
+            lines.push(format!("run: {} (session {})", run.run.text(), run.session));
             lines.push(format!("  calls: {}", run.calls));
             figure_lines(&mut lines, &run.figures, "  ");
             let findings = run.findings.nonzero();
@@ -633,6 +627,7 @@ mod tests {
             },
             runs: vec![
                 RunOutput {
+                    session: "s1".to_owned(),
                     run: RunName::Main,
                     calls: 2,
                     figures: Figures {
@@ -643,6 +638,7 @@ mod tests {
                     findings: findings(1, 0),
                 },
                 RunOutput {
+                    session: "s2".to_owned(),
                     run: RunName::Agent {
                         id: "a1".to_owned(),
                         parent: ParentName::Main,
@@ -689,12 +685,12 @@ mod tests {
             r#""totals":{"tokens":{"value":{"input":6,"output":5,"cache_read":4,"cache_write":8,"total":23},"counted":3,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":3,"one_hour":3},"counted":2,"absent":1},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":2}},"#,
-            r#""runs":[{"run":{"kind":"main"},"calls":2,"#,
+            r#""runs":[{"session":"s1","run":{"kind":"main"},"calls":2,"#,
             r#""tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"counted":2,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0}},"#,
-            r#"{"run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
+            r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
             r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
             r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
@@ -762,7 +758,7 @@ findings:
   a differing observation was set apart: 1
 calls without a prompt id: 1
 unreadable records: 0
-run: main
+run: main (session s1)
   calls: 2
   tokens input: 1
   tokens output: 2
@@ -773,7 +769,7 @@ run: main
   reported cost: 0.5 usd (1 call counted, 1 not counted)
   findings:
     event and transcript tokens differ: 1
-run: agent a1, started by main
+run: agent a1, started by main (session s2)
   calls: 1
   tokens input: 5
   tokens output: 3

@@ -13,11 +13,13 @@
 //! nonempty ids time measured tokens cost attributes     values with rules
 //!                      \
 //!                   observation     Fact (what one path said), Observation (a
-//!                      |            received fact with its id), ObservationKey
+//!                      |            received fact with its id), ObservationKey,
+//!                      |            RunRef (a place in a session), Run (a
+//!                      |            session and a place: one run)
 //!                     call          Calls: observations joined by request id
 //!                    /    \
-//!               totals   reconcile  Figures with what they rest on; agreement
-//!                                   between the two paths
+//!               totals   reconcile  Figures with what they rest on, per Run;
+//!                                   agreement between the two paths
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same

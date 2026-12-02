@@ -4,14 +4,16 @@
 //! many could not be, and how many calls carry each kind of finding. The number
 //! and its evidence are one value that cannot be taken apart (REQ-27). Totals
 //! are given for the whole range and for each run, and the per-run figures add
-//! up to the whole (REQ-3).
+//! up to the whole (REQ-3), a run being a [`Run`].
 //!
 //! ```text
 //! Calls --Totals::of--> Totals
 //!                         |-- all()    RunTotals   every call
-//!                         `-- by_run() { RunRef -> RunTotals }   the same calls, split
+//!                         `-- by_run() { Run -> RunTotals }   the same calls, split
+//!                                        Run = session + place (RunRef)
 //!
-//! RunTotals { tokens, cache_write_split, reported_cost }   each a Figure
+//! RunTotals { calls, without_prompt,                     counts of the scope
+//!             tokens, cache_write_split, reported_cost } each a Figure
 //!
 //! per call, per figure:
 //!   value Present -> added into the value      counted += 1
@@ -24,7 +26,11 @@
 //! - A value that is absent is counted as absent and never added as zero
 //!   (REQ-4). `counted + absent` is the number of calls in the scope.
 //! - Every call is in the whole and in exactly one run, so the figures of the
-//!   runs add up to the figure of the whole (REQ-3, REQ-8).
+//!   runs add up to the figure of the whole (REQ-3, REQ-8). The same holds for
+//!   the number of calls and the number without a prompt id.
+//! - A call without a prompt id is one whose prompt is absent
+//!   ([`Measured::is_absent`]); it is counted here, once, so that nothing
+//!   outside the domain counts calls (REQ-8, ADR-44).
 //! - The token total and the cache-write split total are separate figures: the
 //!   split is not folded into the tokens.
 //! - Reported costs are summed exactly, with no float (REQ-6).
@@ -43,7 +49,7 @@ use std::collections::BTreeMap;
 use super::call::{Call, Calls, FindingCounts, increment};
 use super::cost::{Currency, Decimal, DecimalError, ReportedCost};
 use super::measured::Measured;
-use super::observation::RunRef;
+use super::observation::Run;
 use super::tokens::{CacheWriteSplit, TokenCounts, TokenError};
 
 /// Why a total cannot be formed.
@@ -92,12 +98,24 @@ impl<T> Figure<T> {
 /// The figures of one scope: the whole range, or one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTotals {
+    calls: u64,
+    without_prompt: u64,
     tokens: Figure<TokenCounts>,
     cache_write_split: Figure<CacheWriteSplit>,
     reported_cost: Figure<ReportedCost>,
 }
 
 impl RunTotals {
+    /// How many calls the scope holds.
+    pub fn calls(&self) -> u64 {
+        self.calls
+    }
+
+    /// How many of those calls have no prompt id (REQ-8, ADR-44).
+    pub fn without_prompt(&self) -> u64 {
+        self.without_prompt
+    }
+
     /// The token counts, kind by kind.
     pub fn tokens(&self) -> &Figure<TokenCounts> {
         &self.tokens
@@ -119,11 +137,13 @@ impl RunTotals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Totals {
     all: RunTotals,
-    by_run: BTreeMap<RunRef, RunTotals>,
+    by_run: BTreeMap<Run, RunTotals>,
 }
 
 /// A running sum for one scope.
 struct Accumulator {
+    calls: u64,
+    without_prompt: u64,
     tokens: TokenCounts,
     tokens_counted: u64,
     tokens_absent: u64,
@@ -139,6 +159,8 @@ struct Accumulator {
 impl Accumulator {
     fn new() -> Self {
         Self {
+            calls: 0,
+            without_prompt: 0,
             tokens: TokenCounts::new(0, 0, 0, 0),
             tokens_counted: 0,
             tokens_absent: 0,
@@ -153,6 +175,10 @@ impl Accumulator {
     }
 
     fn add(&mut self, call: &Call) -> Result<(), TotalsError> {
+        increment(&mut self.calls);
+        if call.prompt().is_absent() {
+            increment(&mut self.without_prompt);
+        }
         match call.tokens() {
             Measured::Present(tokens) => {
                 self.tokens = self.tokens.checked_add(tokens)?;
@@ -180,6 +206,8 @@ impl Accumulator {
 
     fn finish(self) -> RunTotals {
         RunTotals {
+            calls: self.calls,
+            without_prompt: self.without_prompt,
             tokens: Figure {
                 value: self.tokens,
                 counted: self.tokens_counted,
@@ -206,11 +234,11 @@ impl Totals {
     /// Sums the calls, for the whole range and for each run (REQ-3).
     pub fn of(calls: &Calls) -> Result<Totals, TotalsError> {
         let mut all = Accumulator::new();
-        let mut by_run: BTreeMap<RunRef, Accumulator> = BTreeMap::new();
+        let mut by_run: BTreeMap<Run, Accumulator> = BTreeMap::new();
         for call in calls.iter() {
             all.add(call)?;
             by_run
-                .entry(call.run().clone())
+                .entry(call.in_run())
                 .or_insert_with(Accumulator::new)
                 .add(call)?;
         }
@@ -228,9 +256,9 @@ impl Totals {
         &self.all
     }
 
-    /// The figures of each run, for every run that has a call. They add up to
-    /// [`Totals::all`].
-    pub fn by_run(&self) -> &BTreeMap<RunRef, RunTotals> {
+    /// The figures of each run, for every run that has a call, in the order of
+    /// [`Run`]: by session id, as text, then by place. They add up to [`Totals::all`].
+    pub fn by_run(&self) -> &BTreeMap<Run, RunTotals> {
         &self.by_run
     }
 }
@@ -241,9 +269,19 @@ mod tests {
 
     use super::*;
     use crate::domain::call::FindingKind;
+    use crate::domain::ids::SessionId;
     use crate::domain::measured::AbsentReason;
+    use crate::domain::observation::RunRef;
     use crate::domain::observation::fixtures::{FactSpec, agent, request};
     use crate::domain::observation::{ObservationKey, Parent};
+
+    fn run_in(session: &str, place: &RunRef) -> Run {
+        Run::new(
+            SessionId::try_from(session).expect("valid session id"),
+            place.clone(),
+        )
+    }
+
     fn calls_of(specs: &[FactSpec]) -> Calls {
         calls_with(specs, &BTreeSet::new())
     }
@@ -435,7 +473,12 @@ mod tests {
         let totals = Totals::of(&calls).expect("fits");
 
         assert_eq!(totals.by_run().len(), 3);
-        let per_run = |run: &RunRef| totals.by_run().get(run).expect("run present");
+        let per_run = |place: &RunRef| {
+            totals
+                .by_run()
+                .get(&run_in("s1", place))
+                .expect("run present")
+        };
         assert_eq!(
             per_run(&RunRef::Main).tokens().value(),
             &TokenCounts::new(1, 2, 3, 4)
@@ -499,6 +542,124 @@ mod tests {
             (all.reported_cost().counted(), all.reported_cost().absent())
         );
         assert_eq!((cost_counted, cost_absent), (3, 2));
+    }
+
+    #[test]
+    fn the_main_runs_of_two_sessions_are_two_runs_that_add_up_to_the_whole() {
+        let child = RunRef::Agent {
+            id: agent("child"),
+            parent: Parent::Main,
+        };
+        let calls = calls_of(&[
+            FactSpec::event("r1")
+                .session("sa")
+                .tokens(1, 2, 3, 4)
+                .split(1, 3),
+            FactSpec::event("r2")
+                .session("sa")
+                .tokens(10, 20, 30, 40)
+                .split(10, 30),
+            FactSpec::event("r3")
+                .session("sa")
+                .tokens(100, 200, 300, 400)
+                .split(100, 300)
+                .run(child.clone()),
+            FactSpec::event("r4")
+                .session("sb")
+                .tokens(1000, 2000, 3000, 4000)
+                .split(1000, 3000),
+        ]);
+        let totals = Totals::of(&calls).expect("fits");
+
+        let runs: Vec<&Run> = totals.by_run().keys().collect();
+        assert_eq!(
+            runs,
+            [
+                &run_in("sa", &RunRef::Main),
+                &run_in("sa", &child),
+                &run_in("sb", &RunRef::Main),
+            ]
+        );
+        let tokens_of = |session: &str, place: &RunRef| {
+            *totals.by_run()[&run_in(session, place)].tokens().value()
+        };
+        assert_eq!(
+            tokens_of("sa", &RunRef::Main),
+            TokenCounts::new(11, 22, 33, 44)
+        );
+        assert_eq!(
+            tokens_of("sa", &child),
+            TokenCounts::new(100, 200, 300, 400)
+        );
+        assert_eq!(
+            tokens_of("sb", &RunRef::Main),
+            TokenCounts::new(1000, 2000, 3000, 4000)
+        );
+        assert_eq!(totals.by_run()[&run_in("sa", &RunRef::Main)].calls(), 2);
+        assert_eq!(totals.by_run()[&run_in("sb", &RunRef::Main)].calls(), 1);
+
+        // Every call of a scope is counted or absent in its token figure.
+        for run_totals in totals.by_run().values().chain([totals.all()]) {
+            assert_eq!(
+                run_totals.tokens().counted() + run_totals.tokens().absent(),
+                run_totals.calls()
+            );
+        }
+
+        // The runs add up to the whole: tokens, calls and the figures' counts.
+        let mut sum = TokenCounts::new(0, 0, 0, 0);
+        let (mut counted, mut count) = (0, 0);
+        for run_totals in totals.by_run().values() {
+            sum = sum.checked_add(run_totals.tokens().value()).expect("fits");
+            counted += run_totals.tokens().counted();
+            count += run_totals.calls();
+        }
+        assert_eq!(&sum, totals.all().tokens().value());
+        assert_eq!(sum, TokenCounts::new(1111, 2222, 3333, 4444));
+        assert_eq!(counted, totals.all().tokens().counted());
+        assert_eq!(count, totals.all().calls());
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn the_calls_of_a_scope_and_those_without_a_prompt_id_are_counted_in_it() {
+        let child = RunRef::Agent {
+            id: agent("child"),
+            parent: Parent::Main,
+        };
+        let calls = calls_of(&[
+            FactSpec::event("r1").session("sa"),
+            FactSpec::event("r2").session("sa").no_prompt(),
+            FactSpec::event("r3").session("sb").no_prompt(),
+            FactSpec::event("r4")
+                .session("sb")
+                .no_prompt()
+                .run(child.clone()),
+            FactSpec::event("r5").session("sb").run(child.clone()),
+            FactSpec::event("r6").session("sb").run(child.clone()),
+        ]);
+        let totals = Totals::of(&calls).expect("fits");
+        assert_eq!(totals.all().calls(), 6);
+        assert_eq!(totals.all().without_prompt(), 3);
+        let of = |session: &str, place: &RunRef| {
+            let run_totals = &totals.by_run()[&run_in(session, place)];
+            (run_totals.calls(), run_totals.without_prompt())
+        };
+        assert_eq!(of("sa", &RunRef::Main), (2, 1));
+        assert_eq!(of("sb", &RunRef::Main), (1, 1));
+        assert_eq!(of("sb", &child), (3, 1));
+        let (calls_sum, without_sum) = totals
+            .by_run()
+            .values()
+            .fold((0, 0), |(c, w), t| (c + t.calls(), w + t.without_prompt()));
+        assert_eq!((calls_sum, without_sum), (6, 3));
+    }
+
+    #[test]
+    fn a_total_over_no_calls_has_no_calls_and_none_without_a_prompt() {
+        let totals = Totals::of(&calls_of(&[])).expect("fits");
+        assert_eq!(totals.all().calls(), 0);
+        assert_eq!(totals.all().without_prompt(), 0);
     }
 
     #[test]

@@ -28,6 +28,10 @@
 //!              DifferingReceived     a key of the call is in the differing set
 //!
 //! Call::agrees  =  presence is Both  and  there are no findings
+//!
+//! Call::run()     -> RunRef   the place in the call's session
+//! Call::in_run()  -> Run      the session and the place: the run the call is in
+//! Calls::of_run(&Run)         the calls of exactly that run
 //! ```
 //!
 //! Invariants:
@@ -37,6 +41,7 @@
 //!   are refused.
 //! - A call's tokens and cache-write split come from the same observation.
 //!   The event's and a transcript's are never added (REQ-1, ADR-41).
+//! - A call is in one [`Run`], taken from its session and its place.
 //! - A value that could not be chosen is absent, not zero (REQ-4).
 //! - A call has at most one finding of each kind.
 //! - A call never discards an observation's values: a mark says what a figure
@@ -67,7 +72,7 @@ use super::cost::ReportedCost;
 use super::ids::{ModelId, PromptId, RequestId, SessionId};
 use super::measured::{AbsentReason, Measured};
 use super::nonempty::NonEmpty;
-use super::observation::{Observation, ObservationKey, RunRef, SourcePath};
+use super::observation::{Observation, ObservationKey, Run, RunRef, SourcePath};
 use super::time::Timestamp;
 use super::tokens::{CacheWriteSplit, TokenCounts, TokenDiff, TokenError};
 
@@ -274,9 +279,19 @@ impl Call {
         &self.session
     }
 
-    /// Where the call ran (REQ-3, REQ-8).
+    /// Where the call's run sits in its session (REQ-3, REQ-8).
+    ///
+    /// This is the place only: the main run of every session is the same
+    /// [`RunRef::Main`]. [`Call::in_run`] says which run it is.
     pub fn run(&self) -> &RunRef {
         &self.run
+    }
+
+    /// The [`Run`] the call belongs to, built from its session and its place.
+    ///
+    /// The totals and [`Calls::of_run`] keep calls apart by it.
+    pub fn in_run(&self) -> Run {
+        Run::new(self.session.clone(), self.run.clone())
     }
 
     /// The model the call used.
@@ -408,13 +423,16 @@ impl Calls {
         self.0.is_empty()
     }
 
-    /// The calls that ran in exactly `run`.
+    /// The calls that ran in exactly `run`: the same session and the same
+    /// place in it.
     ///
     /// Calls of the runs that run started (children, grandchildren) are not
-    /// included, so this is the same split as the per-run totals (REQ-3,
-    /// REQ-8).
-    pub fn of_run<'a>(&'a self, run: &'a RunRef) -> impl Iterator<Item = &'a Call> {
-        self.0.iter().filter(move |call| call.run() == run)
+    /// included, and neither are calls of the same place in another session,
+    /// so this is the same split as the per-run totals (REQ-3, REQ-8).
+    pub fn of_run<'a>(&'a self, run: &'a Run) -> impl Iterator<Item = &'a Call> {
+        self.0
+            .iter()
+            .filter(move |call| call.session() == run.session() && call.run() == run.place())
     }
 }
 
@@ -1329,6 +1347,25 @@ mod tests {
         RunRef::from_ids(agent_id.map(agent), parent.map(agent)).expect("valid run")
     }
 
+    /// The run at `place` in the session `s1`, the session the fixtures use.
+    fn in_s1(place: &RunRef) -> Run {
+        in_session("s1", place)
+    }
+
+    fn in_session(session: &str, place: &RunRef) -> Run {
+        Run::new(
+            SessionId::try_from(session).expect("valid session id"),
+            place.clone(),
+        )
+    }
+
+    fn request_ids(calls: &Calls, run: &Run) -> Vec<String> {
+        calls
+            .of_run(run)
+            .map(|c| c.request_id().as_str().to_owned())
+            .collect()
+    }
+
     #[test]
     fn of_run_returns_exactly_the_calls_of_that_run_and_not_those_of_runs_it_started() {
         let main = RunRef::Main;
@@ -1340,21 +1377,15 @@ mod tests {
             FactSpec::event("r3").run(child.clone()),
             FactSpec::event("r4").run(grandchild.clone()),
         ]);
-        let ids = |run: &RunRef| -> Vec<String> {
-            calls
-                .of_run(run)
-                .map(|c| c.request_id().as_str().to_owned())
-                .collect()
-        };
-        assert_eq!(ids(&main), ["r1"]);
-        assert_eq!(ids(&child), ["r2", "r3"]);
-        assert_eq!(ids(&grandchild), ["r4"]);
+        assert_eq!(request_ids(&calls, &in_s1(&main)), ["r1"]);
+        assert_eq!(request_ids(&calls, &in_s1(&child)), ["r2", "r3"]);
+        assert_eq!(request_ids(&calls, &in_s1(&grandchild)), ["r4"]);
     }
 
     #[test]
     fn of_run_for_a_run_with_no_calls_is_empty() {
         let calls = calls_of(&[FactSpec::event("r1")]);
-        assert_eq!(calls.of_run(&run(Some("nobody"), None)).count(), 0);
+        assert_eq!(calls.of_run(&in_s1(&run(Some("nobody"), None))).count(), 0);
     }
 
     #[test]
@@ -1365,7 +1396,39 @@ mod tests {
             FactSpec::event("r1").run(under_main.clone()),
             FactSpec::event("r2").run(under_agent.clone()),
         ]);
-        assert_eq!(calls.of_run(&under_main).count(), 1);
-        assert_eq!(calls.of_run(&under_agent).count(), 1);
+        assert_eq!(calls.of_run(&in_s1(&under_main)).count(), 1);
+        assert_eq!(calls.of_run(&in_s1(&under_agent)).count(), 1);
+    }
+
+    #[test]
+    fn of_run_returns_only_the_main_calls_of_that_session() {
+        let calls = calls_of(&[
+            FactSpec::event("r1").session("sa"),
+            FactSpec::event("r2").session("sa"),
+            FactSpec::event("r3").session("sb"),
+            FactSpec::event("r4")
+                .session("sb")
+                .run(run(Some("child"), None)),
+        ]);
+        assert_eq!(
+            request_ids(&calls, &in_session("sa", &RunRef::Main)),
+            ["r1", "r2"]
+        );
+        assert_eq!(
+            request_ids(&calls, &in_session("sb", &RunRef::Main)),
+            ["r3"]
+        );
+        assert_eq!(calls.of_run(&in_session("sc", &RunRef::Main)).count(), 0);
+    }
+
+    #[test]
+    fn a_call_is_in_the_run_of_its_session_and_place_and_run_stays_the_place() {
+        let child = run(Some("child"), None);
+        let calls = calls_of(&[FactSpec::event("r1").session("sa").run(child.clone())]);
+        let call = calls.iter().next().expect("a call");
+        assert_eq!(call.run(), &child);
+        assert_eq!(call.in_run(), in_session("sa", &child));
+        assert_eq!(call.in_run().session(), call.session());
+        assert_eq!(call.in_run().place(), call.run());
     }
 }

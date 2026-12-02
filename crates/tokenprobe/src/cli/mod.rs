@@ -122,7 +122,6 @@ fn report(
     Ok(ReportOutput::new(
         location,
         session,
-        &calls,
         &totals,
         unreadable_records,
     )?)

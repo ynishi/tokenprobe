@@ -502,5 +502,5 @@ fn every_line_of_every_fixture_is_accounted_for_exactly_once() {
         );
         cases += 1;
     }
-    assert!(cases >= 9, "the fixtures were found");
+    assert!(cases >= 10, "the fixtures were found");
 }

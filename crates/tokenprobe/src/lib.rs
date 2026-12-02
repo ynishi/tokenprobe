@@ -113,12 +113,12 @@
 //! |--------|---------|
 //! | `v` | the version of the document, 1 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
-//! | `stored` | calls read in this run that were new |
-//! | `already_there` | calls read in this run that the ledger already held, the same |
-//! | `differing` | calls read in this run that differ from the one stored, and were set apart |
-//! | `unreadable` | inputs met in this run that could not be read, a repeated input counted each time |
+//! | `stored` | calls read in this import that were new |
+//! | `already_there` | calls read in this import that the ledger already held, the same |
+//! | `differing` | calls read in this import that differ from the one stored, and were set apart |
+//! | `unreadable` | inputs met in this import that could not be read, a repeated input counted each time |
 //! | `unreadable_records` | records of unreadable input the ledger holds now, one per distinct input |
-//! | `without_prompt` | calls read in this run whose prompt id could not be found |
+//! | `without_prompt` | facts read by this import, repeats of stored ones included, whose prompt id could not be found; not the same number as the `without_prompt` of the report, which counts calls |
 //! | `lines_not_about_a_call` | lines that yielded no call: `other_kinds` (a user line, say), `without_call_key` (a response with no request id or no usage) and `repeated` (a response line that repeats an earlier one) |
 //!
 //! ## `report [--session <ID>]`
@@ -148,7 +148,7 @@
 //! findings: no findings
 //! calls without a prompt id: 0
 //! unreadable records: 0
-//! run: main
+//! run: main (session e1000000-0000-4000-8000-000000000000)
 //!   calls: 1
 //!   tokens input: 1
 //!   tokens output: 2
@@ -157,13 +157,15 @@
 //!   tokens total: 10 (1 call counted, 0 not counted)
 //!   cache write split: 5 minutes 2, 1 hour 2 (1 call counted, 0 not counted)
 //!   reported cost: none counted (0 calls counted, 1 not counted)
-//! run: agent a0123456789abcdef, started by main
+//! run: agent a0123456789abcdef, started by main (session e1000000-0000-4000-8000-000000000000)
 //!   …
 //! ```
 //!
 //! A figure that counted no call is one line, `none counted`, and its `value`
 //! in the JSON output is `null`; it is never shown as zero. The findings of a
-//! run are printed under it when any is not zero.
+//! run are printed under it when any is not zero. Each block is one
+//! [`domain::observation::Run`], and its first line names the session and the
+//! run in it.
 //!
 //! With `--json` the output is one document, `ReportOutput` in
 //! `src/cli/output.rs`; `<figures>` stands for the three members `tokens`,
@@ -174,8 +176,8 @@
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
 //!  "calls":4,
 //!  "totals":{<figures>},
-//!  "runs":[{"run":{"kind":"main"},"calls":1,<figures>,"findings":{<findings>}},
-//!          {"run":{"kind":"agent","id":"…","parent":{"kind":"main"}},"calls":2,<figures>,"findings":{<findings>}}],
+//!  "runs":[{"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"main"},"calls":1,<figures>,"findings":{<findings>}},
+//!          {"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"agent","id":"…","parent":{"kind":"main"}},"calls":2,<figures>,"findings":{<findings>}}],
 //!  "findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,
 //!              "fields_differ":0,"split_mismatch":0,"differing_received":0},
 //!  "without_prompt":0,"unreadable_records":0,
@@ -195,7 +197,7 @@
 //! | `session` | the session asked for, or `null` for all |
 //! | `calls` | the calls in the report |
 //! | `totals` | the figures over every call in the report |
-//! | `runs` | one entry per run that has a call, in the order of the core's per-run map (the main run first, then agents by id): the run (`kind` `main`, or `agent` with its `id` and its `parent`, which is `main` or an agent), `calls` that ran in exactly that run, its figures and its `findings`; the runs' figures add up to `totals` |
+//! | `runs` | one entry per run that has a call, in the order of the core's per-run map (by session id, as text, then by place): the `session` the run belongs to, the run's place in it (`run`: `kind` `main`, or `agent` with its `id` and its `parent`, which is `main` or an agent), `calls` that ran in exactly that run, its figures and its `findings`; the runs' figures add up to `totals`. An entry of `runs` is named by its `session` and its `run` together; `run` alone repeats across sessions, since every session has a main run, and is not a key |
 //! | `tokens`, `cache_write_split`, `reported_cost` | a `value` (the sum over the calls counted, `null` when `counted` is 0), `counted` (calls added into it) and `absent` (calls whose value is absent, not added); the split is a figure of its own and is not folded into `tokens`; `amount` is a decimal string exactly as summed, never a float |
 //! | `findings` | how many calls carry each kind of finding; a finding marks a figure and never removes one |
 //! | `without_prompt` | calls whose prompt id is absent |

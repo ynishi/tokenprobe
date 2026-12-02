@@ -21,6 +21,9 @@
 //!                                  (Some a, None)     -> Agent a, parent Main
 //!                                  (Some a, Some p)   -> Agent a, parent Agent p
 //!                                  (None, Some _)     -> ParentWithoutAgent
+//!
+//! Run::new(session, place)         a run: the session and the RunRef in it
+//!   Main of session A  !=  Main of session B
 //! ```
 //!
 //! Invariants:
@@ -33,6 +36,7 @@
 //!   "first" observation is the order of that text.
 //! - A run's parent is only named when the run itself is named: a parent
 //!   without an agent cannot be built (ADR-21).
+//! - [`RunRef`] is only the place of a run; the run is a [`Run`].
 //!
 //! # Errors
 //!
@@ -119,10 +123,15 @@ pub enum RunRefError {
     ParentWithoutAgent,
 }
 
-/// Where a call ran: the main run, or an agent and who started it (ADR-21).
+/// Where a run sits in its session: the main run, or an agent and who started
+/// it (ADR-21, TERM-3).
+///
+/// It is a place, not a run: every session has a main run, so `Main` of one
+/// session and `Main` of another are the same place. The run itself is a
+/// [`Run`], which adds the session.
 ///
 /// Subagent calls are part of the total (REQ-3), and this is what lets them be
-/// told apart and grouped. It orders, so it can key a map.
+/// told apart within a session. It orders, so it can key a map.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunRef {
     /// The main run.
@@ -157,6 +166,36 @@ impl RunRef {
             }),
             (None, Some(_)) => Err(RunRefError::ParentWithoutAgent),
         }
+    }
+}
+
+/// One agent running once: a session and a place in it (TERM-3).
+///
+/// A run belongs to one session, and its [`RunRef`] names it only within that
+/// session: every session has a main run, and the main run has no id of its
+/// own. So a run is a session and a place in it, and calls are kept apart per
+/// `Run` (REQ-3). It orders, with the session first and then the place, so it
+/// can key a map.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Run {
+    session: SessionId,
+    place: RunRef,
+}
+
+impl Run {
+    /// The run at `place` in `session`.
+    pub fn new(session: SessionId, place: RunRef) -> Self {
+        Self { session, place }
+    }
+
+    /// The session the run belongs to.
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// Where the run sits in its session.
+    pub fn place(&self) -> &RunRef {
+        &self.place
     }
 }
 
@@ -700,5 +739,37 @@ mod tests {
         let under_main = RunRef::from_ids(Some(agent("a")), None).expect("valid");
         let under_agent = RunRef::from_ids(Some(agent("a")), Some(agent("p"))).expect("valid");
         assert_ne!(under_main, under_agent);
+    }
+
+    fn session(text: &str) -> SessionId {
+        SessionId::try_from(text).expect("valid session id")
+    }
+
+    #[test]
+    fn the_main_runs_of_two_sessions_are_two_runs() {
+        let first = Run::new(session("s1"), RunRef::Main);
+        let second = Run::new(session("s2"), RunRef::Main);
+        assert_ne!(first, second);
+        assert_eq!(first.session(), &session("s1"));
+        assert_eq!(first.place(), &RunRef::Main);
+    }
+
+    #[test]
+    fn runs_order_by_session_first_and_then_by_place() {
+        let agent_place = RunRef::from_ids(Some(agent("a")), None).expect("valid");
+        let mut runs = vec![
+            Run::new(session("s2"), RunRef::Main),
+            Run::new(session("s1"), agent_place.clone()),
+            Run::new(session("s1"), RunRef::Main),
+        ];
+        runs.sort();
+        assert_eq!(
+            runs,
+            vec![
+                Run::new(session("s1"), RunRef::Main),
+                Run::new(session("s1"), agent_place),
+                Run::new(session("s2"), RunRef::Main),
+            ]
+        );
     }
 }

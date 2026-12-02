@@ -52,7 +52,6 @@ use crate::app::ports::{
     AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, IgnoredLines,
     SourceError, StoreError, TranscriptSource, UnreadableLog,
 };
-use crate::domain::measured::Measured;
 
 /// How a run of [`import`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +68,7 @@ impl ImportReport {
         &self.ingest
     }
 
-    /// How many unreadable inputs were met in this run and recorded. The ledger
+    /// How many unreadable inputs were met in this import and recorded. The ledger
     /// keeps one record per distinct input, so this can be more than the number
     /// of records the ledger holds (`Ledger::unreadable_count`).
     pub fn unreadable(&self) -> u64 {
@@ -81,7 +80,12 @@ impl ImportReport {
         &self.ignored
     }
 
-    /// How many of the facts read have no prompt id (ADR-44).
+    /// How many of the facts read in this import have no prompt id (ADR-44).
+    ///
+    /// It counts facts handed to the intake by this import, repeats of a fact
+    /// the ledger already holds included. The report of the ledger counts
+    /// calls instead ([`RunTotals::without_prompt`](crate::domain::totals::RunTotals::without_prompt)); the two are not the same
+    /// number.
     pub fn without_prompt(&self) -> u64 {
         self.without_prompt
     }
@@ -131,7 +135,7 @@ pub fn import(
 
     let mut without_prompt: u64 = 0;
     for fact in &facts {
-        if matches!(fact.prompt(), Measured::Absent(_)) {
+        if fact.prompt().is_absent() {
             // One step per fact: the count cannot reach `u64::MAX`.
             without_prompt = without_prompt.saturating_add(1);
         }
@@ -153,6 +157,7 @@ mod tests {
         CounterIds, FakeDiffering, FakeSource, FakeStore, FakeUnreadable, FixedClock,
     };
     use crate::app::ports::{InputDigest, TranscriptBatch, UnreadableInput};
+    use crate::domain::measured::Measured;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::time::Timestamp;
 

@@ -15,9 +15,10 @@ use tokenprobe_core::app::ports::{Scope, SourceError};
 use tokenprobe_core::domain::call::{Call, Calls, FindingKind};
 use tokenprobe_core::domain::ids::{AgentId, PromptId, SessionId};
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
-use tokenprobe_core::domain::observation::{Parent, RunRef};
+use tokenprobe_core::domain::observation::{Parent, Run, RunRef};
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::domain::tokens::{CacheWriteSplit, TokenCounts};
+use tokenprobe_core::domain::totals::Totals;
 use tokenprobe_core::infra::ledger::{Ledger, open};
 
 /// The directory of the case `name` among the fixtures.
@@ -110,8 +111,17 @@ fn tokens_of(call: &Call) -> TokenCounts {
     }
 }
 
+fn session(id: &str) -> SessionId {
+    SessionId::try_from(id).expect("valid session id")
+}
+
+/// The run at `place` in the session `id`.
+fn run_in(id: &str, place: RunRef) -> Run {
+    Run::new(session(id), place)
+}
+
 /// The sum of the counts of the calls of `run`.
-fn total_of(calls: &Calls, run: &RunRef) -> TokenCounts {
+fn total_of(calls: &Calls, run: &Run) -> TokenCounts {
     calls
         .of_run(run)
         .fold(TokenCounts::new(0, 0, 0, 0), |sum, call| {
@@ -220,24 +230,109 @@ fn a_main_session_with_a_subagent_and_a_nested_one_has_three_runs_in_one_session
     assert_eq!(call_of(&calls, &request("ee02", 4)).run(), &grandchild);
 
     // The totals of each run are the sums of its own calls.
-    assert_eq!(total_of(&calls, &main), TokenCounts::new(1, 2, 3, 4));
+    let id = "e1000000-0000-4000-8000-000000000000";
     assert_eq!(
-        total_of(&calls, &child),
+        total_of(&calls, &run_in(id, main)),
+        TokenCounts::new(1, 2, 3, 4)
+    );
+    assert_eq!(
+        total_of(&calls, &run_in(id, child)),
         TokenCounts::new(110, 220, 330, 440)
     );
     assert_eq!(
-        total_of(&calls, &grandchild),
+        total_of(&calls, &run_in(id, grandchild)),
         TokenCounts::new(1000, 2000, 3000, 4000)
     );
 
     // One session across the three files.
-    let session = SessionId::try_from("e1000000-0000-4000-8000-000000000000").expect("valid");
-    assert!(calls.iter().all(|call| call.session() == &session));
+    assert!(calls.iter().all(|call| call.session() == &session(id)));
 
     // Their prompt is the one the main session's user line carries, in each file.
     let expected = prompt("e1000000-0000-4000-8000-0000000000b1");
     assert!(calls.iter().all(|call| call.prompt() == &expected));
     assert_eq!(files_under(&dir.join("facts")).len(), 4);
+}
+
+const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
+const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
+
+#[test]
+fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger() {
+    let (ledger, _, report) = imported("two_sessions", "two_sessions");
+    assert_eq!(report.ingest().created(), 5);
+    assert_eq!(report.unreadable(), 0);
+    assert_eq!(report.without_prompt(), 0);
+    // The four user lines, one for each file.
+    assert_eq!(report.ignored().other_kinds(), 4);
+
+    let calls = calls_of(&ledger);
+    assert_eq!(calls.len(), 5);
+    let totals = Totals::of(&calls).expect("totals");
+
+    let main_a = run_in(SESSION_A, RunRef::Main);
+    let agent_a = run_in(
+        SESSION_A,
+        RunRef::from_ids(Some(agent("a5555555555555555")), None).expect("a run"),
+    );
+    let main_b = run_in(SESSION_B, RunRef::Main);
+    let agent_b = run_in(
+        SESSION_B,
+        RunRef::from_ids(Some(agent("a6666666666666666")), None).expect("a run"),
+    );
+    // By session, and within a session the main run first.
+    let runs: Vec<&Run> = totals.by_run().keys().collect();
+    assert_eq!(runs, [&main_a, &agent_a, &main_b, &agent_b]);
+
+    let figures = |run: &Run| {
+        let run_totals = &totals.by_run()[run];
+        (run_totals.calls(), *run_totals.tokens().value())
+    };
+    assert_eq!(figures(&main_a), (2, TokenCounts::new(11, 22, 33, 44)));
+    assert_eq!(figures(&agent_a), (1, TokenCounts::new(100, 200, 300, 400)));
+    assert_eq!(
+        figures(&main_b),
+        (1, TokenCounts::new(1000, 2000, 3000, 4000))
+    );
+    assert_eq!(
+        figures(&agent_b),
+        (1, TokenCounts::new(10000, 20000, 30000, 40000))
+    );
+    // `of_run` keeps the two main runs apart as well.
+    assert_eq!(total_of(&calls, &main_a), TokenCounts::new(11, 22, 33, 44));
+    assert_eq!(
+        total_of(&calls, &main_b),
+        TokenCounts::new(1000, 2000, 3000, 4000)
+    );
+
+    // The runs add up to the whole.
+    let all = totals.all();
+    assert_eq!(all.calls(), 5);
+    assert_eq!(all.without_prompt(), 0);
+    assert_eq!(
+        all.tokens().value(),
+        &TokenCounts::new(11111, 22222, 33333, 44444)
+    );
+    assert_eq!(all.tokens().counted(), 5);
+    let summed = totals
+        .by_run()
+        .values()
+        .fold(TokenCounts::new(0, 0, 0, 0), |sum, run_totals| {
+            sum.checked_add(run_totals.tokens().value()).expect("fits")
+        });
+    assert_eq!(&summed, all.tokens().value());
+
+    // One session is two runs.
+    let only_a = ledger
+        .calls(&Scope::Session(session(SESSION_A)))
+        .expect("calls");
+    let totals_a = Totals::of(&only_a).expect("totals");
+    let runs_a: Vec<&Run> = totals_a.by_run().keys().collect();
+    assert_eq!(runs_a, [&main_a, &agent_a]);
+    assert_eq!(totals_a.all().calls(), 3);
+    assert_eq!(
+        totals_a.all().tokens().value(),
+        &TokenCounts::new(111, 222, 333, 444)
+    );
 }
 
 #[test]
