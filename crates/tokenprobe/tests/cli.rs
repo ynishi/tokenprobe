@@ -214,6 +214,9 @@ fn the_report_of_the_nested_session_has_its_totals_and_three_runs_that_add_up() 
 
     let runs = report["runs"].as_array().expect("runs is a list");
     assert_eq!(runs.len(), 3);
+    for run in runs {
+        assert_eq!(run["session"], NESTED_SESSION);
+    }
 
     // The main run.
     assert_eq!(runs[0]["run"]["kind"], "main");
@@ -272,6 +275,123 @@ fn a_report_of_the_session_is_the_whole_report_and_of_another_session_is_empty()
     assert_eq!(other["totals"]["tokens"]["value"], Value::Null);
     assert_eq!(other["totals"]["tokens"]["counted"], 0);
     assert_eq!(other["runs"], Value::Array(Vec::new()));
+}
+
+const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
+const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
+const AGENT_A: &str = "a5555555555555555";
+const AGENT_B: &str = "a6666666666666666";
+
+#[test]
+fn the_main_runs_of_two_sessions_are_two_runs_in_the_report_of_the_whole_ledger() {
+    let ledger = imported("report_two_sessions", "two_sessions");
+    let output = in_ledger(&ledger, true, &["report"]);
+    // The entry of a run starts with its session.
+    assert!(
+        output.stdout.contains(r#""runs":[{"session":""#),
+        "{}",
+        output.stdout
+    );
+    let report = document(&output);
+
+    assert_eq!(report["session"], Value::Null);
+    assert_eq!(report["calls"], 5);
+    assert_eq!(report["without_prompt"], 0);
+    assert_eq!(report["totals"]["tokens"]["value"]["input"], 11111);
+    assert_eq!(report["totals"]["tokens"]["value"]["total"], 111110);
+
+    // By session, and within a session the main run first.
+    let runs = report["runs"].as_array().expect("runs is a list");
+    assert_eq!(runs.len(), 4);
+    let sessions: Vec<&Value> = runs.iter().map(|run| &run["session"]).collect();
+    assert_eq!(sessions, [SESSION_A, SESSION_A, SESSION_B, SESSION_B]);
+
+    assert_eq!(runs[0]["run"]["kind"], "main");
+    assert_eq!(runs[0]["calls"], 2);
+    assert_eq!(runs[0]["tokens"]["value"]["input"], 11);
+    assert_eq!(runs[0]["tokens"]["value"]["total"], 110);
+
+    assert_eq!(runs[1]["run"]["kind"], "agent");
+    assert_eq!(runs[1]["run"]["id"], AGENT_A);
+    assert_eq!(runs[1]["run"]["parent"]["kind"], "main");
+    assert_eq!(runs[1]["calls"], 1);
+    assert_eq!(runs[1]["tokens"]["value"]["input"], 100);
+    assert_eq!(runs[1]["tokens"]["value"]["total"], 1000);
+
+    assert_eq!(runs[2]["run"]["kind"], "main");
+    assert_eq!(runs[2]["calls"], 1);
+    assert_eq!(runs[2]["tokens"]["value"]["input"], 1000);
+    assert_eq!(runs[2]["tokens"]["value"]["total"], 10000);
+
+    assert_eq!(runs[3]["run"]["kind"], "agent");
+    assert_eq!(runs[3]["run"]["id"], AGENT_B);
+    assert_eq!(runs[3]["calls"], 1);
+    assert_eq!(runs[3]["tokens"]["value"]["input"], 10000);
+    assert_eq!(runs[3]["tokens"]["value"]["total"], 100000);
+
+    // The runs add up to the whole.
+    for kind in KINDS {
+        let sum: u64 = runs
+            .iter()
+            .map(|run| run["tokens"]["value"][kind].as_u64().expect("a count"))
+            .sum();
+        assert_eq!(
+            Value::from(sum),
+            report["totals"]["tokens"]["value"][kind],
+            "{kind}"
+        );
+    }
+    let calls: u64 = runs
+        .iter()
+        .map(|run| run["calls"].as_u64().expect("a count"))
+        .sum();
+    assert_eq!(Value::from(calls), report["calls"]);
+}
+
+#[test]
+fn a_report_of_one_of_two_sessions_has_only_the_runs_of_that_session() {
+    let ledger = imported("report_one_of_two", "two_sessions");
+    let report = report(&ledger, &["--session", SESSION_A]);
+
+    assert_eq!(report["session"], SESSION_A);
+    assert_eq!(report["calls"], 3);
+    let runs = report["runs"].as_array().expect("runs is a list");
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        assert_eq!(run["session"], SESSION_A);
+    }
+    assert_eq!(runs[0]["run"]["kind"], "main");
+    assert_eq!(runs[0]["calls"], 2);
+    assert_eq!(runs[1]["run"]["id"], AGENT_A);
+    // 110 of the main run and 1000 of the subagent.
+    assert_eq!(report["totals"]["tokens"]["value"]["total"], 1110);
+}
+
+#[test]
+fn the_text_of_a_report_of_two_sessions_names_the_session_of_each_run() {
+    let ledger = imported("text_two_sessions", "two_sessions");
+    let output = in_ledger(&ledger, false, &["report"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let text = &output.stdout;
+    let main_runs: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("run: main"))
+        .collect();
+    assert_eq!(
+        main_runs,
+        [
+            format!("run: main (session {SESSION_A})"),
+            format!("run: main (session {SESSION_B})"),
+        ]
+    );
+    has_line(
+        text,
+        &format!("run: agent {AGENT_A}, started by main (session {SESSION_A})"),
+    );
+    has_line(
+        text,
+        &format!("run: agent {AGENT_B}, started by main (session {SESSION_B})"),
+    );
 }
 
 #[test]
@@ -414,11 +534,14 @@ fn the_text_output_has_labelled_lines_and_no_json() {
     has_line(text, "findings: no findings");
     has_line(text, "calls without a prompt id: 0");
     has_line(text, "unreadable records: 0");
-    has_line(text, "run: main");
-    has_line(text, &format!("run: agent {CHILD}, started by main"));
+    has_line(text, &format!("run: main (session {NESTED_SESSION})"));
     has_line(
         text,
-        &format!("run: agent {GRANDCHILD}, started by agent {CHILD}"),
+        &format!("run: agent {CHILD}, started by main (session {NESTED_SESSION})"),
+    );
+    has_line(
+        text,
+        &format!("run: agent {GRANDCHILD}, started by agent {CHILD} (session {NESTED_SESSION})"),
     );
     has_line(
         text,

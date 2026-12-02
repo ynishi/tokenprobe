@@ -15,6 +15,7 @@ and below `<session id>/subagents/` the files `agent-<agent id>.jsonl` and
 |-----------|---------------|
 | `dedupe` | One response written as three lines with the same usage: one fact. |
 | `nested` | A main session, a subagent it started, and a subagent that one started: three runs, one session. |
+| `two_sessions` | Two sessions in one project directory, each with a main run and one subagent, the two subagents with different agent ids: four runs, two of them main runs, which must stay apart. |
 | `prompts` | The prompt id reached through an attachment line and a tool-result line; a second turn; a chain with an unknown parent; a chain that loops; a subagent's own root line. |
 | `differing` | One response with two different usages, the first one repeated afterwards. |
 | `unreadable` | A line that is not JSON, a line with a negative count, a line with a time that is not a time, and valid lines around them. |

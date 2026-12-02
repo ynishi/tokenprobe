@@ -36,9 +36,23 @@ pub enum Measured<T> {
     Absent(AbsentReason),
 }
 
+impl<T> Measured<T> {
+    /// Whether the value is absent, whatever the reason.
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent(_))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_absent_whatever_the_reason_and_a_present_zero_is_not() {
+        assert!(Measured::<u64>::Absent(AbsentReason::NotCarried).is_absent());
+        assert!(Measured::<u64>::Absent(AbsentReason::AmbiguousTranscript).is_absent());
+        assert!(!Measured::Present(0u64).is_absent());
+    }
 
     #[test]
     fn present_values_are_equal_when_their_contents_are() {

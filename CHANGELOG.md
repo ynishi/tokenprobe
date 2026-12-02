@@ -24,3 +24,8 @@ and this project adheres to
 - The `tokenprobe` command with `import` and `report`: import session
   transcripts into a ledger and report its calls, tokens and reported cost,
   in all and per run, as text or as JSON.
+
+### Fixed
+
+- The report kept the main runs of different sessions as one run. Each entry
+  per run now names its session, and the runs of different sessions are apart.
