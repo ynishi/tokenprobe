@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796171080008,
+  "expires": null,
+  "frame": [],
+  "id": "01a23423-a170-70fe-8652-cadc4b84f48c",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Approved again after the wording was corrected in local review, before the first push: ADR-34 no longer says the repository was public from its first commit, ADR-35 amends ADR-3 and names when cvr is looked at again, ADR-37 names the stage",
+  "revision": "7e972b9d46b2478c62d0415c167d53fa0cfe5129",
+  "seen": "sha256:5c8010e7a36d9a42d952ba77823d4f5060c9284be0a3066da10ea921d5481dc6",
+  "seen_address": "c603cb2324d092cd5fbb4245d8ccbfe36f00bf74",
+  "subject": "01a23206-1cc7-777c-9625-e48e34b75e92",
+  "v": 1,
+  "verb": "approve"
+}
