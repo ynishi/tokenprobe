@@ -64,10 +64,13 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
-    /// Write the calls of the ledger for another tool to read, one JSON line
-    /// each, between a line that says what the lines are and a line that counts
-    /// them. The ledger must exist; import creates it. The global --json changes
-    /// nothing here: the output is always JSON.
+    /// Write the calls of the ledger for another tool to read, as JSON lines.
+    /// With the format json, one line for each call between a line that says
+    /// what the lines are and a line that counts them; with otel-genai, one
+    /// line for each call that has a time, a trace of one span in the form of
+    /// the OpenTelemetry GenAI conventions. The ledger must exist; import
+    /// creates it. The global --json changes nothing here: the output is always
+    /// JSON.
     Export {
         /// The form of the output. Required.
         #[arg(long, value_enum, required = true, value_name = "FORMAT")]
@@ -115,8 +118,11 @@ pub(crate) enum Command {
 /// The forms `export` writes. The names are the values of `--format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum ExportFormat {
-    /// The calls as JSON lines.
+    /// The calls as JSON lines, with a header and an end.
     Json,
+    /// The calls as spans of the OpenTelemetry GenAI conventions, one trace of
+    /// one span to a line.
+    OtelGenai,
 }
 
 #[cfg(test)]
@@ -240,10 +246,37 @@ mod tests {
     }
 
     #[test]
+    fn export_takes_the_format_otel_genai_with_the_same_options() {
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "export",
+            "--format",
+            "otel-genai",
+            "--session",
+            "s1",
+            "--prices",
+            "t.json",
+        ])
+        .expect("parsed");
+        match args.command {
+            Command::Export {
+                format,
+                session,
+                prices,
+            } => {
+                assert_eq!(format, ExportFormat::OtelGenai);
+                assert_eq!(session.as_deref(), Some("s1"));
+                assert_eq!(prices, Some(PathBuf::from("t.json")));
+            }
+            other => panic!("expected export, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn export_without_a_format_or_with_another_value_is_a_usage_error() {
         let error = Args::try_parse_from(["tokenprobe", "export"]).expect_err("refused");
         assert!(error.use_stderr());
-        for value in ["otel-genai", "csv", "JSON", ""] {
+        for value in ["csv", "JSON", "otel_genai", ""] {
             let error = Args::try_parse_from(["tokenprobe", "export", "--format", value])
                 .expect_err("refused");
             assert!(error.use_stderr(), "{value:?}");

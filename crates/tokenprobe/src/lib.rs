@@ -39,7 +39,10 @@
 //! (`infra::claude_code::decode`, used through
 //! `infra::ledger::Ledger::receive_events`), and the price table a user writes
 //! (`infra::prices::read`, which makes the table the domain prices calls with,
-//! and `infra::rfc3339`, the one place a date or a time is read from text).
+//! and `infra::rfc3339`, the one place a date or a time is read from text), and
+//! the translation of calls into the spans of the OpenTelemetry GenAI
+//! conventions (`infra::otel_genai::export`), with the names under which the
+//! core's kinds are written to the outside (`infra::wire_names`).
 //!
 //! # Command line
 //!
@@ -394,13 +397,19 @@
 //! ## `export --format <FORMAT> [--session <ID>] [--prices <FILE>]`
 //!
 //! Writes the calls of the ledger, for every session or for the one given, for
-//! another tool to read: a line that says what the lines are, one line for each
-//! call, and a line that counts them. `--format` is required, and a value the
-//! parser does not list (`tokenprobe export --help`) is a usage error. `--session` and
-//! `--prices` are those of `report`: with `--prices` each call carries what the
-//! table made of it (see "With a price table" above), and the table is read
-//! before anything is written. The global `--json` changes nothing, since an
-//! export is always JSON. As `report` does, `export` needs a ledger that exists.
+//! another tool to read, as lines of JSON. `--format` is required and names the
+//! form of the lines: `json`, the ledger's own form, or `otel-genai`, the spans
+//! of the OpenTelemetry GenAI conventions. A value the parser does not list
+//! (`tokenprobe export --help`) is a usage error. `--session` and `--prices` are
+//! those of `report`: with `--prices` each call carries what the table made of
+//! it (see "With a price table" above), and the table is read before anything is
+//! written. The global `--json` changes nothing, since an export is always JSON.
+//! As `report` does, `export` needs a ledger that exists.
+//!
+//! ### `--format json`
+//!
+//! A line that says what the lines are, one line for each call, and a line that
+//! counts them.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger export --format json --prices prices.json
@@ -488,6 +497,146 @@
 //! A tool that wants the totals takes them from `report`, or adds the calls: an
 //! export carries the counted unit and what each value of it rests on, and no
 //! total.
+//!
+//! ### `--format otel-genai`
+//!
+//! Writes each call that has a time as one inference span of the OpenTelemetry
+//! GenAI conventions (REQ-39, ADR-52), in the form of the OpenTelemetry file
+//! exporter for OTLP's JSON: one line is one trace of one resource, one scope and
+//! the one span of a call. It has no header line and no end line. This section
+//! is the one description of the form; the module doc of [`infra::otel_genai`] is
+//! about the code that writes it.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger export --format otel-genai --prices prices.json
+//! {"resourceSpans":[{"resource":…,"scopeSpans":[{"scope":…,"spans":[{…}]}]}]}
+//! {"resourceSpans":[{"resource":…,"scopeSpans":[{"scope":…,"spans":[{…}]}]}]}
+//! ```
+//!
+//! A line, shown here on several lines to be read (it is written on one). The
+//! call is made up: 10 input, 20 output, 300 cache reads and 40 cache writes,
+//! with a reported cost and a price table:
+//!
+//! ```text
+//! {"resourceSpans":[{
+//!   "resource":{"attributes":[{"key":"service.name","value":{"stringValue":"tokenprobe"}}]},
+//!   "scopeSpans":[{
+//!     "scope":{"name":"tokenprobe","version":"<the version of tokenprobe>","attributes":[
+//!       {"key":"tokenprobe.semconv.genai","value":{"stringValue":"0.1.0"}},
+//!       {"key":"tokenprobe.conversion.gen_ai.usage.input_tokens",
+//!        "value":{"stringValue":"input + cache_read + cache_write; the ledger's input excludes cache"}},
+//!       {"key":"tokenprobe.span.time",
+//!        "value":{"stringValue":"start and end are the time the call happened; the duration is not known"}},
+//!       {"key":"tokenprobe.export.calls_without_time","value":{"intValue":"0"}}]},
+//!     "spans":[{
+//!       "traceId":"<32 hex digits>","spanId":"<16 hex digits>",
+//!       "name":"chat example-model-small","kind":3,
+//!       "startTimeUnixNano":"1767225600000000000","endTimeUnixNano":"1767225600000000000",
+//!       "attributes":[
+//!         {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+//!         {"key":"gen_ai.provider.name","value":{"stringValue":"anthropic"}},
+//!         {"key":"gen_ai.response.model","value":{"stringValue":"example-model-small"}},
+//!         {"key":"gen_ai.conversation.id","value":{"stringValue":"e1000000-0000-4000-8000-000000000000"}},
+//!         {"key":"gen_ai.usage.input_tokens","value":{"intValue":"350"}},
+//!         {"key":"gen_ai.usage.output_tokens","value":{"intValue":"20"}},
+//!         {"key":"gen_ai.usage.cache_read.input_tokens","value":{"intValue":"300"}},
+//!         {"key":"gen_ai.usage.cache_write.input_tokens","value":{"intValue":"40"}},
+//!         {"key":"tokenprobe.usage.input_tokens_excluding_cache","value":{"intValue":"10"}},
+//!         {"key":"tokenprobe.request_id","value":{"stringValue":"req_ex01"}},
+//!         {"key":"tokenprobe.run.kind","value":{"stringValue":"main"}},
+//!         {"key":"tokenprobe.prompt.id","value":{"stringValue":"p1"}},
+//!         {"key":"tokenprobe.presence","value":{"stringValue":"both"}},
+//!         {"key":"tokenprobe.marks","value":{"arrayValue":{"values":[]}}},
+//!         {"key":"tokenprobe.cache_write.five_minutes","value":{"intValue":"40"}},
+//!         {"key":"tokenprobe.cache_write.one_hour","value":{"intValue":"0"}},
+//!         {"key":"tokenprobe.cost.reported.amount","value":{"stringValue":"0.000123"}},
+//!         {"key":"tokenprobe.cost.reported.currency","value":{"stringValue":"usd"}},
+//!         {"key":"tokenprobe.cost.computed.state","value":{"stringValue":"priced"}},
+//!         {"key":"tokenprobe.cost.computed.amount","value":{"stringValue":"0.00021"}},
+//!         {"key":"tokenprobe.price_table.version","value":{"stringValue":"example-2026-12"}},
+//!         {"key":"tokenprobe.price_table.date","value":{"stringValue":"2026-12-01"}},
+//!         {"key":"tokenprobe.price_table.currency","value":{"stringValue":"usd"}},
+//!         {"key":"tokenprobe.price_table.sha256","value":{"stringValue":"<64 hex digits>"}}]}]}]}]}
+//! ```
+//!
+//! The form of a line is OTLP's JSON: the members are in lower camel case, an id
+//! is in lower-case hexadecimal, a 64-bit integer (a time, a count) is a decimal
+//! string, and the kind of a span is the integer 3, a client's. A span is not
+//! nested in another: the session and the run of a call are attributes of its
+//! span. The members of a line besides its attributes are these (the attributes
+//! of the scope are the next table):
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `resource` | the one attribute `service.name`, `tokenprobe` |
+//! | `scope` | its `name`, `tokenprobe`, its `version`, the version of tokenprobe that wrote the line, and its attributes |
+//! | `traceId` | 16 bytes: the first 16 of the SHA-256 of the text `tokenprobe trace`, a line break and the session id, so that the calls of one session are one trace (ADR-54) |
+//! | `spanId` | 8 bytes: the first 8 of the SHA-256 of the text `tokenprobe span`, a line break and the request id (ADR-54) |
+//! | `name` | `chat` and the call's model: the name the conventions suggest, made of the operation and the model, with the model that answered, as the ledger records it |
+//! | `kind` | 3 |
+//! | `startTimeUnixNano`, `endTimeUnixNano` | both are the time the call happened, as the nanoseconds since the Unix epoch in a string: the ledger knows when a call happened and not how long it took, so a span has no length (ADR-53). A call that happened before 1970 cannot be written, and is an error |
+//!
+//! Neither id is random, so the same ledger exported again gives the same ids. An
+//! id that would come out as all zero bytes, which OTLP does not accept, has its
+//! last byte set to 1.
+//!
+//! The attributes of the scope are written on every line, and are what a reader
+//! needs to read the line right:
+//!
+//! | attribute | meaning |
+//! |-----------|---------|
+//! | `tokenprobe.semconv.genai` | the version of the GenAI conventions the line follows, `0.1.0` (see Compatibility) |
+//! | `tokenprobe.conversion.gen_ai.usage.input_tokens` | how `gen_ai.usage.input_tokens` is made from the ledger's input: `input + cache_read + cache_write`. The ledger's input excludes cache (REQ-5), and the conventions' includes it |
+//! | `tokenprobe.span.time` | what the time of a span is: start and end are the time the call happened, and the duration is not known |
+//! | `tokenprobe.export.calls_without_time` | how many calls were not made spans, for having no time (below); the same number on every line |
+//!
+//! The attributes of a span. Those that start with `gen_ai.` are the
+//! conventions' names; every other name is under `tokenprobe.`, because the
+//! conventions do not name it, a cost included (ADR-52):
+//!
+//! | attribute | value |
+//! |-----------|-------|
+//! | `gen_ai.operation.name` | `chat` |
+//! | `gen_ai.provider.name` | `anthropic`, the conventions' value for that provider: every call of the ledger comes from one provider's records |
+//! | `gen_ai.response.model` | the call's model as the ledger records it, which was read from the response; it is not written as the request's model |
+//! | `gen_ai.conversation.id` | the call's session id, as the ledger holds it |
+//! | `gen_ai.usage.input_tokens` | the ledger's input plus the cache reads plus the cache writes, added with checked arithmetic; a sum that does not fit 64 bits is an error. Not written when the call's tokens are absent |
+//! | `gen_ai.usage.output_tokens` | the output. Not written when the tokens are absent |
+//! | `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | the cache reads and the cache writes, as they are: they are included in `gen_ai.usage.input_tokens`, and are not added to it again. Not written when 0, as the conventions ask, nor when the tokens are absent |
+//! | `tokenprobe.usage.input_tokens_excluding_cache` | the ledger's own input, which excludes cache; written whenever the tokens are there, 0 included |
+//! | `tokenprobe.tokens.absent` | why the tokens are absent (`not_carried`, or `ambiguous_transcript`), when they are: no usage attribute is written for them, and none is 0 |
+//! | `tokenprobe.request_id` | the call's request id; it is not written as `gen_ai.response.id`, which is the id of a completion |
+//! | `tokenprobe.run.kind`, `tokenprobe.run.agent_id` | the call's run: `main`, or `agent` with the agent's id. The kind and the id are two attributes, so an agent whose id is `main` is still told from the main run |
+//! | `tokenprobe.run.parent.kind`, `tokenprobe.run.parent.agent_id` | for an agent's run, the kind of the run that started it, `main` or `agent`, and, when an agent started it, that agent's id |
+//! | `tokenprobe.prompt.id`, `tokenprobe.prompt.absent` | the prompt id, or why it is absent |
+//! | `tokenprobe.presence` | which paths observed the call: `event_only`, `transcript_only` or `both` |
+//! | `tokenprobe.marks` | an array of the kinds of mark the call carries, in the order of the kinds, by the names `findings` uses in `report`; empty when nothing was found. Only the kinds are written: the values a mark carries (both paths' tokens, say) are not, and are in the `marks` of `--format json` |
+//! | `tokenprobe.cache_write.five_minutes`, `tokenprobe.cache_write.one_hour`, `tokenprobe.cache_write.split_absent` | the cache writes by lifetime, or why the split is absent |
+//! | `tokenprobe.cost.reported.amount`, `tokenprobe.cost.reported.currency`, `tokenprobe.cost.reported.absent` | the cost the provider reported, as a decimal string, with its currency, or why it is absent |
+//! | `tokenprobe.cost.computed.state` | `priced`, `unpriced` or `not_computed`, as the `state` of `computed_cost` in the JSON form says |
+//! | `tokenprobe.cost.computed.amount` | for a call that is priced, the computed cost as a decimal string, never rounded, in the currency of the table (`tokenprobe.price_table.currency`) |
+//! | `tokenprobe.cost.computed.unpriced`, `tokenprobe.cost.computed.unpriced_cause` | for a call that is unpriced, the reason, by the names of the `unpriced` of `report`, and, for the reasons that rest on a value that is absent, why it is absent |
+//! | `tokenprobe.price_table.version`, `tokenprobe.price_table.date`, `tokenprobe.price_table.currency`, `tokenprobe.price_table.sha256` | the table a computed cost, or an unpriced call, came from, as `table` of the JSON form writes it: its version, date, currency and the SHA-256 of its file (ADR-47). Written for every call when a table was given, a call that could not be priced included, and for none when no table was given |
+//!
+//! A call with no time is not a span: a time of 0 would be read as a real moment
+//! (REQ-4, ADR-53). It is counted instead. The number is the attribute
+//! `tokenprobe.export.calls_without_time` of every line, and, when it is not 0,
+//! the command writes one line on standard error after the output, such as
+//!
+//! ```text
+//! tokenprobe: notice: 2 calls have no time and were not exported as spans; export --format json carries them
+//! ```
+//!
+//! The exit code stays 0. The JSON form carries every call, the ones with no time
+//! included.
+//!
+//! The conventions are those of semantic-conventions-genai, version 0.1.0; the
+//! attributes of GenAI in it all have the stability Development, and the names
+//! and rules were read from their sources on 2026-12-02, which ADR-52 lists. The
+//! names are those of semantic-conventions-genai, not those of the older
+//! semantic-conventions, whose `gen_ai.` names are deprecated. The form has no
+//! `v` of its own: it is OTLP's file exporter form, and the version of the
+//! conventions is the attribute of the scope above (see Compatibility).
 //!
 //! ## `listen [--port <PORT>]`
 //!
@@ -597,6 +746,12 @@
 //! for each line of its document whatever `--json` says. The text
 //! has no colour and no layout that depends on the width of the terminal.
 //!
+//! Standard error holds the error, when there is one, and a notice:
+//! `export --format otel-genai` writes the line
+//! `tokenprobe: notice: <sentence>` after its output when it left out calls that
+//! have no time (see its section above). A notice is not an error: it does not
+//! change the exit code, and standard output is whole.
+//!
 //! A usage error (a wrong argument, or no command) is the argument parser's
 //! own text on standard error, which is several lines. Every other error is one
 //! line, `tokenprobe: <message>`, on standard error, with the causes after the
@@ -607,9 +762,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and a call that could not be priced does not change its code |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
 //! | 1 | the command answered no: `reconcile` found a call the two paths do not agree about. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total or a computed cost does not fit (a price or a count of a size no real table has), or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -628,6 +783,17 @@
 //! other documents: a reader that ignores a member of a line it does not know
 //! stays correct, and the meaning or the type of a member changes only with `v`
 //! raised.
+//!
+//! `export --format otel-genai` has no `v`: its lines are not a document of
+//! tokenprobe's, but the form of the OpenTelemetry file exporter for OTLP's JSON,
+//! with the names and rules of the GenAI conventions of the version that the
+//! attribute `tokenprobe.semconv.genai` of each line's scope names. The
+//! attributes of GenAI are all of stability Development, so a version of the
+//! conventions can rename or drop one; a line follows another version only when
+//! that attribute says so. An attribute under `tokenprobe.` may be added, which
+//! a reader that looks attributes up by name does not see. A line has no version
+//! of its own to raise, so the meaning or the type of an attribute under
+//! `tokenprobe.` is not changed: a change of meaning is a new name.
 //!
 //! # Security
 //!
@@ -667,7 +833,12 @@
 //! does not hold the text of a prompt or of an answer, the input or output of a
 //! tool, or the path of a file the work touched, none of which the ledger keeps
 //! (see below), and it does not hold the ledger's own path, which may hold a user
-//! name: the header says by which rule the ledger was found and not where.
+//! name: the header says by which rule the ledger was found and not where. The
+//! form `otel-genai` holds the same, with the marks as their kinds only: the
+//! session id is the conversation id of each span, and the trace id and the span
+//! id are digests of the session id and of the request id. It holds no header, so
+//! it does not say where the ledger was, and no path of the price table, which is
+//! not written by either form.
 //!
 //! A transcript path given by the user can appear in an error message (naming
 //! the file that could not be read) and is not stored: the ledger keeps what the
@@ -692,7 +863,26 @@
 //!   paths give times on either side of the end of a period is priced in one of
 //!   the two periods, without a finding.
 //! - The calls `export` writes are read from the ledger whole first, as
-//!   `report`'s are (ADR-39 leaves how fast and how large open).
+//!   `report`'s are (ADR-39 leaves how fast and how large open). The spans of
+//!   `--format otel-genai` are also made whole before the first line is written,
+//!   so that the number of calls left out is known; they are held in memory with
+//!   the calls.
+//! - `export --format otel-genai` does not make a span of a call that has no
+//!   time, and gives a span no length: start and end are the time of the call.
+//!   Whether a receiver takes a span of no length, which the trace definition
+//!   allows, has not been checked, nor have the years of the releases of the
+//!   conventions it follows (the pages do not give them). Every attribute of the
+//!   conventions is of stability Development, and the OpenTelemetry file exporter
+//!   is too.
+//! - `export --format otel-genai` names one provider, `anthropic`, for every
+//!   call, as the ledger reads one provider's records only. It writes no
+//!   attribute of the conventions' for a cost, which they do not have: the
+//!   costs are under `tokenprobe.`. Whether a standard cost attribute, once the
+//!   conventions have one, replaces them is for ADR-33, which is open. It sets
+//!   no request model, since the ledger's model is read from the response.
+//! - A call that happened before 1970 has no time a span can hold, and stops
+//!   `export --format otel-genai` with an error that names the call by its
+//!   request id, instead of being counted among the calls with no time.
 //! - The bytes of an input that could not be read are not kept, and there is
 //!   no option to keep them; the ledger holds its digest, size and reason.
 //! - Only the session transcripts and the events of one provider, Claude Code,

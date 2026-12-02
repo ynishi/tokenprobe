@@ -12,7 +12,9 @@
 //!
 //! `export` is the exception to both: its document is a sequence of lines,
 //! [`ExportHeader`], one [`ExportCall`] for each call and [`ExportEnd`], each
-//! written as one JSON line whatever `--json` says, and it has no text.
+//! written as one JSON line whatever `--json` says, and it has no text. The
+//! lines of `export --format otel-genai` are not made here: they are the core's
+//! ([`tokenprobe::infra::otel_genai`]), written as they are.
 //!
 //! ```text
 //! core values ──new──> an output type (one per kind of output) ──┬─ serde_json ──> one JSON document
@@ -429,7 +431,7 @@ impl TableRefOutput {
             version: table.version().as_str().to_owned(),
             date: date_text(table.date()),
             currency: wire_names::currency(table.currency()),
-            sha256: hex(table.digest().as_bytes()),
+            sha256: table.digest().to_hex(),
         }
     }
 
@@ -440,16 +442,6 @@ impl TableRefOutput {
             self.version, self.date, self.currency, self.sha256
         )
     }
-}
-
-/// Bytes as lowercase hexadecimal.
-fn hex(bytes: &[u8]) -> String {
-    // Each half of a byte is a digit below 16, so `from_digit` has a char for it.
-    bytes
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 0x0f])
-        .filter_map(|half| char::from_digit(u32::from(half), 16))
-        .collect()
 }
 
 /// The computed cost of a scope: the table it came from, the sum over the calls
@@ -2066,9 +2058,11 @@ run: agent a1, started by main (session s2)
     }
 
     #[test]
-    fn hexadecimal_is_lowercase_two_digits_a_byte() {
-        assert_eq!(hex(&[]), "");
-        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    fn the_digest_of_a_table_is_written_as_the_core_writes_it() {
+        let reference = reference();
+        let written = TableRefOutput::of(&reference);
+        assert_eq!(written.sha256, reference.digest().to_hex());
+        assert_eq!(written.sha256.len(), 64);
     }
 
     fn fixed_import() -> ImportOutput {

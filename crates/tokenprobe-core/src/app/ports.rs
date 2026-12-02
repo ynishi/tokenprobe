@@ -289,38 +289,11 @@ pub enum InputDigestError {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputDigest(String);
 
-/// The lowercase hexadecimal digit of the low four bits of `nibble`.
-fn hex_digit(nibble: u8) -> char {
-    match nibble & 0x0f {
-        0 => '0',
-        1 => '1',
-        2 => '2',
-        3 => '3',
-        4 => '4',
-        5 => '5',
-        6 => '6',
-        7 => '7',
-        8 => '8',
-        9 => '9',
-        10 => 'a',
-        11 => 'b',
-        12 => 'c',
-        13 => 'd',
-        14 => 'e',
-        _ => 'f',
-    }
-}
-
 impl InputDigest {
     /// The digest of the 32 bytes of a SHA-256 hash, written in lowercase
     /// hexadecimal. It cannot fail: any 32 bytes have such a text.
     pub fn from_sha256(hash: &[u8; 32]) -> Self {
-        let mut text = String::with_capacity(64);
-        for byte in hash {
-            text.push(hex_digit(byte >> 4));
-            text.push(hex_digit(*byte));
-        }
-        Self(text)
+        Self(crate::domain::hex::lower_hex(hash))
     }
 
     /// Checks that `text` is 64 lowercase hexadecimal characters and keeps it.

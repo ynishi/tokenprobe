@@ -141,6 +141,12 @@ impl TableDigest {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// The digest as 64 lowercase hexadecimal characters, the form every output
+    /// writes it in.
+    pub fn to_hex(&self) -> String {
+        super::hex::lower_hex(&self.0)
+    }
 }
 
 /// The table a result of pricing came from: its version, its date, its currency
