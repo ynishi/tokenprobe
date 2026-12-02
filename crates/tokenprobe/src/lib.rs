@@ -31,8 +31,9 @@
 //! ```
 //!
 //! `domain` holds the ledger's types and the rules over them, `app` the use
-//! cases and the ports they need, `infra` the adapters that read what a
-//! provider emits and what a repository holds.
+//! cases and the ports they need, `infra` the ledger's file store, which keeps
+//! the observations as files in one local directory, with the id source and the
+//! clock it needs (`infra::ledger::open` opens it).
 #![warn(missing_docs)]
 
 pub use tokenprobe_core::*;
