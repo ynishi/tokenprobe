@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use tokenprobe_core::app::ports::{EventBatch, Scope};
 use tokenprobe_core::domain::attributes::{AttributeName, AttributeValue};
-use tokenprobe_core::domain::call::{Call, Calls, Finding, FindingKind};
+use tokenprobe_core::domain::call::{Call, Calls, Finding, FindingKind, Standing};
 use tokenprobe_core::domain::cost::ReportedCost;
 use tokenprobe_core::domain::ids::{AgentId, PromptId};
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
@@ -954,7 +954,12 @@ fn calls_seen_on_both_paths_agree_when_the_counts_are_equal_and_the_cost_is_the_
     assert_eq!(calls.len(), 4);
     for (number, amount) in [(1, "0.001"), (2, "0.002"), (3, "0.003"), (4, "0.004")] {
         let call = call_of(&calls, &request("ee02", number));
-        assert!(call.agrees(), "call {number}: {:?}", call.findings());
+        assert_eq!(
+            call.standing(),
+            Standing::Agrees,
+            "call {number}: {:?}",
+            call.findings()
+        );
         assert!(call.findings().is_empty());
         assert_eq!(amount_of(call.reported_cost()), amount);
     }
@@ -987,7 +992,7 @@ fn a_call_whose_counts_differ_between_the_paths_has_the_finding_and_the_events_v
     let calls = calls_of(&ledger);
 
     let changed = call_of(&calls, &request("ee02", 2));
-    assert!(!changed.agrees());
+    assert_eq!(changed.standing(), Standing::BothWithFindings);
     assert!(changed.findings().has(FindingKind::TokensDiffer));
     assert_eq!(tokens_of(changed), TokenCounts::new(11, 20, 30, 40));
     let diff = changed
@@ -1004,7 +1009,10 @@ fn a_call_whose_counts_differ_between_the_paths_has_the_finding_and_the_events_v
 
     // The others still agree.
     for number in [1, 3, 4] {
-        assert!(call_of(&calls, &request("ee02", number)).agrees());
+        assert_eq!(
+            call_of(&calls, &request("ee02", number)).standing(),
+            Standing::Agrees
+        );
     }
 }
 
