@@ -35,7 +35,9 @@
 //! the observations as files in one local directory, with the id source and the
 //! clock it needs (`infra::ledger::open` opens it), and the adapter that reads
 //! Claude Code's session records into it (`infra::claude_code`, used through
-//! `infra::ledger::Ledger::import_transcripts`).
+//! `infra::ledger::Ledger::import_transcripts`), and the events it exports
+//! (`infra::claude_code::decode`, used through
+//! `infra::ledger::Ledger::receive_events`).
 //!
 //! # Command line
 //!

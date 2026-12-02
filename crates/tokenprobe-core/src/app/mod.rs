@@ -12,12 +12,16 @@
 //!   [`ports::Clock`]), the trait of a reader of past calls
 //!   ([`ports::TranscriptSource`]) and the values that cross them
 //!   ([`ports::Scope`], [`ports::Envelope`], [`ports::AdapterId`],
-//!   [`ports::PutOutcome`], [`ports::TranscriptBatch`],
+//!   [`ports::PutOutcome`], [`ports::TranscriptBatch`], [`ports::EventBatch`],
+//!   [`ports::IgnoredLines`], [`ports::IgnoredEvents`],
 //!   [`ports::UnreadableInput`]) with their errors.
 //! - [`ingest`]: receive facts and keep them once each, setting a fact that
 //!   differs from the stored one apart.
 //! - [`import`]: read a source of past calls, record what it could not read,
 //!   and ingest the facts it did.
+//! - [`receive`]: take in an [`ports::EventBatch`] an adapter made from a
+//!   delivery of events, record what it could not read, and ingest the facts it
+//!   did. [`import`] and [`receive`] take a batch in through one function.
 //! - [`calls`]: read the ledger and build [`crate::domain::call::Calls`], the
 //!   one way in for every figure.
 //!
@@ -27,7 +31,9 @@
 pub mod calls;
 pub mod import;
 pub mod ingest;
+mod intake;
 pub mod ports;
+pub mod receive;
 
 #[cfg(test)]
 mod fakes;

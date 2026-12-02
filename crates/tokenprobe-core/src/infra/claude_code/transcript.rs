@@ -91,16 +91,14 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::fs;
 use std::io;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use super::shape::{Member, Obj, digest_and_size, kept, opens_an_object, unreadable_of};
 
 use crate::app::ports::{
     IgnoredLines, InputDigest, SourceError, TranscriptBatch, TranscriptSource, UnreadableInput,
@@ -215,61 +213,6 @@ fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError
     Ok(())
 }
 
-// ---- reading what a member holds ----------------------------------------
-
-/// A member of a line: not there (or null), there with a value of the type
-/// asked for, or there with a value of another type.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-enum Member<T> {
-    #[default]
-    Missing,
-    Wrong,
-    Is(T),
-}
-
-/// A value of the type asked for, or any other value, skipped.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Loose<T> {
-    Is(T),
-    Other(IgnoredAny),
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match Option::<Loose<T>>::deserialize(deserializer)? {
-            None => Member::Missing,
-            Some(Loose::Is(value)) => Member::Is(value),
-            Some(Loose::Other(_)) => Member::Wrong,
-        })
-    }
-}
-
-/// A structure read from a JSON object only: an array is refused, and is not
-/// read by position.
-#[derive(Default)]
-struct Obj<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OnlyAMap<U>(PhantomData<U>);
-
-        impl<'de, U: Deserialize<'de>> Visitor<'de> for OnlyAMap<U> {
-            type Value = Obj<U>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                U::deserialize(MapAccessDeserializer::new(map)).map(Obj)
-            }
-        }
-
-        deserializer.deserialize_map(OnlyAMap(PhantomData))
-    }
-}
-
 /// What every line is read for.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -345,15 +288,6 @@ struct ServerToolUse {
 #[serde(default, rename_all = "camelCase")]
 struct Meta {
     parent_agent_id: Member<String>,
-}
-
-/// Whether the first character of `bytes` that is not white space opens an
-/// object.
-fn opens_an_object(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .find(|byte| !byte.is_ascii_whitespace())
-        .is_some_and(|byte| *byte == b'{')
 }
 
 /// Reads one line's [`Head`], saying why it cannot when it cannot. The reason
@@ -479,26 +413,26 @@ fn attributes_of(
     usage: &Usage,
 ) -> Result<Attributes, String> {
     let mut pairs = Pairs::default();
-    pairs.text("claude_code.version", "version", &line.version)?;
+    pairs.text(kept::VERSION, "version", &line.version)?;
     pairs.text(
-        "claude_code.requested_model",
+        kept::REQUESTED_MODEL,
         "requestedModel",
         &line.requested_model,
     )?;
-    pairs.text("claude_code.effort", "effort", &line.effort)?;
+    pairs.text(kept::EFFORT, "effort", &line.effort)?;
     pairs.text(
-        "claude_code.stop_reason",
+        kept::STOP_REASON,
         "message.stop_reason",
         &message.stop_reason,
     )?;
     pairs.text(
-        "claude_code.service_tier",
+        kept::SERVICE_TIER,
         "message.usage.service_tier",
         &usage.service_tier,
     )?;
-    pairs.text("claude_code.speed", "message.usage.speed", &usage.speed)?;
+    pairs.text(kept::SPEED, "message.usage.speed", &usage.speed)?;
     pairs.text(
-        "claude_code.inference_geo",
+        kept::INFERENCE_GEO,
         "message.usage.inference_geo",
         &usage.inference_geo,
     )?;
@@ -507,24 +441,24 @@ fn attributes_of(
         "message.usage.output_tokens_details",
     )? {
         pairs.integer(
-            "claude_code.thinking_tokens",
+            kept::THINKING_TOKENS,
             "message.usage.output_tokens_details.thinking_tokens",
             &details.thinking_tokens,
         )?;
     }
     if let Some(tools) = object_of(&usage.server_tool_use, "message.usage.server_tool_use")? {
         pairs.integer(
-            "claude_code.web_search_requests",
+            kept::WEB_SEARCH_REQUESTS,
             "message.usage.server_tool_use.web_search_requests",
             &tools.web_search_requests,
         )?;
         pairs.integer(
-            "claude_code.web_fetch_requests",
+            kept::WEB_FETCH_REQUESTS,
             "message.usage.server_tool_use.web_fetch_requests",
             &tools.web_fetch_requests,
         )?;
     }
-    pairs.flag("claude_code.sidechain", "isSidechain", &line.is_sidechain)?;
+    pairs.flag(kept::SIDECHAIN, "isSidechain", &line.is_sidechain)?;
     Attributes::new(pairs.0).map_err(|error| format!("the attributes are refused: {error}"))
 }
 
@@ -828,35 +762,9 @@ struct Group {
     lines: Vec<CallLine>,
 }
 
-fn size_of(bytes: &[u8]) -> Result<u64, SourceError> {
-    u64::try_from(bytes.len()).map_err(|error| SourceError::Io {
-        context: "measuring an input".to_owned(),
-        source: io::Error::other(error),
-    })
-}
-
-/// The digest of `bytes`, which names the record of an unreadable input.
-fn digest_of(bytes: &[u8]) -> Result<InputDigest, SourceError> {
-    let hex: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    InputDigest::from_hex(&hex).map_err(|error| SourceError::Io {
-        context: "digesting an input".to_owned(),
-        source: io::Error::other(error),
-    })
-}
-
-fn line_id(line: &[u8]) -> Result<LineId, SourceError> {
-    Ok(LineId {
-        digest: digest_of(line)?,
-        size: size_of(line)?,
-    })
-}
-
-fn unreadable_input(line: &[u8], reason: String) -> Result<UnreadableInput, SourceError> {
-    let id = line_id(line)?;
-    Ok(UnreadableInput::new(id.digest, id.size, reason))
+fn line_id(line: &[u8]) -> LineId {
+    let (digest, size) = digest_and_size(line);
+    LineId { digest, size }
 }
 
 /// The line without its line break: `\n`, and the `\r` before it if any.
@@ -884,7 +792,7 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
     for segment in segments {
         let line = without_break(segment);
         match read_line(line, &mut placement) {
-            Read::Refused(reason) => found.unreadable.push(unreadable_input(line, reason)?),
+            Read::Refused(reason) => found.unreadable.push(unreadable_of(line, reason)),
             Read::Line { start, kind } => {
                 if let Member::Is(uuid) = &start.uuid {
                     index
@@ -908,11 +816,11 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
                         found.without_call_key = found.without_call_key.saturating_add(1);
                     }
                     Kind::Unreadable(reason) => {
-                        found.unreadable.push(unreadable_input(line, reason)?);
+                        found.unreadable.push(unreadable_of(line, reason));
                     }
                     Kind::Call(call) => {
                         let call_line = CallLine {
-                            id: line_id(line)?,
+                            id: line_id(line),
                             call: *call,
                         };
                         match groups.entry(call_line.call.key.clone()) {

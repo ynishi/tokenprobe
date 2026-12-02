@@ -24,6 +24,10 @@ and this project adheres to
 - The `tokenprobe` command with `import` and `report`: import session
   transcripts into a ledger and report its calls, tokens and reported cost,
   in all and per run, as text or as JSON.
+- Reading of Claude Code telemetry events in `tokenprobe-core`: one body of
+  the log export becomes one fact per call event, with the cost the provider
+  reports kept exactly; events that are not about a call are counted, and
+  nothing that identifies a person or holds content is kept.
 
 ### Fixed
 

@@ -3,8 +3,10 @@
 //!
 //! A [`TranscriptSource`] turns a session record into a batch: the facts, the
 //! inputs it could not read and a count of the lines that were about no call.
-//! [`import`] records each unreadable input, hands the facts to [`ingest`] and
-//! reports all three (REQ-3, REQ-31, ADR-4, ADR-42).
+//! [`import`] records each unreadable input, hands the facts to [`ingest`](super::ingest::ingest) and
+//! reports all three (REQ-3, REQ-31, ADR-4, ADR-42). The batch is taken in by
+//! the same function [`receive`](super::receive::receive) uses for a delivery
+//! of events.
 //!
 //! ```text
 //! source.read() ──> TranscriptBatch { facts, unreadable, ignored }
@@ -19,7 +21,7 @@
 //! Invariants:
 //!
 //! - This function makes no judgement about facts: whether one is the same as a
-//!   stored one, or differs, is decided by [`ingest`] and nothing else, and
+//!   stored one, or differs, is decided by [`ingest`](super::ingest::ingest) and nothing else, and
 //!   which of several facts of one call is right is not chosen here or in the
 //!   source (ADR-40, ADR-43).
 //! - Every unreadable input is recorded, in the order met, under one reading of
@@ -33,7 +35,7 @@
 //! - Nothing is recorded when the source fails: it is read before anything is
 //!   written.
 //! - The time of receipt of the unreadable records is one reading of the clock;
-//!   [`ingest`] reads the clock for each fact itself and its signature takes no
+//!   [`ingest`](super::ingest::ingest) reads the clock for each fact itself and its signature takes no
 //!   time, so the times of receipt of one import can differ between the
 //!   unreadable records and the facts, and between facts.
 //!
@@ -47,10 +49,11 @@
 //! recorded or stored before the failure stays, so the run can be repeated after
 //! the cause is fixed: what is already there is counted as the same.
 
-use crate::app::ingest::{IngestError, IngestReport, ingest};
+use crate::app::ingest::{IngestError, IngestReport};
+use crate::app::intake::{IntakeError, Ports, take_in};
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, IgnoredLines,
-    SourceError, StoreError, TranscriptSource, UnreadableLog,
+    AdapterId, Clock, ClockError, DifferingLog, FactStore, IdSource, IgnoredLines, SourceError,
+    StoreError, TranscriptSource, UnreadableLog,
 };
 
 /// How a run of [`import`] went.
@@ -122,32 +125,31 @@ pub fn import(
     adapter: &AdapterId,
 ) -> Result<ImportReport, ImportError> {
     let (facts, inputs, ignored) = source.read()?.into_parts();
-
-    let mut recorded: u64 = 0;
-    if !inputs.is_empty() {
-        let envelope = Envelope::new(clock.now()?, adapter.clone());
-        for input in &inputs {
-            unreadable.record(input, &envelope)?;
-            // One step per input met: the count cannot reach `u64::MAX`.
-            recorded = recorded.saturating_add(1);
-        }
-    }
-
-    let mut without_prompt: u64 = 0;
-    for fact in &facts {
-        if fact.prompt().is_absent() {
-            // One step per fact: the count cannot reach `u64::MAX`.
-            without_prompt = without_prompt.saturating_add(1);
-        }
-    }
-
-    let ingest = ingest(store, differing, ids, clock, adapter, facts)?;
+    let ports = Ports {
+        store,
+        differing,
+        unreadable,
+        ids,
+        clock,
+        adapter,
+    };
+    let taken = take_in(facts, inputs, &ports)?;
     Ok(ImportReport {
-        ingest,
-        unreadable: recorded,
+        ingest: taken.ingest,
+        unreadable: taken.unreadable,
         ignored,
-        without_prompt,
+        without_prompt: taken.without_prompt,
     })
+}
+
+impl From<IntakeError> for ImportError {
+    fn from(error: IntakeError) -> Self {
+        match error {
+            IntakeError::Ingest(error) => Self::Ingest(error),
+            IntakeError::Store(error) => Self::Store(error),
+            IntakeError::Clock(error) => Self::Clock(error),
+        }
+    }
 }
 
 #[cfg(test)]

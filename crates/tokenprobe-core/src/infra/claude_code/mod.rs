@@ -1,22 +1,29 @@
-//! The adapter for Claude Code: reads the session records the agent writes
-//! into facts (ADR-4, ADR-19, REQ-3, REQ-37).
+//! The adapter for Claude Code: reads the session records the agent writes, and
+//! the events it exports, into facts (ADR-4, ADR-19, REQ-3, REQ-37).
 //!
 //! This is the only place that knows the provider's words. What it hands to
-//! [`crate::app`] is a [`crate::app::ports::TranscriptBatch`] of domain values,
-//! so nothing past this module sees a provider's member name.
+//! [`crate::app`] is a [`crate::app::ports::TranscriptBatch`] or an
+//! [`crate::app::ports::EventBatch`] of domain values, so nothing past this
+//! module sees a provider's member name.
 //!
 //! ```text
 //! TranscriptFiles::new(path) ──> TranscriptSource::read()      (see `transcript`)
 //!                                      │
 //!        files ──> lines ──> facts | unreadable inputs | ignored lines
+//!
+//! decode(body) ──> EventBatch                                   (see `events`)
+//!                                      │
+//!        body ──> records ──> facts | unreadable inputs | ignored events
 //! ```
 //!
 //! What is there:
 //!
 //! - [`TranscriptFiles`]: the session records of a file or a directory, as a
 //!   [`crate::app::ports::TranscriptSource`].
-//! - `adapter_id`: the name and version the facts it reads are received under,
-//!   built once when a ledger is opened.
+//! - [`decode`]: one request body of the log export in the OTLP JSON encoding,
+//!   as an [`crate::app::ports::EventBatch`].
+//! - `adapter_id` and `events_adapter_id`: the names and versions the facts each
+//!   path reads are received under, built once when a ledger is opened.
 //!
 //! # What is read
 //!
@@ -60,7 +67,47 @@
 //! unreadable input that names the member. A record carries no cost per call, so
 //! the fact's reported cost is absent (REQ-4).
 //!
-//! # What the path may be
+//! # What an event reads and keeps
+//!
+//! [`decode`] reads a delivery of the log export through private structures
+//! that name only the members used, and every other member is ignored. Of a
+//! record it reads the key of each attribute, and the value only of the
+//! attributes below; the attributes of any other kind of event, and any key not
+//! listed, are never read into a value. A record is the call event when its
+//! attribute `event.name` is `api_request`.
+//!
+//! - The record: `timeUnixNano`, and the attributes `event.name`, `request_id`,
+//!   `session.id`, `model`, `prompt.id`, `agent_id`, `parent_agent_id`,
+//!   `input_tokens`, `output_tokens`, `cache_read_tokens`,
+//!   `cache_creation_tokens`, `cache_creation_5m_tokens`,
+//!   `cache_creation_1h_tokens`, `cost_usd_micros`, `cost_usd`, `query_source`,
+//!   `effort`, `speed`, `agent.name`, `duration_ms`, `ttft_ms` and
+//!   `event.sequence`.
+//! - The resource: the attribute `service.version`.
+//!
+//! A fact keeps the key (`request_id`), the session, the model, the run, the
+//! prompt, the time, the four counts, the cache write split, the reported cost
+//! and these attributes, each of the type stated:
+//!
+//! ```text
+//! claude_code.version          text      claude_code.duration_ms      integer
+//! claude_code.query_source     text      claude_code.ttft_ms          integer
+//! claude_code.effort           text      claude_code.event_sequence   integer
+//! claude_code.speed            text
+//! claude_code.agent_name       text
+//! ```
+//!
+//! `claude_code.version` is the resource's `service.version`; the others are the
+//! record's `query_source`, `effort`, `speed`, `agent.name`, `duration_ms`,
+//! `ttft_ms` and `event.sequence`. An attribute that is not there is not kept; one
+//! that is there in another encoding than the type stated makes the record an
+//! unreadable input that names the key. Nothing that identifies a person, an
+//! account, an organisation, a repository, a host or a client, and nothing about
+//! content, is read or kept. The same names are used by the transcript adapter
+//! for the attributes both paths have, so a reader of a fact need not know which
+//! path it came from.
+//!
+//! # What the path of the transcripts may be
 //!
 //! A path is one file whose name ends in `.jsonl`, or a directory, searched
 //! recursively for such files; other files are not records and are ignored
@@ -82,10 +129,22 @@
 //! says what was wrong with the line and never quotes it; to find the line,
 //! compute the SHA-256 of its bytes without the line break and look for it in
 //! the record file of that name.
+//!
+//! [`decode`] does not fail at all: a record or a body it cannot read is an
+//! unreadable input in the batch (ADR-42), kept by the digest and the size of
+//! its own bytes. The reason says which key was wrong and never quotes a value.
+//! To find the record, compute the SHA-256 of its bytes as the provider wrote
+//! them inside the body and look for that digest among the unreadable records of
+//! the ledger.
 
+mod events;
+mod shape;
 mod transcript;
 
+pub use events::decode;
 pub use transcript::TranscriptFiles;
+
+pub(crate) use events::adapter_id as events_adapter_id;
 
 use crate::app::ports::{AdapterId, AdapterIdError};
 
