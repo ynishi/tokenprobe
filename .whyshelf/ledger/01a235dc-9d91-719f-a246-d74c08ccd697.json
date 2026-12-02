@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796199980351,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0b5264e73103a365060f7d400c0affa54a8fae2c",
+      "hash": "sha256:0db4c07c0dd5a5342071dc9ad0ae67b757d4af073f8eb1aa06757664d66440c6",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec46281e6f45"
+    },
+    {
+      "address": "9bfd2feac369f093ad9a6d7f8577df56b215fd13",
+      "hash": "sha256:dd82a91a0762a6fb32a5f194f46c575172ba84ddeda43f51b8f2099ff129b81e",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "47"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a235d6-6a1c-70e9-ae5c-c75cfd78fa8f"
+    },
+    {
+      "address": "95f5f1ddd1946ade85fcf5f631fb2feca731094f",
+      "hash": "sha256:4355f06cb11bbb03e5a91f01cc780e7aeb21ea4de8f465714b99deeb3bdc0315",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a235d6-6a1c-70e9-ae5c-c75d844257ee"
+    },
+    {
+      "address": "320956ac23fd29607f564c9e9c7e6006ba3df910",
+      "hash": "sha256:7ac3a9a0406c8ce944116934f1e31bf133bbb171f9958140a4f67e15e85e2220",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "49"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a235d6-6a1c-70e9-ae5c-c75e394689f5"
+    }
+  ],
+  "id": "01a235dc-9d91-719f-a246-d74c08ccd697",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for the price table, the computed cost and the JSON export (ADR-45 to ADR-50, TERM-19, TERM-20), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-51 records an open question found in that review",
+  "revision": "d42ee3df1939584283feefed6f6872b9d79f8781",
+  "seen": "sha256:0d0394795290800c283ee607255df6f98e054f895c38e9a29b4ea88d49adda35",
+  "seen_address": "1f5235424c6b5d559437d5228146234fb8f6103c",
+  "subject": "01a235d6-6a1c-70e9-ae5c-c7618279a504",
+  "v": 1,
+  "verb": "approve"
+}
