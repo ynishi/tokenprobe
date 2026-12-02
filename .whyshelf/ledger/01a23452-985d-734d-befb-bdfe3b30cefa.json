@@ -1,0 +1,12 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796174157892,
+  "id": "01a23452-985d-734d-befb-bdfe3b30cefa",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Replaced by ADR-38: the store of record is files, one JSON document per fact, not one SQLite file; decided by the author on 2026-12-02",
+  "seen": "sha256:7cebfdd0c5817456595c90e6130d1c62686a7b8ca4f1cdc83ef2bd533a1eedfe",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec51f92b8df6",
+  "v": 1,
+  "verb": "deprecate"
+}

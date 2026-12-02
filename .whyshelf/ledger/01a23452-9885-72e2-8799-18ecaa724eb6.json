@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796174157930,
+  "expires": null,
+  "frame": [],
+  "id": "01a23452-9885-72e2-8799-18ecaa724eb6",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The ledger's store of record changes from one SQLite file to one JSON file per fact (ADR-38, with ADR-39 left open); REQ-34, REQ-14 and TERM-4 are reworded to match, and what depends on them is approved again; decided by the author on 2026-12-02",
+  "revision": "3dc2dcc082f6b0aae3859c06428da51fb7bf642c",
+  "seen": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+  "seen_address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+  "subject": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9",
+  "v": 1,
+  "verb": "approve"
+}

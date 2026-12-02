@@ -7,4 +7,4 @@ title: "A wrong link can be corrected or removed, and the correction is kept"
 ## Requirement
 
 - A link that is wrong can be corrected or removed.
-- The earlier row is not deleted; it points to the row that replaced it.
+- The earlier link is not deleted; the correction is a new record that names the link it replaces.
