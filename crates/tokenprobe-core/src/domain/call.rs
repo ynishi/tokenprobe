@@ -143,9 +143,27 @@ impl Finding {
     }
 }
 
-/// The kinds of finding, so figures can count calls by kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FindingKind {
+/// Declares [`FindingKind`] and [`FindingKind::ALL`] from one list of variants,
+/// so that the list of every kind cannot differ from the enum.
+macro_rules! finding_kinds {
+    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {
+        /// The kinds of finding, so figures can count calls by kind.
+        ///
+        /// [`FindingKind::ALL`] lists every kind, in the order declared here.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum FindingKind {
+            $($(#[$meta])* $name),+
+        }
+
+        impl FindingKind {
+            /// Every kind of finding, in the order of the declaration.
+            pub const ALL: [FindingKind; [$(FindingKind::$name),+].len()] =
+                [$(FindingKind::$name),+];
+        }
+    };
+}
+
+finding_kinds! {
     /// See [`Finding::TokensDiffer`].
     TokensDiffer,
     /// See [`Finding::SplitDiffers`].
@@ -1304,6 +1322,21 @@ mod tests {
         let kinds: Vec<FindingKind> = call.findings().iter().map(Finding::kind).collect();
         assert_eq!(
             kinds,
+            [
+                FindingKind::TokensDiffer,
+                FindingKind::SplitDiffers,
+                FindingKind::SeveralTranscriptObservations,
+                FindingKind::FieldsDiffer,
+                FindingKind::SplitMismatch,
+                FindingKind::DifferingReceived,
+            ]
+        );
+    }
+
+    #[test]
+    fn all_lists_every_kind_of_finding_in_the_order_of_the_declaration() {
+        assert_eq!(
+            FindingKind::ALL,
             [
                 FindingKind::TokensDiffer,
                 FindingKind::SplitDiffers,

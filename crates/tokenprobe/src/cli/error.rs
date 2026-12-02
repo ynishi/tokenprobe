@@ -1,13 +1,14 @@
 //! The one error of the command, and the line it is reported as.
 //!
-//! Every failure of `import` and `report` is a [`CliError`] that wraps what
-//! the core or the command's own steps returned, keeping it as the source.
+//! Every failure of a command is a [`CliError`] that wraps what the core or
+//! the command's own steps returned, keeping it as the source.
 //! [`CliError::line`] is what `main` prints after `tokenprobe: `: the error's
 //! message, then every source in the chain, each after `: `. The core's errors
 //! say each thing once (a message holds the context, and the cause is the
 //! source), so the chain repeats nothing. The exit code of every error is
 //! [`EXIT_COULD_NOT`]; what each code promises is in the "Exit codes" part of
-//! the crate doc.
+//! the crate doc. An answer of "no" is not an error and has no variant here (see
+//! [`super::Finished`]).
 //!
 //! The variants say which step failed:
 //!
@@ -15,8 +16,8 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report` was pointed at a directory that does not exist.
-//!   Run `import`, which creates the ledger, or check the path.
+//! - `NoLedger`: `report` or `reconcile` was pointed at a directory that does
+//!   not exist. Run `import`, which creates the ledger, or check the path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
 //! - `Open`: the directory cannot be created, or its tree cannot be checked
@@ -66,7 +67,8 @@ pub(crate) enum CliError {
     /// The session id is not valid.
     #[error("the session id given to --session is not valid")]
     Session(#[source] IdError),
-    /// There is no ledger at the location a report was asked for.
+    /// There is no ledger at the location a report or a reconciliation was
+    /// asked for.
     #[error("there is no ledger at {}; import creates one", .path.display())]
     NoLedger {
         /// The directory.

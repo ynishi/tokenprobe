@@ -6,27 +6,33 @@
 //!                             │
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
 //!                             ├─ report: Ledger::calls ─> Totals::of ─> ReportOutput
+//!                             ├─ reconcile: Ledger::calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             └─ setup:  SetupOutput   (no ledger)
 //!                             │
-//!                      output::{json | text}  ──> the text main writes to standard output
+//!                      output::{json | text}  ──> Finished: the text main writes to
+//!                                                 standard output, and the exit code
 //! ```
 //!
 //! `import` and `listen` create the ledger's directory when it is missing;
-//! `report` does not, and fails when the directory does not exist. A directory
-//! that exists is a ledger, empty when it holds nothing; opening it lays out the
-//! ledger's own directories in it. `setup` does not touch a ledger.
+//! `report` and `reconcile` do not, and fail when the directory does not exist.
+//! A directory that exists is a ledger, empty when it holds nothing; opening it
+//! lays out the ledger's own directories in it. `setup` does not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
 //! - Nothing here reads the environment, prints or exits: `main` reads the
-//!   environment once and hands it in, and [`run`] returns the text to print.
-//!   The one exception is the line `listen` prints when it starts to listen: it
-//!   is handed to the `announce` function `main` gave [`run`], which prints it
-//!   at once, and the rest is returned when `listen` stops.
-//! - The commands call the core and format what it returns; what a call is, and
-//!   every sum (over the calls of a report, and over the deliveries `listen`
-//!   received), is the core's.
+//!   environment once and hands it in, and [`run`] returns the text to print
+//!   and the code to exit with ([`Finished`]). The one exception is the line
+//!   `listen` prints when it starts to listen: it is handed to the `announce`
+//!   function `main` gave [`run`], which prints it at once, and the rest is
+//!   returned when `listen` stops.
+//! - The commands call the core and format what it returns; what a call is,
+//!   whether two paths agree about it, and every sum (over the calls of a
+//!   report, and over the deliveries `listen` received), is the core's.
+//! - An answer of "no" is not an error. The code of a command that was able to
+//!   answer is in [`Finished`]; a [`CliError`] is only for a command that could
+//!   not, and its code is always [`EXIT_COULD_NOT`].
 //! - The only numbers made here are the counts of what only the command's own
 //!   code sees and the core cannot: how many requests `listen` took in, how
 //!   many the ledger could not take and how many it refused. They are counted,
@@ -37,6 +43,7 @@ mod error;
 mod listen;
 mod location;
 mod output;
+mod reconcile;
 mod setup;
 
 use std::fs;
@@ -57,8 +64,37 @@ use args::Command;
 use location::{Location, resolve};
 use output::{ImportOutput, ReportOutput, SetupOutput};
 
+/// The exit code of a command that did what it was asked, and whose answer is
+/// "yes" where it asks a question.
+pub(crate) const EXIT_OK: u8 = 0;
+
+/// The exit code of a command that answered "no"; the rule is the last one of
+/// the list in the module doc, and the code's meaning is in the "Exit codes"
+/// part of the crate doc.
+pub(crate) const EXIT_DISAGREE: u8 = 1;
+
+/// What a command that was able to answer leaves for `main`: the text to print
+/// on standard output, ending in a line break, and the code to exit with.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Finished {
+    /// The text for standard output.
+    pub(crate) text: String,
+    /// The exit code: [`EXIT_OK`] or [`EXIT_DISAGREE`].
+    pub(crate) code: u8,
+}
+
+impl Finished {
+    /// A command that did what it was asked.
+    fn done(text: String) -> Self {
+        Self {
+            text,
+            code: EXIT_OK,
+        }
+    }
+}
+
 /// Runs the command `args` asks for and returns what it prints on standard
-/// output, ending in a line break.
+/// output, ending in a line break, with the code to exit with.
 ///
 /// `announce` is how a command that runs for a long time says something before
 /// it ends: it prints the text it is given at once. Only `listen` calls it, once.
@@ -67,35 +103,64 @@ pub(crate) fn run(
     environment: &Environment,
     platform: Platform,
     announce: &mut dyn FnMut(&str) -> Result<(), CliError>,
-) -> Result<String, CliError> {
+) -> Result<Finished, CliError> {
     match &args.command {
         Command::Listen { port } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;
-            listen::run(args.json, *port, location, ledger, announce)
+            listen::run(args.json, *port, location, ledger, announce).map(Finished::done)
         }
-        Command::Setup { port, .. } => render(args.json, &setup::run(*port), SetupOutput::text),
+        Command::Setup { port, .. } => {
+            render(args.json, &setup::run(*port), SetupOutput::text).map(Finished::done)
+        }
         Command::Import { path } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;
             let output = import(&ledger, location, path)?;
-            render(args.json, &output, ImportOutput::text)
+            render(args.json, &output, ImportOutput::text).map(Finished::done)
         }
         Command::Report { session } => {
-            // A session id the ledger refuses is found before the ledger is
-            // touched.
-            let session = session
-                .as_deref()
-                .map(SessionId::try_from)
-                .transpose()
-                .map_err(CliError::Session)?;
-            let location = resolve(args.ledger.as_deref(), environment, platform)?;
-            require_directory(&location)?;
-            let ledger = open_ledger(&location)?;
+            let session = parse_session(session.as_deref())?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
             let output = report(&ledger, location, session.as_ref())?;
-            render(args.json, &output, ReportOutput::text)
+            render(args.json, &output, ReportOutput::text).map(Finished::done)
+        }
+        Command::Reconcile { session } => {
+            let session = parse_session(session.as_deref())?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
+            reconcile::run(args.json, &ledger, location, session.as_ref())
         }
     }
+}
+
+/// The session id given to `--session`, found valid before the ledger is
+/// touched.
+fn parse_session(session: Option<&str>) -> Result<Option<SessionId>, CliError> {
+    session
+        .map(SessionId::try_from)
+        .transpose()
+        .map_err(CliError::Session)
+}
+
+/// The calls of one session, or of all.
+fn scope(session: Option<&SessionId>) -> Scope {
+    match session {
+        None => Scope::All,
+        Some(id) => Scope::Session(id.clone()),
+    }
+}
+
+/// Where the ledger is and the ledger itself, for a command that reads one and
+/// creates none: it fails when the directory does not exist.
+fn open_existing(
+    args: &Args,
+    environment: &Environment,
+    platform: Platform,
+) -> Result<(Location, Ledger), CliError> {
+    let location = resolve(args.ledger.as_deref(), environment, platform)?;
+    require_directory(&location)?;
+    let ledger = open_ledger(&location)?;
+    Ok((location, ledger))
 }
 
 /// Fails when the ledger's directory does not exist, so that a report creates
@@ -136,11 +201,7 @@ fn report(
     location: Location,
     session: Option<&SessionId>,
 ) -> Result<ReportOutput, CliError> {
-    let scope = match session {
-        None => Scope::All,
-        Some(id) => Scope::Session(id.clone()),
-    };
-    let calls = ledger.calls(&scope).map_err(CliError::Calls)?;
+    let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
     let totals = Totals::of(&calls)?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     Ok(ReportOutput::new(

@@ -47,6 +47,16 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
+    /// Match the calls received as events with the calls counted from the
+    /// session records, and list the calls that do not agree, each with its
+    /// reason. Exits with 1 when any call does not agree. The ledger must
+    /// exist; import creates it.
+    Reconcile {
+        /// Reconcile one session only, by its id. Without it every session is
+        /// reconciled.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
     /// Wait on this machine for the events Claude Code sends, and keep the
     /// calls in them in the ledger. Stops on Ctrl-C or SIGTERM and prints what
     /// it received.
@@ -93,6 +103,19 @@ mod tests {
         assert!(args.json);
         assert_eq!(args.ledger, Some(PathBuf::from("d")));
         assert!(matches!(args.command, Command::Report { session: None }));
+    }
+
+    #[test]
+    fn reconcile_takes_an_optional_session() {
+        let args = Args::try_parse_from(["tokenprobe", "reconcile"]).expect("parsed");
+        assert!(matches!(args.command, Command::Reconcile { session: None }));
+        let args = Args::try_parse_from(["tokenprobe", "reconcile", "--session", "s1", "--json"])
+            .expect("parsed");
+        assert!(args.json);
+        match args.command {
+            Command::Reconcile { session } => assert_eq!(session.as_deref(), Some("s1")),
+            other => panic!("expected reconcile, got {other:?}"),
+        }
     }
 
     #[test]

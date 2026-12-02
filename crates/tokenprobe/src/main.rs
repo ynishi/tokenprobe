@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! argv ──clap──> Args ─┐
-//! environment ─────────┴─> cli::run ──> text for stdout ──> exit 0
+//! environment ─────────┴─> cli::run ──> Finished: text for stdout ──> its exit code (0 or 1)
 //!                              │  └───> CliError ──> stderr ──> exit 2
 //!                              └─ announce (listen's first line) ──> stdout, flushed
 //! ```
@@ -55,9 +55,9 @@ fn main() -> ExitCode {
         Platform::current(),
         &mut |text| print(text.to_owned()),
     )
-    .and_then(print)
+    .and_then(|finished| print(finished.text).map(|()| finished.code))
     {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(error) => fail(&error),
     }
 }
