@@ -21,3 +21,6 @@ and this project adheres to
   transcripts included: one fact per response, the prompt id found through the
   transcript's parent links, and input that cannot be read recorded without
   its bytes.
+- The `tokenprobe` command with `import` and `report`: import session
+  transcripts into a ledger and report its calls, tokens and reported cost,
+  in all and per run, as text or as JSON.

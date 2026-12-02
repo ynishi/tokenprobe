@@ -50,10 +50,10 @@ use super::tokens::{CacheWriteSplit, TokenCounts, TokenError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TotalsError {
     /// A token or cache-write sum does not fit.
-    #[error("a token sum failed: {0}")]
+    #[error("a token sum failed")]
     Tokens(#[from] TokenError),
     /// A reported-cost sum does not fit.
-    #[error("a cost sum failed: {0}")]
+    #[error("a cost sum failed")]
     Cost(#[from] DecimalError),
 }
 

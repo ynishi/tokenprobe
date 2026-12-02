@@ -168,7 +168,7 @@ pub enum PutOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// The operating system refused a step.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         /// Which step on which kind of file failed.
         context: String,
@@ -436,7 +436,7 @@ impl TranscriptBatch {
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
     /// The operating system refused a step.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         /// Which step on which file failed.
         context: String,

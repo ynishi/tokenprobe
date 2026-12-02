@@ -18,7 +18,7 @@ readme.workspace = true
 # boundary.
 [features]
 default = ["cli"]
-cli = []
+cli = ["dep:clap", "dep:serde", "dep:serde_json", "dep:thiserror"]
 
 [[bin]]
 name = "tokenprobe"
@@ -29,4 +29,8 @@ required-features = ["cli"]
 doc = false
 
 [dependencies]
+clap = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokenprobe-core.workspace = true
