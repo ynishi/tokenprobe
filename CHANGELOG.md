@@ -74,6 +74,14 @@ and this project adheres to
   `in_disagreement`, `agreement` to `comparable_agreement`, and the list
   `disagreeing` to `not_agreeing`; `agreeing_marked` and the list `noted` are
   new, and each listed call says where it stands.
+- `reconcile`: a call that only the events hold and whose kind the session
+  record does not carry (in Claude Code 2.1.334: the session's title, a
+  subagent's summary, compaction) is counted as `outside_record` and listed
+  with its kind under `noted`; it no longer makes the answer "no", and it is
+  left out of the calls the agreement is counted over. A call of any other
+  kind that only the events hold is still missing from the record. The output
+  names what read the kinds (`kind_sources`), and each listed call has its
+  `kind`.
 
 ### Fixed
 
