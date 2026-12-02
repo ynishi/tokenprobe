@@ -1,0 +1,36 @@
+# Fails a pull request whose body has no `## Local review` section. The rule is
+# in CONTRIBUTING.md ("Pull requests") and the check is `just pr-body-check`;
+# this file only hands it the body.
+#
+# `edited` is in the list so that fixing the body runs the check again.
+# Re-running a failed run reuses the body it was started with; edit the body
+# instead. The job id is the name of the status a ruleset requires: renaming it
+# leaves that status pending on every pull request.
+
+name: local-review
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: local-review-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  local-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@v4
+      # The body is text somebody typed: it is read from the event file, and
+      # never becomes part of a script.
+      - name: Write the pull request body to a file
+        run: jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.md"
+      - run: just pr-body-check "$RUNNER_TEMP/pr-body.md"
