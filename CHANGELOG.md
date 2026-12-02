@@ -58,6 +58,23 @@ and this project adheres to
   every line. A call with no time is counted, not exported, and the count is
   written on every line and on standard error.
 
+### Changed
+
+- A response that a fork wrote again in the new session's transcript is one
+  call with a mark, `copied`, that names the other sessions; it is a note and
+  no longer makes `reconcile` answer that a call does not agree.
+- `--session` on `report`, `export` and `reconcile` selects the calls whose
+  own session it is, after the calls are put together from the whole ledger.
+  With a call's event in the ledger, the result no longer depends on the
+  order in which transcripts were imported.
+- `reconcile`: a call that carries a mark of a disagreement is counted as in
+  disagreement whichever paths hold it. The members that count the calls are
+  renamed with their meaning: `event_only` to `missing_from_record`,
+  `transcript_only` to `missing_from_events`, `both_with_findings` to
+  `in_disagreement`, `agreement` to `comparable_agreement`, and the list
+  `disagreeing` to `not_agreeing`; `agreeing_marked` and the list `noted` are
+  new, and each listed call says where it stands.
+
 ### Fixed
 
 - The report kept the main runs of different sessions as one run. Each entry
