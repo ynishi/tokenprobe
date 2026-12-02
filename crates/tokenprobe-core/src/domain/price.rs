@@ -519,6 +519,41 @@ impl UnpricedReason {
             Self::SplitMismatch => UnpricedKind::SplitMismatch,
         }
     }
+
+    /// Why the value this reason rests on is absent, for the reasons that rest
+    /// on one, and `None` for the others.
+    pub fn absent_reason(&self) -> Option<AbsentReason> {
+        match self {
+            Self::TokensAbsent(cause) | Self::TimeAbsent(cause) | Self::SplitAbsent(cause) => {
+                Some(*cause)
+            }
+            Self::ModelNotInTable | Self::NotInEffect | Self::SplitMismatch => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod absent_reason_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_reasons_that_rest_on_an_absent_value_have_its_reason() {
+        let cause = AbsentReason::AmbiguousTranscript;
+        for reason in [
+            UnpricedReason::TokensAbsent(cause),
+            UnpricedReason::TimeAbsent(cause),
+            UnpricedReason::SplitAbsent(cause),
+        ] {
+            assert_eq!(reason.absent_reason(), Some(cause), "{reason:?}");
+        }
+        for reason in [
+            UnpricedReason::ModelNotInTable,
+            UnpricedReason::NotInEffect,
+            UnpricedReason::SplitMismatch,
+        ] {
+            assert_eq!(reason.absent_reason(), None, "{reason:?}");
+        }
+    }
 }
 
 /// Declares [`UnpricedKind`] and [`UnpricedKind::ALL`] from one list of

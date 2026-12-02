@@ -16,6 +16,7 @@
 //! run_kind           RunRef          parent_kind        Parent
 //! unpriced           UnpricedKind    currency           Currency
 //! call_cost_state    CallCost        scope_cost_state   ScopeCost
+//! pricing_state      Pricing
 //! ```
 //!
 //! Invariants:
@@ -34,7 +35,7 @@ use crate::domain::call::{CallField, FindingKind, Presence};
 use crate::domain::cost::Currency;
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef};
-use crate::domain::price::{CallCost, TableCost, UnpricedKind};
+use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
 
 /// The name of a kind of finding.
@@ -110,23 +111,57 @@ pub const fn currency(currency: Currency) -> &'static str {
     }
 }
 
+/// The states of a cost, of a call or of a scope: the one place their names
+/// are written, so that a state has one name whichever value it is read from.
+#[derive(Clone, Copy)]
+enum CostState {
+    NotComputed,
+    Computed,
+    Priced,
+    Unpriced,
+}
+
+impl CostState {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NotComputed => "not_computed",
+            Self::Computed => "computed",
+            Self::Priced => "priced",
+            Self::Unpriced => "unpriced",
+        }
+    }
+}
+
 /// The name of the state of the cost of a call: priced, unpriced, or not
 /// computed because no table was given.
 pub const fn call_cost_state(cost: &CallCost<'_>) -> &'static str {
     match cost {
-        CallCost::NotComputed => "not_computed",
-        CallCost::Table(TableCost::Priced(_)) => "priced",
-        CallCost::Table(TableCost::Unpriced(_)) => "unpriced",
+        CallCost::NotComputed => CostState::NotComputed,
+        CallCost::Table(TableCost::Priced(_)) => CostState::Priced,
+        CallCost::Table(TableCost::Unpriced(_)) => CostState::Unpriced,
     }
+    .name()
 }
 
 /// The name of the state of the cost of a scope: computed, or not computed
 /// because no table was given.
 pub const fn scope_cost_state(cost: &ScopeCost<'_>) -> &'static str {
     match cost {
-        ScopeCost::NotComputed => "not_computed",
-        ScopeCost::Computed { .. } => "computed",
+        ScopeCost::NotComputed => CostState::NotComputed,
+        ScopeCost::Computed { .. } => CostState::Computed,
     }
+    .name()
+}
+
+/// The name of whether a run computes a cost: computed when a table is given,
+/// and not computed when none is. It is the name `scope_cost_state` gives the
+/// cost of a scope that was priced with the same [`Pricing`].
+pub const fn pricing_state(pricing: &Pricing<'_>) -> &'static str {
+    match pricing {
+        Pricing::NoTable => CostState::NotComputed,
+        Pricing::Table(_) => CostState::Computed,
+    }
+    .name()
 }
 
 #[cfg(test)]
@@ -317,5 +352,20 @@ mod tests {
             scope_cost_state(&without.all().cost()),
             scope_cost_state(&with.all().cost()),
         ]));
+    }
+
+    #[test]
+    fn whether_a_run_computes_a_cost_has_the_name_of_the_state_of_the_cost_of_its_scopes() {
+        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let totals = Totals::of(&calls, &pricing).expect("fits");
+            assert_eq!(
+                pricing_state(&pricing),
+                scope_cost_state(&totals.all().cost())
+            );
+        }
+        assert_eq!(pricing_state(&Pricing::NoTable), "not_computed");
+        assert_eq!(pricing_state(&Pricing::Table(&table)), "computed");
     }
 }

@@ -10,9 +10,15 @@
 //! value is written as plain text (`text`), so the two outputs say the same
 //! things.
 //!
+//! `export` is the exception to both: its document is a sequence of lines,
+//! [`ExportHeader`], one [`ExportCall`] for each call and [`ExportEnd`], each
+//! written as one JSON line whatever `--json` says, and it has no text.
+//!
 //! ```text
 //! core values ──new──> an output type (one per kind of output) ──┬─ serde_json ──> one JSON document
 //!                                                                 └─ text()      ──> labelled lines
+//!
+//! a call ──ExportCall::of──> one line, written as soon as it is made
 //! ```
 //!
 //! Invariants:
@@ -49,15 +55,22 @@
 //!   names, and nothing here names a kind of its own. What the text says of a
 //!   kind of finding is its label, [`finding_label`]. A reason carries the
 //!   values the core's finding carries and none it does not.
+//! - A value of a call in an export is written as the pair `value` and
+//!   `absent_reason` (`Observed`): the value and `null`, or `null` and the name of the reason
+//!   the core gives for its absence. Its cost is written as the core's
+//!   [`CallCost`] says (`CallCostOutput`), with the table of every computed
+//!   cost or reason, in the form `TableRefOutput` writes. The location of the
+//!   ledger is written as the rule that decided it and never as a path.
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
 use tokenprobe::domain::call::{Call, Finding, FindingCounts, FindingKind, Presence};
+use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
-use tokenprobe::domain::price::{TableRef, UnpricedKind};
+use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
@@ -67,7 +80,7 @@ use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
 use super::listen::Tally;
-use super::location::Location;
+use super::location::{Location, Source};
 
 /// The version of every document.
 const VERSION: u8 = 1;
@@ -256,6 +269,16 @@ struct CostValue {
     amount: String,
 }
 
+impl CostValue {
+    /// An amount, exactly as the core prints it, with its currency.
+    fn of(currency: Currency, amount: &Decimal) -> Self {
+        Self {
+            currency: wire_names::currency(currency),
+            amount: amount.to_string(),
+        }
+    }
+}
+
 /// One run: its session and its place in it (TERM-3), how many calls ran in
 /// it, its figures and the findings of its calls.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -330,27 +353,63 @@ const NO_PRICE_TABLE: &str = "no price table";
 /// [`ScopeCost`] says it, and why not when it was not. The table a computed cost
 /// came from is written with each computed cost ([`ComputedCostOutput`]), not
 /// here.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct ComputedStatus {
-    state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'static str>,
+#[derive(Debug, PartialEq, Eq)]
+enum ComputedStatus {
+    /// A cost was computed: the state only.
+    Computed { state: &'static str },
+    /// No cost was computed, because no table was given: the state, and why.
+    NotComputed { state: &'static str },
+}
+
+impl Serialize for ComputedStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::Computed { state } => map.serialize_entry("state", state)?,
+            Self::NotComputed { state } => {
+                map.serialize_entry("state", state)?;
+                map.serialize_entry("reason", NO_PRICE_TABLE)?;
+            }
+        }
+        map.end()
+    }
 }
 
 impl ComputedStatus {
     fn of(cost: &ScopeCost<'_>) -> Self {
-        Self {
-            state: wire_names::scope_cost_state(cost),
-            reason: match cost {
-                ScopeCost::NotComputed => Some(NO_PRICE_TABLE),
-                ScopeCost::Computed { .. } => None,
-            },
+        let state = wire_names::scope_cost_state(cost);
+        match cost {
+            ScopeCost::NotComputed => Self::NotComputed { state },
+            ScopeCost::Computed { .. } => Self::Computed { state },
+        }
+    }
+
+    /// The state of a run that prices with `pricing`: the same as
+    /// [`ComputedStatus::of`] gives the cost of a scope priced with it.
+    fn of_pricing(pricing: &Pricing<'_>) -> Self {
+        let state = wire_names::pricing_state(pricing);
+        match pricing {
+            Pricing::NoTable => Self::NotComputed { state },
+            Pricing::Table(_) => Self::Computed { state },
         }
     }
 
     /// The state as the text output says it.
     fn words(&self) -> String {
-        self.state.replace('_', " ")
+        match self {
+            Self::Computed { state } | Self::NotComputed { state } => state.replace('_', " "),
+        }
+    }
+
+    /// The line of the text output that says whether a cost was computed, for a
+    /// report that has no computed cost to show.
+    fn line(&self) -> String {
+        match self {
+            Self::Computed { .. } => format!("computed cost: {}", self.words()),
+            Self::NotComputed { .. } => {
+                format!("computed cost: {} ({NO_PRICE_TABLE})", self.words())
+            }
+        }
     }
 }
 
@@ -409,10 +468,7 @@ impl ComputedCostOutput {
         Ok(Self {
             table: TableRefOutput::of(table),
             figure: counted(computed.figure(), |amount| {
-                Ok(CostValue {
-                    currency: wire_names::currency(table.currency()),
-                    amount: amount.to_string(),
-                })
+                Ok(CostValue::of(table.currency(), amount))
             })?,
             unpriced: UnpricedOutput(
                 UnpricedKind::ALL
@@ -522,10 +578,7 @@ impl Figures {
                 Ok(SplitValue::of(split))
             })?,
             reported_cost: counted(totals.reported_cost(), |cost| {
-                Ok(CostValue {
-                    currency: wire_names::currency(cost.currency()),
-                    amount: cost.amount().to_string(),
-                })
+                Ok(CostValue::of(cost.currency(), cost.amount()))
             })?,
             computed_cost: match view.cost() {
                 ScopeCost::NotComputed => None,
@@ -650,10 +703,7 @@ impl ReportOutput {
             // The computed cost is a line of the figures, above; the table it
             // came from is named once, here (ADR-47).
             Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
-            None => lines.push(match self.cost.computed.reason {
-                Some(reason) => format!("computed cost: {} ({reason})", self.cost.computed.words()),
-                None => format!("computed cost: {}", self.cost.computed.words()),
-            }),
+            None => lines.push(self.cost.computed.line()),
         }
         lines.push(format!("notice: {}", self.cost.notice));
         let findings = self.findings.nonzero();
@@ -1065,6 +1115,246 @@ impl ReconcileOutput {
     }
 }
 
+// ---- export -----------------------------------------------------------------
+
+/// The name of the form of the lines of an export, which its header carries.
+const EXPORT_FORMAT: &str = "tokenprobe.calls";
+
+/// What the header says of the tokens of every call that follows (REQ-5).
+const INPUT_CONVENTION: &str = "excludes cache reads and cache writes";
+
+/// The `kind` of the first line of an export.
+const HEADER_KIND: &str = "header";
+
+/// The `kind` of the line of a call.
+const CALL_KIND: &str = "call";
+
+/// The `kind` of the last line of an export.
+const END_KIND: &str = "end";
+
+/// The first line of an export: the version of the whole document, what the
+/// lines are, what the tokens mean and whether a cost was computed.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ExportHeader {
+    v: u8,
+    kind: &'static str,
+    format: &'static str,
+    ledger: LedgerRule,
+    session: Option<String>,
+    conventions: Conventions,
+    cost: CostOutput,
+}
+
+/// Where the ledger was, as an export says it: the rule that decided it. The
+/// path is not written, because an output handed to another tool should not
+/// carry a path that may hold a user's name.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct LedgerRule {
+    from: Source,
+}
+
+/// What the tokens of every call of an export mean.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Conventions {
+    input: &'static str,
+}
+
+impl ExportHeader {
+    /// The header of an export of the calls of `session` (or of all), found at
+    /// the location that `from` decided, priced as `pricing` says.
+    pub(crate) fn new(from: Source, session: Option<&SessionId>, pricing: &Pricing<'_>) -> Self {
+        Self {
+            v: VERSION,
+            kind: HEADER_KIND,
+            format: EXPORT_FORMAT,
+            ledger: LedgerRule { from },
+            session: session.map(|id| id.as_str().to_owned()),
+            conventions: Conventions {
+                input: INPUT_CONVENTION,
+            },
+            cost: CostOutput {
+                computed: ComputedStatus::of_pricing(pricing),
+                notice: NOTICE,
+            },
+        }
+    }
+}
+
+/// A value of a call that may be absent: `value` is there and `absent_reason`
+/// is `null`, or `value` is `null` and `absent_reason` says why. An absent value
+/// is neither 0 nor missing from the line (REQ-4).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Observed<T> {
+    value: Option<T>,
+    absent_reason: Option<AbsentName>,
+}
+
+impl<T> Observed<T> {
+    /// What the core's [`Measured`] says, with `make` writing a value that is
+    /// there.
+    fn of<V>(
+        measured: &Measured<V>,
+        make: impl FnOnce(&V) -> Result<T, TotalsError>,
+    ) -> Result<Self, TotalsError> {
+        Ok(match measured {
+            Measured::Present(value) => Self {
+                value: Some(make(value)?),
+                absent_reason: None,
+            },
+            Measured::Absent(reason) => Self {
+                value: None,
+                absent_reason: Some(AbsentName::of(*reason)),
+            },
+        })
+    }
+}
+
+/// What a table made of a call, as the core's [`CallCost`] says it: `state`
+/// names the case, and the members of that case follow. A computed cost, and the
+/// reason a call is unpriced, are written with the table (ADR-47); a call that
+/// no table was given for has no table and no value, and is not 0.
+#[derive(Debug, PartialEq, Eq)]
+enum CallCostOutput {
+    /// No table was given: the state only.
+    NotComputed { state: &'static str },
+    /// The call was priced: the table and the cost.
+    Priced {
+        state: &'static str,
+        table: TableRefOutput,
+        value: CostValue,
+    },
+    /// The call could not be priced: the table, the reason, and why the value
+    /// the reason rests on is absent when it rests on one.
+    Unpriced {
+        state: &'static str,
+        table: TableRefOutput,
+        reason: &'static str,
+        cause: Option<AbsentName>,
+    },
+}
+
+impl Serialize for CallCostOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::NotComputed { state } => map.serialize_entry("state", state)?,
+            Self::Priced {
+                state,
+                table,
+                value,
+            } => {
+                map.serialize_entry("state", state)?;
+                map.serialize_entry("table", table)?;
+                map.serialize_entry("value", value)?;
+            }
+            Self::Unpriced {
+                state,
+                table,
+                reason,
+                cause,
+            } => {
+                map.serialize_entry("state", state)?;
+                map.serialize_entry("table", table)?;
+                map.serialize_entry("reason", reason)?;
+                if let Some(cause) = cause {
+                    map.serialize_entry("cause", cause)?;
+                }
+            }
+        }
+        map.end()
+    }
+}
+
+impl CallCostOutput {
+    fn of(cost: &CallCost<'_>) -> Self {
+        let state = wire_names::call_cost_state(cost);
+        match cost {
+            CallCost::NotComputed => Self::NotComputed { state },
+            CallCost::Table(TableCost::Priced(computed)) => Self::Priced {
+                state,
+                table: TableRefOutput::of(computed.table()),
+                value: CostValue::of(computed.table().currency(), computed.amount()),
+            },
+            CallCost::Table(TableCost::Unpriced(unpriced)) => Self::Unpriced {
+                state,
+                table: TableRefOutput::of(unpriced.table()),
+                reason: wire_names::unpriced(unpriced.reason().kind()),
+                cause: unpriced.reason().absent_reason().map(AbsentName::of),
+            },
+        }
+    }
+}
+
+/// One call of an export: its values, each with the reason it is absent when it
+/// is, what a table made of it, and the marks it carries.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ExportCall {
+    kind: &'static str,
+    request_id: String,
+    session: String,
+    run: RunName,
+    model: String,
+    occurred_at: Observed<String>,
+    prompt: Observed<String>,
+    presence: PresenceName,
+    tokens: Observed<TokenValue>,
+    cache_write_split: Observed<SplitValue>,
+    reported_cost: Observed<CostValue>,
+    computed_cost: CallCostOutput,
+    marks: Vec<FindingOutput>,
+}
+
+impl ExportCall {
+    /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
+    /// written as the nanoseconds since the Unix epoch in a string, so that a
+    /// reader whose numbers are floats loses none of them.
+    pub(crate) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
+        Ok(Self {
+            kind: CALL_KIND,
+            request_id: call.request_id().as_str().to_owned(),
+            session: call.session().as_str().to_owned(),
+            run: RunName::of(call.run()),
+            model: call.model().as_str().to_owned(),
+            occurred_at: Observed::of(call.occurred_at(), |time| {
+                Ok(time.as_unix_nanos().to_string())
+            })?,
+            prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
+            presence: PresenceName::of(call.presence()),
+            tokens: Observed::of(call.tokens(), TokenValue::of)?,
+            cache_write_split: Observed::of(call.cache_write_split(), |split| {
+                Ok(SplitValue::of(split))
+            })?,
+            reported_cost: Observed::of(call.reported_cost(), |reported| {
+                Ok(CostValue::of(reported.currency(), reported.amount()))
+            })?,
+            computed_cost: CallCostOutput::of(cost),
+            marks: call
+                .findings()
+                .iter()
+                .map(FindingOutput::of)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The last line of an export: how many calls it holds. A reader that did not
+/// get it was given a cut export.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ExportEnd {
+    kind: &'static str,
+    calls: u64,
+}
+
+impl ExportEnd {
+    /// The end of an export of `calls` calls.
+    pub(crate) fn new(calls: u64) -> Self {
+        Self {
+            kind: END_KIND,
+            calls,
+        }
+    }
+}
+
 // ---- listen -----------------------------------------------------------------
 
 /// The first line of `listen`: where it is listening.
@@ -1236,9 +1526,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use tokenprobe::domain::ids::AgentId;
+    use tokenprobe::domain::price::PriceTable;
 
     use super::*;
-    use crate::cli::location::Source;
 
     fn agent(id: &str) -> AgentId {
         AgentId::try_from(id).expect("valid agent id")
@@ -1305,9 +1595,8 @@ mod tests {
 
     fn computed() -> CostOutput {
         CostOutput {
-            computed: ComputedStatus {
+            computed: ComputedStatus::NotComputed {
                 state: "not_computed",
-                reason: Some(NO_PRICE_TABLE),
             },
             notice: NOTICE,
         }
@@ -1538,10 +1827,7 @@ unreadable records: 0";
         report.totals.computed_cost = Some(computed_cost(Some("0.04"), 2, 1, [0, 0, 1, 0, 0, 0]));
         report.runs[0].figures.computed_cost = Some(computed_cost(Some("0.04"), 2, 0, [0; 6]));
         report.runs[1].figures.computed_cost = Some(computed_cost(None, 0, 1, [0, 0, 1, 0, 0, 0]));
-        report.cost.computed = ComputedStatus {
-            state: "computed",
-            reason: None,
-        };
+        report.cost.computed = ComputedStatus::Computed { state: "computed" };
         report
     }
 
@@ -1714,11 +2000,9 @@ run: agent a1, started by main (session s2)
         )
     }
 
-    /// The computed cost of no calls, as the core makes it.
-    fn empty_figure() -> ComputedCostFigure {
-        use std::collections::BTreeSet;
-        use tokenprobe::domain::call::Calls;
-        use tokenprobe::domain::price::{ModelPrices, Period, PriceEntry, PriceTable, Pricing};
+    /// A table of one entry, as the core makes one.
+    fn price_table() -> PriceTable {
+        use tokenprobe::domain::price::{ModelPrices, Period, PriceEntry};
         use tokenprobe::domain::time::Timestamp;
         let prices = ModelPrices::new(
             "1".parse().expect("valid"),
@@ -1728,7 +2012,7 @@ run: agent a1, started by main (session s2)
             "1".parse().expect("valid"),
         )
         .expect("prices within the limit");
-        let table = PriceTable::new(
+        PriceTable::new(
             reference(),
             vec![PriceEntry::new(
                 tokenprobe::domain::ids::ModelId::try_from("example-model-small")
@@ -1737,7 +2021,14 @@ run: agent a1, started by main (session s2)
                 prices,
             )],
         )
-        .expect("a table");
+        .expect("a table")
+    }
+
+    /// The computed cost of no calls, as the core makes it.
+    fn empty_figure() -> ComputedCostFigure {
+        use std::collections::BTreeSet;
+        use tokenprobe::domain::call::Calls;
+        let table = price_table();
         let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
         let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
         match totals.all().cost() {
@@ -2087,6 +2378,206 @@ unreadable inputs met: 0
 last ledger error: a delivery of events cannot be received: x
 open connections: cut short";
         assert_eq!(fixed_stop().text(), expected);
+    }
+
+    // ---- export -----------------------------------------------------------------
+
+    fn present<T>(value: T) -> Observed<T> {
+        Observed {
+            value: Some(value),
+            absent_reason: None,
+        }
+    }
+
+    fn missing<T>(reason: AbsentReason) -> Observed<T> {
+        Observed {
+            value: None,
+            absent_reason: Some(AbsentName(reason)),
+        }
+    }
+
+    fn priced_cost(amount: &str) -> CallCostOutput {
+        CallCostOutput::Priced {
+            state: "priced",
+            table: TableRefOutput::of(&reference()),
+            value: cost(amount).expect("a value"),
+        }
+    }
+
+    fn unpriced_cost(reason: &'static str, cause: Option<AbsentReason>) -> CallCostOutput {
+        CallCostOutput::Unpriced {
+            state: "unpriced",
+            table: TableRefOutput::of(&reference()),
+            reason,
+            cause: cause.map(AbsentName),
+        }
+    }
+
+    fn not_computed_cost() -> CallCostOutput {
+        CallCostOutput::NotComputed {
+            state: "not_computed",
+        }
+    }
+
+    /// The table of `reference`, as the lines of an export write it: the first
+    /// byte of its digest is 0xab, the last 0x0f, and the 30 between are 0.
+    fn table_json() -> String {
+        format!(
+            r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"ab{}0f"}}"#,
+            "00".repeat(30)
+        )
+    }
+
+    fn a_call_with_every_value() -> ExportCall {
+        ExportCall {
+            kind: CALL_KIND,
+            request_id: "req_ex01".to_owned(),
+            session: "s1".to_owned(),
+            run: main_run(),
+            model: "example-model-small".to_owned(),
+            occurred_at: present("1767225600000000000".to_owned()),
+            prompt: present("p1".to_owned()),
+            presence: PresenceName(Presence::Both),
+            tokens: Observed {
+                value: tokens(10, 20, 300, 40),
+                absent_reason: None,
+            },
+            cache_write_split: Observed {
+                value: split(40, 0),
+                absent_reason: None,
+            },
+            reported_cost: Observed {
+                value: cost("0.000123"),
+                absent_reason: None,
+            },
+            computed_cost: priced_cost("0.00021"),
+            marks: Vec::new(),
+        }
+    }
+
+    fn a_call_with_absent_values() -> ExportCall {
+        ExportCall {
+            kind: CALL_KIND,
+            request_id: "req_ex02".to_owned(),
+            session: "s2".to_owned(),
+            run: agent_run("a1", Parent::Agent(agent("a0"))),
+            model: "example-model-large".to_owned(),
+            occurred_at: missing(AbsentReason::NotCarried),
+            prompt: missing(AbsentReason::NotCarried),
+            presence: PresenceName(Presence::TranscriptOnly),
+            tokens: missing(AbsentReason::AmbiguousTranscript),
+            cache_write_split: missing(AbsentReason::AmbiguousTranscript),
+            reported_cost: missing(AbsentReason::NotCarried),
+            computed_cost: unpriced_cost("tokens_absent", Some(AbsentReason::AmbiguousTranscript)),
+            marks: vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
+        }
+    }
+
+    #[test]
+    fn the_header_of_an_export_says_the_version_the_form_the_tokens_and_the_cost() {
+        let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
+        assert_eq!(
+            serde_json::to_string(&without).expect("serializes"),
+            concat!(
+                r#"{"v":1,"kind":"header","format":"tokenprobe.calls","#,
+                r#""ledger":{"from":"argument"},"session":null,"#,
+                r#""conventions":{"input":"excludes cache reads and cache writes"},"#,
+                r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
+                r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+            )
+        );
+        let table = price_table();
+        let session = SessionId::try_from("s1").expect("valid session id");
+        let with = ExportHeader::new(Source::Environment, Some(&session), &Pricing::Table(&table));
+        assert_eq!(
+            serde_json::to_string(&with).expect("serializes"),
+            concat!(
+                r#"{"v":1,"kind":"header","format":"tokenprobe.calls","#,
+                r#""ledger":{"from":"environment"},"session":"s1","#,
+                r#""conventions":{"input":"excludes cache reads and cache writes"},"#,
+                r#""cost":{"computed":{"state":"computed"},"#,
+                r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn a_call_of_an_export_has_these_members_in_this_order() {
+        let expected = concat!(
+            r#"{"kind":"call","request_id":"req_ex01","session":"s1","run":{"kind":"main"},"#,
+            r#""model":"example-model-small","#,
+            r#""occurred_at":{"value":"1767225600000000000","absent_reason":null},"#,
+            r#""prompt":{"value":"p1","absent_reason":null},"presence":"both","#,
+            r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
+            r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
+            r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
+            r#""computed_cost":{"state":"priced","table":TABLE,"value":{"currency":"usd","amount":"0.00021"}},"#,
+            r#""marks":[]}"#,
+        )
+        .replace("TABLE", &table_json());
+        assert_eq!(
+            serde_json::to_string(&a_call_with_every_value()).expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_absent_is_null_with_its_reason_and_never_0() {
+        let expected = concat!(
+            r#"{"kind":"call","request_id":"req_ex02","session":"s2","#,
+            r#""run":{"kind":"agent","id":"a1","parent":{"kind":"agent","id":"a0"}},"#,
+            r#""model":"example-model-large","#,
+            r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""prompt":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only","#,
+            r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
+            r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
+            r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""computed_cost":{"state":"unpriced","table":TABLE,"reason":"tokens_absent","cause":"ambiguous_transcript"},"#,
+            r#""marks":[{"kind":"several_transcript_observations","count":2}]}"#,
+        )
+        .replace("TABLE", &table_json());
+        assert_eq!(
+            serde_json::to_string(&a_call_with_absent_values()).expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn what_a_table_made_of_a_call_is_written_by_its_state() {
+        assert_eq!(
+            serde_json::to_string(&not_computed_cost()).expect("serializes"),
+            r#"{"state":"not_computed"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&unpriced_cost("model_not_in_table", None)).expect("serializes"),
+            format!(
+                r#"{{"state":"unpriced","table":{},"reason":"model_not_in_table"}}"#,
+                table_json()
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&unpriced_cost(
+                "time_absent",
+                Some(AbsentReason::NotCarried)
+            ))
+            .expect("serializes"),
+            format!(
+                r#"{{"state":"unpriced","table":{},"reason":"time_absent","cause":"not_carried"}}"#,
+                table_json()
+            )
+        );
+    }
+
+    #[test]
+    fn the_end_of_an_export_counts_its_calls() {
+        assert_eq!(
+            serde_json::to_string(&ExportEnd::new(0)).expect("serializes"),
+            r#"{"kind":"end","calls":0}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ExportEnd::new(10_000)).expect("serializes"),
+            r#"{"kind":"end","calls":10000}"#
+        );
     }
 
     #[test]

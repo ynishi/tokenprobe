@@ -16,8 +16,9 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report` or `reconcile` was pointed at a directory that does
-//!   not exist. Run `import`, which creates the ledger, or check the path.
+//! - `NoLedger`: `report`, `reconcile` or `export` was pointed at a directory
+//!   that does not exist. Run `import`, which creates the ledger, or check the
+//!   path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
 //! - `Open`: the directory cannot be created, or its tree cannot be checked
@@ -45,7 +46,8 @@
 //!   sender sends the delivery again, and prints the last such error when it
 //!   stops; it is never the reason the command exits.
 //! - `Json` and `Write`: the output could not be made or written, a closed
-//!   output pipe included.
+//!   output pipe included. What an export that fails leaves is told in the
+//!   crate doc.
 
 use std::error::Error;
 use std::io;
@@ -74,8 +76,8 @@ pub(crate) enum CliError {
     /// The session id is not valid.
     #[error("the session id given to --session is not valid")]
     Session(#[source] IdError),
-    /// There is no ledger at the location a report or a reconciliation was
-    /// asked for.
+    /// There is no ledger at the location a report, a reconciliation or an
+    /// export was asked for.
     #[error("there is no ledger at {}; import creates one", .path.display())]
     NoLedger {
         /// The directory.

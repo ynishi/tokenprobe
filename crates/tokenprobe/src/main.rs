@@ -16,7 +16,8 @@
 //! argv ──clap──> Args ─┐
 //! environment ─────────┴─> cli::run ──> Finished: text for stdout ──> its exit code (0 or 1)
 //!                              │  └───> CliError ──> stderr ──> exit 2
-//!                              └─ announce (listen's first line) ──> stdout, flushed
+//!                              ├─ announce (listen's first line) ──> stdout, flushed
+//!                              └─ out (export's lines) ──> buffered writer of stdout
 //! ```
 //!
 //! What is printed where, and what each exit code promises, is the "Output"
@@ -25,7 +26,7 @@
 
 mod cli;
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -49,11 +50,14 @@ fn main() -> ExitCode {
             };
         }
     };
+    // The writer of standard output for `export` (see the rules in `cli`).
+    let mut out = BufWriter::new(std::io::stdout());
     match cli::run(
         &args,
         &read_environment(),
         Platform::current(),
         &mut |text| print(text.to_owned()),
+        &mut out,
     )
     .and_then(|finished| print(finished.text).map(|()| finished.code))
     {
