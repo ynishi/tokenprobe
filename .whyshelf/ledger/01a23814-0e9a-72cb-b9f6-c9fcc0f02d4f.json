@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796237168230,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a23814-0e9a-72cb-b9f6-c9fcc0f02d4f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for calls outside the record, copied responses and the range of a session (ADR-55 to ADR-57, TERM-21, TERM-22), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-43 keeps its decision and gains the measurement of a fork; ADR-30 stays open with the two new measurements",
+  "revision": "ecf230f3b93bf401933681bac611a20a82aa19fe",
+  "seen": "sha256:5165648eb9465694d8fb546eb80b8eeae9e38d43fa8225490477c904c8f70d80",
+  "seen_address": "997c468eb65fe40147cfcef9ace0f9a5a068925b",
+  "subject": "01a2380d-73a2-74cb-b60c-cc2319616778",
+  "v": 1,
+  "verb": "approve"
+}

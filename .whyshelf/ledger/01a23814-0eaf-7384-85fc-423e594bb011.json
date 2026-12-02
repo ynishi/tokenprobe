@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796237168230,
+  "expires": null,
+  "frame": [
+    {
+      "address": "997c468eb65fe40147cfcef9ace0f9a5a068925b",
+      "hash": "sha256:5165648eb9465694d8fb546eb80b8eeae9e38d43fa8225490477c904c8f70d80",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "55"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2380d-73a2-74cb-b60c-cc2319616778"
+    }
+  ],
+  "id": "01a23814-0eaf-7384-85fc-423e594bb011",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for calls outside the record, copied responses and the range of a session (ADR-55 to ADR-57, TERM-21, TERM-22), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-43 keeps its decision and gains the measurement of a fork; ADR-30 stays open with the two new measurements",
+  "revision": "ecf230f3b93bf401933681bac611a20a82aa19fe",
+  "seen": "sha256:68153079e87d99d4be31c2db0d35ea381ad427950208ac1dd9cfcd80432b0fb9",
+  "seen_address": "6b079b60a722dceb67ccfccdd81ef84e7d209a55",
+  "subject": "01a2380d-73a2-74cb-b60c-cc26e1679c1b",
+  "v": 1,
+  "verb": "approve"
+}
