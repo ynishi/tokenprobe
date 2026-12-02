@@ -23,7 +23,9 @@
   runs `just branch-check`.
 - `just check` is green. [CONTRIBUTING.md](CONTRIBUTING.md#verification) says
   what it covers.
-- Review a change locally before it goes up — by a person or an AI agent — and
-  say in the PR body who or what reviewed it.
-  [CONTRIBUTING.md](CONTRIBUTING.md#working-with-coding-agents--the-recommended-pattern)
-  lists the questions a review answers.
+- Review a change locally before it is committed, and record the review in the
+  PR body. [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) says what the record
+  holds and what checks it;
+  [the agent pattern](CONTRIBUTING.md#working-with-coding-agents--the-recommended-pattern)
+  lists the questions a review answers and says who runs the push and the
+  merge.

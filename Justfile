@@ -1,13 +1,14 @@
 
-# `check` is the definition of green. CI runs it and nothing else, so a gate
-# added here is picked up there without a second edit.
+# `check` is the definition of green. CI runs it (check.yml), and
+# `pr-body-check` on a pull request's body (local-review.yml); a gate added to
+# `check` is picked up there without a second edit.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 default:
     @just --list
 
-# Everything a change owes before it is handed over.
+# Everything a change owes before it is pushed.
 check: rust-fmt-check rust-clippy rust-test rust-doc deny
 
 rust-fmt-check:
@@ -67,7 +68,27 @@ commit-msg-check:
     fi
     echo "commit-msg-check: $range ok"
 
-# The gate before a hand-over: run it after the last commit, over the tree
-# that is actually handed over.
+# The gate before a push: run it after the last commit, over the tree that is
+# actually pushed.
 pre-push: branch-check commit-msg-check check
+
+# A pull request body records its local review (CONTRIBUTING.md, "Pull
+# requests"): a `## Local review` heading with text under it. It checks that the
+# record is there, not that the review was good.
+pr-body-check $file:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The path reaches the script as the environment variable `file`, not as
+    # text pasted into it. A body edited on the hosting service has CRLF line
+    # ends.
+    text="$(awk '
+        { sub(/\r$/, "") }
+        /^## / { in_section = ($0 ~ /^## Local review[[:space:]]*$/); next }
+        in_section && NF { print }
+    ' "$file")"
+    if [ -z "$text" ]; then
+        echo "pr-body-check: no '## Local review' section with text in $file" >&2
+        exit 1
+    fi
+    echo "pr-body-check: ok"
 

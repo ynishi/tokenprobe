@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796173535888,
+  "expires": null,
+  "frame": [],
+  "id": "01a23449-1aa9-74c1-924e-7e1888967182",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The decision now says how a pull request is merged: by squash, once its checks pass and its body records the local review it had, with no approval by a second person; decided by the author on 2026-12-02",
+  "revision": "f389d34d2c0bf72a660ffbcb6b5fb345efa0cd6e",
+  "seen": "sha256:3d4849afe8081eaeeee14e292adbce68f35c82327b525d27e9942ccb196b7294",
+  "seen_address": "047199421e88f472df8ab9e7a894bfe3336ef6d5",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec6261199fc1",
+  "v": 1,
+  "verb": "approve"
+}

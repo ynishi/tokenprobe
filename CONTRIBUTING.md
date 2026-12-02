@@ -53,8 +53,9 @@ remove the worktree once the branch is merged.
 
 ## Verification
 
-`just check` is the definition of green, and CI is where it runs. It formats,
-lints with warnings denied, tests, and runs `cargo deny`.
+`just check` is the definition of green, and CI is where it runs, on every pull
+request and every push to `main`. It formats, lints with warnings denied, tests,
+and runs `cargo deny`.
 
 Report what was actually run; "I did not verify X" is a usable report, a green
 claim resting on a recipe nobody ran is not.
@@ -165,37 +166,38 @@ If you develop here with a coding agent, the loop that works is:
 
 ```text
 issue -> just worktree-new -> implement -> just check
-      -> review locally
+      -> review locally, fix what it found
       -> commit
       -> git fetch origin -> just pre-push
-      -> write the PR body to a file -> hand over push/PR
+      -> write the PR body to a file -> push, open the pull request
+      -> the checks pass -> merge by squash
 ```
 
-Review the change locally before it goes up, by a person or by an AI agent —
-whichever you have. Three questions are worth asking of every diff: does it do
-what its issue asked, may everything in it be published
+Review the change locally before it is committed, by a person or by an AI
+agent — whichever you have, and not the session that wrote the change. Three
+questions are worth asking of every diff: does it do what its issue asked, may
+everything in it be published
 ([PUBLIC_DEVELOPMENT.md](PUBLIC_DEVELOPMENT.md#agent-publication-check)), and
-are the comments beside the code still true. Say in the PR body who or what
-reviewed it, or that nobody did.
+are the comments beside the code still true. What the review found goes into
+the pull request body ([Pull requests](#pull-requests)).
 
-Releases and publishes (crates, the repository's own settings) are performed by
-a human hand.
+Who runs the commands that write to the remote — the push, the pull request,
+the merge — is the maintainer's decision for each setup: a coding agent runs
+them only where the maintainer has said so, and hands over the literal commands
+otherwise. Releases, publishes to a registry and the repository's own settings
+are performed by a human hand.
 
 ## Pull requests
 
-An agent's part ends with everything that does not write to anything remote, and
-that includes the gate:
-
-1. `git fetch origin`, then `just pre-push` — the agent runs both. `pre-push` is
-   `branch-check`, `commit-msg-check` and `check`. None of them writes to
-   anything remote, so being denied `git push` is no reason to skip it. Report
-   the result.
-2. **Write the PR body to a file** outside the tree, and say where it is — so
-   that the command handed over can be `--body-file <path>` and the human reads
-   the same bytes that will be posted. Where the file lives is your setup's
-   choice; that it is a file, and not a summary in the chat, is the rule.
-3. Hand over the literal commands. These two are the only ones that write to
-   anything remote:
+1. `git fetch origin`, then `just pre-push`. `pre-push` is `branch-check`,
+   `commit-msg-check` and `check`. None of them writes to anything remote, so
+   being denied `git push` is no reason to skip it. Report the result.
+2. **Write the PR body to a file** outside the tree, so that the command is
+   `--body-file <path>` and what is read before posting is the bytes that are
+   posted. Where the file lives is your setup's choice; that it is a file, and
+   not a summary in the chat, is the rule. `just pr-body-check <path>` checks
+   it before it is posted.
+3. Push and open the pull request:
 
    ```bash
    git push -u origin <branch>
@@ -203,7 +205,28 @@ that includes the gate:
      --title "<subject>" --body-file <path>
    ```
 
+4. Merge by squash once every check has passed, with a commit message you
+   wrote, in the [preferred format](#preferred-commit-format):
+
+   ```bash
+   gh pr merge <number> --squash \
+     --subject "<subject> (#<number>)" --body-file <message-file>
+   ```
+
+   A squash leaves one commit on `main` per pull request, so a commit corrected
+   on the branch does not reach `main` twice. The message is written by hand
+   because `commit-msg-check` never sees it, and the hosting service's default
+   squash message can add attribution lines.
+
 The PR body records what changed, what was verified — or a statement that
 it was not — and what it
 deliberately does not cover, under the same disclosure policy as everything
 else.
+
+It also has a `## Local review` section: who or what reviewed the change, what
+it was checked against, what the review found and what was done about each
+finding — or, when nobody reviewed it, that nobody did. The `local-review`
+workflow fails a pull request whose body has no such section with text in it.
+The check sees that the record is there, not that the review was good; the
+record is what a reader has to judge the review by (ADR-35 under `books/adr`
+says why no approval is asked for).
