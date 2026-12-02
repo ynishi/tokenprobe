@@ -8,12 +8,16 @@
 //!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
 //!                             ├─ reconcile: Ledger::calls ─> Reconciliation::of ─> ReconcileOutput
-//!                             ├─ export: Ledger::calls ─> Pricing ─> one line per call ─> out
+//!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
+//!                             │                                    └─ otel-genai: otel_genai::export
+//!                             │                                         ─> one line per span ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             └─ setup:  SetupOutput   (no ledger)
 //!                             │
 //!                      output::{json | text}  ──> Finished: the text main writes to
-//!                                                 standard output, and the exit code
+//!                                                 standard output, the notices it
+//!                                                 writes to standard error, and the
+//!                                                 exit code
 //! ```
 //!
 //! `import` and `listen` create the ledger's directory when it is missing;
@@ -25,12 +29,12 @@
 //! The rules of this code, stated here and nowhere else:
 //!
 //! - Nothing here reads the environment, prints or exits: `main` reads the
-//!   environment once and hands it in, and [`run`] returns the text to print
-//!   and the code to exit with ([`Finished`]). Two exceptions write while a
-//!   command runs, each through what `main` hands in: the line `listen` prints
-//!   when it starts to listen goes to `announce`, and the lines of `export` go
-//!   to the writer of standard output, so that an export of a large ledger is
-//!   never held whole in memory.
+//!   environment once and hands it in, and [`run`] returns the text to print,
+//!   the notices for standard error and the code to exit with ([`Finished`]).
+//!   Two exceptions write while a command runs, each through what `main` hands
+//!   in: the line `listen` prints when it starts to listen goes to `announce`,
+//!   and the lines of `export` go to the writer of standard output, so that the
+//!   lines of an export are not formed into one text.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -88,21 +92,28 @@ pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_DISAGREE: u8 = 1;
 
 /// What a command that was able to answer leaves for `main`: the text to print
-/// on standard output, ending in a line break, and the code to exit with.
+/// on standard output, ending in a line break, the notices for standard error,
+/// and the code to exit with.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Finished {
     /// The text for standard output; empty for a command that wrote its output
     /// to the writer it was given (`export`).
     pub(crate) text: String,
+    /// What the command has to say besides its answer, a sentence each, without
+    /// a line break. `main` writes each as a line of standard error, after the
+    /// output, as `tokenprobe: notice: <sentence>`. A notice is not an error: it
+    /// does not change the code.
+    pub(crate) notices: Vec<String>,
     /// The exit code: [`EXIT_OK`] or [`EXIT_DISAGREE`].
     pub(crate) code: u8,
 }
 
 impl Finished {
-    /// A command that did what it was asked.
+    /// A command that did what it was asked, with nothing more to say.
     fn done(text: String) -> Self {
         Self {
             text,
+            notices: Vec::new(),
             code: EXIT_OK,
         }
     }
@@ -165,6 +176,9 @@ pub(crate) fn run(
                     session.as_ref(),
                     prices.as_deref(),
                 ),
+                ExportFormat::OtelGenai => {
+                    export::run_otel_genai(out, &ledger, session.as_ref(), prices.as_deref())
+                }
             }
         }
     }

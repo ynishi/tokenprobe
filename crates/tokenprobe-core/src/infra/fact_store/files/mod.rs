@@ -220,6 +220,7 @@ use crate::app::ports::{
     DifferingLog, Envelope, FactStore, InputDigest, PutOutcome, Scope, StoreError, UnreadableInput,
     UnreadableLog,
 };
+use crate::domain::hex::lower_hex;
 use crate::domain::ids::ObservationId;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey, SourcePath};
@@ -526,10 +527,7 @@ fn key_digest(key: &ObservationKey) -> String {
 
 /// The SHA-256 of `text`'s UTF-8 bytes, as lowercase hexadecimal.
 fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    lower_hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// Turns an I/O error into a [`StoreError::Io`] naming the step and the file.

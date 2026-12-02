@@ -64,5 +64,9 @@ pub(super) fn run(
         EXIT_DISAGREE
     };
     let text = render(json, &output, ReconcileOutput::text)?;
-    Ok(Finished { text, code })
+    Ok(Finished {
+        text,
+        code,
+        notices: Vec::new(),
+    })
 }

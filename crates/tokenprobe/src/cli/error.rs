@@ -38,6 +38,11 @@
 //! - `Totals`: a sum does not fit in its type; the counts come from a wrong
 //!   field, or, with a price table, a price or a count is of the wrong size
 //!   (the source says `a computed cost failed`).
+//! - `GenAi`: `export --format otel-genai` cannot make a span of a call. The
+//!   source says which, and names the call by its request id: the input of a
+//!   call with its cache does not fit 64 bits, a computed cost does not fit, or a
+//!   call happened before 1970. Nothing has been written. What each means is in
+//!   the module doc of `tokenprobe::infra::otel_genai`.
 //! - `Runtime`, `Signals`, `Bind` and `Serve`: `listen` could not build its
 //!   runtime, install the handlers of the stop signals, listen on the port
 //!   (in use, or not allowed: choose another with `--port`) or keep serving.
@@ -60,6 +65,7 @@ use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::OpenError;
+use tokenprobe::infra::otel_genai::OtelError;
 use tokenprobe::infra::prices::PriceFileError;
 
 use super::location::LocationError;
@@ -122,6 +128,10 @@ pub(crate) enum CliError {
     /// A total cannot be formed.
     #[error("a total cannot be formed")]
     Totals(#[from] TotalsError),
+    /// The calls cannot be made into spans of the OpenTelemetry GenAI
+    /// conventions.
+    #[error("the calls cannot be exported as OpenTelemetry GenAI spans")]
+    GenAi(#[source] OtelError),
     /// The runtime `listen` needs could not be built.
     #[error("the runtime of listen cannot be built")]
     Runtime(#[source] io::Error),
@@ -234,6 +244,20 @@ mod tests {
         assert_eq!(
             error.line(),
             "the price table t.json has the wrong form: `v` is 2, and this reader reads only 1"
+        );
+    }
+
+    #[test]
+    fn an_error_of_the_conversion_to_spans_is_its_message_then_its_cause() {
+        let error = CliError::GenAi(OtelError::Tokens {
+            request_id: "req_ex01".to_owned(),
+            source: tokenprobe::domain::tokens::TokenError::Overflow,
+        });
+        assert_eq!(
+            error.line(),
+            "the calls cannot be exported as OpenTelemetry GenAI spans: \
+the tokens of the call req_ex01 cannot be converted to the input of the conventions: \
+a token sum does not fit in 64 bits"
         );
     }
 

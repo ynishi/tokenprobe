@@ -10,7 +10,7 @@
 //! The model, from the smallest value to the report:
 //!
 //! ```text
-//! nonempty ids time measured tokens cost attributes     values with rules
+//! nonempty ids time measured tokens cost attributes hex values with rules
 //!                      \
 //!                   observation     Fact (what one path said), Observation (a
 //!                      |            received fact with its id), ObservationKey,
@@ -40,6 +40,7 @@
 pub mod attributes;
 pub mod call;
 pub mod cost;
+pub mod hex;
 pub mod ids;
 pub mod measured;
 pub mod nonempty;

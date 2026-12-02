@@ -1,4 +1,5 @@
-//! `tokenprobe export --format json`, run as a program over the core's
+//! `tokenprobe export`, in both its formats (`json`, then `otel-genai` from the
+//! section "the form otel-genai" on), run as a program over the core's
 //! synthetic fixtures (made-up data; see their README), each test with a ledger
 //! directory of its own under the target directory.
 //!
@@ -12,6 +13,7 @@
 //! order of the members is the point, the text of the line is searched.
 #![cfg(feature = "cli")]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +21,7 @@ use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 use tokenprobe::infra::ledger::open;
+use tokenprobe::infra::otel_genai as genai;
 
 const NESTED_SESSION: &str = "e1000000-0000-4000-8000-000000000000";
 const NESTED_PROMPT: &str = "e1000000-0000-4000-8000-0000000000b1";
@@ -961,12 +964,12 @@ fn nothing_the_work_said_is_in_an_export() {
 // ---- errors ---------------------------------------------------------------------
 
 #[test]
-fn a_format_is_required_and_only_json_is_known() {
+fn a_format_is_required_and_only_the_formats_the_parser_lists_are_known() {
     let ledger = imported("formats", "nested");
 
     let missing = in_ledger(&ledger, false, &["export"]);
     assert!(usage_error(&missing).contains("--format"));
-    for value in ["otel-genai", "csv", "JSON", ""] {
+    for value in ["csv", "JSON", "otel_genai", ""] {
         let run = in_ledger(&ledger, false, &["export", "--format", value]);
         let text = usage_error(&run);
         assert!(text.contains("--format"), "{value:?}: {text}");
@@ -1021,6 +1024,813 @@ fn an_output_that_cannot_be_written_is_exit_2_and_says_so() {
         "{stderr}"
     );
     assert_eq!(stderr.trim_end_matches('\n').matches('\n').count(), 0);
+}
+
+// ---- the form otel-genai ----------------------------------------------------------
+
+/// What the notice says when two calls were left out.
+const NOTICE_OF_TWO: &str = "tokenprobe: notice: 2 calls have no time and were not exported as spans; export --format json carries them\n";
+
+/// `export --format otel-genai` with these further arguments.
+fn export_otel(ledger: &Path, further: &[&str]) -> Run {
+    let mut arguments = vec!["export", "--format", "otel-genai"];
+    arguments.extend_from_slice(further);
+    in_ledger(ledger, false, &arguments)
+}
+
+/// `export --format otel-genai --prices <table>` with these further arguments.
+fn export_otel_priced(ledger: &Path, table: &Path, further: &[&str]) -> Run {
+    let mut arguments = vec!["--prices", text_of(table)];
+    arguments.extend_from_slice(further);
+    export_otel(ledger, &arguments)
+}
+
+/// The lines of an export of spans, each of them JSON on its own and a trace.
+/// The run answered: exit 0, and the lines end in a line break.
+fn otel_lines(run: &Run) -> Vec<Value> {
+    assert_eq!(
+        run.code,
+        Some(0),
+        "stdout: {} stderr: {}",
+        run.stdout,
+        run.stderr
+    );
+    assert!(
+        run.stdout.is_empty() || run.stdout.ends_with('\n'),
+        "{:?}",
+        run.stdout
+    );
+    run.stdout
+        .lines()
+        .map(|line| {
+            let value: Value = serde_json::from_str(line).expect("each line is JSON on its own");
+            assert!(value["resourceSpans"].is_array(), "{line}");
+            value
+        })
+        .collect()
+}
+
+fn genai_span(line: &Value) -> &Value {
+    &line["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+}
+
+fn genai_scope(line: &Value) -> &Value {
+    &line["resourceSpans"][0]["scopeSpans"][0]["scope"]
+}
+
+/// The value of the attribute `key` of a span or of a scope, when it has one.
+fn genai_attribute<'a>(owner: &'a Value, key: &str) -> Option<&'a Value> {
+    owner["attributes"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["key"] == key)
+        .map(|entry| &entry["value"])
+}
+
+fn genai_keys(owner: &Value) -> Vec<&str> {
+    owner["attributes"]
+        .as_array()
+        .expect("attributes")
+        .iter()
+        .map(|entry| entry["key"].as_str().expect("a key"))
+        .collect()
+}
+
+fn string_value(text: &str) -> Value {
+    json!({ "stringValue": text })
+}
+
+fn int_value(number: u64) -> Value {
+    json!({ "intValue": number.to_string() })
+}
+
+/// How many calls of an export in the form json have a time.
+fn json_calls_with_time(ledger: &Path, further: &[&str]) -> usize {
+    whole(&export(ledger, further))
+        .calls
+        .iter()
+        .filter(|call| call["occurred_at"]["value"].is_string())
+        .count()
+}
+
+/// Whether `text` is `length` digits of hexadecimal, lower case, not all 0.
+fn is_id(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        && text.chars().any(|c| c != '0')
+}
+
+/// What one call of a made-up session record holds: the time it was written at,
+/// when it has one, and its counts (input, output, cache read, cache write).
+struct RecordedCall {
+    time: Option<&'static str>,
+    usage: [u64; 4],
+}
+
+/// A made-up session whose calls are these, in the order of their request ids,
+/// imported into a new ledger. A call with no time has no `timestamp` member.
+fn ledger_of_recorded_calls(name: &str, calls: &[RecordedCall]) -> PathBuf {
+    const SESSION: &str = "f3000000-0000-4000-8000-000000000000";
+    let mut lines = vec![json!({
+        "type": "user",
+        "uuid": "f3000000-0000-4000-8000-0000000000a1",
+        "parentUuid": null,
+        "promptId": "f3000000-0000-4000-8000-0000000000b1",
+        "sessionId": SESSION,
+        "timestamp": "2026-12-02T09:00:00.000Z",
+        "message": {"role": "user", "content": "placeholder"}
+    })];
+    for (number, call) in calls.iter().enumerate() {
+        let mut line = json!({
+            "type": "assistant",
+            "uuid": format!("f3000000-0000-4000-8000-{:012}", number + 1),
+            "parentUuid": "f3000000-0000-4000-8000-0000000000a1",
+            "sessionId": SESSION,
+            "requestId": format!("req_f3{number:06}"),
+            "message": {
+                "id": format!("msg_f3{number:06}"),
+                "model": "model-a",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "placeholder"}],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": call.usage[0],
+                    "output_tokens": call.usage[1],
+                    "cache_read_input_tokens": call.usage[2],
+                    "cache_creation_input_tokens": call.usage[3]
+                }
+            }
+        });
+        if let (Some(time), Some(object)) = (call.time, line.as_object_mut()) {
+            object.insert("timestamp".to_owned(), json!(time));
+        }
+        lines.push(line);
+    }
+    let records = fresh_dir(&format!("{name}-records"));
+    let body: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(
+        records.join(format!("{SESSION}.jsonl")),
+        body.join("\n") + "\n",
+    )
+    .expect("the record is written");
+    let ledger = fresh_dir(name);
+    import_path(&ledger, &records);
+    ledger
+}
+
+#[test]
+fn an_export_is_a_trace_of_one_span_to_a_line_for_each_call_with_a_time_and_nothing_else() {
+    let ledger = imported("otel_form", "nested");
+
+    let run = export_otel(&ledger, &[]);
+    let lines = otel_lines(&run);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(run.stdout.matches('\n').count(), 4);
+    // Nothing is said on standard error when no call was left out.
+    assert_eq!(run.stderr, "");
+    for (index, line) in lines.iter().enumerate() {
+        // No header and no end: a line is a trace and nothing else.
+        let object = line.as_object().expect("an object");
+        assert_eq!(object.len(), 1);
+        assert!(object.contains_key("resourceSpans"));
+        assert_eq!(line["resourceSpans"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            line["resourceSpans"][0]["resource"]["attributes"],
+            json!([{"key": "service.name", "value": {"stringValue": "tokenprobe"}}])
+        );
+        assert_eq!(
+            line["resourceSpans"][0]["scopeSpans"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            line["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        let span = genai_span(line);
+        assert_eq!(span["name"], "chat model-a");
+        assert_eq!(span["kind"], 3);
+        // The span starts and ends at the time of the call, in a string.
+        let second = NESTED[index].0;
+        assert_eq!(
+            span["startTimeUnixNano"],
+            json!(format!("{second}000000000"))
+        );
+        assert_eq!(span["endTimeUnixNano"], span["startTimeUnixNano"]);
+        assert_eq!(
+            genai_attribute(span, genai::REQUEST_ID),
+            Some(&string_value(NESTED_REQUESTS[index]))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::CONVERSATION_ID),
+            Some(&string_value(NESTED_SESSION))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::OPERATION_NAME),
+            Some(&string_value("chat"))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::PROVIDER_NAME),
+            Some(&string_value("anthropic"))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::RESPONSE_MODEL),
+            Some(&string_value("model-a"))
+        );
+    }
+    // Members of a line are written in the order of OTLP's form.
+    assert_members_in_order(
+        run.stdout.lines().next().expect("a line"),
+        &[
+            "resourceSpans",
+            "resource",
+            "scopeSpans",
+            "scope",
+            "spans",
+            "traceId",
+            "spanId",
+            "name",
+            "kind",
+            "startTimeUnixNano",
+            "endTimeUnixNano",
+            "attributes",
+        ],
+    );
+}
+
+#[test]
+fn the_input_of_the_conventions_includes_the_cache_and_the_ledgers_input_is_kept() {
+    let ledger = imported("otel_conversion", "nested");
+
+    let run = export_otel(&ledger, &[]);
+    let lines = otel_lines(&run);
+    assert_eq!(lines.len(), 4);
+    for (index, line) in lines.iter().enumerate() {
+        let tokens = NESTED[index].1;
+        let span = genai_span(line);
+        assert_eq!(
+            genai_attribute(span, genai::USAGE_INPUT_TOKENS),
+            Some(&int_value(tokens[0] + tokens[2] + tokens[3])),
+            "the ledger's input, the cache reads and the cache writes"
+        );
+        assert_eq!(
+            genai_attribute(span, genai::USAGE_OUTPUT_TOKENS),
+            Some(&int_value(tokens[1]))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::USAGE_CACHE_READ_INPUT_TOKENS),
+            Some(&int_value(tokens[2]))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::USAGE_CACHE_WRITE_INPUT_TOKENS),
+            Some(&int_value(tokens[3]))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::INPUT_TOKENS_EXCLUDING_CACHE),
+            Some(&int_value(tokens[0]))
+        );
+        // The conversion and the version are on every line, in its scope.
+        let scope = genai_scope(line);
+        assert_eq!(
+            genai_attribute(scope, genai::SCOPE_CONVERSION_INPUT_TOKENS),
+            Some(&string_value(genai::CONVERSION_TEXT))
+        );
+        assert_eq!(
+            genai_attribute(scope, genai::SCOPE_SEMCONV_GENAI),
+            Some(&string_value(genai::SEMCONV_VERSION))
+        );
+        assert_eq!(
+            genai_attribute(scope, genai::SCOPE_SPAN_TIME),
+            Some(&string_value(genai::SPAN_TIME_TEXT))
+        );
+        assert_eq!(
+            genai_attribute(scope, genai::SCOPE_CALLS_WITHOUT_TIME),
+            Some(&int_value(0))
+        );
+    }
+    // The text of the conversion says what it is.
+    assert!(genai::CONVERSION_TEXT.contains("cache_read"));
+    assert!(genai::CONVERSION_TEXT.contains("cache_write"));
+    assert_eq!(genai::SEMCONV_VERSION, "0.1.0");
+}
+
+#[test]
+fn every_attribute_is_a_name_of_the_conventions_or_in_the_namespace() {
+    let ledger = imported("otel_names", "nested");
+    import(&ledger, "two_sessions");
+    import(&ledger, "split");
+    let table = prices_fixture("example-2026-12.json");
+
+    for run in [
+        export_otel(&ledger, &[]),
+        export_otel_priced(&ledger, &table, &[]),
+    ] {
+        let lines = otel_lines(&run);
+        // The four calls of `nested`, the five of `two_sessions` and the two of
+        // `split` that have a time (the third of `split` has none).
+        assert_eq!(lines.len(), 11);
+        for line in &lines {
+            for key in genai_keys(genai_span(line)) {
+                assert!(
+                    genai::GEN_AI_ATTRIBUTES.contains(&key) || key.starts_with(genai::NAMESPACE),
+                    "{key}"
+                );
+            }
+            // The scope is the project's own: its attributes are exactly the
+            // listed ones.
+            let scope_keys: BTreeSet<&str> = genai_keys(genai_scope(line)).into_iter().collect();
+            let listed: BTreeSet<&str> = genai::SCOPE_ATTRIBUTES.iter().copied().collect();
+            assert_eq!(scope_keys, listed);
+        }
+    }
+}
+
+#[test]
+fn a_cache_count_of_0_has_no_attribute_and_one_that_is_not_0_has() {
+    let ledger = ledger_of_recorded_calls(
+        "otel_zero_cache",
+        &[
+            RecordedCall {
+                time: Some("2026-12-02T09:00:01.000Z"),
+                usage: [5, 6, 0, 0],
+            },
+            RecordedCall {
+                time: Some("2026-12-02T09:00:02.000Z"),
+                usage: [5, 6, 7, 0],
+            },
+            RecordedCall {
+                time: Some("2026-12-02T09:00:03.000Z"),
+                usage: [5, 6, 0, 8],
+            },
+        ],
+    );
+
+    let lines = otel_lines(&export_otel(&ledger, &[]));
+    assert_eq!(lines.len(), 3);
+    let read = |index: usize| {
+        genai_attribute(
+            genai_span(&lines[index]),
+            genai::USAGE_CACHE_READ_INPUT_TOKENS,
+        )
+    };
+    let write = |index: usize| {
+        genai_attribute(
+            genai_span(&lines[index]),
+            genai::USAGE_CACHE_WRITE_INPUT_TOKENS,
+        )
+    };
+    let input =
+        |index: usize| genai_attribute(genai_span(&lines[index]), genai::USAGE_INPUT_TOKENS);
+    assert_eq!((read(0), write(0)), (None, None));
+    assert_eq!(input(0), Some(&int_value(5)));
+    assert_eq!((read(1), write(1)), (Some(&int_value(7)), None));
+    assert_eq!(input(1), Some(&int_value(12)));
+    assert_eq!((read(2), write(2)), (None, Some(&int_value(8))));
+    assert_eq!(input(2), Some(&int_value(13)));
+}
+
+#[test]
+fn tokens_that_are_absent_have_no_usage_attribute_and_say_why() {
+    let ledger = ledger_of_ambiguous_tokens("otel_absent_tokens");
+
+    let lines = otel_lines(&export_otel(&ledger, &[]));
+    assert_eq!(lines.len(), 1);
+    let span = genai_span(&lines[0]);
+    for key in genai_keys(span) {
+        assert!(!key.starts_with("gen_ai.usage."), "{key}");
+    }
+    assert_eq!(
+        genai_attribute(span, genai::INPUT_TOKENS_EXCLUDING_CACHE),
+        None
+    );
+    assert_eq!(
+        genai_attribute(span, genai::TOKENS_ABSENT),
+        Some(&string_value("ambiguous_transcript"))
+    );
+    assert_eq!(
+        genai_attribute(span, genai::MARKS),
+        Some(&json!({"arrayValue": {"values": [
+            {"stringValue": "several_transcript_observations"}
+        ]}}))
+    );
+}
+
+#[test]
+fn calls_with_no_time_are_not_spans_and_are_told_once_on_standard_error_with_exit_0() {
+    let ledger = ledger_of_recorded_calls(
+        "otel_no_time",
+        &[
+            RecordedCall {
+                time: Some("2026-12-02T09:00:01.000Z"),
+                usage: [1, 2, 3, 4],
+            },
+            RecordedCall {
+                time: None,
+                usage: [1, 2, 3, 4],
+            },
+            RecordedCall {
+                time: Some("2026-12-02T09:00:03.000Z"),
+                usage: [1, 2, 3, 4],
+            },
+            RecordedCall {
+                time: None,
+                usage: [1, 2, 3, 4],
+            },
+            RecordedCall {
+                time: Some("2026-12-02T09:00:05.000Z"),
+                usage: [1, 2, 3, 4],
+            },
+        ],
+    );
+
+    let run = export_otel(&ledger, &[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let lines = otel_lines(&run);
+    assert_eq!(lines.len(), 3);
+    // The number is in the scope of every line, and the notice is one line.
+    for line in &lines {
+        assert_eq!(
+            genai_attribute(genai_scope(line), genai::SCOPE_CALLS_WITHOUT_TIME),
+            Some(&int_value(2))
+        );
+    }
+    assert_eq!(run.stderr, NOTICE_OF_TWO);
+    assert_eq!(run.stderr.matches('\n').count(), 1);
+    // The calls that are not spans are the ones without a time, and the JSON
+    // export carries all five of them.
+    let requests: Vec<&Value> = lines
+        .iter()
+        .map(|line| genai_attribute(genai_span(line), genai::REQUEST_ID).expect("a request id"))
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            &string_value("req_f3000000"),
+            &string_value("req_f3000002"),
+            &string_value("req_f3000004"),
+        ]
+    );
+    let json_export = whole(&export(&ledger, &[]));
+    assert_eq!(json_export.calls.len(), 5);
+    assert_eq!(json_calls_with_time(&ledger, &[]), 3);
+}
+
+#[test]
+fn one_call_with_no_time_is_told_in_the_singular() {
+    let ledger = ledger_of_recorded_calls(
+        "otel_no_time_one",
+        &[
+            RecordedCall {
+                time: None,
+                usage: [1, 2, 3, 4],
+            },
+            RecordedCall {
+                time: Some("2026-12-02T09:00:02.000Z"),
+                usage: [1, 2, 3, 4],
+            },
+        ],
+    );
+
+    let run = export_otel(&ledger, &[]);
+    assert_eq!(otel_lines(&run).len(), 1);
+    assert_eq!(
+        run.stderr,
+        "tokenprobe: notice: 1 call has no time and was not exported as a span; export --format json carries it\n"
+    );
+}
+
+#[test]
+fn a_trace_id_is_the_same_for_a_session_and_a_span_id_is_not_the_same_for_two_calls() {
+    let ledger = imported("otel_ids", "nested");
+    import(&ledger, "two_sessions");
+
+    let first = export_otel(&ledger, &[]);
+    let second = export_otel(&ledger, &[]);
+    // The same ledger exported again gives the same lines, ids included.
+    assert_eq!(first.stdout, second.stdout);
+
+    let lines = otel_lines(&first);
+    assert_eq!(lines.len(), json_calls_with_time(&ledger, &[]));
+    let mut traces: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut span_ids: BTreeSet<String> = BTreeSet::new();
+    for line in &lines {
+        let span = genai_span(line);
+        let trace = span["traceId"].as_str().expect("a trace id");
+        let id = span["spanId"].as_str().expect("a span id");
+        assert!(is_id(trace, 32), "{trace}");
+        assert!(is_id(id, 16), "{id}");
+        let session = genai_attribute(span, genai::CONVERSATION_ID)
+            .and_then(|value| value["stringValue"].as_str())
+            .expect("a session");
+        traces
+            .entry(session.to_owned())
+            .or_default()
+            .insert(trace.to_owned());
+        span_ids.insert(id.to_owned());
+    }
+    // Each session is one trace, and two sessions are two traces.
+    // `nested` is one session and `two_sessions` is two; every call of the
+    // three has a time, so there are nine spans.
+    assert_eq!(traces.len(), 3, "{traces:?}");
+    assert_eq!(lines.len(), 9);
+    for (session, ids) in &traces {
+        assert_eq!(ids.len(), 1, "{session}");
+    }
+    let distinct: BTreeSet<&String> = traces.values().flatten().collect();
+    assert_eq!(distinct.len(), traces.len());
+    // Each call has a span id of its own.
+    assert_eq!(span_ids.len(), lines.len());
+}
+
+#[test]
+fn the_main_run_and_the_agents_are_written_with_their_parents() {
+    let ledger = imported("otel_runs", "nested");
+
+    let lines = otel_lines(&export_otel(&ledger, &[]));
+    assert_eq!(lines.len(), 4);
+    let attribute = |index: usize, key: &str| genai_attribute(genai_span(&lines[index]), key);
+    // The main run has no agent and no parent.
+    assert_eq!(attribute(0, genai::RUN_KIND), Some(&string_value("main")));
+    for key in [
+        genai::RUN_AGENT_ID,
+        genai::RUN_PARENT_KIND,
+        genai::RUN_PARENT_AGENT_ID,
+    ] {
+        assert_eq!(attribute(0, key), None, "{key}");
+    }
+    // An agent started by the main run has no parent agent.
+    for index in [1, 2] {
+        assert_eq!(
+            attribute(index, genai::RUN_KIND),
+            Some(&string_value("agent"))
+        );
+        assert_eq!(
+            attribute(index, genai::RUN_AGENT_ID),
+            Some(&string_value(CHILD))
+        );
+        assert_eq!(
+            attribute(index, genai::RUN_PARENT_KIND),
+            Some(&string_value("main"))
+        );
+        assert_eq!(attribute(index, genai::RUN_PARENT_AGENT_ID), None);
+    }
+    // An agent started by an agent names it.
+    assert_eq!(attribute(3, genai::RUN_KIND), Some(&string_value("agent")));
+    assert_eq!(
+        attribute(3, genai::RUN_AGENT_ID),
+        Some(&string_value(GRANDCHILD))
+    );
+    assert_eq!(
+        attribute(3, genai::RUN_PARENT_KIND),
+        Some(&string_value("agent"))
+    );
+    assert_eq!(
+        attribute(3, genai::RUN_PARENT_AGENT_ID),
+        Some(&string_value(CHILD))
+    );
+}
+
+#[test]
+fn with_a_table_each_span_has_its_computed_cost_exactly_and_its_table() {
+    let ledger = imported("otel_priced", "nested");
+    let table = prices_fixture("example-2026-12.json");
+    let reference = table_of(&table);
+
+    let run = export_otel_priced(&ledger, &table, &[]);
+    let lines = otel_lines(&run);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(run.stderr, "");
+    for (index, line) in lines.iter().enumerate() {
+        let span = genai_span(line);
+        assert_eq!(
+            genai_attribute(span, genai::COST_COMPUTED_STATE),
+            Some(&string_value("priced"))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::COST_COMPUTED_AMOUNT),
+            Some(&string_value(NESTED[index].3))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::PRICE_TABLE_CURRENCY),
+            Some(&string_value("usd"))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::PRICE_TABLE_VERSION),
+            Some(&string_value(
+                reference["version"].as_str().expect("a text")
+            ))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::PRICE_TABLE_DATE),
+            Some(&string_value("2026-12-01"))
+        );
+        assert_eq!(
+            genai_attribute(span, genai::PRICE_TABLE_SHA256),
+            Some(&string_value(reference["sha256"].as_str().expect("a text")))
+        );
+        // The records carry no reported cost: it is absent and says so, and it
+        // is not 0.
+        assert_eq!(genai_attribute(span, genai::COST_REPORTED_AMOUNT), None);
+        assert_eq!(
+            genai_attribute(span, genai::COST_REPORTED_ABSENT),
+            Some(&string_value("not_carried"))
+        );
+    }
+}
+
+#[test]
+fn a_call_that_cannot_be_priced_is_a_span_with_its_reason_and_no_amount() {
+    // `split`: a call priced, a call with cache writes and no split to price them
+    // by, and a call with no time, which is not a span.
+    let ledger = imported("otel_unpriced", "split");
+    let table = prices_fixture("example-2026-12.json");
+
+    let run = export_otel_priced(&ledger, &table, &[]);
+    let lines = otel_lines(&run);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        genai_attribute(genai_span(&lines[0]), genai::COST_COMPUTED_AMOUNT),
+        Some(&string_value("0.000353"))
+    );
+    let unpriced = genai_span(&lines[1]);
+    assert_eq!(
+        genai_attribute(unpriced, genai::COST_COMPUTED_STATE),
+        Some(&string_value("unpriced"))
+    );
+    assert_eq!(
+        genai_attribute(unpriced, genai::COST_COMPUTED_UNPRICED),
+        Some(&string_value("split_absent"))
+    );
+    assert_eq!(
+        genai_attribute(unpriced, genai::COST_COMPUTED_UNPRICED_CAUSE),
+        Some(&string_value("not_carried"))
+    );
+    assert_eq!(genai_attribute(unpriced, genai::COST_COMPUTED_AMOUNT), None);
+    assert_eq!(
+        run.stderr,
+        "tokenprobe: notice: 1 call has no time and was not exported as a span; export --format json carries it\n"
+    );
+}
+
+#[test]
+fn without_a_table_no_cost_is_computed_and_no_table_is_named() {
+    let ledger = imported("otel_not_computed", "nested");
+
+    let lines = otel_lines(&export_otel(&ledger, &[]));
+    assert_eq!(lines.len(), 4);
+    for line in &lines {
+        let span = genai_span(line);
+        assert_eq!(
+            genai_attribute(span, genai::COST_COMPUTED_STATE),
+            Some(&string_value("not_computed"))
+        );
+        for key in [
+            genai::COST_COMPUTED_AMOUNT,
+            genai::PRICE_TABLE_VERSION,
+            genai::PRICE_TABLE_DATE,
+            genai::PRICE_TABLE_SHA256,
+        ] {
+            assert_eq!(genai_attribute(span, key), None, "{key}");
+        }
+    }
+}
+
+#[test]
+fn a_session_narrows_the_spans_and_the_global_json_option_changes_nothing() {
+    let ledger = imported("otel_session", "nested");
+    import(&ledger, "two_sessions");
+
+    for session in [SESSION_A, NESTED_SESSION] {
+        let run = export_otel(&ledger, &["--session", session]);
+        let lines = otel_lines(&run);
+        assert!(!lines.is_empty());
+        assert_eq!(
+            lines.len(),
+            json_calls_with_time(&ledger, &["--session", session])
+        );
+        for line in &lines {
+            assert_eq!(
+                genai_attribute(genai_span(line), genai::CONVERSATION_ID),
+                Some(&string_value(session))
+            );
+        }
+    }
+    let plain = export_otel(&ledger, &[]);
+    let json_run = in_ledger(&ledger, true, &["export", "--format", "otel-genai"]);
+    assert_eq!(plain.stdout, json_run.stdout);
+    assert_eq!(plain.stderr, json_run.stderr);
+}
+
+#[test]
+fn an_empty_ledger_and_a_session_with_no_call_are_no_lines() {
+    let empty = fresh_dir("otel_empty");
+    let run = export_otel(&empty, &[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "");
+
+    let ledger = imported("otel_session_none", "nested");
+    let run = export_otel(&ledger, &["--session", "no-such-session"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn a_cost_that_does_not_fit_is_exit_2_with_nothing_written() {
+    // The second call is priced at a period whose prices are as large as a price
+    // may be, so that its cost does not fit; the plan is made whole before a
+    // line is written, so no line is.
+    let ledger = imported("otel_overflow", "nested");
+    let big = "9".repeat(38);
+    let table = format!(
+        r#"{{"v":1,"version":"example-overflow","date":"2026-12-01","currency":"usd",
+"unit":"per_million_tokens","prices":[
+{{"model":"model-a","from":"2026-01-01T00:00:00Z","until":"2026-12-02T04:00:03Z",
+"input":"1","output":"2","cache_read":"0.5","cache_write_5m":"3","cache_write_1h":"5"}},
+{{"model":"model-a","from":"2026-12-02T04:00:03Z",
+"input":"{big}","output":"{big}","cache_read":"{big}","cache_write_5m":"{big}","cache_write_1h":"{big}"}}]}}"#
+    );
+    let path = fresh_dir("otel_overflow_table").join("prices.json");
+    fs::write(&path, table).expect("the table is written");
+
+    let run = export_otel_priced(&ledger, &path, &[]);
+    let line = failure(&run);
+    assert!(
+        line.starts_with("tokenprobe: the calls cannot be exported as OpenTelemetry GenAI spans"),
+        "{line}"
+    );
+    // The second call of `nested` is the one that does not fit.
+    assert!(
+        line.contains(&format!(
+            "the cost of the call {} cannot be computed",
+            NESTED_REQUESTS[1]
+        )),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_call_before_1970_stops_the_export_and_is_named_by_its_request_id() {
+    let ledger = ledger_of_recorded_calls(
+        "otel_before_epoch",
+        &[RecordedCall {
+            time: Some("1969-12-31T23:59:59.000Z"),
+            usage: [1, 2, 3, 4],
+        }],
+    );
+
+    let run = export_otel(&ledger, &[]);
+    let line = failure(&run);
+    assert!(line.contains("req_f3000000"), "{line}");
+    assert!(line.contains("before 1970"), "{line}");
+    // The JSON export of the same ledger carries the call.
+    let json_export = whole(&export(&ledger, &[]));
+    assert_eq!(json_export.calls.len(), 1);
+    assert_eq!(json_export.calls[0]["request_id"], "req_f3000000");
+}
+
+#[test]
+fn a_table_that_cannot_be_used_is_refused_before_the_ledger_is_read() {
+    let ledger = imported("otel_bad_table", "nested");
+    let missing = fresh_dir("otel_bad_table_file").join("no-such-table.json");
+
+    let run = export_otel_priced(&ledger, &missing, &[]);
+    assert!(failure(&run).contains("no-such-table.json"));
+}
+
+#[test]
+fn an_export_of_spans_needs_a_ledger_that_exists_and_creates_none() {
+    let parent = fresh_dir("otel_no_ledger");
+    let ledger = parent.join("absent");
+    let run = export_otel(&ledger, &[]);
+    let line = failure(&run);
+    assert!(line.contains("no ledger"), "{line}");
+    assert!(!ledger.exists(), "{} was created", ledger.display());
+}
+
+#[test]
+fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
+    let ledger = fresh_dir("otel_no_text");
+    assert_eq!(receive_new(&ledger, &nested_events()), 4);
+    import(&ledger, "nested");
+    let table = prices_fixture("example-2026-12.json");
+
+    let run = export_otel_priced(&ledger, &table, &[]);
+    assert_eq!(otel_lines(&run).len(), 4);
+    for marker in ["marker-email", "placeholder", "user.email", "content"] {
+        assert!(
+            !run.stdout.contains(marker),
+            "{marker} is in {}",
+            run.stdout
+        );
+    }
+    // Neither the path of the ledger nor the path of the table is written.
+    assert!(!run.stdout.contains(text_of(&ledger)), "{}", run.stdout);
+    assert!(!run.stdout.contains(text_of(&table)), "{}", run.stdout);
 }
 
 // ---- a large ledger ---------------------------------------------------------------

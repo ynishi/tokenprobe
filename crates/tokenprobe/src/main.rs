@@ -8,13 +8,14 @@
 //!
 //! `main` is the only place that touches the process: it reads the environment
 //! variables once ([`read_environment`]), prints what [`cli::run`] returns on
-//! standard output, prints an error on standard error, and returns the exit
-//! code. What the modules under `cli` may do instead of that is stated in the
-//! module doc of `cli` (`src/cli/mod.rs`).
+//! standard output and its notices on standard error, prints an error on
+//! standard error, and returns the exit code. What the modules under `cli` may
+//! do instead of that is stated in the module doc of `cli` (`src/cli/mod.rs`).
 //!
 //! ```text
 //! argv ──clap──> Args ─┐
 //! environment ─────────┴─> cli::run ──> Finished: text for stdout ──> its exit code (0 or 1)
+//!                              │            └─ notices ──> stderr, a line each
 //!                              │  └───> CliError ──> stderr ──> exit 2
 //!                              ├─ announce (listen's first line) ──> stdout, flushed
 //!                              └─ out (export's lines) ──> buffered writer of stdout
@@ -59,8 +60,13 @@ fn main() -> ExitCode {
         &mut |text| print(text.to_owned()),
         &mut out,
     )
-    .and_then(|finished| print(finished.text).map(|()| finished.code))
-    {
+    .and_then(|finished| {
+        print(finished.text)?;
+        for notice in &finished.notices {
+            say(notice);
+        }
+        Ok(finished.code)
+    }) {
         Ok(code) => ExitCode::from(code),
         Err(error) => fail(&error),
     }
@@ -84,6 +90,15 @@ fn print(text: String) -> Result<(), CliError> {
         .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
         .map_err(CliError::Write)
+}
+
+/// Prints a notice as one line on standard error. It is not an error and changes
+/// no exit code; when standard error cannot be written there is nowhere left to
+/// say so.
+fn say(notice: &str) {
+    match writeln!(std::io::stderr(), "tokenprobe: notice: {notice}") {
+        Ok(()) | Err(_) => {}
+    }
 }
 
 /// Prints the error as one line on standard error and returns its exit code.
