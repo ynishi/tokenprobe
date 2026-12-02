@@ -24,6 +24,8 @@
 //!   as an [`crate::app::ports::EventBatch`].
 //! - `adapter_id` and `events_adapter_id`: the names and versions the facts each
 //!   path reads are received under, built once when a ledger is opened.
+//! - `kind_reader`: the [`crate::app::ports::KindReader`] that reads the kind of
+//!   a call from the fact of its event (see "The kind of a call").
 //!
 //! # What is read
 //!
@@ -107,6 +109,32 @@
 //! for the attributes both paths have, so a reader of a fact need not know which
 //! path it came from.
 //!
+//! # The kind of a call
+//!
+//! The attribute `claude_code.query_source` of an event says what the call was
+//! for. When the ledger is read, this adapter reads it into the kind of the call
+//! ([`crate::domain::kind::EventKind`]) and nothing else of the provider's words
+//! for it leaves this module; nothing is stored of the kind, so the list of kinds
+//! applies to a ledger already written. The list is one declaration, in the
+//! module `kinds`, and these are its values, which were seen by the events only
+//! and not in the session record, as measured with Claude Code v2.1.334:
+//!
+//! ```text
+//! claude_code.query_source   what the call was for
+//! generate_session_title     the title of a session
+//! agent_summary              the summary a subagent leaves
+//! compact                    compaction
+//! ```
+//!
+//! - A value of the attribute that the list names is a kind the record does not
+//!   carry. The version the list was measured with is output with the result of a
+//!   reconciliation.
+//! - Any other value is kept as the label of a kind that is not listed, and is
+//!   counted as a kind the record carries. The values seen carried by both paths
+//!   are not listed: the list says only what is absent from the record.
+//! - An event without the attribute states no kind, and is counted as one the
+//!   record carries.
+//!
 //! # What the path of the transcripts may be
 //!
 //! A path is one file whose name ends in `.jsonl`, or a directory, searched
@@ -138,6 +166,7 @@
 //! the ledger.
 
 mod events;
+mod kinds;
 mod shape;
 mod transcript;
 
@@ -145,6 +174,7 @@ pub use events::decode;
 pub use transcript::TranscriptFiles;
 
 pub(crate) use events::adapter_id as events_adapter_id;
+pub(crate) use kinds::{ClaudeCodeKinds, kind_reader};
 
 use crate::app::ports::{AdapterId, AdapterIdError};
 

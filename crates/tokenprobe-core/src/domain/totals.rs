@@ -568,10 +568,11 @@ mod tests {
     /// The calls of the stored `specs`, numbered from 1, with the `set_apart`
     /// specs, numbered from 1000.
     fn calls_with(specs: &[FactSpec], set_apart: &[FactSpec]) -> Calls {
-        let observations = specs
-            .iter()
-            .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n));
+        let observations = specs.iter().zip(1u128..).map(|(spec, n)| {
+            crate::domain::call::Received::new(spec.observation(n), |_| {
+                crate::domain::kind::EventKind::NotStated
+            })
+        });
         let apart = set_apart
             .iter()
             .zip(1000u128..)

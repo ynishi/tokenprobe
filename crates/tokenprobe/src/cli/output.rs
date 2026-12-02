@@ -51,6 +51,11 @@
 //!   [`tokenprobe::domain::observation::Run`]). The entry of a call in
 //!   `not_agreeing` and of `noted` has the same `session` and `run`, written the
 //!   same way.
+//! - The kind of a call in `not_agreeing` and `noted` is written as the `state`
+//!   `wire_names::call_kind` names, with the `label` the provider wrote when the
+//!   core's kind has one; what the kinds were read with (`kind_sources`) is
+//!   written as the app's `KindSource` says it. A kind is not a value of a call,
+//!   so `export` and `report` write none.
 //! - The machine-readable name of a kind of the core's (a kind of finding, why
 //!   a value is absent, which paths observed a call, the kind of a run, a
 //!   currency) is the one `tokenprobe::infra::wire_names` gives it: the members
@@ -68,11 +73,13 @@
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
+use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::call::{
     Bearing, Call, Finding, FindingCounts, FindingKind, Presence, SameResponse, Standing,
 };
 use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::kind::{CallKind, EventKind, KindLabel};
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
@@ -801,14 +808,91 @@ pub(crate) struct ReconcileOutput {
     v: u8,
     ledger: Location,
     session: Option<String>,
+    kind_sources: Vec<KindSourceOutput>,
     calls: u64,
     #[serde(flatten)]
     standings: StandingsOutput,
+    comparable: u64,
     comparable_agreement: Option<RatioOutput>,
     findings: FindingsOutput,
     unreadable_records: u64,
     not_agreeing: Vec<CallOutput>,
     noted: Vec<CallOutput>,
+}
+
+/// What the kinds of the calls were read with: the adapter that read them and
+/// the version of the provider its list of kinds was measured with.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct KindSourceOutput {
+    adapter: AdapterOutput,
+    measured_with: String,
+}
+
+/// An adapter's name and version.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct AdapterOutput {
+    name: String,
+    version: String,
+}
+
+impl KindSourceOutput {
+    fn of(source: &KindSource) -> Self {
+        Self {
+            adapter: AdapterOutput {
+                name: source.adapter().name().to_owned(),
+                version: source.adapter().version().to_owned(),
+            },
+            measured_with: source.measured_with().as_str().to_owned(),
+        }
+    }
+
+    /// The line of text that says it.
+    fn line(&self) -> String {
+        format!(
+            "call kinds read by: {} {} (measured with {})",
+            self.adapter.name, self.adapter.version, self.measured_with
+        )
+    }
+}
+
+/// The kind of a call: written as its state, the name `wire_names::call_kind`
+/// gives it, and the label the provider wrote when its event states one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KindName(CallKind);
+
+impl Serialize for KindName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("state", wire_names::call_kind(&self.0))?;
+        if let Some(label) = self.0.label() {
+            map.serialize_entry("label", label.as_str())?;
+        }
+        map.end()
+    }
+}
+
+impl KindName {
+    /// What the text says of the kind. The label is the provider's own word, so
+    /// it is written as it is, and an empty one is made visible.
+    fn words(&self) -> String {
+        let shown = |label: &KindLabel| {
+            if label.as_str().is_empty() {
+                "\"\"".to_owned()
+            } else {
+                label.as_str().to_owned()
+            }
+        };
+        match &self.0 {
+            CallKind::NoEvent => "none (no event)".to_owned(),
+            CallKind::Event(EventKind::Unrecorded(label)) => {
+                format!("{} (not carried by the record)", shown(label))
+            }
+            CallKind::Event(EventKind::Unlisted(label)) => {
+                format!("{} (not listed as outside the record)", shown(label))
+            }
+            CallKind::Event(EventKind::NotStated) => "not stated".to_owned(),
+        }
+    }
 }
 
 /// How many calls stand in each [`Standing`]: one member per standing, in the
@@ -833,6 +917,7 @@ const fn standing_label(standing: Standing) -> &'static str {
     match standing {
         Standing::Agrees => "agreeing",
         Standing::AgreesMarked => "agreeing with marks",
+        Standing::OutsideRecord => "outside the record",
         Standing::MissingFromRecord => "missing from the record",
         Standing::MissingFromEvents => "missing from the events",
         Standing::Disagrees => "in disagreement",
@@ -859,7 +944,8 @@ struct RatioOutput {
 }
 
 /// One call of the lists of `reconcile`: one the paths do not agree about, or
-/// one they agree about with something to tell.
+/// one they agree about with something to tell, or one the record does not
+/// carry.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CallOutput {
     request_id: String,
@@ -867,6 +953,7 @@ struct CallOutput {
     run: RunName,
     presence: PresenceName,
     standing: StandingName,
+    kind: KindName,
     /// Why the call's tokens are absent, or `None` (JSON `null`) when it has
     /// them; the values themselves are in the call's reasons or in `report`.
     tokens_absent: Option<AbsentName>,
@@ -1104,6 +1191,7 @@ impl CallOutput {
             run: RunName::of(call.run()),
             presence: PresenceName::of(call.presence()),
             standing: StandingName(call.standing()),
+            kind: KindName(call.kind().clone()),
             tokens_absent: match call.tokens() {
                 Measured::Present(_) => None,
                 Measured::Absent(reason) => Some(AbsentName::of(*reason)),
@@ -1123,6 +1211,8 @@ impl CallOutput {
             format!("  session: {}", self.session),
             format!("  run: {}", self.run.text()),
             format!("  seen by: {}", self.presence.words()),
+            format!("  standing: {}", standing_label(self.standing.0)),
+            format!("  kind: {}", self.kind.words()),
         ];
         if let Some(reason) = self.tokens_absent {
             lines.push(format!("  tokens: absent ({})", reason.words()));
@@ -1136,12 +1226,13 @@ impl CallOutput {
 
 impl ReconcileOutput {
     /// The output for the calls of one session (or of all) that
-    /// `reconciliation` counts, with the calls that do not agree and the calls
-    /// that agree with something to tell, each in the order they are to be
-    /// listed.
+    /// `reconciliation` counts, read with `kind_sources`, with the calls that do
+    /// not agree and the calls that agree with something to tell or that the
+    /// record does not carry, each in the order they are to be listed.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
+        kind_sources: &[KindSource],
         reconciliation: &Reconciliation,
         not_agreeing: &[&Call],
         noted: &[&Call],
@@ -1154,8 +1245,10 @@ impl ReconcileOutput {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
+            kind_sources: kind_sources.iter().map(KindSourceOutput::of).collect(),
             calls: reconciliation.calls(),
             standings: StandingsOutput::of(reconciliation),
+            comparable: reconciliation.comparable(),
             comparable_agreement: reconciliation
                 .comparable_agreement()
                 .map(|ratio| RatioOutput {
@@ -1178,8 +1271,10 @@ impl ReconcileOutput {
                 None => "session: all".to_owned(),
                 Some(id) => format!("session: {id}"),
             },
-            format!("calls: {}", self.calls),
         ];
+        // What the kinds were read with comes before the counts that rest on it.
+        lines.extend(self.kind_sources.iter().map(KindSourceOutput::line));
+        lines.push(format!("calls: {}", self.calls));
         lines.extend(
             self.standings
                 .0
@@ -2258,8 +2353,29 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
             run: main_run(),
             presence: PresenceName(presence),
             standing: StandingName(standing),
+            // No event for a call only the transcript saw, and an event that
+            // states no kind otherwise.
+            kind: KindName(match presence {
+                Presence::TranscriptOnly => CallKind::NoEvent,
+                Presence::EventOnly | Presence::Both => CallKind::Event(EventKind::NotStated),
+            }),
             tokens_absent: None,
             reasons,
+        }
+    }
+
+    fn with_kind(mut call: CallOutput, kind: EventKind) -> CallOutput {
+        call.kind = KindName(CallKind::Event(kind));
+        call
+    }
+
+    fn example_source() -> KindSourceOutput {
+        KindSourceOutput {
+            adapter: AdapterOutput {
+                name: "example-adapter".to_owned(),
+                version: "0.0.0".to_owned(),
+            },
+            measured_with: "example-provider 1.2.3".to_owned(),
         }
     }
 
@@ -2287,8 +2403,10 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
             v: 1,
             ledger: ledger(Source::Argument),
             session: None,
-            calls: 7,
-            standings: StandingsOutput(Standing::ALL.into_iter().zip([1, 2, 1, 1, 2]).collect()),
+            kind_sources: vec![example_source()],
+            calls: 8,
+            standings: StandingsOutput(Standing::ALL.into_iter().zip([1, 2, 1, 1, 1, 2]).collect()),
+            comparable: 7,
             comparable_agreement: Some(RatioOutput {
                 numerator: 3,
                 denominator: 7,
@@ -2296,12 +2414,15 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
             findings: findings_with(1, 0, 2),
             unreadable_records: 2,
             not_agreeing: vec![
-                listed_call(
-                    "r1",
-                    "s1",
-                    Presence::EventOnly,
-                    Standing::MissingFromRecord,
-                    Vec::new(),
+                with_kind(
+                    listed_call(
+                        "r1",
+                        "s1",
+                        Presence::EventOnly,
+                        Standing::MissingFromRecord,
+                        Vec::new(),
+                    ),
+                    EventKind::Unlisted(KindLabel::new("example-kind")),
                 ),
                 listed_call(
                     "r2",
@@ -2314,14 +2435,17 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
                 differs,
             ],
             noted: vec![
-                listed_call(
-                    "r5",
-                    "s1",
-                    Presence::Both,
-                    Standing::AgreesMarked,
-                    vec![FindingOutput::Copied {
-                        same: SameResponse::CopiedInto(sessions_of(&["sb"])),
-                    }],
+                with_kind(
+                    listed_call(
+                        "r5",
+                        "s1",
+                        Presence::Both,
+                        Standing::AgreesMarked,
+                        vec![FindingOutput::Copied {
+                            same: SameResponse::CopiedInto(sessions_of(&["sb"])),
+                        }],
+                    ),
+                    EventKind::Unlisted(KindLabel::new("example-kind")),
                 ),
                 listed_call(
                     "r6",
@@ -2332,6 +2456,16 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
                         same: SameResponse::AlsoIn(sessions_of(&["sb", "sc"])),
                     }],
                 ),
+                with_kind(
+                    listed_call(
+                        "r7",
+                        "s1",
+                        Presence::EventOnly,
+                        Standing::OutsideRecord,
+                        Vec::new(),
+                    ),
+                    EventKind::Unrecorded(KindLabel::new("example-upkeep")),
+                ),
             ],
         }
     }
@@ -2341,8 +2475,10 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
             v: 1,
             ledger: ledger(Source::Default),
             session: Some("s1".to_owned()),
+            kind_sources: vec![example_source()],
             calls: 0,
             standings: StandingsOutput(Standing::ALL.into_iter().map(|s| (s, 0)).collect()),
+            comparable: 0,
             comparable_agreement: None,
             findings: findings(0, 0),
             unreadable_records: 0,
@@ -2355,20 +2491,22 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
     fn a_reconciliation_is_one_json_document_with_these_members_in_this_order() {
         let expected = concat!(
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"#,
-            r#""calls":7,"agreeing":1,"agreeing_marked":2,"missing_from_record":1,"#,
+            r#""kind_sources":[{"adapter":{"name":"example-adapter","version":"0.0.0"},"measured_with":"example-provider 1.2.3"}],"#,
+            r#""calls":8,"agreeing":1,"agreeing_marked":2,"outside_record":1,"missing_from_record":1,"#,
             r#""missing_from_events":1,"in_disagreement":2,"#,
-            r#""comparable_agreement":{"numerator":3,"denominator":7},"#,
+            r#""comparable":7,"comparable_agreement":{"numerator":3,"denominator":7},"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":2},"#,
             r#""unreadable_records":2,"#,
-            r#""not_agreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"missing_from_record","tokens_absent":null,"reasons":[]},"#,
-            r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"missing_from_events","tokens_absent":null,"reasons":[]},"#,
-            r#"{"request_id":"r3","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"in_disagreement","tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
-            r#"{"request_id":"r4","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","standing":"in_disagreement","tokens_absent":null,"#,
+            r#""not_agreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"missing_from_record","kind":{"state":"unlisted","label":"example-kind"},"tokens_absent":null,"reasons":[]},"#,
+            r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"missing_from_events","kind":{"state":"no_event"},"tokens_absent":null,"reasons":[]},"#,
+            r#"{"request_id":"r3","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"in_disagreement","kind":{"state":"no_event"},"tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
+            r#"{"request_id":"r4","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","standing":"in_disagreement","kind":{"state":"not_stated"},"tokens_absent":null,"#,
             r#""reasons":[{"kind":"tokens_differ","#,
             r#""event":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"#,
             r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14}}]}],"#,
-            r#""noted":[{"request_id":"r5","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","tokens_absent":null,"reasons":[{"kind":"copied","direction":"from_event","sessions":["sb"]}]},"#,
-            r#"{"request_id":"r6","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","tokens_absent":null,"reasons":[{"kind":"copied","direction":"unknown","sessions":["sb","sc"]}]}]}"#,
+            r#""noted":[{"request_id":"r5","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","kind":{"state":"unlisted","label":"example-kind"},"tokens_absent":null,"reasons":[{"kind":"copied","direction":"from_event","sessions":["sb"]}]},"#,
+            r#"{"request_id":"r6","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","kind":{"state":"not_stated"},"tokens_absent":null,"reasons":[{"kind":"copied","direction":"unknown","sessions":["sb","sc"]}]},"#,
+            r#"{"request_id":"r7","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"outside_record","kind":{"state":"unrecorded","label":"example-upkeep"},"tokens_absent":null,"reasons":[]}]}"#,
         );
         assert_eq!(
             serde_json::to_string(&fixed_reconcile()).expect("serializes"),
@@ -2380,9 +2518,10 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
     fn a_reconciliation_of_no_calls_has_a_null_agreement_and_the_members_stay() {
         let expected = concat!(
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"default"},"session":"s1","#,
-            r#""calls":0,"agreeing":0,"agreeing_marked":0,"missing_from_record":0,"#,
+            r#""kind_sources":[{"adapter":{"name":"example-adapter","version":"0.0.0"},"measured_with":"example-provider 1.2.3"}],"#,
+            r#""calls":0,"agreeing":0,"agreeing_marked":0,"outside_record":0,"missing_from_record":0,"#,
             r#""missing_from_events":0,"in_disagreement":0,"#,
-            r#""comparable_agreement":null,"#,
+            r#""comparable":0,"comparable_agreement":null,"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
             r#""unreadable_records":0,"not_agreeing":[],"noted":[]}"#,
         );
@@ -2428,6 +2567,42 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         assert_eq!(from_event.introduction(), "note");
         assert_eq!(FindingOutput::SplitMismatch.introduction(), "reason");
         assert_eq!(FindingOutput::DifferingReceived.introduction(), "reason");
+    }
+
+    #[test]
+    fn a_kind_is_written_as_its_state_with_the_providers_label_when_there_is_one() {
+        let cases = [
+            (
+                CallKind::NoEvent,
+                r#"{"state":"no_event"}"#,
+                "none (no event)",
+            ),
+            (
+                CallKind::Event(EventKind::NotStated),
+                r#"{"state":"not_stated"}"#,
+                "not stated",
+            ),
+            (
+                CallKind::Event(EventKind::Unrecorded(KindLabel::new("a:b"))),
+                r#"{"state":"unrecorded","label":"a:b"}"#,
+                "a:b (not carried by the record)",
+            ),
+            (
+                CallKind::Event(EventKind::Unlisted(KindLabel::new("a:b"))),
+                r#"{"state":"unlisted","label":"a:b"}"#,
+                "a:b (not listed as outside the record)",
+            ),
+            (
+                CallKind::Event(EventKind::Unlisted(KindLabel::new(""))),
+                r#"{"state":"unlisted","label":""}"#,
+                "\"\" (not listed as outside the record)",
+            ),
+        ];
+        for (kind, json, words) in cases {
+            let written = KindName(kind);
+            assert_eq!(serde_json::to_string(&written).expect("serializes"), json);
+            assert_eq!(written.words(), words);
+        }
     }
 
     #[test]
@@ -2481,9 +2656,11 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         let expected = "\
 ledger: /tmp/ledger (from argument)
 session: all
-calls: 7
+call kinds read by: example-adapter 0.0.0 (measured with example-provider 1.2.3)
+calls: 8
 agreeing: 1
 agreeing with marks: 2
+outside the record: 1
 missing from the record: 1
 missing from the events: 1
 in disagreement: 2
@@ -2497,32 +2674,50 @@ call: r1
   session: s1
   run: main
   seen by: event only
+  standing: missing from the record
+  kind: example-kind (not listed as outside the record)
 call: r2
   session: s1
   run: main
   seen by: transcript only
+  standing: missing from the events
+  kind: none (no event)
 call: r3
   session: s1
   run: main
   seen by: transcript only
+  standing: in disagreement
+  kind: none (no event)
   tokens: absent (several transcript observations disagree)
   reason: several transcript observations: 2
 call: r4
   session: s2
   run: agent a1, started by main
   seen by: event and transcript
+  standing: in disagreement
+  kind: not stated
   reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4, total 10; transcript input 5, output 2, cache read 3, cache write 4, total 14
 calls noted:
 call: r5
   session: s1
   run: main
   seen by: event and transcript
+  standing: agreeing with marks
+  kind: example-kind (not listed as outside the record)
   note: copied into the record of session sb; the event names the session it came from
 call: r6
   session: s1
   run: main
   seen by: event and transcript
-  note: the same response is also in the records of sessions sb, sc";
+  standing: agreeing with marks
+  kind: not stated
+  note: the same response is also in the records of sessions sb, sc
+call: r7
+  session: s1
+  run: main
+  seen by: event only
+  standing: outside the record
+  kind: example-upkeep (not carried by the record)";
         assert_eq!(fixed_reconcile().text(), expected);
     }
 
@@ -2531,9 +2726,11 @@ call: r6
         let expected = "\
 ledger: /tmp/ledger (from default)
 session: s1
+call kinds read by: example-adapter 0.0.0 (measured with example-provider 1.2.3)
 calls: 0
 agreeing: 0
 agreeing with marks: 0
+outside the record: 0
 missing from the record: 0
 missing from the events: 0
 in disagreement: 0

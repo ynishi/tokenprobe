@@ -320,27 +320,30 @@
 //!
 //! Matches the calls the two paths received, the events of the provider and the
 //! session records, by request id, and lists the calls they do not agree about,
-//! each with its reason, and apart those they agree about with something to tell.
-//! Where a call stands is the core's ([`domain::call::Call::standing`]), from
-//! the findings it carries and the paths that saw it, and the member of the
-//! output that counts it is named below. Which way a kind of finding points,
+//! each with its reason, and apart those they agree about with something to tell
+//! and those the record does not carry. Where a call stands is the core's
+//! ([`domain::call::Call::standing`]), from the findings it carries, the paths
+//! that saw it and, for a call only the events saw, its kind, and the member of
+//! the output that counts it is named below. Which way a kind of finding points,
 //! toward a disagreement or as a note, is declared once, by
 //! [`domain::call::FindingKind::bearing`]; `copied` is the note. The counts, the
 //! ratio and the answer are the core's ([`domain::reconcile::Reconciliation`]),
 //! as the rules of `src/cli/mod.rs` say. A finding that points to a disagreement
-//! decides before the paths do: a call that only the events saw, with a split
-//! that does not add up, or that only the records saw, with several observations,
-//! is `in_disagreement`, not `missing_from_record` or `missing_from_events`.
-//! `--session` and the handling of an id the ledger refuses are those of
-//! `report`.
+//! decides before the paths and the kind do: a call that only the events saw,
+//! with a split that does not add up, or that only the records saw, with several
+//! observations, is `in_disagreement`, not `missing_from_record`,
+//! `outside_record` or `missing_from_events`. `--session` and the handling of an
+//! id the ledger refuses are those of `report`.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger reconcile
 //! ledger: ledger (from argument)
 //! session: all
-//! calls: 5
+//! call kinds read by: claude-code-events 0.0.0 (measured with claude-code 2.1.334)
+//! calls: 6
 //! agreeing: 3
 //! agreeing with marks: 1
+//! outside the record: 1
 //! missing from the record: 0
 //! missing from the events: 0
 //! in disagreement: 1
@@ -354,13 +357,23 @@
 //!   session: e1000000-0000-4000-8000-000000000000
 //!   run: main
 //!   seen by: event and transcript
+//!   standing: in disagreement
+//!   kind: not stated
 //!   reason: event and transcript tokens differ: event input 5, output 2, cache read 3, cache write 4, total 14; transcript input 1, output 2, cache read 3, cache write 4, total 10
 //! calls noted:
 //! call: req_ee0200000000000000000003
 //!   session: e1000000-0000-4000-8000-000000000000
 //!   run: main
 //!   seen by: event and transcript
+//!   standing: agreeing with marks
+//!   kind: not stated
 //!   note: copied into the record of session f2000000-0000-4000-8000-000000000000; the event names the session it came from
+//! call: req_ee0200000000000000000005
+//!   session: e1000000-0000-4000-8000-000000000000
+//!   run: main
+//!   seen by: event only
+//!   standing: outside the record
+//!   kind: compact (not carried by the record)
 //! $ echo $?
 //! 1
 //! ```
@@ -371,24 +384,31 @@
 //!
 //! ```text
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
-//!  "calls":5,"agreeing":3,"agreeing_marked":1,"missing_from_record":0,
-//!  "missing_from_events":0,"in_disagreement":1,
-//!  "comparable_agreement":{"numerator":4,"denominator":5},
+//!  "kind_sources":[{"adapter":{"name":"claude-code-events","version":"0.0.0"},
+//!                   "measured_with":"claude-code 2.1.334"}],
+//!  "calls":6,"agreeing":3,"agreeing_marked":1,"outside_record":1,
+//!  "missing_from_record":0,"missing_from_events":0,"in_disagreement":1,
+//!  "comparable":5,"comparable_agreement":{"numerator":4,"denominator":5},
 //!  "findings":{<findings>},
 //!  "unreadable_records":0,
 //!  "not_agreeing":[{"request_id":"req_ee0200000000000000000001",
 //!                  "session":"e1000000-0000-4000-8000-000000000000",
 //!                  "run":{"kind":"main"},"presence":"both","standing":"in_disagreement",
-//!                  "tokens_absent":null,
+//!                  "kind":{"state":"not_stated"},"tokens_absent":null,
 //!                  "reasons":[{"kind":"tokens_differ",
 //!                    "event":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14},
 //!                    "transcript":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10}}]}],
 //!  "noted":[{"request_id":"req_ee0200000000000000000003",
 //!            "session":"e1000000-0000-4000-8000-000000000000",
 //!            "run":{"kind":"main"},"presence":"both","standing":"agreeing_marked",
-//!            "tokens_absent":null,
+//!            "kind":{"state":"not_stated"},"tokens_absent":null,
 //!            "reasons":[{"kind":"copied","direction":"from_event",
-//!                        "sessions":["f2000000-0000-4000-8000-000000000000"]}]}]}
+//!                        "sessions":["f2000000-0000-4000-8000-000000000000"]}]},
+//!           {"request_id":"req_ee0200000000000000000005",
+//!            "session":"e1000000-0000-4000-8000-000000000000",
+//!            "run":{"kind":"main"},"presence":"event_only","standing":"outside_record",
+//!            "kind":{"state":"unrecorded","label":"compact"},"tokens_absent":null,
+//!            "reasons":[]}]}
 //! ```
 //!
 //! | member | meaning |
@@ -396,25 +416,33 @@
 //! | `v` | the version of the document, 1 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
-//! | `calls` | the calls in the range; it is `agreeing + agreeing_marked + missing_from_record + missing_from_events + in_disagreement`, every call being in exactly one of them |
+//! | `kind_sources` | what the kinds of the calls were read with, a list with one entry for each list of kinds used: the `adapter` (its `name` and `version`) that read them and `measured_with`, the provider and the version its list was measured with (see "Calls the record does not carry"); present when the ledger holds no call too |
+//! | `calls` | the calls in the range; it is `agreeing + agreeing_marked + outside_record + missing_from_record + missing_from_events + in_disagreement`, every call being in exactly one of them |
 //! | `agreeing` | calls both paths observed with nothing found |
 //! | `agreeing_marked` | calls both paths observed that carry only notes (a `copied` mark), which do not count against the agreement |
-//! | `missing_from_record` | calls only the events observed, with no finding that points to a disagreement |
+//! | `outside_record` | calls only the events observed, of a kind the record does not carry, with no finding that points to a disagreement; they answer yes and are not compared |
+//! | `missing_from_record` | calls only the events observed, of any other kind (a kind that is not listed, and no kind, included), with no finding that points to a disagreement |
 //! | `missing_from_events` | calls only the session records observed, with no finding that points to a disagreement |
 //! | `in_disagreement` | calls with a finding that points to a disagreement, whichever paths observed them |
-//! | `comparable_agreement` | `agreeing + agreeing_marked` over the calls that both paths can be asked about as the two numbers, `numerator` and `denominator`, never as a quotient; `null` when there are none, the text says `no calls` |
+//! | `comparable` | the calls both paths can be asked about: `calls` less `outside_record` |
+//! | `comparable_agreement` | `agreeing + agreeing_marked` over `comparable` as the two numbers, `numerator` and `denominator`, never as a quotient; `null` when `comparable` is 0, the text says `no calls` |
 //! | `findings` | how many calls carry each kind of finding, the calls seen by one path only included; the same members as the `findings` of `report`, with `copied` besides |
 //! | `unreadable_records` | records of unreadable input the ledger holds (for the whole ledger, whatever the session) |
 //! | `not_agreeing` | every call whose standing answers no (`in_disagreement`, `missing_from_record`, `missing_from_events`), in the order of its run (by `session`, as text, then by place, as the `runs` of `report`) and within a run by `request_id`; empty when all agree |
-//! | `noted` | every call that agrees and has something to tell (`agreeing_marked`), in the same order; empty when there is none |
+//! | `noted` | every call that answers yes and has something to tell (`agreeing_marked` and `outside_record`), in the same order; empty when there is none |
 //!
 //! An entry of `not_agreeing` or of `noted` has the call's `request_id`, its
 //! `session` and its `run` (written as an entry of the `runs` of `report` writes
 //! them), its `presence` (`event_only`, `transcript_only` or `both`: which paths
 //! observed it; the `record` of `missing_from_record` is the session record,
 //! the path `transcript_only` names), its `standing` (the name of the
-//! member that counts it), `tokens_absent` and its `reasons`, in the order of
-//! their kinds. `tokens_absent` is `null` when the
+//! member that counts it), its `kind`, `tokens_absent` and its `reasons`, in the
+//! order of their kinds. The `kind` is an object whose `state` is `no_event` (no
+//! event observed the call, so no kind was stated), `not_stated` (the event
+//! states no kind), `unrecorded` (the event states a kind that the list names
+//! as not written in the record) or `unlisted` (the event states a kind the
+//! list does not name); the last two have a `label`, the provider's own word
+//! for the kind, as it wrote it. `tokens_absent` is `null` when the
 //! call has tokens, and otherwise says why it has none (`not_carried`, or
 //! `ambiguous_transcript` when several transcript observations disagree and no
 //! event chose between them); the tokens themselves are in `report`. A reason is
@@ -451,6 +479,40 @@
 //! (`fields_differ`, `session`), so the call is in disagreement. The session of a
 //! call is the event's when it has one, so a call is in the range of one session
 //! only (see `--session` of `report`).
+//!
+//! ### Calls the record does not carry
+//!
+//! The provider makes calls the user did not ask for and says on the event of
+//! each what it was for (its `query_source`). Some of them are not written in
+//! the session record, so a call that only the events saw is not always a call
+//! the record is missing (ADR-55). The adapter of the provider reads the kind
+//! from what the ledger keeps of each event whenever the ledger is read, with one
+//! list of the kinds that were measured as not written in the record, the
+//! calls the provider makes for the upkeep of a session. The list is declared
+//! once, in [`infra::claude_code`], whose module doc gives its values and the
+//! version of the provider it was measured with. Nothing of a kind is stored, so a corrected
+//! list applies to a ledger already written, and `kind_sources` says which list a
+//! result was read with.
+//!
+//! - A call that only the events saw, of a kind on that list, with no finding
+//!   that points to a disagreement, is `outside_record`: it is reported apart, in
+//!   `noted`, with its `kind`; it is no disagreement and no missing call, and it
+//!   is not one of the `comparable` calls, so it is not in the denominator of
+//!   `comparable_agreement`. A range of such calls only has no ratio and answers
+//!   yes. A finding that points to a disagreement on such a call still makes
+//!   the answer no.
+//! - Any other value of `query_source`, and an event without one, is counted as a
+//!   kind the record carries: a call only the events saw is `missing_from_record`
+//!   and the answer is no, with the kind in the entry, so a kind the list has
+//!   not seen is looked at and not hidden (REQ-27). The list names only what was
+//!   measured as absent from the record; it does not name the values that were
+//!   seen carried by both paths.
+//! - A call that both paths observed is compared whatever its kind, with no
+//!   mark: a call of a listed kind that the record also holds is a sign that the
+//!   list is out of date, and `kind_sources` says which list it was.
+//! - A call outside the record is in every total of `report` and in `export`:
+//!   it was made and it cost. Neither names the kind, which is what `reconcile`
+//!   reports.
 //!
 //! A call in an input that could not be read appears on neither path, so it is
 //! in no count above; `unreadable_records` says how many records of unreadable
@@ -825,8 +887,8 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
-//! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed (`in_disagreement`, `missing_from_record`, `missing_from_events`). It is an answer, not a failure: the whole output is on standard output and standard error is empty |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
+//! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
 //! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
@@ -846,7 +908,12 @@
 //! points to a disagreement is counted there whichever paths saw it),
 //! `agreement` became `comparable_agreement` (it counts `agreeing_marked` too)
 //! and `disagreeing` became `not_agreeing` (a call that agrees with a note is in
-//! `noted`). `differing_received` of `findings` and of the marks keeps its name
+//! `noted`). A call the record does not carry is `outside_record`, a member
+//! that is new, and is counted in none of the members above: `missing_from_record`
+//! does not count it, `comparable_agreement` leaves it out of its denominator
+//! (`comparable` is that denominator), and `noted` lists it. `kind_sources` and
+//! the `kind` of an entry are new too, so a reader that ignores them stays
+//! correct. `differing_received` of `findings` and of the marks keeps its name
 //! and its meaning gets narrower: what a fork copies is `copied` now, and
 //! `differing_received` is a different observation of the same call that is not
 //! a copy. The text
@@ -965,6 +1032,18 @@
 //!   no option to keep them; the ledger holds its digest, size and reason.
 //! - Only the session transcripts and the events of one provider, Claude Code,
 //!   are read.
+//! - The list of kinds the record does not carry (see "Calls the record does not
+//!   carry") is what was measured with Claude Code v2.1.334, in the cases
+//!   measured, which did not include the values of the calls an interactive
+//!   session's own turns make. Another version may write one of these calls in
+//!   the record, or make a kind of call the list does not name; a call only the
+//!   events saw, of a kind the list does not name, is counted as missing from the
+//!   record, and `reconcile` answers no until the list is corrected. A call of a
+//!   listed kind that both paths hold is compared as any call is, and is not
+//!   marked.
+//! - A ledger made from the session records alone does not hold the calls the
+//!   record does not carry, so its `report` has neither their tokens nor their
+//!   cost: the provider's events are the only path that sees them.
 //! - `listen` takes JSON bodies only, uncompressed, over HTTP/1.1, and no
 //!   address but the loopback one. It has no authentication: what keeps others
 //!   out is the loopback address and the checks of the request, and any

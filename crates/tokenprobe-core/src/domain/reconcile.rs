@@ -3,9 +3,11 @@
 //! The event path and the transcript path both observe calls, and they should
 //! tell the same story. [`Reconciliation`] counts the calls by where they stand
 //! ([`Standing`]): those that agree, those that agree with something to tell,
-//! those seen by one path only, and those with a finding that points to a
-//! disagreement (REQ-30). The share that agree is a ratio of calls, and a range
-//! with none to ask about has no ratio instead of a made-up one (REQ-31).
+//! those the events alone observed and the record does not carry, those seen by
+//! one path only that the other should have, and those with a finding that
+//! points to a disagreement (REQ-30). The share that agree is a ratio of the
+//! calls both paths can be asked about, and a range with none to ask about has
+//! no ratio instead of a made-up one (REQ-31).
 //!
 //! ```text
 //! Calls --Reconciliation::of--> for each call:  Call::standing -> Standing
@@ -14,6 +16,7 @@
 //!
 //! calls      = the sum of the counts of Standing::ALL
 //! comparable = the calls in a standing with Standing::is_comparable
+//!              (the calls outside the record are not)
 //! comparable_agreement
 //!            = Ratio::of(agreeing + agreeing_marked, comparable)
 //!                                        None when there are none to ask about
@@ -149,13 +152,15 @@ impl Reconciliation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::call::FindingKind;
+    use crate::domain::call::{FindingKind, Received};
+    use crate::domain::kind::{EventKind, KindLabel};
     use crate::domain::observation::fixtures::FactSpec;
 
     /// The count of one standing, by the name the tests use for it.
     trait Counted {
         fn agreeing(&self) -> u64;
         fn agreeing_marked(&self) -> u64;
+        fn outside_record(&self) -> u64;
         fn missing_from_record(&self) -> u64;
         fn missing_from_events(&self) -> u64;
         fn in_disagreement(&self) -> u64;
@@ -167,6 +172,9 @@ mod tests {
         }
         fn agreeing_marked(&self) -> u64 {
             self.standings().get(Standing::AgreesMarked)
+        }
+        fn outside_record(&self) -> u64 {
+            self.standings().get(Standing::OutsideRecord)
         }
         fn missing_from_record(&self) -> u64 {
             self.standings().get(Standing::MissingFromRecord)
@@ -180,12 +188,17 @@ mod tests {
     }
 
     /// The calls of the stored `specs`, numbered from 1, with the `set_apart`
-    /// specs, numbered from 1000.
+    /// specs, numbered from 1000. An event says no kind.
     fn calls_with(specs: &[FactSpec], set_apart: &[FactSpec]) -> Calls {
+        calls_of_kind(specs, set_apart, &EventKind::NotStated)
+    }
+
+    /// As [`calls_with`], where every event says the kind `kind`.
+    fn calls_of_kind(specs: &[FactSpec], set_apart: &[FactSpec], kind: &EventKind) -> Calls {
         let stored = specs
             .iter()
             .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n));
+            .map(|(spec, n)| Received::new(spec.observation(n), |_| kind.clone()));
         let apart = set_apart
             .iter()
             .zip(1000u128..)
@@ -197,12 +210,20 @@ mod tests {
         Reconciliation::of(&calls_with(specs, set_apart))
     }
 
+    /// The reconciliation of `specs` where every event says it is a kind the
+    /// record does not carry.
+    fn reconcile_outside(specs: &[FactSpec], set_apart: &[FactSpec]) -> Reconciliation {
+        let kind = EventKind::Unrecorded(KindLabel::new("upkeep"));
+        Reconciliation::of(&calls_of_kind(specs, set_apart, &kind))
+    }
+
     /// The counts of the standings add up to `expected`, the number of calls
     /// the range was made from.
     fn assert_classes_add_up(r: &Reconciliation, expected: u64) {
         assert_eq!(
             r.agreeing()
                 + r.agreeing_marked()
+                + r.outside_record()
                 + r.missing_from_record()
                 + r.missing_from_events()
                 + r.in_disagreement(),
@@ -460,6 +481,7 @@ mod tests {
             [
                 Standing::Agrees,
                 Standing::AgreesMarked,
+                Standing::OutsideRecord,
                 Standing::MissingFromRecord,
                 Standing::MissingFromEvents,
                 Standing::Disagrees,
@@ -471,6 +493,7 @@ mod tests {
     fn only_the_standings_that_agree_answer_agree() {
         assert_eq!(Standing::Agrees.verdict(), Verdict::Agree);
         assert_eq!(Standing::AgreesMarked.verdict(), Verdict::Agree);
+        assert_eq!(Standing::OutsideRecord.verdict(), Verdict::Agree);
         for standing in [
             Standing::MissingFromRecord,
             Standing::MissingFromEvents,
@@ -607,5 +630,164 @@ mod tests {
         );
         assert_eq!(without.calls(), with.calls());
         assert_eq!(with.calls(), 1);
+    }
+
+    // ---- calls outside the record ---------------------------------------
+
+    #[test]
+    fn a_call_outside_the_record_is_counted_apart_and_is_not_a_disagreement_or_a_gap() {
+        let r = reconcile_outside(&[FactSpec::event("r1")], &[]);
+        assert_eq!(
+            (
+                r.calls(),
+                r.outside_record(),
+                r.agreeing(),
+                r.missing_from_record(),
+                r.missing_from_events(),
+                r.in_disagreement()
+            ),
+            (1, 1, 0, 0, 0, 0)
+        );
+        assert_eq!(r.verdict(), Verdict::Agree);
+        assert_classes_add_up(&r, 1);
+    }
+
+    #[test]
+    fn a_call_outside_the_record_is_not_one_to_compare() {
+        let r = reconcile_outside(&[FactSpec::event("r1")], &[]);
+        assert_eq!(r.comparable(), 0);
+        assert_eq!(r.comparable_agreement(), None);
+    }
+
+    #[test]
+    fn the_agreement_is_over_the_calls_that_can_be_compared() {
+        // r1, r2: agree. r3: only the events, a kind the record carries. r4:
+        // outside the record. Four calls, three to compare, two agree.
+        let kind = EventKind::Unrecorded(KindLabel::new("upkeep"));
+        let stored = [
+            Received::new(FactSpec::event("r1").observation(1), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::transcript("m1", "r1").observation(2), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::event("r2").observation(3), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::transcript("m1", "r2").observation(4), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::event("r3").observation(5), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::event("r4").observation(6), |_| kind.clone()),
+        ];
+        let r = Reconciliation::of(&Calls::from_evidence(stored, Vec::new()).expect("calls"));
+        assert_eq!(r.calls(), 4);
+        assert_eq!(
+            (r.agreeing(), r.missing_from_record(), r.outside_record()),
+            (2, 1, 1)
+        );
+        assert_eq!(r.comparable(), 3);
+        assert_eq!(r.comparable_agreement(), Ratio::of(2, 3));
+        assert_eq!(r.verdict(), Verdict::Disagree);
+        assert_classes_add_up(&r, 4);
+    }
+
+    #[test]
+    fn calls_outside_the_record_do_not_change_the_agreement_of_the_others() {
+        let kind = EventKind::Unrecorded(KindLabel::new("upkeep"));
+        let specs = [FactSpec::event("r1"), FactSpec::transcript("m1", "r1")];
+        let alone = reconcile(&specs, &[]);
+        let stored = specs
+            .iter()
+            .zip(1u128..)
+            .map(|(spec, n)| Received::new(spec.observation(n), |_| EventKind::NotStated))
+            .chain([Received::new(FactSpec::event("r9").observation(9), |_| {
+                kind.clone()
+            })]);
+        let with = Reconciliation::of(&Calls::from_evidence(stored, Vec::new()).expect("calls"));
+        assert_eq!(with.calls(), alone.calls() + 1);
+        assert_eq!(with.comparable_agreement(), alone.comparable_agreement());
+        assert_eq!(with.verdict(), alone.verdict());
+    }
+
+    #[test]
+    fn a_call_outside_the_record_with_a_split_that_does_not_add_up_makes_the_range_disagree() {
+        let r = reconcile_outside(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)], &[]);
+        assert_eq!((r.outside_record(), r.in_disagreement()), (0, 1));
+        assert_eq!(r.verdict(), Verdict::Disagree);
+    }
+
+    #[test]
+    fn calls_that_both_paths_saw_are_compared_whatever_their_kind() {
+        let r = reconcile_outside(
+            &[
+                FactSpec::event("r1"),
+                FactSpec::transcript("m1", "r1"),
+                FactSpec::event("r2").tokens(1, 1, 1, 1),
+                FactSpec::transcript("m1", "r2").tokens(2, 1, 1, 1),
+            ],
+            &[],
+        );
+        assert_eq!(
+            (r.agreeing(), r.in_disagreement(), r.outside_record()),
+            (1, 1, 0)
+        );
+        assert_eq!(r.comparable_agreement(), Ratio::of(1, 2));
+    }
+
+    #[test]
+    fn a_range_of_nothing_but_calls_outside_the_record_agrees_and_has_no_ratio() {
+        let r = reconcile_outside(&[FactSpec::event("r1"), FactSpec::event("r2")], &[]);
+        assert_eq!((r.calls(), r.outside_record()), (2, 2));
+        assert_eq!(r.comparable(), 0);
+        assert_eq!(r.comparable_agreement(), None);
+        assert_eq!(r.verdict(), Verdict::Agree);
+    }
+
+    #[test]
+    fn the_counts_of_every_standing_add_up_to_the_calls_of_a_mixed_range() {
+        let kind = EventKind::Unrecorded(KindLabel::new("upkeep"));
+        let stored = [
+            // agrees
+            Received::new(FactSpec::event("r1").observation(1), |_| kind.clone()),
+            Received::new(FactSpec::transcript("m1", "r1").observation(2), |_| {
+                kind.clone()
+            }),
+            // outside the record
+            Received::new(FactSpec::event("r2").observation(3), |_| kind.clone()),
+            // missing from the record
+            Received::new(FactSpec::event("r3").observation(4), |_| {
+                EventKind::Unlisted(KindLabel::new("new"))
+            }),
+            // missing from the events
+            Received::new(FactSpec::transcript("m1", "r4").observation(5), |_| {
+                kind.clone()
+            }),
+            // in disagreement
+            Received::new(
+                FactSpec::event("r5")
+                    .tokens(1, 1, 1, 2)
+                    .split(1, 2)
+                    .observation(6),
+                |_| kind.clone(),
+            ),
+        ];
+        let r = Reconciliation::of(&Calls::from_evidence(stored, Vec::new()).expect("calls"));
+        assert_eq!(
+            (
+                r.agreeing(),
+                r.agreeing_marked(),
+                r.outside_record(),
+                r.missing_from_record(),
+                r.missing_from_events(),
+                r.in_disagreement()
+            ),
+            (1, 0, 1, 1, 1, 1)
+        );
+        assert_classes_add_up(&r, 5);
+        assert_eq!(r.comparable(), r.calls() - r.outside_record());
+        assert_eq!(r.comparable_agreement(), Ratio::of(1, 4));
     }
 }

@@ -185,12 +185,13 @@ fn count(document: &Value, member: &str) -> u64 {
         .unwrap_or_else(|| panic!("{member} is a count in {document}"))
 }
 
-/// The five classes add up to the calls, in a document of `reconcile`.
+/// The classes add up to the calls, in a document of `reconcile`.
 fn assert_classes_add_up(document: &Value) {
     assert_eq!(
         count(document, "calls"),
         count(document, "agreeing")
             + count(document, "agreeing_marked")
+            + count(document, "outside_record")
             + count(document, "missing_from_record")
             + count(document, "missing_from_events")
             + count(document, "in_disagreement"),
@@ -198,7 +199,8 @@ fn assert_classes_add_up(document: &Value) {
     );
 }
 
-/// The counts of the five classes, in the order of the document.
+/// The counts of the standings other than `outside_record`, in the order of the
+/// document. `outside_record` is read apart.
 fn classes(document: &Value) -> [u64; 5] {
     [
         count(document, "agreeing"),
@@ -1389,4 +1391,740 @@ fn a_copy_in_a_ledger_of_the_records_alone_says_no_direction_and_is_missing_from
         // limit of a ledger of the records alone (ADR-56).
         assert_eq!(call["session"], order[0], "{label}");
     }
+}
+
+// ---- calls the record does not carry ------------------------------------------
+//
+// The kind of a call is what its event says (`query_source`). The events and the
+// records of these tests are made here from invented ids and numbers, except
+// where the nested case is used as it is. Every call has the same counts in
+// both paths, so a call that is not seen by both stands where its kind puts it,
+// and a call that is seen by both agrees.
+
+const KIND_SESSION: &str = "fa000000-0000-4000-8000-000000000001";
+const KIND_FORK: &str = "fa000000-0000-4000-8000-000000000002";
+const KIND_PROMPT: &str = "fa000000-0000-4000-8000-0000000000b1";
+const KIND_FORK_PROMPT: &str = "fa000000-0000-4000-8000-0000000000b2";
+const KIND_AGENT: &str = "afa0000000000001";
+const COMPACT_SOURCE: &str = "compact";
+const MEASURED_WITH: &str = "claude-code 2.1.334";
+
+fn kind_request(n: u32) -> String {
+    format!("req_fa01{n:020}")
+}
+
+fn kind_message(n: u32) -> String {
+    format!("msg_fa01{n:020}")
+}
+
+fn kind_uuid(n: u32) -> String {
+    format!("fa000000-0000-4000-8000-{n:012x}")
+}
+
+fn kind_time(n: u32) -> String {
+    format!("2026-12-02T08:{:02}:{:02}.000Z", n / 60, n % 60)
+}
+
+/// The line of the user's prompt that the responses of a record hang from.
+fn kind_user_line(session: &str, uuid: u32, prompt: &str, agent: Option<&str>) -> String {
+    let mut line = serde_json::json!({
+        "type": "user",
+        "uuid": kind_uuid(uuid),
+        "parentUuid": null,
+        "promptId": prompt,
+        "sessionId": session,
+        "timestamp": kind_time(0),
+        "message": {"role": "user", "content": "placeholder"}
+    });
+    if let Some(agent) = agent {
+        line["agentId"] = serde_json::json!(agent);
+        line["isSidechain"] = serde_json::json!(true);
+    }
+    line.to_string()
+}
+
+/// The line of the response `n`, which hangs from the line `parent`. Every
+/// response has the same counts, the same in the event of the call.
+fn kind_response_line(session: &str, parent: u32, n: u32, agent: Option<&str>) -> String {
+    let mut line = serde_json::json!({
+        "type": "assistant",
+        // A line of its own in every record, the copy of a response included.
+        "uuid": kind_uuid(parent + 1000 + n),
+        "parentUuid": kind_uuid(parent),
+        "timestamp": kind_time(n),
+        "sessionId": session,
+        "requestId": kind_request(n),
+        "message": {
+            "id": kind_message(n),
+            "model": "model-a",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "placeholder"}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 40,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 15,
+                    "ephemeral_1h_input_tokens": 25
+                }
+            }
+        }
+    });
+    if let Some(agent) = agent {
+        line["agentId"] = serde_json::json!(agent);
+        line["isSidechain"] = serde_json::json!(true);
+    }
+    line.to_string()
+}
+
+/// The record of the call `n` in an event: the same counts as its response, and
+/// the kind `query_source` when one is given.
+fn kind_event(n: u32, session: &str, agent: Option<&str>, query_source: Option<&str>) -> Value {
+    let mut attributes = vec![
+        text("event.name", "api_request"),
+        text("session.id", session),
+        text("prompt.id", KIND_PROMPT),
+        text("request_id", &kind_request(n)),
+        text("model", "model-a"),
+        int("input_tokens", 10),
+        int("output_tokens", 20),
+        int("cache_read_tokens", 30),
+        int("cache_creation_tokens", 40),
+        int("cache_creation_5m_tokens", 15),
+        int("cache_creation_1h_tokens", 25),
+    ];
+    if let Some(agent) = agent {
+        attributes.push(text("agent_id", agent));
+    }
+    if let Some(source) = query_source {
+        attributes.push(text("query_source", source));
+    }
+    serde_json::json!({"timeUnixNano": "1796184001000000000", "attributes": attributes})
+}
+
+/// Writes `lines` as the file at `path`, and the directories above it.
+fn write_lines(path: &Path, lines: &[String]) {
+    fs::create_dir_all(path.parent().expect("a file has a directory"))
+        .expect("the directory is created");
+    fs::write(path, lines.join("\n") + "\n").expect("the file is written");
+}
+
+/// The body of the nested case with the records `extra` added to its events.
+fn nested_events_with(extra: Vec<Value>) -> String {
+    let mut parsed: Value = serde_json::from_str(&nested_events()).expect("the fixture is JSON");
+    parsed["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+        .as_array_mut()
+        .expect("the records are a list")
+        .extend(extra);
+    parsed.to_string()
+}
+
+/// The entries of the list `member` of a document.
+fn entries<'a>(document: &'a Value, member: &str) -> &'a [Value] {
+    document[member]
+        .as_array()
+        .unwrap_or_else(|| panic!("{member} is a list"))
+}
+
+/// The one entry of `member` for the call `request`.
+fn entry_of<'a>(document: &'a Value, member: &str, request: &str) -> &'a Value {
+    entries(document, member)
+        .iter()
+        .find(|call| call["request_id"] == request)
+        .unwrap_or_else(|| panic!("{request} is in {member} of {document}"))
+}
+
+/// A ledger of the nested case, its records imported and its events received,
+/// with the events `extra` besides.
+fn nested_ledger_with(name: &str, extra: Vec<Value>) -> PathBuf {
+    let ledger = fixed_dir(name);
+    let added = u64::try_from(extra.len()).expect("a few");
+    assert_eq!(
+        receive_new(&ledger, &nested_events_with(extra)),
+        4 + added,
+        "{name}"
+    );
+    import(&ledger, "nested");
+    ledger
+}
+
+#[test]
+fn a_compaction_that_only_the_events_hold_is_reported_apart_and_the_answer_is_yes() {
+    let compaction = kind_event(90, NESTED_SESSION, None, Some(COMPACT_SOURCE));
+    let ledger = nested_ledger_with("kinds-compaction", vec![compaction]);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+    assert_eq!(whole["calls"], 5);
+    assert_eq!(classes(&whole), [4, 0, 0, 0, 0]);
+    assert_eq!(whole["outside_record"], 1);
+    assert_classes_add_up(&whole);
+    assert_eq!(whole["comparable"], 4);
+    assert_eq!(whole["comparable_agreement"]["numerator"], 4);
+    assert_eq!(whole["comparable_agreement"]["denominator"], 4);
+    assert_findings(&whole, &[]);
+    assert_eq!(listed(&whole), Vec::<&str>::new());
+    assert_eq!(request_ids(&whole, "noted"), [kind_request(90)]);
+    let call = &whole["noted"][0];
+    assert_eq!(call["session"], NESTED_SESSION);
+    assert_eq!(call["presence"], "event_only");
+    assert_eq!(call["standing"], "outside_record");
+    assert_eq!(
+        call["kind"],
+        serde_json::json!({"state": "unrecorded", "label": "compact"})
+    );
+    assert_eq!(call["reasons"], Value::Array(Vec::new()));
+
+    // What the kinds were read with: the events' adapter, and the version of the
+    // provider the list was measured with.
+    let sources = entries(&whole, "kind_sources");
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["adapter"]["name"], "claude-code-events");
+    assert_eq!(sources[0]["measured_with"], MEASURED_WITH);
+    let version = sources[0]["adapter"]["version"]
+        .as_str()
+        .expect("a version")
+        .to_owned();
+    assert!(!version.is_empty());
+
+    // The same call, and the same answer, in the range of its session.
+    let in_range = document(
+        &in_ledger(&ledger, true, &["reconcile", "--session", NESTED_SESSION]),
+        0,
+    );
+    assert_eq!(in_range["calls"], 5);
+    assert_eq!(in_range["outside_record"], 1);
+    assert_eq!(in_range["noted"], whole["noted"]);
+    let elsewhere = document(
+        &in_ledger(&ledger, true, &["reconcile", "--session", SESSION_A]),
+        0,
+    );
+    assert_eq!(elsewhere["calls"], 0);
+    assert_eq!(elsewhere["outside_record"], 0);
+
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 0);
+    has_line(
+        text,
+        &format!(
+            "call kinds read by: claude-code-events {version} (measured with {MEASURED_WITH})"
+        ),
+    );
+    has_line(text, "calls: 5");
+    has_line(text, "agreeing: 4");
+    has_line(text, "outside the record: 1");
+    has_line(text, "missing from the record: 0");
+    has_line(text, "agreement of comparable calls: 4 of 4");
+    has_line(text, "calls that do not agree: none");
+    has_line(text, "calls noted:");
+    has_line(text, &format!("call: {}", kind_request(90)));
+    has_line(text, "  seen by: event only");
+    has_line(text, "  kind: compact (not carried by the record)");
+}
+
+#[test]
+fn a_kind_the_list_does_not_know_and_no_kind_are_missing_from_the_record_and_the_answer_is_no() {
+    let ledger = fixed_dir("kinds-unknown");
+    let events = body(vec![
+        kind_event(1, KIND_SESSION, None, Some(COMPACT_SOURCE)),
+        kind_event(2, KIND_SESSION, None, Some("sdk")),
+        kind_event(3, KIND_SESSION, None, Some("example_upkeep")),
+        kind_event(4, KIND_SESSION, None, None),
+    ]);
+    assert_eq!(receive_new(&ledger, &events), 4);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    assert_eq!(whole["calls"], 4);
+    assert_eq!(classes(&whole), [0, 0, 3, 0, 0]);
+    assert_eq!(whole["outside_record"], 1);
+    assert_classes_add_up(&whole);
+    assert_eq!(whole["comparable"], 3);
+    assert_eq!(whole["comparable_agreement"]["numerator"], 0);
+    assert_eq!(whole["comparable_agreement"]["denominator"], 3);
+    assert_eq!(
+        listed(&whole),
+        [kind_request(2), kind_request(3), kind_request(4)]
+    );
+    for (request, kind) in [
+        (2, serde_json::json!({"state": "unlisted", "label": "sdk"})),
+        (
+            3,
+            serde_json::json!({"state": "unlisted", "label": "example_upkeep"}),
+        ),
+        (4, serde_json::json!({"state": "not_stated"})),
+    ] {
+        let call = entry_of(&whole, "not_agreeing", &kind_request(request));
+        assert_eq!(call["standing"], "missing_from_record");
+        assert_eq!(call["presence"], "event_only");
+        assert_eq!(call["kind"], kind);
+    }
+    assert_eq!(request_ids(&whole, "noted"), [kind_request(1)]);
+    assert_eq!(
+        entry_of(&whole, "noted", &kind_request(1))["kind"],
+        serde_json::json!({"state": "unrecorded", "label": "compact"})
+    );
+
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 1);
+    has_line(text, "outside the record: 1");
+    has_line(text, "missing from the record: 3");
+    has_line(text, "agreement of comparable calls: 0 of 3");
+    has_line(text, "  kind: sdk (not listed as outside the record)");
+    has_line(
+        text,
+        "  kind: example_upkeep (not listed as outside the record)",
+    );
+    has_line(text, "  kind: not stated");
+    has_line(text, "  kind: compact (not carried by the record)");
+}
+
+#[test]
+fn the_same_event_stands_by_the_kind_it_names_and_a_report_of_it_is_the_same() {
+    // The same events, with and without the attribute that names a kind the
+    // record does not carry: the answer differs by the kind, and what a report
+    // adds up does not.
+    let with = fixed_dir("kinds-read-with");
+    let without = fixed_dir("kinds-read-without");
+    let events = |source: Option<&str>| body(vec![kind_event(1, KIND_SESSION, None, source)]);
+    assert_eq!(receive_new(&with, &events(Some(COMPACT_SOURCE))), 1);
+    assert_eq!(receive_new(&without, &events(None)), 1);
+
+    let outside = document(&in_ledger(&with, true, &["reconcile"]), 0);
+    let missing = document(&in_ledger(&without, true, &["reconcile"]), 1);
+    assert_eq!(outside["outside_record"], 1);
+    assert_eq!(missing["missing_from_record"], 1);
+    // The reports of the two are the same: a kind is not a value of a call.
+    let report_with = reported(&with, &[]);
+    let report_without = reported(&without, &[]);
+    assert_eq!(report_with["totals"], report_without["totals"]);
+    assert_eq!(report_with["runs"], report_without["runs"]);
+    assert_eq!(report_with["calls"], report_without["calls"]);
+}
+
+#[test]
+fn a_call_only_the_records_hold_has_no_event_and_the_text_does_not_say_none_was_stated() {
+    let ledger = fixed_dir("kinds-records-only");
+    import(&ledger, "nested");
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    for call in entries(&whole, "not_agreeing") {
+        assert_eq!(call["kind"], serde_json::json!({"state": "no_event"}));
+        assert_eq!(call["kind"].as_object().expect("an object").len(), 1);
+    }
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 1);
+    assert_eq!(
+        text.matches("  kind: none (no event)\n").count(),
+        4,
+        "{text}"
+    );
+    assert!(!text.contains("not stated"), "{text}");
+}
+
+#[test]
+fn a_call_both_paths_hold_is_compared_whatever_kind_its_event_states() {
+    // The first call of the nested case, with the kind of a compaction.
+    let first = {
+        let mut event = kind_event(1, NESTED_SESSION, None, Some(COMPACT_SOURCE));
+        event["attributes"] = serde_json::json!([
+            text("event.name", "api_request"),
+            text("session.id", NESTED_SESSION),
+            text("prompt.id", "e1000000-0000-4000-8000-0000000000b1"),
+            text("request_id", NESTED_REQUESTS[0]),
+            text("model", "model-a"),
+            int("input_tokens", 1),
+            int("output_tokens", 2),
+            int("cache_read_tokens", 3),
+            int("cache_creation_tokens", 4),
+            int("cache_creation_5m_tokens", 2),
+            int("cache_creation_1h_tokens", 2),
+            text("query_source", COMPACT_SOURCE),
+        ]);
+        event
+    };
+    let others = body(vec![first.clone()]);
+    let ledger = fixed_dir("kinds-both-paths");
+    assert_eq!(receive_new(&ledger, &others), 1);
+    import(&ledger, "nested");
+    // Of the four calls of the records, one has its event: it agrees, with no
+    // mark, and is not outside the record.
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    assert_eq!(whole["calls"], 4);
+    assert_eq!(whole["agreeing"], 1);
+    assert_eq!(whole["outside_record"], 0);
+    assert_eq!(whole["missing_from_events"], 3);
+    assert_findings(&whole, &[]);
+
+    // The same, with other tokens in the event: a difference is a difference.
+    let mut changed = first;
+    for attribute in changed["attributes"].as_array_mut().expect("a list") {
+        if attribute["key"] == "input_tokens" {
+            attribute["value"] = serde_json::json!({"intValue": 5});
+        }
+    }
+    let other = fixed_dir("kinds-both-paths-differ");
+    assert_eq!(receive_new(&other, &body(vec![changed])), 1);
+    import(&other, "nested");
+    let differing = document(&in_ledger(&other, true, &["reconcile"]), 1);
+    assert_eq!(differing["in_disagreement"], 1);
+    assert_eq!(differing["outside_record"], 0);
+    assert_findings(&differing, &[("tokens_differ", 1)]);
+    let call = entry_of(&differing, "not_agreeing", NESTED_REQUESTS[0]);
+    assert_eq!(call["standing"], "in_disagreement");
+    assert_eq!(
+        call["kind"],
+        serde_json::json!({"state": "unrecorded", "label": "compact"})
+    );
+}
+
+#[test]
+fn a_call_outside_the_record_whose_split_does_not_add_up_is_in_disagreement() {
+    let ledger = fixed_dir("kinds-split-mismatch");
+    let mut event = kind_event(1, KIND_SESSION, None, Some(COMPACT_SOURCE));
+    for attribute in event["attributes"].as_array_mut().expect("a list") {
+        if attribute["key"] == "cache_creation_5m_tokens" {
+            attribute["value"] = serde_json::json!({"intValue": 1});
+        }
+    }
+    assert_eq!(receive_new(&ledger, &body(vec![event])), 1);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    assert_eq!(whole["outside_record"], 0);
+    assert_eq!(whole["in_disagreement"], 1);
+    assert_findings(&whole, &[("split_mismatch", 1)]);
+    let call = entry_of(&whole, "not_agreeing", &kind_request(1));
+    assert_eq!(call["standing"], "in_disagreement");
+    assert_eq!(
+        call["kind"],
+        serde_json::json!({"state": "unrecorded", "label": "compact"})
+    );
+}
+
+#[test]
+fn a_range_of_calls_outside_the_record_only_agrees_and_has_no_agreement_ratio() {
+    let ledger = fixed_dir("kinds-all-outside");
+    let events = body(vec![
+        kind_event(1, KIND_SESSION, None, Some("generate_session_title")),
+        kind_event(2, KIND_SESSION, None, Some("agent_summary")),
+    ]);
+    assert_eq!(receive_new(&ledger, &events), 2);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+    assert_eq!(whole["calls"], 2);
+    assert_eq!(whole["outside_record"], 2);
+    assert_eq!(classes(&whole), [0, 0, 0, 0, 0]);
+    assert_classes_add_up(&whole);
+    assert_eq!(whole["comparable"], 0);
+    // The member stays, and it is not 0 percent.
+    assert_eq!(whole["comparable_agreement"], Value::Null);
+    assert_eq!(listed(&whole), Vec::<&str>::new());
+    let labels: Vec<&Value> = entries(&whole, "noted")
+        .iter()
+        .map(|call| &call["kind"]["label"])
+        .collect();
+    assert_eq!(labels, ["generate_session_title", "agent_summary"]);
+
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 0);
+    has_line(text, "outside the record: 2");
+    has_line(text, "agreement of comparable calls: no calls");
+}
+
+#[test]
+fn an_empty_ledger_still_says_what_its_kinds_would_be_read_with() {
+    let ledger = fixed_dir("kinds-empty");
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+    assert_eq!(whole["outside_record"], 0);
+    assert_eq!(whole["comparable"], 0);
+    let sources = entries(&whole, "kind_sources");
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["adapter"]["name"], "claude-code-events");
+    assert_eq!(sources[0]["measured_with"], MEASURED_WITH);
+}
+
+#[test]
+fn a_report_and_an_export_count_a_call_outside_the_record_as_they_count_any_other() {
+    let compaction = kind_event(90, NESTED_SESSION, None, Some(COMPACT_SOURCE));
+    let ledger = nested_ledger_with("kinds-report", vec![compaction.clone()]);
+    // The same ledger with the call's event naming no kind.
+    let mut unnamed = compaction;
+    unnamed["attributes"]
+        .as_array_mut()
+        .expect("a list")
+        .retain(|attribute| attribute["key"] != "query_source");
+    let other = nested_ledger_with("kinds-report-unnamed", vec![unnamed]);
+
+    let report = reported(&ledger, &[]);
+    let unnamed_report = reported(&other, &[]);
+    assert_eq!(report["calls"], 5);
+    assert_eq!(report["totals"], unnamed_report["totals"]);
+    assert_eq!(report["runs"], unnamed_report["runs"]);
+    assert_eq!(report["findings"], unnamed_report["findings"]);
+    // The four calls of the nested case and the call outside the record: the
+    // input of each is added.
+    assert_eq!(report["totals"]["tokens"]["counted"], 5);
+    assert_eq!(
+        report["totals"]["tokens"]["value"]["input"],
+        1 + 10 + 100 + 1000 + 10
+    );
+    assert_eq!(
+        reported(&ledger, &["--session", NESTED_SESSION])["totals"],
+        report["totals"]
+    );
+
+    // An export has the calls as it had them, and names no kind and no standing.
+    let run = in_ledger(&ledger, false, &["export", "--format", "json"]);
+    let calls = exported_calls(&run);
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        let members = call.as_object().expect("a call is an object");
+        assert!(!members.contains_key("standing"), "{call}");
+        assert!(!members.contains_key("label"), "{call}");
+        assert_eq!(call["kind"], "call");
+    }
+    let spans = in_ledger(&ledger, false, &["export", "--format", "otel-genai"]);
+    assert_eq!(answered(&spans, 0).lines().count(), 5);
+}
+
+/// A ledger of a session of the shape the provider's own run had: 12 calls in
+/// the record (7 of the session, 5 of a subagent), the event of each and the
+/// event of a compaction, which the record does not hold, and the record of a
+/// fork that writes one of the responses again. `fork_first` says whether the
+/// fork's record is imported before the original's.
+fn run_shaped_ledger(name: &str, fork_first: bool) -> PathBuf {
+    let ledger = fixed_dir(name);
+    let original = fixed_dir(&format!("{name}-original"));
+    let fork = fixed_dir(&format!("{name}-fork"));
+
+    let mut main_lines = vec![kind_user_line(KIND_SESSION, 0, KIND_PROMPT, None)];
+    main_lines.extend((1..=7).map(|n| kind_response_line(KIND_SESSION, 0, n, None)));
+    write_lines(&original.join(format!("{KIND_SESSION}.jsonl")), &main_lines);
+
+    let mut agent_lines = vec![kind_user_line(
+        KIND_SESSION,
+        500,
+        KIND_PROMPT,
+        Some(KIND_AGENT),
+    )];
+    agent_lines
+        .extend((8..=12).map(|n| kind_response_line(KIND_SESSION, 500, n, Some(KIND_AGENT))));
+    let subagents = original.join(KIND_SESSION).join("subagents");
+    write_lines(
+        &subagents.join(format!("agent-{KIND_AGENT}.jsonl")),
+        &agent_lines,
+    );
+    fs::write(
+        subagents.join(format!("agent-{KIND_AGENT}.meta.json")),
+        r#"{"agentType":"general-purpose","isBuiltIn":true,"description":"placeholder","spawnDepth":1,"finished":true}"#,
+    )
+    .expect("the meta file is written");
+
+    // The fork writes the response 3 again, under its own session and prompt.
+    write_lines(
+        &fork.join(format!("{KIND_FORK}.jsonl")),
+        &[
+            kind_user_line(KIND_FORK, 700, KIND_FORK_PROMPT, None),
+            kind_response_line(KIND_FORK, 700, 3, None),
+        ],
+    );
+
+    let order = if fork_first {
+        [&fork, &original]
+    } else {
+        [&original, &fork]
+    };
+    for path in order {
+        import_path(&ledger, path);
+    }
+
+    let mut records: Vec<Value> = (1..=7)
+        .map(|n| kind_event(n, KIND_SESSION, None, Some("sdk")))
+        .collect();
+    records.extend((8..=12).map(|n| {
+        kind_event(
+            n,
+            KIND_SESSION,
+            Some(KIND_AGENT),
+            Some("agent:builtin:Explore"),
+        )
+    }));
+    records.push(kind_event(13, KIND_SESSION, None, Some(COMPACT_SOURCE)));
+    assert_eq!(receive_new(&ledger, &body(records)), 13);
+    ledger
+}
+
+#[test]
+fn a_run_with_a_subagent_a_compaction_and_a_fork_agrees_whichever_record_is_imported_first() {
+    let mut documents = Vec::new();
+    for (label, fork_first) in [("original-first", false), ("fork-first", true)] {
+        let ledger = run_shaped_ledger(&format!("kinds-run-{label}"), fork_first);
+        let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+        assert_eq!(whole["calls"], 13, "{label}");
+        assert_eq!(whole["agreeing"], 11, "{label}");
+        assert_eq!(whole["agreeing_marked"], 1, "{label}");
+        assert_eq!(whole["outside_record"], 1, "{label}");
+        assert_eq!(whole["missing_from_record"], 0, "{label}");
+        assert_eq!(whole["missing_from_events"], 0, "{label}");
+        assert_eq!(whole["in_disagreement"], 0, "{label}");
+        assert_classes_add_up(&whole);
+        assert_eq!(whole["comparable"], 12, "{label}");
+        assert_eq!(whole["comparable_agreement"]["numerator"], 12, "{label}");
+        assert_eq!(whole["comparable_agreement"]["denominator"], 12, "{label}");
+        assert_findings(&whole, &[("copied", 1)]);
+        assert_eq!(listed(&whole), Vec::<&str>::new(), "{label}");
+        assert_eq!(
+            request_ids(&whole, "noted"),
+            [kind_request(3), kind_request(13)],
+            "{label}"
+        );
+        assert_eq!(
+            entry_of(&whole, "noted", &kind_request(3))["standing"],
+            "agreeing_marked"
+        );
+        assert_eq!(
+            entry_of(&whole, "noted", &kind_request(13))["standing"],
+            "outside_record"
+        );
+        documents.push(without_location(whole));
+
+        // The report counts the compaction as one of the 13 calls.
+        let report = reported(&ledger, &[]);
+        assert_eq!(report["calls"], 13, "{label}");
+        assert_eq!(report["totals"]["tokens"]["value"]["input"], 130, "{label}");
+    }
+    assert_eq!(documents[0], documents[1]);
+}
+
+#[test]
+fn an_interactive_session_with_a_title_summaries_and_a_compaction_agrees() {
+    // Only the numbers of calls are those measured (25 in the events, 21 in the
+    // record); the order of the calls, the subagents' runs and the kinds of the
+    // 21 are not reproduced.
+    let ledger = fixed_dir("kinds-interactive");
+    let records = fixed_dir("kinds-interactive-records");
+    let mut lines = vec![kind_user_line(KIND_SESSION, 0, KIND_PROMPT, None)];
+    lines.extend((1..=21).map(|n| kind_response_line(KIND_SESSION, 0, n, None)));
+    write_lines(&records.join(format!("{KIND_SESSION}.jsonl")), &lines);
+    import_path(&ledger, &records);
+
+    // 21 calls both paths hold, and four the events alone hold: a title, two
+    // summaries and a compaction.
+    // The 21 calls both paths hold say a made-up kind that the list does not
+    // have: such a call is compared as any call is.
+    let mut events: Vec<Value> = (1..=21)
+        .map(|n| kind_event(n, KIND_SESSION, None, Some("example_main_loop")))
+        .collect();
+    events.extend([
+        kind_event(22, KIND_SESSION, None, Some("generate_session_title")),
+        kind_event(23, KIND_SESSION, None, Some("agent_summary")),
+        kind_event(24, KIND_SESSION, None, Some("agent_summary")),
+        kind_event(25, KIND_SESSION, None, Some(COMPACT_SOURCE)),
+    ]);
+    assert_eq!(receive_new(&ledger, &body(events)), 25);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+    assert_eq!(whole["calls"], 25);
+    assert_eq!(whole["agreeing"], 21);
+    assert_eq!(whole["outside_record"], 4);
+    assert_eq!(whole["missing_from_record"], 0);
+    assert_eq!(whole["missing_from_events"], 0);
+    assert_eq!(whole["in_disagreement"], 0);
+    assert_classes_add_up(&whole);
+    assert_eq!(whole["comparable"], 21);
+    assert_eq!(whole["comparable_agreement"]["numerator"], 21);
+    assert_eq!(whole["comparable_agreement"]["denominator"], 21);
+    assert_findings(&whole, &[]);
+    assert_eq!(listed(&whole), Vec::<&str>::new());
+    let noted: Vec<(&str, &Value)> = entries(&whole, "noted")
+        .iter()
+        .map(|call| {
+            (
+                call["request_id"].as_str().expect("a request id"),
+                &call["kind"]["label"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            (
+                kind_request(22).as_str(),
+                &Value::from("generate_session_title")
+            ),
+            (kind_request(23).as_str(), &Value::from("agent_summary")),
+            (kind_request(24).as_str(), &Value::from("agent_summary")),
+            (kind_request(25).as_str(), &Value::from(COMPACT_SOURCE)),
+        ]
+    );
+
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 0);
+    has_line(text, "calls: 25");
+    has_line(text, "agreeing: 21");
+    has_line(text, "outside the record: 4");
+    has_line(text, "agreement of comparable calls: 21 of 21");
+}
+
+#[test]
+fn the_same_event_received_again_with_another_kind_is_a_differing_observation_and_the_kind_is_the_stored_ones()
+ {
+    // `Fact::compare` compares the attributes, and the kind is an attribute of
+    // the event, so an event received again with another `query_source` is not
+    // the same: it is set apart, the call carries `differing_received` and is in
+    // disagreement. The kind is read from the event that was stored first.
+    let ledger = fixed_dir("kinds-received-again");
+    assert_eq!(
+        receive_new(
+            &ledger,
+            &body(vec![kind_event(
+                1,
+                KIND_SESSION,
+                None,
+                Some(COMPACT_SOURCE)
+            )])
+        ),
+        1
+    );
+    assert_eq!(
+        receive_new(
+            &ledger,
+            &body(vec![kind_event(
+                1,
+                KIND_SESSION,
+                None,
+                Some("example_main_loop")
+            )])
+        ),
+        0
+    );
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    assert_eq!(whole["calls"], 1);
+    assert_eq!(whole["in_disagreement"], 1);
+    assert_eq!(whole["outside_record"], 0);
+    assert_findings(&whole, &[("differing_received", 1)]);
+    let call = entry_of(&whole, "not_agreeing", &kind_request(1));
+    assert_eq!(call["standing"], "in_disagreement");
+    assert_eq!(
+        call["kind"],
+        serde_json::json!({"state": "unrecorded", "label": "compact"})
+    );
+
+    // The same event received again with the same kind is the same: nothing.
+    let same = fixed_dir("kinds-received-again-same");
+    for _ in 0..2 {
+        receive_new(
+            &same,
+            &body(vec![kind_event(
+                1,
+                KIND_SESSION,
+                None,
+                Some(COMPACT_SOURCE),
+            )]),
+        );
+    }
+    let again = document(&in_ledger(&same, true, &["reconcile"]), 0);
+    assert_eq!(again["outside_record"], 1);
+    assert_findings(&again, &[]);
 }

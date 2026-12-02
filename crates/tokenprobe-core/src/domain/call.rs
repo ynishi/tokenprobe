@@ -11,6 +11,8 @@
 //!
 //! ```text
 //! stored observations --group by request id--> one call per request id
+//!   each is a Received: an event observation comes with the kind its event
+//!   says (EventKind), a transcript observation with none
 //! set-apart observations: those whose key is stored join the call of their
 //!                         request id; the others are not part of any call
 //!
@@ -22,6 +24,9 @@
 //!                                    any differ -> Absent(AmbiguousTranscript)
 //!   session, run, model, time,  event observation if there is one,
 //!   prompt                      else the first transcript observation (ADR-51)
+//!   kind                        the kind its event comes with, as
+//!                               CallKind::Event; CallKind::NoEvent without an
+//!                               event
 //!
 //!   copy sets: the transcript observations of the call, stored and set apart,
 //!              split into classes of "differ in nothing but session and
@@ -44,7 +49,8 @@
 //!              Copied                a class holds several sessions
 //!
 //! Call::standing -> Standing   where the call stands between the paths, by
-//!                              the bearing of its findings and its presence
+//!                              the bearing of its findings, its presence and,
+//!                              for a call only the events observed, its kind
 //!
 //! Call::run()     -> RunRef   the place in the call's session
 //! Call::in_run()  -> Run      the session and the place: the run the call is in
@@ -94,6 +100,13 @@
 //!   call stands follows from the bearings alone (R10, R11).
 //! - A call is in the range of one session, the session the call has
 //!   ([`Calls::of_session`]), whatever sessions its observations name.
+//! - A kind comes only with an event observation ([`Received`]): a transcript
+//!   observation has none, so the kind of a call with no event is
+//!   [`CallKind::NoEvent`] and not a kind an event does not state. A call that
+//!   only the events observed, with a kind the adapter lists as outside the
+//!   record and no finding that points to a disagreement, stands as
+//!   [`Standing::OutsideRecord`]: it is counted in every total and is not asked
+//!   to agree with a record (ADR-55).
 //!
 //! # Errors
 //!
@@ -112,6 +125,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::cost::ReportedCost;
 use super::ids::{ModelId, PromptId, RequestId, SessionId};
+use super::kind::{CallKind, EventKind};
 use super::measured::{AbsentReason, Measured};
 use super::nonempty::NonEmpty;
 use super::observation::{
@@ -430,8 +444,13 @@ standings! {
     /// Both paths observed the call and what was found only tells something
     /// about it (every finding is a [`Bearing::Note`]).
     AgreesMarked => agrees_marked,
-    /// Only the event path observed the call, and no finding points to a
-    /// disagreement.
+    /// Only the event path observed the call, its kind is one the adapter lists
+    /// as not written in the record, and no finding points to a disagreement.
+    /// The record cannot be missing a call it does not carry (ADR-55).
+    OutsideRecord => outside_record,
+    /// Only the event path observed the call, its kind is not one listed as
+    /// outside the record (an unlisted kind and a kind not stated included), and
+    /// no finding points to a disagreement.
     MissingFromRecord => missing_from_record,
     /// Only the transcript path observed the call, and no finding points to a
     /// disagreement.
@@ -444,7 +463,7 @@ impl Standing {
     /// What a call in this standing answers.
     pub fn verdict(self) -> Verdict {
         match self {
-            Standing::Agrees | Standing::AgreesMarked => Verdict::Agree,
+            Standing::Agrees | Standing::AgreesMarked | Standing::OutsideRecord => Verdict::Agree,
             Standing::MissingFromRecord | Standing::MissingFromEvents | Standing::Disagrees => {
                 Verdict::Disagree
             }
@@ -455,7 +474,7 @@ impl Standing {
     /// its answer is yes, and there is something to tell about it.
     pub fn is_noted(self) -> bool {
         match self {
-            Standing::AgreesMarked => true,
+            Standing::AgreesMarked | Standing::OutsideRecord => true,
             Standing::Agrees
             | Standing::MissingFromRecord
             | Standing::MissingFromEvents
@@ -464,7 +483,8 @@ impl Standing {
     }
 
     /// Whether both paths can be asked about a call in this standing, so that
-    /// it is in the denominator of the share of calls that agree (R13).
+    /// it is in the denominator of the share of calls that agree (R13). A call
+    /// outside the record is not: the record does not carry it.
     pub fn is_comparable(self) -> bool {
         match self {
             Standing::Agrees
@@ -472,6 +492,7 @@ impl Standing {
             | Standing::MissingFromRecord
             | Standing::MissingFromEvents
             | Standing::Disagrees => true,
+            Standing::OutsideRecord => false,
         }
     }
 }
@@ -492,6 +513,7 @@ pub(crate) fn increment(counter: &mut u64) {
 pub struct Call {
     request_id: RequestId,
     presence: Presence,
+    kind: CallKind,
     tokens: Measured<TokenCounts>,
     cache_write_split: Measured<CacheWriteSplit>,
     session: SessionId,
@@ -512,6 +534,12 @@ impl Call {
     /// Which paths observed the call.
     pub fn presence(&self) -> Presence {
         self.presence
+    }
+
+    /// The kind of the call: its event's, or [`CallKind::NoEvent`] when no event
+    /// observed it.
+    pub fn kind(&self) -> &CallKind {
+        &self.kind
     }
 
     /// The call's tokens, from one observation (ADR-41), or absent.
@@ -577,11 +605,14 @@ impl Call {
     /// the first that holds:
     ///
     /// 1. A finding whose bearing is [`Bearing::Disagreement`]: `Disagrees`,
-    ///    whichever paths observed the call.
-    /// 2. Both paths, no finding: `Agrees`.
+    ///    whichever paths observed the call and whatever its kind.
+    /// 2. Both paths, no finding: `Agrees`. A call both paths observed is
+    ///    compared whatever its kind.
     /// 3. Both paths, only notes: `AgreesMarked`.
-    /// 4. The event path only: `MissingFromRecord`.
-    /// 5. The transcript path only: `MissingFromEvents`.
+    /// 4. The event path only, of a kind listed as outside the record
+    ///    ([`CallKind::is_outside_record`]), notes allowed: `OutsideRecord`.
+    /// 5. The event path only, of any other kind: `MissingFromRecord`.
+    /// 6. The transcript path only: `MissingFromEvents`.
     pub fn standing(&self) -> Standing {
         if self.findings.has_disagreement() {
             return Standing::Disagrees;
@@ -589,6 +620,7 @@ impl Call {
         match (self.presence, self.findings.is_empty()) {
             (Presence::Both, true) => Standing::Agrees,
             (Presence::Both, false) => Standing::AgreesMarked,
+            (Presence::EventOnly, _) if self.kind.is_outside_record() => Standing::OutsideRecord,
             (Presence::EventOnly, _) => Standing::MissingFromRecord,
             (Presence::TranscriptOnly, _) => Standing::MissingFromEvents,
         }
@@ -620,27 +652,78 @@ pub enum CallsError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Calls(Vec<Call>);
 
+/// An observation as the ledger holds it, with what is known of its kind.
+///
+/// An event observation comes with the kind its event says, which the caller
+/// reads with the function given to [`Received::new`]. A transcript observation
+/// comes with none, and the function is not called for it: there is no value
+/// that puts a kind on a transcript observation (R2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Received(Arrival);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Arrival {
+    Event {
+        observation: Observation,
+        kind: EventKind,
+    },
+    Transcript(Observation),
+}
+
+impl Received {
+    /// Pairs `observation` with its kind when it is an event observation, as
+    /// `kind_of` reads it from the event's fact. `kind_of` is not called for a
+    /// transcript observation.
+    pub fn new(observation: Observation, kind_of: impl FnOnce(&Fact) -> EventKind) -> Self {
+        match observation.key().path() {
+            SourcePath::Event => {
+                let kind = kind_of(observation.fact());
+                Self(Arrival::Event { observation, kind })
+            }
+            SourcePath::Transcript => Self(Arrival::Transcript(observation)),
+        }
+    }
+
+    /// The observation.
+    pub fn observation(&self) -> &Observation {
+        match &self.0 {
+            Arrival::Event { observation, .. } | Arrival::Transcript(observation) => observation,
+        }
+    }
+
+    fn into_parts(self) -> (Observation, Option<EventKind>) {
+        match self.0 {
+            Arrival::Event { observation, kind } => (observation, Some(kind)),
+            Arrival::Transcript(observation) => (observation, None),
+        }
+    }
+}
+
 /// The observations of one request id, held in canonical key order.
 ///
 /// The order is decided here and nowhere else: `first` is the observation
-/// with the smallest canonical key, and `others` follow in canonical order.
+/// with the smallest canonical key, and `others` follow in canonical order. The
+/// kind is the one an event observation came with, and [`CallKind::NoEvent`]
+/// while there is none.
 struct Group {
     first_canonical: String,
     first: Observation,
     others: BTreeMap<String, Observation>,
+    kind: CallKind,
 }
 
 impl Group {
-    fn new(observation: Observation) -> Self {
+    fn new(observation: Observation, kind: Option<EventKind>) -> Self {
         Self {
             first_canonical: observation.key().canonical(),
             first: observation,
             others: BTreeMap::new(),
+            kind: kind.map_or(CallKind::NoEvent, CallKind::Event),
         }
     }
 
     /// Adds an observation whose key is not yet in the group.
-    fn insert(&mut self, observation: Observation) {
+    fn insert(&mut self, observation: Observation, kind: Option<EventKind>) {
         let mut canonical = observation.key().canonical();
         let mut observation = observation;
         if canonical < self.first_canonical {
@@ -648,34 +731,41 @@ impl Group {
             std::mem::swap(&mut observation, &mut self.first);
         }
         self.others.insert(canonical, observation);
+        if let Some(kind) = kind {
+            self.kind = CallKind::Event(kind);
+        }
     }
 }
 
 impl Calls {
     /// Builds the calls of `stored`, the observations a ledger keeps, one per
-    /// key, with `set_apart`, the observations it received for a key that was
-    /// taken and kept apart, whole: one call per request id (REQ-2, ADR-40).
+    /// key, each with its kind when it is an event observation, with
+    /// `set_apart`, the observations it received for a key that was taken and
+    /// kept apart, whole: one call per request id (REQ-2, ADR-40).
     ///
     /// This is the one place that decides which observations are one call,
     /// where each field comes from, which transcript observations are one
-    /// response written in several sessions and which figure needs a mark. A
-    /// set-apart observation whose key no stored observation has is not part of
-    /// any call and is ignored. The order of `set_apart` changes nothing.
+    /// response written in several sessions and which figure needs a mark. The
+    /// kind of a call is that of its event observation. A set-apart observation
+    /// whose key no stored observation has is not part of any call and is
+    /// ignored, and it comes with no kind. The order of `set_apart` changes
+    /// nothing.
     pub fn from_evidence(
-        stored: impl IntoIterator<Item = Observation>,
+        stored: impl IntoIterator<Item = Received>,
         set_apart: impl IntoIterator<Item = Observation>,
     ) -> Result<Calls, CallsError> {
         let mut seen = BTreeSet::new();
         let mut groups: BTreeMap<RequestId, Group> = BTreeMap::new();
-        for observation in stored {
+        for received in stored {
+            let (observation, kind) = received.into_parts();
             if !seen.insert(observation.key().clone()) {
                 return Err(CallsError::DuplicateKey(observation.key().clone()));
             }
             match groups.entry(observation.key().request_id().clone()) {
                 Entry::Vacant(slot) => {
-                    slot.insert(Group::new(observation));
+                    slot.insert(Group::new(observation, kind));
                 }
-                Entry::Occupied(mut slot) => slot.get_mut().insert(observation),
+                Entry::Occupied(mut slot) => slot.get_mut().insert(observation, kind),
             }
         }
         let mut apart: BTreeMap<RequestId, Vec<Observation>> = BTreeMap::new();
@@ -970,6 +1060,7 @@ fn build_call(
     // the first observation is the event's when there is one, and the first
     // transcript's otherwise.
     let source = &group.first;
+    let kind = group.kind.clone();
     let all: Vec<&Observation> = std::iter::once(&group.first)
         .chain(group.others.values())
         .collect();
@@ -1101,6 +1192,7 @@ fn build_call(
     Ok(Call {
         request_id,
         presence,
+        kind,
         tokens,
         cache_write_split,
         session: source.fact().session().clone(),
@@ -1116,6 +1208,7 @@ fn build_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::kind::KindLabel;
     use crate::domain::observation::fixtures::{FactSpec, agent, request};
 
     /// Builds calls from specs, numbering the observations from 1 in order.
@@ -1129,17 +1222,46 @@ mod tests {
         calls_with_ids(specs, set_apart, 1000)
     }
 
+    /// An observation as received, its event not stating a kind.
+    fn received(observation: Observation) -> Received {
+        Received::new(observation, |_| EventKind::NotStated)
+    }
+
     /// As [`calls_with`], numbering the set-apart observations from `first`.
     fn calls_with_ids(specs: &[FactSpec], set_apart: &[FactSpec], first: u128) -> Calls {
         let stored = specs
             .iter()
             .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n));
+            .map(|(spec, n)| received(spec.observation(n)));
         let apart = set_apart
             .iter()
             .zip(first..)
             .map(|(spec, n)| spec.observation(n));
         Calls::from_evidence(stored, apart).expect("no duplicate key")
+    }
+
+    /// The calls of `specs`, numbered from 1, where the event observations say
+    /// the kind `kind`.
+    fn calls_of_kind(specs: &[FactSpec], kind: &EventKind) -> Calls {
+        let stored = specs
+            .iter()
+            .zip(1u128..)
+            .map(|(spec, n)| Received::new(spec.observation(n), |_| kind.clone()));
+        Calls::from_evidence(stored, Vec::new()).expect("no duplicate key")
+    }
+
+    fn only_call_of_kind(specs: &[FactSpec], kind: &EventKind) -> Call {
+        let calls = calls_of_kind(specs, kind);
+        assert_eq!(calls.len(), 1);
+        calls.iter().next().expect("one call").clone()
+    }
+
+    fn unrecorded() -> EventKind {
+        EventKind::Unrecorded(KindLabel::new("upkeep"))
+    }
+
+    fn unlisted() -> EventKind {
+        EventKind::Unlisted(KindLabel::new("other"))
     }
 
     fn only_call(specs: &[FactSpec]) -> Call {
@@ -1193,7 +1315,10 @@ mod tests {
     #[test]
     fn two_observations_with_one_key_are_a_duplicate_key_error() {
         let spec = FactSpec::event("r1");
-        let result = Calls::from_evidence([spec.observation(1), spec.observation(2)], Vec::new());
+        let result = Calls::from_evidence(
+            [received(spec.observation(1)), received(spec.observation(2))],
+            Vec::new(),
+        );
         assert_eq!(
             result,
             Err(CallsError::DuplicateKey(ObservationKey::Event(request(
@@ -2359,18 +2484,221 @@ mod tests {
     }
 
     #[test]
-    fn what_a_standing_answers_and_whether_it_is_listed_as_noted() {
+    fn what_a_standing_answers_whether_it_is_noted_and_whether_it_is_compared() {
         for standing in Standing::ALL {
-            let (verdict, noted) = match standing {
-                Standing::Agrees => (Verdict::Agree, false),
-                Standing::AgreesMarked => (Verdict::Agree, true),
+            let (verdict, noted, compared) = match standing {
+                Standing::Agrees => (Verdict::Agree, false, true),
+                Standing::AgreesMarked => (Verdict::Agree, true, true),
+                Standing::OutsideRecord => (Verdict::Agree, true, false),
                 Standing::MissingFromRecord | Standing::MissingFromEvents | Standing::Disagrees => {
-                    (Verdict::Disagree, false)
+                    (Verdict::Disagree, false, true)
                 }
             };
             assert_eq!(standing.verdict(), verdict, "{standing:?}");
             assert_eq!(standing.is_noted(), noted, "{standing:?}");
-            assert!(standing.is_comparable(), "{standing:?}");
+            assert_eq!(standing.is_comparable(), compared, "{standing:?}");
+        }
+    }
+
+    // ---- kinds ----------------------------------------------------------
+
+    #[test]
+    fn a_call_with_no_event_has_no_event_as_its_kind_whatever_its_transcripts() {
+        let call = only_call_of_kind(&[FactSpec::transcript("m1", "r1")], &unrecorded());
+        assert_eq!(call.kind(), &CallKind::NoEvent);
+        let two = only_call_of_kind(
+            &[
+                FactSpec::transcript("m1", "r1"),
+                FactSpec::transcript("m2", "r1"),
+            ],
+            &unrecorded(),
+        );
+        assert_eq!(two.kind(), &CallKind::NoEvent);
+    }
+
+    #[test]
+    fn a_call_with_an_event_has_the_kind_its_event_came_with_whichever_paths_saw_it() {
+        let event_only = only_call_of_kind(&[FactSpec::event("r1")], &unrecorded());
+        assert_eq!(event_only.kind(), &CallKind::Event(unrecorded()));
+        let both = only_call_of_kind(
+            &[FactSpec::transcript("m1", "r1"), FactSpec::event("r1")],
+            &unlisted(),
+        );
+        assert_eq!(both.kind(), &CallKind::Event(unlisted()));
+    }
+
+    #[test]
+    fn an_event_that_states_no_kind_is_not_the_same_kind_as_no_event() {
+        let not_stated = only_call_of_kind(&[FactSpec::event("r1")], &EventKind::NotStated);
+        assert_eq!(not_stated.kind(), &CallKind::Event(EventKind::NotStated));
+        let no_event =
+            only_call_of_kind(&[FactSpec::transcript("m1", "r1")], &EventKind::NotStated);
+        assert_eq!(no_event.kind(), &CallKind::NoEvent);
+        assert_ne!(not_stated.kind(), no_event.kind());
+    }
+
+    #[test]
+    fn received_does_not_ask_for_a_kind_of_a_transcript_observation() {
+        let asked = std::cell::Cell::new(0u32);
+        let ask = |_: &Fact| {
+            asked.set(asked.get() + 1);
+            EventKind::NotStated
+        };
+        let transcript = FactSpec::transcript("m1", "r1").observation(1);
+        let kept = Received::new(transcript.clone(), ask);
+        assert_eq!(asked.get(), 0);
+        assert_eq!(kept.observation(), &transcript);
+
+        let event = FactSpec::event("r1").observation(2);
+        let kept = Received::new(event.clone(), ask);
+        assert_eq!(asked.get(), 1);
+        assert_eq!(kept.observation(), &event);
+    }
+
+    #[test]
+    fn the_kind_is_asked_of_the_fact_of_the_event() {
+        let mut spec = FactSpec::event("r1");
+        spec.model = ModelId::try_from("asked-model").expect("valid");
+        let seen = std::cell::RefCell::new(None);
+        let _ = Received::new(spec.observation(1), |fact| {
+            *seen.borrow_mut() = Some(fact.model().clone());
+            EventKind::NotStated
+        });
+        assert_eq!(
+            seen.into_inner(),
+            Some(ModelId::try_from("asked-model").expect("valid"))
+        );
+    }
+
+    #[test]
+    fn a_call_only_the_events_saw_stands_by_its_kind() {
+        let cases = [
+            (unrecorded(), Standing::OutsideRecord),
+            (unlisted(), Standing::MissingFromRecord),
+            (EventKind::NotStated, Standing::MissingFromRecord),
+        ];
+        for (kind, expected) in cases {
+            let call = only_call_of_kind(&[FactSpec::event("r1")], &kind);
+            assert_eq!(call.presence(), Presence::EventOnly);
+            assert!(call.findings().is_empty());
+            assert_eq!(call.standing(), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_only_the_records_saw_is_missing_from_the_events_whatever_the_kind_given() {
+        for kind in [unrecorded(), unlisted(), EventKind::NotStated] {
+            let call = only_call_of_kind(&[FactSpec::transcript("m1", "r1")], &kind);
+            assert_eq!(call.standing(), Standing::MissingFromEvents, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_both_paths_saw_is_compared_whatever_its_kind() {
+        for kind in [unrecorded(), unlisted(), EventKind::NotStated] {
+            let agreeing = only_call_of_kind(
+                &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
+                &kind,
+            );
+            assert!(agreeing.findings().is_empty());
+            assert_eq!(agreeing.standing(), Standing::Agrees, "{kind:?}");
+            let differing = only_call_of_kind(
+                &[
+                    FactSpec::event("r1").tokens(1, 1, 1, 1),
+                    FactSpec::transcript("m1", "r1").tokens(2, 1, 1, 1),
+                ],
+                &kind,
+            );
+            assert_eq!(differing.standing(), Standing::Disagrees, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_kind_outside_the_record_with_a_split_that_does_not_add_up_disagrees() {
+        let call = only_call_of_kind(
+            &[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)],
+            &unrecorded(),
+        );
+        assert!(call.findings().has(FindingKind::SplitMismatch));
+        assert_eq!(call.standing(), Standing::Disagrees);
+        assert_eq!(call.standing().verdict(), Verdict::Disagree);
+    }
+
+    #[test]
+    fn a_kind_outside_the_record_with_a_differing_observation_set_apart_disagrees() {
+        let stored = [Received::new(FactSpec::event("r1").observation(1), |_| {
+            unrecorded()
+        })];
+        let apart = [FactSpec::event("r1").tokens(99, 1, 1, 1).observation(1000)];
+        let calls = Calls::from_evidence(stored, apart).expect("no duplicate key");
+        let call = calls.iter().next().expect("one call");
+        assert!(call.findings().has(FindingKind::DifferingReceived));
+        assert_eq!(call.standing(), Standing::Disagrees);
+    }
+
+    #[test]
+    fn a_note_does_not_take_a_call_outside_the_record_out_of_it() {
+        let call = only_call_of_kind(&[FactSpec::event("r1")], &unrecorded()).with_findings(vec![
+            Finding::Copied(SameResponse::AlsoIn(sessions(&["sb"]))),
+        ]);
+        assert_eq!(call.standing(), Standing::OutsideRecord);
+    }
+
+    #[test]
+    fn the_standing_of_every_presence_kind_and_bearing_is_the_first_rule_that_holds() {
+        let note = || Finding::Copied(SameResponse::AlsoIn(sessions(&["sb"])));
+        let disagreement = || Finding::SplitMismatch;
+        let kinds = [
+            (unrecorded(), true),
+            (unlisted(), false),
+            (EventKind::NotStated, false),
+        ];
+        for (kind, outside) in kinds {
+            for findings in [
+                vec![],
+                vec![note()],
+                vec![disagreement()],
+                vec![note(), disagreement()],
+            ] {
+                let disagrees = findings
+                    .iter()
+                    .any(|f| f.bearing() == Bearing::Disagreement);
+                let event_only = only_call_of_kind(&[FactSpec::event("r1")], &kind)
+                    .with_findings(findings.clone());
+                let expected = if disagrees {
+                    Standing::Disagrees
+                } else if outside {
+                    Standing::OutsideRecord
+                } else {
+                    Standing::MissingFromRecord
+                };
+                assert_eq!(event_only.standing(), expected, "{kind:?} {findings:?}");
+                let both = only_call_of_kind(
+                    &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
+                    &kind,
+                )
+                .with_findings(findings.clone());
+                let expected = if disagrees {
+                    Standing::Disagrees
+                } else if findings.is_empty() {
+                    Standing::Agrees
+                } else {
+                    Standing::AgreesMarked
+                };
+                assert_eq!(both.standing(), expected, "{kind:?} {findings:?}");
+                let transcript_only = only_call_of_kind(&[FactSpec::transcript("m1", "r1")], &kind)
+                    .with_findings(findings.clone());
+                let expected = if disagrees {
+                    Standing::Disagrees
+                } else {
+                    Standing::MissingFromEvents
+                };
+                assert_eq!(
+                    transcript_only.standing(),
+                    expected,
+                    "{kind:?} {findings:?}"
+                );
+            }
         }
     }
 

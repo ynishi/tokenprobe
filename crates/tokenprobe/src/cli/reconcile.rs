@@ -1,15 +1,15 @@
 //! `reconcile`: matches the calls the two paths received and lists those they
 //! do not agree about, each with its reason, and those they agree about with
-//! something to tell (REQ-30, REQ-31).
+//! something to tell or that the record does not carry (REQ-30, REQ-31).
 //!
 //! ```text
-//! Ledger::calls(scope) ─> Calls ─┬─ Reconciliation::of ───────────────┬─> ReconcileOutput ─> text
-//!                                │   the counts, the ratio, the       │
-//!                                │   findings by kind                 │
-//!                                ├─ Call::standing().verdict() ───────┤
-//!                                │   is Disagree ──> not_agreeing     │
-//!                                └─ Call::standing().is_noted() ──────┘
-//!                                    ──> noted         (each sorted by run, then request id)
+//! Ledger::read_calls(scope) ─> Calls ─┬─ Reconciliation::of ───────────────┬─> ReconcileOutput ─> text
+//!                  └─ kind_sources ───│   the counts, the ratio, the       │   (kind_sources
+//!                                     │   findings by kind                 │    written as they are)
+//!                                     ├─ Call::standing().verdict() ───────┤
+//!                                     │   is Disagree ──> not_agreeing     │
+//!                                     └─ Call::standing().is_noted() ──────┘
+//!                                         ──> noted         (each sorted by run, then request id)
 //!
 //! Reconciliation::verdict()  Agree ──> exit 0        Disagree ──> exit 1
 //! ```
@@ -57,15 +57,18 @@ pub(super) fn run(
     location: Location,
     session: Option<&SessionId>,
 ) -> Result<Finished, CliError> {
-    let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
-    let reconciliation = Reconciliation::of(&calls);
-    let all: Vec<&Call> = calls.iter().collect();
+    let read = ledger
+        .read_calls(&scope(session))
+        .map_err(CliError::Calls)?;
+    let reconciliation = Reconciliation::of(read.calls());
+    let all: Vec<&Call> = read.calls().iter().collect();
     let not_agreeing = listed(&all, |call| call.standing().verdict() == Verdict::Disagree);
     let noted = listed(&all, |call| call.standing().is_noted());
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     let output = ReconcileOutput::new(
         location,
         session,
+        read.kind_sources(),
         &reconciliation,
         &not_agreeing,
         &noted,

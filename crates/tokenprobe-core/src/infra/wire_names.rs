@@ -17,7 +17,7 @@
 //! unpriced           UnpricedKind    currency           Currency
 //! call_cost_state    CallCost        scope_cost_state   ScopeCost
 //! pricing_state      Pricing         standing           Standing
-//! same_response      SameResponse
+//! same_response      SameResponse    call_kind          CallKind
 //! ```
 //!
 //! Invariants:
@@ -34,6 +34,7 @@
 
 use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
 use crate::domain::cost::Currency;
+use crate::domain::kind::{CallKind, EventKind};
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef};
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
@@ -59,9 +60,22 @@ pub const fn standing(stands: Standing) -> &'static str {
     match stands {
         Standing::Agrees => "agreeing",
         Standing::AgreesMarked => "agreeing_marked",
+        Standing::OutsideRecord => "outside_record",
         Standing::MissingFromRecord => "missing_from_record",
         Standing::MissingFromEvents => "missing_from_events",
         Standing::Disagrees => "in_disagreement",
+    }
+}
+
+/// The name of the state of the kind of a call: whether an event observed the
+/// call, and what its event says. The label the provider wrote, when there is
+/// one, is not a name of the core's and is written beside the state.
+pub const fn call_kind(kind: &CallKind) -> &'static str {
+    match kind {
+        CallKind::NoEvent => "no_event",
+        CallKind::Event(EventKind::Unrecorded(_)) => "unrecorded",
+        CallKind::Event(EventKind::Unlisted(_)) => "unlisted",
+        CallKind::Event(EventKind::NotStated) => "not_stated",
     }
 }
 
@@ -193,8 +207,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::domain::call::Calls;
+    use crate::domain::call::{Calls, Received};
     use crate::domain::ids::{AgentId, ModelId, SessionId};
+    use crate::domain::kind::KindLabel;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::price::{
@@ -234,12 +249,33 @@ mod tests {
             [
                 "agreeing",
                 "agreeing_marked",
+                "outside_record",
                 "missing_from_record",
                 "missing_from_events",
                 "in_disagreement",
             ]
         );
         assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn the_state_of_the_kind_of_a_call_is_named_and_the_names_differ() {
+        let label = KindLabel::new("example-upkeep");
+        let names = [
+            call_kind(&CallKind::NoEvent),
+            call_kind(&CallKind::Event(EventKind::Unrecorded(label.clone()))),
+            call_kind(&CallKind::Event(EventKind::Unlisted(label))),
+            call_kind(&CallKind::Event(EventKind::NotStated)),
+        ];
+        assert_eq!(names, ["no_event", "unrecorded", "unlisted", "not_stated"]);
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn a_kind_is_named_by_its_state_and_never_by_the_label_the_provider_wrote() {
+        let one = CallKind::Event(EventKind::Unrecorded(KindLabel::new("a")));
+        let other = CallKind::Event(EventKind::Unrecorded(KindLabel::new("b")));
+        assert_eq!(call_kind(&one), call_kind(&other));
     }
 
     #[test]
@@ -371,7 +407,7 @@ mod tests {
             ]
             .iter()
             .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n)),
+            .map(|(spec, n)| Received::new(spec.observation(n), |_| EventKind::NotStated)),
             Vec::new(),
         )
         .expect("no duplicate key");
