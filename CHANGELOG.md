@@ -13,3 +13,7 @@ and this project adheres to
 - The domain of the ledger's first stage in `tokenprobe-core`: observations of
   calls, the calls worked out from them, totals that carry what they rest on,
   and reconciliation of the two paths a call is received by.
+- The ledger as files in `tokenprobe-core`: observations stored one JSON
+  document each under one directory, the intake that stores a fact once and
+  keeps a differing one apart, and the read side that builds calls from what
+  is stored.
