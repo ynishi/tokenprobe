@@ -1,6 +1,7 @@
 //! What the commands print: the output values, as JSON and as text.
 //!
-//! [`ImportOutput`] and [`ReportOutput`] are the shape of the output. With
+//! [`ImportOutput`], [`ReportOutput`], [`ListeningOutput`], [`StoppedOutput`]
+//! and [`SetupOutput`] are the shape of the output. With
 //! `--json` a value is written as one JSON document with serde, so the types
 //! here are the only description of the document besides the tables in the
 //! "Command line" section of the crate doc, which names these types and their
@@ -10,8 +11,8 @@
 //! things.
 //!
 //! ```text
-//! core values ──new──> ImportOutput | ReportOutput ──┬─ serde_json ──> one JSON document
-//!                                                     └─ text()      ──> labelled lines
+//! core values ──new──> an output type (one per kind of output) ──┬─ serde_json ──> one JSON document
+//!                                                                 └─ text()      ──> labelled lines
 //! ```
 //!
 //! Invariants:
@@ -38,9 +39,10 @@ use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::totals::{Figure, RunTotals, Totals, TotalsError};
 
+use super::listen::Tally;
 use super::location::Location;
 
-/// The version of both documents.
+/// The version of every document.
 const VERSION: u8 = 1;
 
 /// The sentence every report carries about cost.
@@ -547,6 +549,172 @@ fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
     });
 }
 
+// ---- listen -----------------------------------------------------------------
+
+/// The first line of `listen`: where it is listening.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ListeningOutput {
+    v: u8,
+    listening: String,
+}
+
+impl ListeningOutput {
+    /// The output for the endpoint `listen` is waiting at.
+    pub(crate) fn new(endpoint: String) -> Self {
+        Self {
+            v: VERSION,
+            listening: endpoint,
+        }
+    }
+
+    /// The output as plain text, without a final line break.
+    pub(crate) fn text(&self) -> String {
+        format!("listening: {}", self.listening)
+    }
+}
+
+/// What `listen` received, printed when it stops.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct StoppedOutput {
+    v: u8,
+    ledger: Location,
+    bodies: u64,
+    failed: u64,
+    refused: u64,
+    stored: u64,
+    already_there: u64,
+    differing: u64,
+    events_not_about_a_call: EventsNotAboutACall,
+    unreadable: u64,
+    last_error: Option<String>,
+    cut_short: bool,
+}
+
+/// The events that yielded no fact of their own.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct EventsNotAboutACall {
+    other_kinds: u64,
+    without_call_key: u64,
+}
+
+impl StoppedOutput {
+    /// The output for what `tally` added up.
+    pub(crate) fn new(location: Location, tally: &Tally) -> Self {
+        Self {
+            v: VERSION,
+            ledger: location,
+            bodies: tally.bodies,
+            failed: tally.failed,
+            refused: tally.refused,
+            stored: tally.received.ingest().created(),
+            already_there: tally.received.ingest().same(),
+            differing: tally.received.ingest().differing(),
+            events_not_about_a_call: EventsNotAboutACall {
+                other_kinds: tally.received.ignored().other_events(),
+                without_call_key: tally.received.ignored().without_call_key(),
+            },
+            unreadable: tally.received.unreadable(),
+            last_error: tally.last_error.clone(),
+            cut_short: tally.cut_short,
+        }
+    }
+
+    /// The output as plain text, one labelled line each, without a final line
+    /// break.
+    pub(crate) fn text(&self) -> String {
+        let mut lines = vec![
+            ledger_line(&self.ledger),
+            format!("bodies taken in by the ledger: {}", self.bodies),
+            format!("bodies the ledger could not take: {}", self.failed),
+            format!("requests refused: {}", self.refused),
+            format!("stored: {}", self.stored),
+            format!("already there: {}", self.already_there),
+            format!("differing: {}", self.differing),
+            format!(
+                "events not about a call: {} of other kinds, {} without a call key",
+                self.events_not_about_a_call.other_kinds,
+                self.events_not_about_a_call.without_call_key
+            ),
+            format!("unreadable inputs met: {}", self.unreadable),
+        ];
+        if let Some(error) = &self.last_error {
+            lines.push(format!("last ledger error: {error}"));
+        }
+        lines.push(
+            if self.cut_short {
+                "open connections: cut short"
+            } else {
+                "open connections: waited for"
+            }
+            .to_owned(),
+        );
+        lines.join("\n")
+    }
+}
+
+// ---- setup ------------------------------------------------------------------
+
+/// The sentence `setup --print` carries about what it does.
+const SETUP_NOTICE: &str = "This command changes nothing: setting these variables is up to you. \
+If you had set any of them before, restore its earlier value instead of using unset.";
+
+/// One variable to set.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Variable {
+    name: &'static str,
+    value: String,
+}
+
+/// The result of `setup --print`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SetupOutput {
+    v: u8,
+    variables: Vec<Variable>,
+    export: Vec<String>,
+    unset: Vec<String>,
+    notice: &'static str,
+}
+
+impl SetupOutput {
+    /// The output for these variables, in this order; the shell lines are made
+    /// from them.
+    pub(crate) fn new(variables: Vec<(&'static str, String)>) -> Self {
+        let export = variables
+            .iter()
+            .map(|(name, value)| format!("export {name}={value}"))
+            .collect();
+        let unset = variables
+            .iter()
+            .map(|(name, _)| format!("unset {name}"))
+            .collect();
+        Self {
+            v: VERSION,
+            variables: variables
+                .into_iter()
+                .map(|(name, value)| Variable { name, value })
+                .collect(),
+            export,
+            unset,
+            notice: SETUP_NOTICE,
+        }
+    }
+
+    /// The output as plain text, without a final line break. A line that
+    /// starts with `#` is a comment to the shell, so the whole text can be
+    /// pasted.
+    pub(crate) fn text(&self) -> String {
+        let mut lines = vec![
+            format!("# {}", self.notice),
+            "# To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:"
+                .to_owned(),
+        ];
+        lines.extend(self.export.iter().cloned());
+        lines.push("# To undo it, run these in the same shell:".to_owned());
+        lines.extend(self.unset.iter().cloned());
+        lines.join("\n")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -847,5 +1015,86 @@ unreadable records in the ledger: 2
 calls without a prompt id: 5
 lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         assert_eq!(fixed_import().text(), expected);
+    }
+
+    fn fixed_stop() -> StoppedOutput {
+        StoppedOutput::new(
+            Location {
+                path: PathBuf::from("/tmp/ledger"),
+                from: Source::Argument,
+            },
+            // The sums of the core's reports are zero here: what they hold is
+            // checked by the tests that run the program.
+            &Tally {
+                bodies: 2,
+                failed: 1,
+                refused: 3,
+                last_error: Some("a delivery of events cannot be received: x".to_owned()),
+                cut_short: true,
+                ..Tally::default()
+            },
+        )
+    }
+
+    #[test]
+    fn what_listen_says_is_one_json_document_each_with_these_members() {
+        assert_eq!(
+            serde_json::to_string(&ListeningOutput::new("http://127.0.0.1:9".to_owned()))
+                .expect("serializes"),
+            r#"{"v":1,"listening":"http://127.0.0.1:9"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&fixed_stop()).expect("serializes"),
+            concat!(
+                r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"#,
+                r#""bodies":2,"failed":1,"refused":3,"stored":0,"already_there":0,"differing":0,"#,
+                r#""events_not_about_a_call":{"other_kinds":0,"without_call_key":0},"#,
+                r#""unreadable":0,"last_error":"a delivery of events cannot be received: x","#,
+                r#""cut_short":true}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn what_listen_says_as_text_is_these_labelled_lines() {
+        assert_eq!(
+            ListeningOutput::new("http://127.0.0.1:9".to_owned()).text(),
+            "listening: http://127.0.0.1:9"
+        );
+        let expected = "\
+ledger: /tmp/ledger (from argument)
+bodies taken in by the ledger: 2
+bodies the ledger could not take: 1
+requests refused: 3
+stored: 0
+already there: 0
+differing: 0
+events not about a call: 0 of other kinds, 0 without a call key
+unreadable inputs met: 0
+last ledger error: a delivery of events cannot be received: x
+open connections: cut short";
+        assert_eq!(fixed_stop().text(), expected);
+    }
+
+    #[test]
+    fn setup_shows_the_export_lines_the_undo_lines_and_that_it_changes_nothing() {
+        let output = SetupOutput::new(vec![("A", "1".to_owned()), ("B", "x/y".to_owned())]);
+        let expected = "\
+# This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset.
+# To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:
+export A=1
+export B=x/y
+# To undo it, run these in the same shell:
+unset A
+unset B";
+        assert_eq!(output.text(), expected);
+        assert_eq!(
+            serde_json::to_string(&output).expect("serializes"),
+            concat!(
+                r#"{"v":1,"variables":[{"name":"A","value":"1"},{"name":"B","value":"x/y"}],"#,
+                r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
+                r#""notice":"This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset."}"#,
+            )
+        );
     }
 }

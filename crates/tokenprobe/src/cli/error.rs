@@ -30,6 +30,13 @@
 //!   appeared after the ledger was opened. The source names the file.
 //! - `Totals`: a sum does not fit in its type; the counts come from a wrong
 //!   field.
+//! - `Runtime`, `Signals`, `Bind` and `Serve`: `listen` could not build its
+//!   runtime, install the handlers of the stop signals, listen on the port
+//!   (in use, or not allowed: choose another with `--port`) or keep serving.
+//! - `Receive`: the ledger could not take in one delivery of events (the
+//!   source says why, as for `Import`). `listen` answers 503 to it, so that the
+//!   sender sends the delivery again, and prints the last such error when it
+//!   stops; it is never the reason the command exits.
 //! - `Json` and `Write`: the output could not be made or written, a closed
 //!   output pipe included.
 
@@ -40,6 +47,7 @@ use std::path::PathBuf;
 use tokenprobe::app::calls::ReadError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::ports::StoreError;
+use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::OpenError;
@@ -100,6 +108,28 @@ pub(crate) enum CliError {
     /// A total cannot be formed.
     #[error("a total cannot be formed")]
     Totals(#[from] TotalsError),
+    /// The runtime `listen` needs could not be built.
+    #[error("the runtime of listen cannot be built")]
+    Runtime(#[source] io::Error),
+    /// The signal handlers that stop `listen` could not be installed.
+    #[error("the signals that stop listen cannot be handled")]
+    Signals(#[source] io::Error),
+    /// The port cannot be listened on.
+    #[error("127.0.0.1:{port} cannot be listened on")]
+    Bind {
+        /// The port asked for.
+        port: u16,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The server stopped with an error.
+    #[error("the server stopped with an error")]
+    Serve(#[source] io::Error),
+    /// The ledger could not take in a delivery of events. `listen` does not
+    /// exit with it: it answers 503 and keeps the last one for its output.
+    #[error("a delivery of events cannot be received")]
+    Receive(#[source] ReceiveError),
     /// The output could not be made.
     #[error("the output cannot be made")]
     Json(#[source] serde_json::Error),
@@ -158,6 +188,18 @@ mod tests {
         assert_eq!(
             error.line(),
             "--ledger needs a directory, and was given an empty text"
+        );
+    }
+
+    #[test]
+    fn a_port_that_cannot_be_listened_on_is_named_with_the_cause() {
+        let error = CliError::Bind {
+            port: 4318,
+            source: io::Error::other("address in use"),
+        };
+        assert_eq!(
+            error.line(),
+            "127.0.0.1:4318 cannot be listened on: address in use"
         );
     }
 

@@ -495,6 +495,12 @@ impl IgnoredEvents {
         }
     }
 
+    /// Adds the counts of `other` to these, stopping at the largest count.
+    pub(crate) fn absorb(&mut self, other: &Self) {
+        self.other_events = self.other_events.saturating_add(other.other_events);
+        self.without_call_key = self.without_call_key.saturating_add(other.without_call_key);
+    }
+
     /// Records that are not about a call.
     pub fn other_events(&self) -> u64 {
         self.other_events

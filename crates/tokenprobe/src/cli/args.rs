@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use super::listen::DEFAULT_PORT;
+
 /// Reads the session records of coding agents into a ledger of what they
 /// spent, and reports what the ledger holds. Nothing is sent anywhere.
 #[derive(Debug, Parser)]
@@ -45,6 +47,32 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
+    /// Wait on this machine for the events Claude Code sends, and keep the
+    /// calls in them in the ledger. Stops on Ctrl-C or SIGTERM and prints what
+    /// it received.
+    Listen {
+        /// The port to listen on, at 127.0.0.1 only. 0 lets the system pick a
+        /// free one; the address that is listened on is printed first.
+        #[arg(long, default_value_t = DEFAULT_PORT, value_name = "PORT")]
+        port: u16,
+    },
+    /// Show what to set so that Claude Code sends its events to `listen`.
+    /// It changes nothing: setting it is up to you.
+    Setup {
+        /// Print the settings. Required: the command has no other use, and it
+        /// never writes a setting.
+        #[arg(long = "print", required = true)]
+        _print: bool,
+
+        /// The port `listen` is on.
+        #[arg(
+            long,
+            default_value_t = DEFAULT_PORT,
+            value_name = "PORT",
+            value_parser = clap::value_parser!(u16).range(1..)
+        )]
+        port: u16,
+    },
 }
 
 #[cfg(test)]
@@ -74,6 +102,35 @@ mod tests {
             Command::Import { path } => assert_eq!(path, PathBuf::from("some/path")),
             other => panic!("expected import, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn listen_has_a_default_port_and_takes_one() {
+        let args = Args::try_parse_from(["tokenprobe", "listen"]).expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Listen { port: DEFAULT_PORT }
+        ));
+        let args = Args::try_parse_from(["tokenprobe", "listen", "--port", "0"]).expect("parsed");
+        assert!(matches!(args.command, Command::Listen { port: 0 }));
+    }
+
+    #[test]
+    fn setup_needs_print_and_refuses_port_0() {
+        let error = Args::try_parse_from(["tokenprobe", "setup"]).expect_err("refused");
+        assert!(error.use_stderr());
+        let error = Args::try_parse_from(["tokenprobe", "setup", "--print", "--port", "0"])
+            .expect_err("refused");
+        assert!(error.use_stderr());
+        let args = Args::try_parse_from(["tokenprobe", "setup", "--print", "--port", "9"])
+            .expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Setup {
+                _print: true,
+                port: 9
+            }
+        ));
     }
 
     #[test]

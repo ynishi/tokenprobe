@@ -55,6 +55,13 @@ pub struct IngestReport {
 }
 
 impl IngestReport {
+    /// Adds the counts of `other` to these, stopping at the largest count.
+    pub(crate) fn absorb(&mut self, other: &Self) {
+        self.created = self.created.saturating_add(other.created);
+        self.same = self.same.saturating_add(other.same);
+        self.differing = self.differing.saturating_add(other.differing);
+    }
+
     /// How many facts were new: their key was free and they are stored.
     pub fn created(&self) -> u64 {
         self.created

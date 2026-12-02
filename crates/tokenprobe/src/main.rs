@@ -6,17 +6,17 @@
 //! from it, not from a second hand-kept table. Structured input is read from a
 //! file argument, not pasted into the command line.
 //!
-//! The commands are `import`, which reads session transcripts into the ledger,
-//! and `report`, which reports what the ledger holds. `main` is the only place
-//! that touches the process: it reads the environment variables once
-//! ([`read_environment`]), prints what [`cli::run`] returns on standard output,
-//! prints an error on standard error, and returns the exit code. The modules
-//! under `cli` never print, read the environment or exit.
+//! `main` is the only place that touches the process: it reads the environment
+//! variables once ([`read_environment`]), prints what [`cli::run`] returns on
+//! standard output, prints an error on standard error, and returns the exit
+//! code. What the modules under `cli` may do instead of that is stated in the
+//! module doc of `cli` (`src/cli/mod.rs`).
 //!
 //! ```text
 //! argv ──clap──> Args ─┐
 //! environment ─────────┴─> cli::run ──> text for stdout ──> exit 0
-//!                              └──────> CliError ──> stderr ──> exit 2
+//!                              │  └───> CliError ──> stderr ──> exit 2
+//!                              └─ announce (listen's first line) ──> stdout, flushed
 //! ```
 //!
 //! What is printed where, and what each exit code promises, is the "Output"
@@ -49,7 +49,14 @@ fn main() -> ExitCode {
             };
         }
     };
-    match cli::run(&args, &read_environment(), Platform::current()).and_then(print) {
+    match cli::run(
+        &args,
+        &read_environment(),
+        Platform::current(),
+        &mut |text| print(text.to_owned()),
+    )
+    .and_then(print)
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }

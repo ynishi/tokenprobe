@@ -18,7 +18,7 @@ readme.workspace = true
 # boundary.
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:serde", "dep:serde_json", "dep:thiserror"]
+cli = ["dep:axum", "dep:clap", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 
 [[bin]]
 name = "tokenprobe"
@@ -29,8 +29,10 @@ required-features = ["cli"]
 doc = false
 
 [dependencies]
+axum = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokenprobe-core.workspace = true
+tokio = { workspace = true, optional = true }
