@@ -45,6 +45,11 @@ and this project adheres to
   In the JSON output `cost.computed` then has the state `computed` and no
   reason, and the totals and each run gain a `computed_cost` member. Without
   the option the output is unchanged. tokenprobe ships no prices.
+- `tokenprobe export --format json`: writes the calls of the ledger as JSON
+  Lines, a header line, one line per call and an end line. A call's line has
+  its values, the reason for each value that is absent, its computed cost
+  with the table it came from when `--prices` is given, and the marks it
+  carries. The ledger's path is not written.
 
 ### Fixed
 
