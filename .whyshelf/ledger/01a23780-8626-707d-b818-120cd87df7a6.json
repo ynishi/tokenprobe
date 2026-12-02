@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796227499516,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a23780-8626-707d-b818-120cd87df7a6",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for the export under the OpenTelemetry GenAI names (ADR-52 to ADR-54), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-53 also records that a time before 1970 stops the export with an error naming the call",
+  "revision": "6194ec1da719a6a4729670c8d640b05f352299a6",
+  "seen": "sha256:659707bb55da07b18f9c9e2dc0cacc9f59819a41ca0a660800c7ceb6fafe0cc9",
+  "seen_address": "b0a1535774b19441eb5777be862140bb429c2c24",
+  "subject": "01a23769-d5a3-7158-afa1-2d2bfde820b8",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796227499516,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a23780-862e-718a-a3a1-6dae6783b587",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decisions for the export under the OpenTelemetry GenAI names (ADR-52 to ADR-54), approved by the author on 2026-12-02 after the design passed its review and the documents were reviewed; ADR-53 also records that a time before 1970 stops the export with an error naming the call",
+  "revision": "6194ec1da719a6a4729670c8d640b05f352299a6",
+  "seen": "sha256:0a4884f8c55c909273519db1340d3c2929f72f24d5e1d3d46a651626c46d3386",
+  "seen_address": "ba50f89c1f5cc4f48ce658e8f131b63d26751ae4",
+  "subject": "01a23769-d5a3-7158-afa1-2d2c2e2f7055",
+  "v": 1,
+  "verb": "approve"
+}
