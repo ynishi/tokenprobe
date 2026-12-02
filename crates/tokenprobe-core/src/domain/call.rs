@@ -17,13 +17,14 @@
 //!                                    all equal -> that value
 //!                                    any differ -> Absent(AmbiguousTranscript)
 //!   session, run, model, time,  event observation if there is one,
-//!   prompt                      else the first transcript observation
+//!   prompt                      else the first transcript observation (ADR-51)
 //!
 //!   findings:  TokensDiffer          event and a transcript differ in tokens
 //!              SplitDiffers          event and a transcript differ in the split,
 //!                                    both present
 //!              SeveralTranscriptObservations(n)   n >= 2 transcripts
-//!              FieldsDiffer          session, run or model differ among them
+//!              FieldsDiffer          session, run or model differ among them;
+//!                                    the time is not compared (ADR-51)
 //!              SplitMismatch         split sum is not the cache-write count
 //!              DifferingReceived     a key of the call is in the differing set
 //!

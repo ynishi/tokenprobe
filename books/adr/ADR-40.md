@@ -20,6 +20,6 @@ An observation named from its identity is found again when the same thing is rec
 
 ADR-24's fact that a call was made is now held as one observation per path; what a prompt asked for is still not a fact. ADR-8's smallest record of the ledger is the observation; the call it describes is what tokens and cost are counted for.
 
-Which of two observations is the fact, when a second one arrives with the same identity and different content, is left open in ADR-43. Until that is decided the second is not used: it is kept apart, whole, with the fields in which it differs, and the call is counted by the observation received first. The call, and every total that includes it, carries in what it rests on (REQ-27) that a differing observation was received.
+When a second observation arrives with the same identity and different content, ADR-43 decides which is the fact and what is done with the other.
 
 One observation per path doubles the number of files for a call seen on both; that is part of what ADR-39 measures.

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796229642363,
+  "expires": null,
+  "frame": [],
+  "id": "01a237a1-38bb-7750-b178-f989db4309c2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "ADR-43 and ADR-51 decided from the measurements of 2026-12-02, as the author chose that day; ADR-39 and ADR-30 stay open with what was measured; ADR-40 and ADR-53 no longer call the two open; the terms that rest on ADR-40 are approved again with no change to their text. The documents were reviewed before this approval",
+  "revision": "ba927602e9cd29c8d82e03d6df1df01316dcd995",
+  "seen": "sha256:2f789d4616e1087d9a735b3a9a7d2cf89c0818408e5ef8c09cce6bea2491f38e",
+  "seen_address": "7ac7dc0af8a2a3ce1692cb9e4f90843a46faee74",
+  "subject": "01a23452-7e2f-776b-96ed-8bbe234c5ad7",
+  "v": 1,
+  "verb": "approve"
+}

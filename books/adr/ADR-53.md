@@ -12,5 +12,5 @@ title: "An exported span has the call's time, and a call with no time is counted
 
 - The ledger knows when a call happened and not how long it took, so a span that starts and ends at that time says so instead of inventing a duration. A time of 0 would be read as a real moment (REQ-4).
 - A call left out is counted and the count is said, so what was not exported is a figure and not a silence (REQ-31); the JSON export (ADR-50) carries every call.
-- Which path gives a call's time when the two paths differ is open (ADR-51); the span takes the time the call carries.
+- The span takes the time the call carries, which for a call both paths observed is the event's (ADR-51).
 - A time before 1970 is present but cannot be the time of a span; it stops the export with an error naming the call, as a count that does not fit does, and is not counted with the calls that have no time, which would show a present value as absent (REQ-4).

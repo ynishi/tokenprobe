@@ -2,13 +2,20 @@
 id: "01a234a5-85dc-730c-ba31-e0ed5f0b4bcf"
 key: "ADR-43"
 amends: ["ADR-38", "ADR-40"]
-kind: "open"
-needs: "A measurement of whether it happens: whether the lines of one response in a transcript ever carry different usage, and whether importing a transcript again ever changes a value"
-title: "Which observation is the fact when a second one arrives with the same identity and different content"
-when: "Intake, ledger and reconciliation"
+chosen: "When an observation is received with the identity of one already kept and with different content, the one received first stays the fact; the later one is not used as a fact, it is kept apart from the facts, whole, with the fields in which it differs, and the call it belongs to carries a mark that a differing observation was received"
+kind: "decision"
+materials: ["Decision of the maintainer, 2026-12-02", "Measured (2026-12-02, one long session of this project's own work with several compactions, 73 transcript files, 18,501 lines): 2,108 observations were stored, one for each call; 3,821 lines repeated one of them in everything but its time, and 0 differed; no line could not be read; importing the same files again stored 0, found 2,108 already there and 0 that differed", "Measured (2026-12-02, a session made for measuring, 35 repeated lines): 0 differed", "Not measured: resumed or forked sessions, and a source that corrects itself"]
+rejected: ["Replace the first observation by the later one: a fact would change after it was received (ADR-38), and the figures of a call already counted would move on an import repeated", "Keep both as facts of the call: nothing says which of two values of one identity is right, and the call would have two values with no way to choose", "Keep the later one apart with no mark on the call: the call would be read as more certain than it is (REQ-27)"]
+serves: ["REQ-7", "REQ-27"]
+title: "When a second observation arrives with the same identity and different content, the first stays the fact and the call is marked"
 ---
-## What there is
+## Decision
 
-One response is written as several transcript lines that repeat the same usage; over the short runs measured the values were equal on every line. ADR-38 says a correction is a new fact that names the one it corrects, and does not say when a second observation is a correction and when it is an error of the source.
+An observation is identified by its path and the ids that path carries (ADR-40). When a later one has the identity of one already kept and a different content, the first is still what the call is counted by. The later one is kept whole beside the facts, and the call, and every total that includes it, carries in what it rests on (REQ-27) that a differing observation was received.
 
-Until this is decided, ADR-40 says what is done with such an observation.
+## Grounds
+
+- A fact does not change once received (ADR-38). The first observation is what the ledger already counted, so an import repeated gives the same figures.
+- Nothing says which of the two is right, so neither is made a correction: ADR-38's correction is a new fact that names the one it corrects, and a differing observation names nothing. What the source said is kept apart and whole (REQ-7), so it can be looked at when a source is found to correct itself.
+- The mark keeps the figure from being read as more certain than it is (REQ-27).
+- In the range measured no observation differed, on a repeated import or among the lines of one response. The rule is for the case that has not been seen; it is looked at again if one is.
