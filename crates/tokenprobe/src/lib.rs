@@ -33,7 +33,16 @@
 //! `domain` holds the ledger's types and the rules over them, `app` the use
 //! cases and the ports they need, `infra` the ledger's file store, which keeps
 //! the observations as files in one local directory, with the id source and the
-//! clock it needs (`infra::ledger::open` opens it).
+//! clock it needs (`infra::ledger::open` opens it), and the adapter that reads
+//! Claude Code's session records into it (`infra::claude_code`, used through
+//! `infra::ledger::Ledger::import_transcripts`).
+//!
+//! # Security
+//!
+//! A transcript path given by the user can appear in an error message (naming
+//! the file that could not be read) and is not stored: the ledger keeps what the
+//! records say about calls, and for a line that cannot be read only its digest,
+//! its size and why it was refused, never its bytes.
 #![warn(missing_docs)]
 
 pub use tokenprobe_core::*;

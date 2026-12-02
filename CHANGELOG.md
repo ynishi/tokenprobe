@@ -17,3 +17,7 @@ and this project adheres to
   document each under one directory, the intake that stores a fact once and
   keeps a differing one apart, and the read side that builds calls from what
   is stored.
+- Import of Claude Code session transcripts into the ledger, subagent
+  transcripts included: one fact per response, the prompt id found through the
+  transcript's parent links, and input that cannot be read recorded without
+  its bytes.

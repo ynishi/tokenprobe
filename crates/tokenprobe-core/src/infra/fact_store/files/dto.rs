@@ -37,7 +37,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::app::ports::{AdapterId, Envelope, StoreError};
+use crate::app::ports::{AdapterId, Envelope, InputDigest, StoreError, UnreadableInput};
 use crate::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::domain::cost::{Currency, Decimal, ReportedCost};
 use crate::domain::ids::{
@@ -85,6 +85,17 @@ struct DifferingFileDto {
     fact: FactDto,
     stored_id: String,
     differing_fields: Vec<FieldDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnreadableFileDto {
+    v: u64,
+    digest: String,
+    size: u64,
+    reason: String,
+    received_at: i64,
+    adapter: AdapterDto,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -307,6 +318,32 @@ pub(super) fn decode_differing(
         ));
     }
     Ok(DifferingRecord { observation })
+}
+
+/// The bytes of the file that holds the record of an unreadable `input`.
+pub(super) fn encode_unreadable(
+    input: &UnreadableInput,
+    envelope: &Envelope,
+) -> Result<Vec<u8>, StoreError> {
+    let dto = UnreadableFileDto {
+        v: VERSION,
+        digest: input.digest().as_str().to_owned(),
+        size: input.size(),
+        reason: input.reason().to_owned(),
+        received_at: envelope.received_at().as_unix_nanos(),
+        adapter: adapter_to_dto(envelope.adapter()),
+    };
+    serialize(&dto, "serializing an unreadable-input record")
+}
+
+/// The digest held by the unreadable-input record `bytes`, read from
+/// `location`, every member checked.
+pub(super) fn decode_unreadable(bytes: &[u8], location: &str) -> Result<InputDigest, StoreError> {
+    let dto: UnreadableFileDto = parse(bytes, location)?;
+    AdapterId::new(&dto.adapter.name, &dto.adapter.version)
+        .map_err(|error| unreadable(location, format!("the adapter is not valid: {error}")))?;
+    InputDigest::from_hex(&dto.digest)
+        .map_err(|error| unreadable(location, format!("the digest is not valid: {error}")))
 }
 
 // ---- reading and writing bytes ------------------------------------------
@@ -682,6 +719,37 @@ mod tests {
             read.fact().cache_write_split(),
             &Measured::Present(CacheWriteSplit::new(0, 0))
         );
+    }
+
+    #[test]
+    fn an_unreadable_record_round_trips_and_has_the_documented_members() {
+        let digest = InputDigest::from_hex(&"ab".repeat(32)).expect("valid");
+        let input = UnreadableInput::new(digest.clone(), 12, "not valid JSON".to_owned());
+        let bytes = encode_unreadable(&input, &envelope()).expect("encoded");
+        assert_eq!(decode_unreadable(&bytes, "loc").expect("decoded"), digest);
+        let text = String::from_utf8(bytes).expect("utf-8");
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"v":1,"digest":"{}","size":12,"reason":"not valid JSON","received_at":1700000000000000000,"adapter":{{"name":"claude-code-events","version":"1.2.0"}}}}"#,
+                "ab".repeat(32)
+            )
+        );
+    }
+
+    #[test]
+    fn an_unreadable_record_with_a_bad_digest_or_an_added_member_is_refused() {
+        let good = format!(
+            r#"{{"v":1,"digest":"{}","size":1,"reason":"r","received_at":1,"adapter":{{"name":"a","version":"1"}}}}"#,
+            "0".repeat(64)
+        );
+        assert!(decode_unreadable(good.as_bytes(), "loc").is_ok());
+        let bad_digest = good.replace(&"0".repeat(64), "XYZ");
+        assert!(decode_unreadable(bad_digest.as_bytes(), "loc").is_err());
+        let extra = good.replace(r#""size":1,"#, r#""size":1,"extra":0,"#);
+        assert!(decode_unreadable(extra.as_bytes(), "loc").is_err());
+        let other_version = good.replace(r#""v":1"#, r#""v":2"#);
+        assert!(decode_unreadable(other_version.as_bytes(), "loc").is_err());
     }
 
     #[test]

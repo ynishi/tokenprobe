@@ -3,9 +3,11 @@
 //!
 //! What this layer holds:
 //!
-//! - [`fact_store`]: the ledger's file store, which keeps observations and
-//!   differing observations as files in one directory
-//!   ([`fact_store::files::FileLedger`]).
+//! - [`fact_store`]: the ledger's file store, which keeps observations,
+//!   differing observations and records of unreadable inputs as files in one
+//!   directory ([`fact_store::files::FileLedger`]).
+//! - [`claude_code`]: the adapter for Claude Code, which reads its session
+//!   records into facts ([`claude_code::TranscriptFiles`]).
 //! - [`ids`]: [`ids::UuidV7Ids`], the source of the ids observations are given.
 //! - [`clock`]: [`clock::SystemClock`], the reader of the time of receipt.
 //! - [`ledger`]: [`ledger::Ledger`] and [`ledger::open`], the one composition of
@@ -16,6 +18,7 @@
 //! so that nothing past this layer sees them. An adapter that grows large
 //! moves to a crate of its own.
 
+pub mod claude_code;
 pub mod clock;
 pub mod fact_store;
 pub mod ids;

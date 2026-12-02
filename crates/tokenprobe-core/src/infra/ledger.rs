@@ -1,14 +1,20 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`] and [`Ledger::calls`]; it never builds the parts or passes
-//! ports itself, so the wiring is written in one place.
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`] and [`Ledger::calls`]; it
+//! never builds the parts or passes ports itself, so the wiring is written in
+//! one place.
 //!
 //! ```text
-//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock }
+//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapter's id }
 //!
-//! write path   Ledger::ingest ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
+//! write path   Ledger::ingest
+//!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
+//!              Ledger::import_transcripts(path)
+//!                ──> app::import::import(TranscriptFiles(path), files, files, files,
+//!                                        ids, clock, the adapter's id)
 //! read path    Ledger::calls  ──> app::calls::calls(files, files, scope)
+//!              Ledger::unreadable_count ──> files.count()
 //! ```
 //!
 //! Invariants: a ledger is one directory (REQ-34) and sends nothing anywhere
@@ -18,19 +24,25 @@
 //!
 //! # Errors
 //!
-//! [`open`] returns a [`StoreError`] when the directory cannot be created or
-//! swept. [`Ledger::ingest`] returns an [`IngestError`] and [`Ledger::calls`] a
-//! [`ReadError`]; the module docs of [`crate::app::ingest`],
-//! [`crate::app::calls`] and [`crate::app::ports`] say what each means and how
-//! to fix it.
+//! [`open`] returns an [`OpenError`]: [`OpenError::Store`] when the directory
+//! cannot be created or swept, and [`OpenError::Adapter`] when the name or
+//! version of the transcript adapter is refused, which is a defect of the build
+//! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
+//! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::calls`] a
+//! [`ReadError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
+//! docs of [`crate::app::ingest`], [`crate::app::import`],
+//! [`crate::app::calls`], [`crate::app::ports`] and
+//! [`crate::infra::claude_code`] say what each means and how to fix it.
 
 use std::path::Path;
 
 use crate::app::calls::{ReadError, calls};
+use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
-use crate::app::ports::{AdapterId, Scope, StoreError};
+use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::domain::call::Calls;
 use crate::domain::observation::Fact;
+use crate::infra::claude_code::{TranscriptFiles, adapter_id};
 use crate::infra::clock::SystemClock;
 use crate::infra::fact_store::files::FileLedger;
 use crate::infra::ids::UuidV7Ids;
@@ -41,16 +53,31 @@ pub struct Ledger {
     files: FileLedger,
     ids: UuidV7Ids,
     clock: SystemClock,
+    transcript_adapter: AdapterId,
+}
+
+/// Why a ledger could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    /// The directory could not be created or swept.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The name or version of the transcript adapter is refused. The adapter's
+    /// name and version are constants of this build, so this is a defect of the
+    /// build and not of the directory.
+    #[error(transparent)]
+    Adapter(#[from] AdapterIdError),
 }
 
 /// Opens the ledger in `dir`, creating the directory when it is missing.
 ///
 /// Opening removes the temporary files an interrupted write left behind.
-pub fn open(dir: &Path) -> Result<Ledger, StoreError> {
+pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
     Ok(Ledger {
         files: FileLedger::open(dir)?,
         ids: UuidV7Ids,
         clock: SystemClock,
+        transcript_adapter: adapter_id()?,
     })
 }
 
@@ -70,6 +97,26 @@ impl Ledger {
             adapter,
             facts,
         )
+    }
+
+    /// Reads the session records at `path` (what the transcript adapter takes,
+    /// see [`crate::infra::claude_code`]) and receives what they hold: the facts
+    /// into the ledger, and a record of each line that could not be read.
+    pub fn import_transcripts(&self, path: &Path) -> Result<ImportReport, ImportError> {
+        import(
+            &TranscriptFiles::new(path),
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.ids,
+            &self.clock,
+            &self.transcript_adapter,
+        )
+    }
+
+    /// How many unreadable inputs the ledger holds a record of.
+    pub fn unreadable_count(&self) -> Result<u64, StoreError> {
+        self.files.count()
     }
 
     /// The calls of `scope`, built from what the ledger holds.
