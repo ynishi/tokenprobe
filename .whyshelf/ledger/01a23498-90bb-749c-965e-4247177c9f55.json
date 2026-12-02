@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796178743427,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a23498-90bb-749c-965e-4247177c9f55",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The ledger keeps facts about calls as observations, one per path (ADR-40); disagreeing paths use the event's values and are marked (ADR-41); unreadable input is recorded without its bytes by default (ADR-42); the terms call, ledger and observation are worded to match; decided by the author on 2026-12-02",
+  "revision": "ab6823a45b4b541986553816fd3e46869bde6b19",
+  "seen": "sha256:f1d89c5480fb638f48cba5557e3928a14e8c7f8c97f49c89534648bf82bcdeea",
+  "seen_address": "d5dae2422891f2992595307804fbec7de1de6a01",
+  "subject": "01a23496-2ded-7279-b8e0-f7aa97e825ae",
+  "v": 1,
+  "verb": "approve"
+}
