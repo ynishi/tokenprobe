@@ -1,19 +1,85 @@
 //! The `tokenprobe` command: parses arguments, calls the library,
 //! prints the result. It is built only with the `cli` feature (on by default).
 //!
-//! The argument parser's definition (clap's derive types, once added, as an
-//! optional dependency of the `cli` feature) is the only description of the
-//! commands: help, the command list and validation come from it, not from a
-//! second hand-kept table. Structured input is read from a file argument, not
-//! pasted into the command line.
+//! The argument parser's definition (clap's derive types in `cli::args`) is the
+//! only description of the commands: help, the command list and validation come
+//! from it, not from a second hand-kept table. Structured input is read from a
+//! file argument, not pasted into the command line.
 //!
-//! How the command is used (the commands, the output, the exit codes) is the
-//! "Command line" section of the crate doc in `src/lib.rs`. A long-running
-//! process of the same user (a daemon, a watcher) is a subcommand of this
-//! command. A server that someone hosts for others is a package of its own,
-//! `tokenprobe-server`, with its own binary, added when it is needed.
+//! The commands are `import`, which reads session transcripts into the ledger,
+//! and `report`, which reports what the ledger holds. `main` is the only place
+//! that touches the process: it reads the environment variables once
+//! ([`read_environment`]), prints what [`cli::run`] returns on standard output,
+//! prints an error on standard error, and returns the exit code. The modules
+//! under `cli` never print, read the environment or exit.
 //!
-//! A library with no command deletes this file, the `[[bin]]` and the `cli`
-//! feature, and the "Command line" section.
+//! ```text
+//! argv ──clap──> Args ─┐
+//! environment ─────────┴─> cli::run ──> text for stdout ──> exit 0
+//!                              └──────> CliError ──> stderr ──> exit 2
+//! ```
+//!
+//! What is printed where, and what each exit code promises, is the "Output"
+//! and "Exit codes" parts of the "Command line" section of the crate doc in
+//! `src/lib.rs`; the commands and their output are described there too.
 
-fn main() {}
+mod cli;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use cli::{Args, CliError, EXIT_COULD_NOT, Environment, Platform};
+
+fn main() -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => {
+            // Help and version go to standard output and succeed; a usage error
+            // goes to standard error with code 2.
+            let code = if error.use_stderr() {
+                ExitCode::from(EXIT_COULD_NOT)
+            } else {
+                ExitCode::SUCCESS
+            };
+            return match error.print() {
+                Ok(()) => code,
+                Err(_) => ExitCode::from(EXIT_COULD_NOT),
+            };
+        }
+    };
+    match cli::run(&args, &read_environment(), Platform::current()).and_then(print) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(&error),
+    }
+}
+
+/// Reads the environment variables that decide the ledger's location. This is
+/// the only place the program reads the environment.
+fn read_environment() -> Environment {
+    Environment {
+        tokenprobe_ledger: std::env::var_os("TOKENPROBE_LEDGER"),
+        xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
+        home: std::env::var_os("HOME"),
+        appdata: std::env::var_os("APPDATA"),
+    }
+}
+
+/// Writes the output to standard output.
+fn print(text: String) -> Result<(), CliError> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(CliError::Write)
+}
+
+/// Prints the error as one line on standard error and returns its exit code.
+fn fail(error: &CliError) -> ExitCode {
+    // When standard error cannot be written there is nowhere left to say so;
+    // the exit code is the same.
+    match writeln!(std::io::stderr(), "tokenprobe: {}", error.line()) {
+        Ok(()) | Err(_) => ExitCode::from(EXIT_COULD_NOT),
+    }
+}

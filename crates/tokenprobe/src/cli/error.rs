@@ -1,0 +1,174 @@
+//! The one error of the command, and the line it is reported as.
+//!
+//! Every failure of `import` and `report` is a [`CliError`] that wraps what
+//! the core or the command's own steps returned, keeping it as the source.
+//! [`CliError::line`] is what `main` prints after `tokenprobe: `: the error's
+//! message, then every source in the chain, each after `: `. The core's errors
+//! say each thing once (a message holds the context, and the cause is the
+//! source), so the chain repeats nothing. The exit code of every error is
+//! [`EXIT_COULD_NOT`]; what each code promises is in the "Exit codes" part of
+//! the crate doc.
+//!
+//! The variants say which step failed:
+//!
+//! - `Location`: the ledger's directory cannot be worked out
+//!   ([`super::location`]).
+//! - `Session`: the id given to `--session` is not an id the ledger accepts.
+//!   Give it as the session's transcript file is named.
+//! - `NoLedger`: `report` was pointed at a directory that does not exist.
+//!   Run `import`, which creates the ledger, or check the path.
+//! - `Check`: whether the directory exists could not be told (permissions on
+//!   a parent directory, say).
+//! - `Open`: the directory cannot be created, or its tree cannot be checked
+//!   and swept of what an interrupted write left. A stray or damaged entry in
+//!   the tree is reported here, naming it: restore it from a backup or move it
+//!   out of the ledger. Also check the path and its permissions.
+//! - `Import`: the path is not a transcript file or a directory, cannot be
+//!   read, or what was read cannot be stored. The source says which.
+//! - `Calls` and `Unreadable`: the ledger holds a file that cannot be read
+//!   back (damaged, from a newer version, or not the ledger's own) and it
+//!   appeared after the ledger was opened. The source names the file.
+//! - `Totals`: a sum does not fit in its type; the counts come from a wrong
+//!   field.
+//! - `Json` and `Write`: the output could not be made or written, a closed
+//!   output pipe included.
+
+use std::error::Error;
+use std::io;
+use std::path::PathBuf;
+
+use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::import::ImportError;
+use tokenprobe::app::ports::StoreError;
+use tokenprobe::domain::ids::IdError;
+use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::infra::ledger::OpenError;
+
+use super::location::LocationError;
+
+/// The exit code of a command that could not do what it was asked.
+pub(crate) const EXIT_COULD_NOT: u8 = 2;
+
+/// Why a command could not do what it was asked.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CliError {
+    /// The ledger's location cannot be worked out.
+    #[error(transparent)]
+    Location(#[from] LocationError),
+    /// The session id is not valid.
+    #[error("the session id given to --session is not valid")]
+    Session(#[source] IdError),
+    /// There is no ledger at the location a report was asked for.
+    #[error("there is no ledger at {}; import creates one", .path.display())]
+    NoLedger {
+        /// The directory.
+        path: PathBuf,
+    },
+    /// Whether the ledger's directory exists could not be told.
+    #[error("it cannot be told whether there is a ledger at {}", .path.display())]
+    Check {
+        /// The directory.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The ledger cannot be opened.
+    #[error("the ledger at {} cannot be opened", .path.display())]
+    Open {
+        /// The directory.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: OpenError,
+    },
+    /// The import failed.
+    #[error("{} cannot be imported", .path.display())]
+    Import {
+        /// What was given to import.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: ImportError,
+    },
+    /// The calls cannot be read from the ledger.
+    #[error("the ledger cannot be read")]
+    Calls(#[source] ReadError),
+    /// The records of unreadable input cannot be counted.
+    #[error("the ledger's records of unreadable input cannot be counted")]
+    Unreadable(#[source] StoreError),
+    /// A total cannot be formed.
+    #[error("a total cannot be formed")]
+    Totals(#[from] TotalsError),
+    /// The output could not be made.
+    #[error("the output cannot be made")]
+    Json(#[source] serde_json::Error),
+    /// The output could not be written.
+    #[error("the output cannot be written")]
+    Write(#[source] io::Error),
+}
+
+impl CliError {
+    /// The one line `main` prints after `tokenprobe: `: the message and every
+    /// source, joined with `: `.
+    pub(crate) fn line(&self) -> String {
+        let mut line = self.to_string();
+        let mut next = self.source();
+        while let Some(source) = next {
+            line.push_str(": ");
+            line.push_str(&source.to_string());
+            next = source.source();
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_is_the_message_then_each_source() {
+        let error = CliError::Session(IdError::Empty);
+        assert_eq!(
+            error.line(),
+            "the session id given to --session is not valid: an id cannot be empty"
+        );
+    }
+
+    #[test]
+    fn the_chain_is_printed_whole_and_each_cause_once() {
+        let error = CliError::Write(io::Error::other("broken pipe"));
+        assert_eq!(error.line(), "the output cannot be written: broken pipe");
+
+        let store = StoreError::Io {
+            context: "reading x".to_owned(),
+            source: io::Error::other("denied"),
+        };
+        let error = CliError::Unreadable(store);
+        assert_eq!(
+            error.line(),
+            "the ledger's records of unreadable input cannot be counted: reading x: denied"
+        );
+    }
+
+    #[test]
+    fn a_location_error_is_its_own_message() {
+        let error = CliError::from(LocationError::EmptyArgument);
+        assert_eq!(
+            error.line(),
+            "--ledger needs a directory, and was given an empty text"
+        );
+    }
+
+    #[test]
+    fn a_missing_ledger_says_so_and_names_import() {
+        let error = CliError::NoLedger {
+            path: PathBuf::from("/x/ledger"),
+        };
+        assert_eq!(
+            error.line(),
+            "there is no ledger at /x/ledger; import creates one"
+        );
+    }
+}
