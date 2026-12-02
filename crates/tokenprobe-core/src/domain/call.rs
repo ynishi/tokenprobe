@@ -4,8 +4,9 @@
 //! from the observations that share one request id, and it records which
 //! observation each of its values came from and whether the paths agree.
 //! [`Calls::from_observations`] is the one place that decides which
-//! observations are one call, where each field is taken from, whether the paths
-//! agree and whether a figure needs a mark.
+//! observations are one call, where each field is taken from, and which marks
+//! (findings) a figure needs; [`Call::standing`] is the one place that says
+//! where the call stands between the paths.
 //!
 //! ```text
 //! observations --group by request id--> one call per request id
@@ -28,7 +29,8 @@
 //!              SplitMismatch         split sum is not the cache-write count
 //!              DifferingReceived     a key of the call is in the differing set
 //!
-//! Call::agrees  =  presence is Both  and  there are no findings
+//! Call::standing -> Standing   where the call stands between the paths, by
+//!                              its presence and whether it has findings
 //!
 //! Call::run()     -> RunRef   the place in the call's session
 //! Call::in_run()  -> Run      the session and the place: the run the call is in
@@ -245,6 +247,94 @@ impl FindingCounts {
     }
 }
 
+/// The answer a call or a range gives: do the paths agree about what was
+/// asked?
+///
+/// A caller maps it to what it does (the exit code of a command); it decides
+/// nothing more from the counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    /// Every call agrees.
+    Agree,
+    /// Some call does not agree.
+    Disagree,
+}
+
+/// Declares [`Standing`], [`Standing::ALL`] and [`StandingCounts`] from one list
+/// of variants, each with the name of its count, so that the list of every
+/// standing cannot differ from the enum or from what is counted, and a count is
+/// found by a match that must name every standing.
+macro_rules! standings {
+    ($($(#[$meta:meta])* $name:ident => $field:ident),+ $(,)?) => {
+        /// Where a call stands between the two paths (REQ-30).
+        ///
+        /// [`Standing::ALL`] lists every standing, in the order declared here.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Standing {
+            $($(#[$meta])* $name),+
+        }
+
+        impl Standing {
+            /// Every standing, in the order of the declaration.
+            pub const ALL: [Standing; [$(Standing::$name),+].len()] =
+                [$(Standing::$name),+];
+        }
+
+        /// How many calls stand in each [`Standing`].
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        pub struct StandingCounts {
+            $($field: u64),+
+        }
+
+        impl StandingCounts {
+            /// The number of calls in `standing`.
+            pub fn get(&self, standing: Standing) -> u64 {
+                match standing {
+                    $(Standing::$name => self.$field),+
+                }
+            }
+
+            /// The number of calls in all standings.
+            pub fn total(&self) -> u64 {
+                let mut sum = 0u64;
+                $(sum = sum.saturating_add(self.$field);)+
+                sum
+            }
+
+            /// Counts one call in `standing`.
+            pub(crate) fn tally(&mut self, standing: Standing) {
+                let counter = match standing {
+                    $(Standing::$name => &mut self.$field),+
+                };
+                increment(counter);
+            }
+        }
+    };
+}
+
+standings! {
+    /// Both paths observed the call and nothing was found.
+    Agrees => agrees,
+    /// Only the event path observed the call, with or without a finding.
+    EventOnly => event_only,
+    /// Only the transcript path observed the call, with or without a finding.
+    TranscriptOnly => transcript_only,
+    /// Both paths observed the call and something was found.
+    BothWithFindings => both_with_findings,
+}
+
+impl Standing {
+    /// What a call in this standing answers.
+    pub fn verdict(self) -> Verdict {
+        match self {
+            Standing::Agrees => Verdict::Agree,
+            Standing::EventOnly | Standing::TranscriptOnly | Standing::BothWithFindings => {
+                Verdict::Disagree
+            }
+        }
+    }
+}
+
 /// Adds one to a count of calls.
 ///
 /// The count is of things held in memory, so it cannot reach `u64::MAX`;
@@ -339,13 +429,17 @@ impl Call {
         &self.findings
     }
 
-    /// Whether the two paths agree about the call: both observed it, and
-    /// nothing was found (REQ-30).
+    /// Where the call stands between the two paths (REQ-30).
     ///
-    /// The reason a call does not agree is carried by `presence` and
-    /// `findings`, so a `bool` loses nothing here.
-    pub fn agrees(&self) -> bool {
-        self.presence == Presence::Both && self.findings.is_empty()
+    /// This is the one place that says whether the paths agree about a call;
+    /// [`Standing::verdict`] turns the answer into agree or disagree.
+    pub fn standing(&self) -> Standing {
+        match (self.presence, self.findings.is_empty()) {
+            (Presence::Both, true) => Standing::Agrees,
+            (Presence::Both, false) => Standing::BothWithFindings,
+            (Presence::EventOnly, _) => Standing::EventOnly,
+            (Presence::TranscriptOnly, _) => Standing::TranscriptOnly,
+        }
     }
 }
 
@@ -409,8 +503,7 @@ impl Calls {
     /// Builds the calls of `observations`: one call per request id (REQ-2, ADR-40).
     ///
     /// This is the one place that decides which observations are one call,
-    /// where each field comes from, whether the paths agree and which figure
-    /// needs a mark. `differing` holds the keys for which a different
+    /// where each field comes from and which figure needs a mark. `differing` holds the keys for which a different
     /// observation was received and set aside; a key in it with no observation
     /// in the input is ignored.
     pub fn from_observations(
@@ -842,7 +935,7 @@ mod tests {
                 transcript: CacheWriteSplit::new(2, 0),
             }]
         );
-        assert!(!call.agrees());
+        assert_eq!(call.standing(), Standing::BothWithFindings);
         assert_eq!(
             call.tokens(),
             &Measured::Present(TokenCounts::new(10, 5, 3, 2))
@@ -877,7 +970,7 @@ mod tests {
             FactSpec::transcript("m1", "r1").no_split(),
         ]);
         assert!(!transcript_without.findings().has(FindingKind::SplitDiffers));
-        assert!(transcript_without.agrees());
+        assert_eq!(transcript_without.standing(), Standing::Agrees);
     }
 
     #[test]
@@ -1145,7 +1238,7 @@ mod tests {
             FactSpec::transcript("m1", "r1").at(2_000).prompt("p-t"),
         ]);
         assert!(call.findings().is_empty());
-        assert!(call.agrees());
+        assert_eq!(call.standing(), Standing::Agrees);
     }
 
     #[test]
@@ -1359,30 +1452,47 @@ mod tests {
         );
     }
 
-    // ---- agreement ------------------------------------------------------
+    // ---- standing -------------------------------------------------------
 
     #[test]
     fn a_call_in_both_paths_with_no_finding_agrees() {
         let call = only_call(&[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")]);
         assert_eq!(call.presence(), Presence::Both);
         assert!(call.findings().is_empty());
-        assert!(call.agrees());
+        assert_eq!(call.standing(), Standing::Agrees);
     }
 
     #[test]
-    fn a_call_in_one_path_does_not_agree_even_without_findings() {
-        assert!(!only_call(&[FactSpec::event("r1")]).agrees());
-        assert!(!only_call(&[FactSpec::transcript("m1", "r1")]).agrees());
+    fn a_call_in_one_path_stands_by_its_path_even_without_findings() {
+        let event = only_call(&[FactSpec::event("r1")]);
+        assert!(event.findings().is_empty());
+        assert_eq!(event.standing(), Standing::EventOnly);
+        let transcript = only_call(&[FactSpec::transcript("m1", "r1")]);
+        assert!(transcript.findings().is_empty());
+        assert_eq!(transcript.standing(), Standing::TranscriptOnly);
     }
 
     #[test]
-    fn a_call_in_both_paths_with_a_finding_does_not_agree() {
+    fn a_call_in_one_path_stands_by_its_path_with_a_finding_too() {
+        let event = only_call(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)]);
+        assert!(!event.findings().is_empty());
+        assert_eq!(event.standing(), Standing::EventOnly);
+        let transcript = only_call(&[
+            FactSpec::transcript("m1", "r1"),
+            FactSpec::transcript("m2", "r1"),
+        ]);
+        assert!(!transcript.findings().is_empty());
+        assert_eq!(transcript.standing(), Standing::TranscriptOnly);
+    }
+
+    #[test]
+    fn a_call_in_both_paths_with_a_finding_has_findings() {
         let call = only_call(&[
             FactSpec::event("r1").tokens(1, 1, 1, 1),
             FactSpec::transcript("m1", "r1").tokens(2, 1, 1, 1),
         ]);
         assert_eq!(call.presence(), Presence::Both);
-        assert!(!call.agrees());
+        assert_eq!(call.standing(), Standing::BothWithFindings);
     }
 
     // ---- of_run ---------------------------------------------------------
