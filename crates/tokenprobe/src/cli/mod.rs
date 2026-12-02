@@ -8,6 +8,7 @@
 //!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
 //!                             ├─ reconcile: Ledger::calls ─> Reconciliation::of ─> ReconcileOutput
+//!                             ├─ export: Ledger::calls ─> Pricing ─> one line per call ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             └─ setup:  SetupOutput   (no ledger)
 //!                             │
@@ -16,18 +17,20 @@
 //! ```
 //!
 //! `import` and `listen` create the ledger's directory when it is missing;
-//! `report` and `reconcile` do not, and fail when the directory does not exist.
-//! A directory that exists is a ledger, empty when it holds nothing; opening it
-//! lays out the ledger's own directories in it. `setup` does not touch a ledger.
+//! `report`, `reconcile` and `export` do not, and fail when the directory does
+//! not exist. A directory that exists is a ledger, empty when it holds nothing;
+//! opening it lays out the ledger's own directories in it. `setup` does not
+//! touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
 //! - Nothing here reads the environment, prints or exits: `main` reads the
 //!   environment once and hands it in, and [`run`] returns the text to print
-//!   and the code to exit with ([`Finished`]). The one exception is the line
-//!   `listen` prints when it starts to listen: it is handed to the `announce`
-//!   function `main` gave [`run`], which prints it at once, and the rest is
-//!   returned when `listen` stops.
+//!   and the code to exit with ([`Finished`]). Two exceptions write while a
+//!   command runs, each through what `main` hands in: the line `listen` prints
+//!   when it starts to listen goes to `announce`, and the lines of `export` go
+//!   to the writer of standard output, so that an export of a large ledger is
+//!   never held whole in memory.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -35,8 +38,9 @@
 //!   [`Pricing`] a command makes from `--prices`; it is the core's value that
 //!   says, for each scope, whether a cost was computed, how many calls were
 //!   priced and how many were not and why, and which table (`ScopeCost`), and the
-//!   output only writes it. A command that does not take `--prices` (`reconcile`)
-//!   prices nothing.
+//!   output only writes it. The same holds for a call: what the `Pricing` made of
+//!   it (`CallCost`) is what `export` writes. A command that does not take
+//!   `--prices` (`reconcile`) prices nothing.
 //! - An answer of "no" is not an error. The code of a command that was able to
 //!   answer is in [`Finished`]; a [`CliError`] is only for a command that could
 //!   not, and its code is always [`EXIT_COULD_NOT`].
@@ -47,6 +51,7 @@
 
 mod args;
 mod error;
+mod export;
 mod listen;
 mod location;
 mod output;
@@ -54,13 +59,13 @@ mod reconcile;
 mod setup;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde::Serialize;
 use tokenprobe::app::ports::Scope;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::price::Pricing;
+use tokenprobe::domain::price::{PriceTable, Pricing};
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::infra::ledger::{Ledger, open};
 use tokenprobe::infra::prices as price_file;
@@ -69,7 +74,7 @@ pub(crate) use args::Args;
 pub(crate) use error::{CliError, EXIT_COULD_NOT};
 pub(crate) use location::{Environment, Platform};
 
-use args::Command;
+use args::{Command, ExportFormat};
 use location::{Location, resolve};
 use output::{ImportOutput, ReportOutput, SetupOutput};
 
@@ -86,7 +91,8 @@ pub(crate) const EXIT_DISAGREE: u8 = 1;
 /// on standard output, ending in a line break, and the code to exit with.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Finished {
-    /// The text for standard output.
+    /// The text for standard output; empty for a command that wrote its output
+    /// to the writer it was given (`export`).
     pub(crate) text: String,
     /// The exit code: [`EXIT_OK`] or [`EXIT_DISAGREE`].
     pub(crate) code: u8,
@@ -107,11 +113,15 @@ impl Finished {
 ///
 /// `announce` is how a command that runs for a long time says something before
 /// it ends: it prints the text it is given at once. Only `listen` calls it, once.
+///
+/// `out` is the writer of standard output that the second exception of the
+/// rules above names.
 pub(crate) fn run(
     args: &Args,
     environment: &Environment,
     platform: Platform,
     announce: &mut dyn FnMut(&str) -> Result<(), CliError>,
+    out: &mut dyn Write,
 ) -> Result<Finished, CliError> {
     match &args.command {
         Command::Listen { port } => {
@@ -138,6 +148,24 @@ pub(crate) fn run(
             let session = parse_session(session.as_deref())?;
             let (location, ledger) = open_existing(args, environment, platform)?;
             reconcile::run(args.json, &ledger, location, session.as_ref())
+        }
+        Command::Export {
+            format,
+            session,
+            prices,
+        } => {
+            let session = parse_session(session.as_deref())?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
+            // `--json` changes nothing: an export is always JSON.
+            match format {
+                ExportFormat::Json => export::run(
+                    out,
+                    &ledger,
+                    location.from,
+                    session.as_ref(),
+                    prices.as_deref(),
+                ),
+            }
         }
     }
 }
@@ -213,13 +241,9 @@ fn report(
 ) -> Result<ReportOutput, CliError> {
     // The table is read before the calls, so that a table that is wrong is
     // refused before the ledger is read, and is read once.
-    let table = prices.map(price_file::read).transpose()?;
+    let table = read_table(prices)?;
     let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
-    let pricing = match &table {
-        None => Pricing::NoTable,
-        Some(table) => Pricing::Table(table),
-    };
-    let totals = Totals::of(&calls, &pricing)?;
+    let totals = Totals::of(&calls, &pricing_of(table.as_ref()))?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     Ok(ReportOutput::new(
         location,
@@ -227,6 +251,21 @@ fn report(
         &totals,
         unreadable_records,
     )?)
+}
+
+/// The price table at `prices`, read once, or none when no file was given: the
+/// one entrance of `--prices`, for every command that takes it.
+fn read_table(prices: Option<&Path>) -> Result<Option<PriceTable>, CliError> {
+    Ok(prices.map(price_file::read).transpose()?)
+}
+
+/// Whether a cost is computed in this run, and from which table: made once
+/// from what [`read_table`] returned.
+fn pricing_of(table: Option<&PriceTable>) -> Pricing<'_> {
+    match table {
+        None => Pricing::NoTable,
+        Some(table) => Pricing::Table(table),
+    }
 }
 
 /// The output as one JSON document, or as text, with a final line break.

@@ -48,7 +48,8 @@
 //! ```
 //!
 //! `--ledger` and `--json` apply to every command and may be given before or
-//! after the command's name (`setup` has no ledger and ignores `--ledger`). The parser's definition (`src/cli/args.rs`) is
+//! after the command's name (`setup` has no ledger and ignores `--ledger`;
+//! `export` is always JSON and ignores `--json`). The parser's definition (`src/cli/args.rs`) is
 //! the description of the arguments, and `tokenprobe --help` prints it; this
 //! section adds what the help cannot say.
 //!
@@ -76,9 +77,9 @@
 //! whichever rule gave it. Every command that uses a ledger says where it is and
 //! which rule decided it (`argument`, `environment` or `default`).
 //!
-//! `import` and `listen` create the directory when it does not exist. `report`
-//! and `reconcile` do not: a directory that does not exist is an error that
-//! says there is no ledger there, and nothing is created. A directory that
+//! `import` and `listen` create the directory when it does not exist. `report`,
+//! `reconcile` and `export` do not: a directory that does not exist is an error
+//! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
 //! directories in it.
@@ -218,7 +219,8 @@
 //!
 //! `--prices <FILE>` names a price table (see "The price table file" below) and
 //! makes the report compute a cost from it, for every call, with the totals of
-//! the whole report and of each run. One run of the command uses one table. The
+//! the whole report and of each run. (`export` takes the same option and prices
+//! the same way, call by call.) One run of the command uses one table. The
 //! computed cost is an estimate worked out from prices you wrote; it is kept
 //! apart from the reported cost and never added to it, and neither is a bill.
 //!
@@ -389,6 +391,104 @@
 //! input the ledger holds, as in `report`. It does not change the exit code: when
 //! it is not 0, an exit 0 means that every call that could be read agrees.
 //!
+//! ## `export --format <FORMAT> [--session <ID>] [--prices <FILE>]`
+//!
+//! Writes the calls of the ledger, for every session or for the one given, for
+//! another tool to read: a line that says what the lines are, one line for each
+//! call, and a line that counts them. `--format` is required, and a value the
+//! parser does not list (`tokenprobe export --help`) is a usage error. `--session` and
+//! `--prices` are those of `report`: with `--prices` each call carries what the
+//! table made of it (see "With a price table" above), and the table is read
+//! before anything is written. The global `--json` changes nothing, since an
+//! export is always JSON. As `report` does, `export` needs a ledger that exists.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger export --format json --prices prices.json
+//! {"v":1,"kind":"header",…}
+//! {"kind":"call",…,"request_id":"req_ex01",…}
+//! {"kind":"call",…,"request_id":"req_ex02",…}
+//! {"kind":"end","calls":2}
+//! ```
+//!
+//! Each line is one JSON value, and the lines, not their parts, are the unit a
+//! tool reads: `jq -c` or any reader of lines takes them as they come. The
+//! lines are written as they are made, one call at a time, and the output as a
+//! whole is never held in memory by the command. The document is the header, the
+//! lines of the calls in the order of their request ids, and the end:
+//!
+//! ```text
+//! {"v":1,"kind":"header","format":"tokenprobe.calls","ledger":{"from":"argument"},"session":null,
+//!  "conventions":{"input":"excludes cache reads and cache writes"},
+//!  "cost":{"computed":{"state":"computed"},
+//!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
+//! {"kind":"call","request_id":"req_ex01","session":"e1000000-0000-4000-8000-000000000000",
+//!  "run":{"kind":"main"},"model":"example-model-small",
+//!  "occurred_at":{"value":"1767225600000000000","absent_reason":null},
+//!  "prompt":{"value":"p1","absent_reason":null},"presence":"both",
+//!  "tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},
+//!  "cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},
+//!  "reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},
+//!  "computed_cost":{"state":"priced","table":<table>,"value":{"currency":"usd","amount":"0.00021"}},
+//!  "marks":[]}
+//! {"kind":"call","request_id":"req_ex02","session":"e1000000-0000-4000-8000-000000000000",
+//!  "run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"model":"example-model-other",
+//!  "occurred_at":{"value":null,"absent_reason":"not_carried"},
+//!  "prompt":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only",
+//!  "tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":0,"total":6},"absent_reason":null},
+//!  "cache_write_split":{"value":null,"absent_reason":"not_carried"},
+//!  "reported_cost":{"value":null,"absent_reason":"not_carried"},
+//!  "computed_cost":{"state":"unpriced","table":<table>,"reason":"time_absent","cause":"not_carried"},
+//!  "marks":[]}
+//! {"kind":"end","calls":2}
+//!
+//! <table> = {"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"<64 hex digits>"}
+//! ```
+//!
+//! Each line is shown here on several lines to be read; it is written on one.
+//! The members are written in the order shown. `ExportHeader`, `ExportCall` and
+//! `ExportEnd` in `src/cli/output.rs` are the types of the three kinds of line,
+//! and what this section says of the members is their one description:
+//!
+//! | line and member | meaning |
+//! |-----------------|---------|
+//! | `kind` | what the line is: `header` first, `call` for each call, `end` last |
+//! | `v` (header) | the version of the whole document, 1: it is in the header only, and a line of a call has none (see Compatibility) |
+//! | `format` (header) | the form of the lines, `tokenprobe.calls` |
+//! | `ledger` (header) | where the ledger was, as the rule that decided it only (`from`: `argument`, `environment` or `default`); its path is never written |
+//! | `session` (header) | the session asked for, or `null` for all |
+//! | `conventions` (header) | what the numbers of every call mean: `input` excludes the cache reads and the cache writes, which are `cache_read` and `cache_write`, so a tool that wants the input including the cache adds them (REQ-5) |
+//! | `cost` (header) | `computed` says whether a cost is computed for the calls (`state`: `computed`, or `not_computed` with a `reason`, as in `report`), and `notice` is the sentence every report carries |
+//! | `request_id`, `session`, `model` | the call's request id, its session and the model it used |
+//! | `run` | the call's run, written as the `run` of an entry of the `runs` of `report`: `kind` `main`, or `agent` with its `id` and its `parent` |
+//! | `occurred_at`, `prompt`, `tokens`, `cache_write_split`, `reported_cost` | a value of the call that may be absent, written as a pair: `value` and `absent_reason`. When the value is there, `absent_reason` is `null`. When it is not, `value` is `null` and `absent_reason` says why (`not_carried`, or `ambiguous_transcript` when several transcript observations disagree and no event chose between them); it is never written as 0 or left out. `occurred_at` is the time as the nanoseconds since the Unix epoch, in a string, so that a reader whose numbers are floats loses none of them; `tokens` and `cache_write_split` are written as in `report` (`tokens` with its `total`) and `reported_cost` as there, from the provider's report only |
+//! | `presence` | which paths observed the call: `event_only`, `transcript_only` or `both` |
+//! | `computed_cost` | what the price table made of the call; see below |
+//! | `marks` | what was found about the call, in the order of the kinds: a list of the same form as the `reasons` of an entry of `reconcile` (each with its `kind` and the values the finding carries, both paths' values included); empty when nothing was found. It is not the `findings` of `report`, which counts calls by kind. A mark marks a value of the call and never removes one |
+//! | `calls` (end) | how many lines of calls the document holds, as the core counts the calls |
+//!
+//! `computed_cost` has a `state`, and the members that go with it:
+//!
+//! | `state` | members | meaning |
+//! |---------|---------|---------|
+//! | `priced` | `table`, `value` | the call's cost computed from the table, as `currency` and an `amount` written exactly as `report` writes it, never rounded |
+//! | `unpriced` | `table`, `reason`, and `cause` for some reasons | the table could not price the call, for the first of the reasons in the table of `unpriced` above that applies. `cause` is there when the reason rests on a value that is absent (`tokens_absent`, `time_absent`, `split_absent`) and says why that value is absent, as `absent_reason` does. No `value`: the call's cost is not 0 |
+//! | `not_computed` | none | no table was given, so nothing was computed; this is not `unpriced`, and the header says so too |
+//!
+//! `table` is the table the cost came from, in the form `report` writes it,
+//! with every call that has one; it is the same for every call of an export. A
+//! call of which the two paths give different tokens is priced from the values
+//! the call uses, as in `report`, and carries its mark.
+//!
+//! The end line is written last, after every call. A reader that finds no end
+//! line was not given a whole export: the command stopped on an error (the
+//! message is on standard error and the code is 2, a closed pipe included) or
+//! the output was cut. The lines already written stay as they are. What an
+//! export contains, and what it does not, is told under "Security" below.
+//!
+//! A tool that wants the totals takes them from `report`, or adds the calls: an
+//! export carries the counted unit and what each value of it rests on, and no
+//! total.
+//!
 //! ## `listen [--port <PORT>]`
 //!
 //! Waits for the events Claude Code exports and keeps the calls in them in the
@@ -493,7 +593,8 @@
 //! Standard output holds the result, and nothing else: text for a person, or
 //! with `--json` exactly one JSON document followed by a line break, except for
 //! `listen`, which prints two (the line that says where it listens, and the
-//! totals when it stops), a line each. The text
+//! totals when it stops), a line each, and `export`, which prints one JSON line
+//! for each line of its document whatever `--json` says. The text
 //! has no colour and no layout that depends on the width of the terminal.
 //!
 //! A usage error (a wrong argument, or no command) is the argument parser's
@@ -506,9 +607,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), and so is a `listen` that was stopped by a signal |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and a call that could not be priced does not change its code |
 //! | 1 | the command answered no: `reconcile` found a call the two paths do not agree about. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` or `reconcile` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total does not fit (a computed cost included: a price or a count of a size no real table has), or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total or a computed cost does not fit (a price or a count of a size no real table has), or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -521,13 +622,20 @@
 //! raised. The text
 //! output is for a person and carries no such promise: read the JSON.
 //!
+//! The stream of `export` is one document, made of all its lines, and its version
+//! is the `v` of the header line; a line of a call or the end has none, and a
+//! line is read by its `kind`. The promise about members is the same as for the
+//! other documents: a reader that ignores a member of a line it does not know
+//! stays correct, and the meaning or the type of a member changes only with `v`
+//! raised.
+//!
 //! # Security
 //!
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
 //! It reads the transcripts at the path given to `import`, the price table at
-//! the path given to `report --prices` (and nowhere else: no environment variable
-//! or setting names a table), and reads and
+//! the path given to `report --prices` or `export --prices` (and nowhere else: no
+//! environment variable or setting names a table), and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
 //! connection, sends nothing anywhere and checks for no update (REQ-35). The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
@@ -549,6 +657,17 @@
 //! its currency and the SHA-256 of its file's bytes; its path and its prices do
 //! not. An error about a table names its path and may quote the part of the file
 //! that is wrong, which is the user's own text.
+//!
+//! `export` is written to be handed to other tools, and what it holds is what the
+//! ledger holds of each call: the session id, the request id, the agent ids of
+//! the run and of its parent, the prompt id, the model name, the token counts,
+//! the cost the provider reported, the computed cost with its table's reference,
+//! and the marks with the values they carry. An id is as the provider wrote it
+//! and says nothing of what was asked, and a model name is the provider's. It
+//! does not hold the text of a prompt or of an answer, the input or output of a
+//! tool, or the path of a file the work touched, none of which the ledger keeps
+//! (see below), and it does not hold the ledger's own path, which may hold a user
+//! name: the header says by which rule the ledger was found and not where.
 //!
 //! A transcript path given by the user can appear in an error message (naming
 //! the file that could not be read) and is not stored: the ledger keeps what the
@@ -572,6 +691,8 @@
 //!   decided (ADR-51), and a difference in time is not marked: a call whose two
 //!   paths give times on either side of the end of a period is priced in one of
 //!   the two periods, without a finding.
+//! - The calls `export` writes are read from the ledger whole first, as
+//!   `report`'s are (ADR-39 leaves how fast and how large open).
 //! - The bytes of an input that could not be read are not kept, and there is
 //!   no option to keep them; the ledger holds its digest, size and reason.
 //! - Only the session transcripts and the events of one provider, Claude Code,

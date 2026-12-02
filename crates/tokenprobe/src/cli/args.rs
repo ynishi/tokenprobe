@@ -64,6 +64,26 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
+    /// Write the calls of the ledger for another tool to read, one JSON line
+    /// each, between a line that says what the lines are and a line that counts
+    /// them. The ledger must exist; import creates it. The global --json changes
+    /// nothing here: the output is always JSON.
+    Export {
+        /// The form of the output. Required.
+        #[arg(long, value_enum, required = true, value_name = "FORMAT")]
+        format: ExportFormat,
+
+        /// Export one session only, by its id. Without it every session is
+        /// exported.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+
+        /// A file of prices you wrote, to compute each call's cost from. The
+        /// file's form is described in the documentation; tokenprobe ships no
+        /// prices. Without it no cost is computed.
+        #[arg(long, value_name = "FILE")]
+        prices: Option<PathBuf>,
+    },
     /// Wait on this machine for the events Claude Code sends, and keep the
     /// calls in them in the ledger. Stops on Ctrl-C or SIGTERM and prints what
     /// it received.
@@ -90,6 +110,13 @@ pub(crate) enum Command {
         )]
         port: u16,
     },
+}
+
+/// The forms `export` writes. The names are the values of `--format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ExportFormat {
+    /// The calls as JSON lines.
+    Json,
 }
 
 #[cfg(test)]
@@ -170,6 +197,56 @@ mod tests {
         match args.command {
             Command::Reconcile { session } => assert_eq!(session.as_deref(), Some("s1")),
             other => panic!("expected reconcile, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn export_needs_a_format_and_takes_a_session_and_a_price_table() {
+        let args =
+            Args::try_parse_from(["tokenprobe", "export", "--format", "json"]).expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Export {
+                format: ExportFormat::Json,
+                session: None,
+                prices: None
+            }
+        ));
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "export",
+            "--format",
+            "json",
+            "--session",
+            "s1",
+            "--prices",
+            "t.json",
+            "--json",
+        ])
+        .expect("parsed");
+        assert!(args.json);
+        match args.command {
+            Command::Export {
+                format,
+                session,
+                prices,
+            } => {
+                assert_eq!(format, ExportFormat::Json);
+                assert_eq!(session.as_deref(), Some("s1"));
+                assert_eq!(prices, Some(PathBuf::from("t.json")));
+            }
+            other => panic!("expected export, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn export_without_a_format_or_with_another_value_is_a_usage_error() {
+        let error = Args::try_parse_from(["tokenprobe", "export"]).expect_err("refused");
+        assert!(error.use_stderr());
+        for value in ["otel-genai", "csv", "JSON", ""] {
+            let error = Args::try_parse_from(["tokenprobe", "export", "--format", value])
+                .expect_err("refused");
+            assert!(error.use_stderr(), "{value:?}");
         }
     }
 
