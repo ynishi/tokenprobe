@@ -2,6 +2,43 @@
 //!
 //! Pure: nothing here touches the file system, a process, the environment, the
 //! network, the clock or a random source. A value that comes from outside
-//! (a file's contents, the current time) is passed in by the caller.
+//! (a file's contents, the current time, an observation's id) is passed in by
+//! the caller.
 //! A value with rules is a type, not a `String`: an enum for a closed set,
 //! a newtype that checks its input for anything else.
+//!
+//! The model, from the smallest value to the report:
+//!
+//! ```text
+//! nonempty ids time measured tokens cost attributes     values with rules
+//!                      \
+//!                   observation     Fact (what one path said), Observation (a
+//!                      |            received fact with its id), ObservationKey
+//!                     call          Calls: observations joined by request id
+//!                    /    \
+//!               totals   reconcile  Figures with what they rest on; agreement
+//!                                   between the two paths
+//! ```
+//!
+//! Each judgement has one place that makes it: whether two facts are the same
+//! ([`observation::Fact::compare`]), whether two token counts are the same
+//! ([`tokens::TokenCounts::diff`]), which observations are one call and what
+//! the call rests on ([`call::Calls::from_observations`]), whether a call
+//! agrees ([`call::Call::agrees`]), the totals ([`totals::Totals::of`]) and the
+//! reconciliation ([`reconcile::Reconciliation::of`]). The totals and the
+//! reconciliation only count what a call carries; they never compare tokens.
+//!
+//! Types here carry no serialisation: the shape a value is stored or sent in
+//! belongs to the edge, which maps to and from these types.
+
+pub mod attributes;
+pub mod call;
+pub mod cost;
+pub mod ids;
+pub mod measured;
+pub mod nonempty;
+pub mod observation;
+pub mod reconcile;
+pub mod time;
+pub mod tokens;
+pub mod totals;
