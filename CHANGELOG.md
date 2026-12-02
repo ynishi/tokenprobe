@@ -50,6 +50,13 @@ and this project adheres to
   its values, the reason for each value that is absent, its computed cost
   with the table it came from when `--prices` is given, and the marks it
   carries. The ledger's path is not written.
+- `tokenprobe export --format otel-genai`: writes each call as one inference
+  span under the OpenTelemetry GenAI conventions (semantic-conventions-genai
+  v0.1.0, stability Development), one line of the OTLP JSON file form each.
+  Input tokens are converted to include cache, as the conventions ask, and
+  the conversion, the conventions' version and the ledger's own input are on
+  every line. A call with no time is counted, not exported, and the count is
+  written on every line and on standard error.
 
 ### Fixed
 
