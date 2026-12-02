@@ -7,3 +7,9 @@ and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- The domain of the ledger's first stage in `tokenprobe-core`: observations of
+  calls, the calls worked out from them, totals that carry what they rest on,
+  and reconciliation of the two paths a call is received by.
