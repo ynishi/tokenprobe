@@ -858,10 +858,10 @@
 //! - A computed cost is never rounded. A price with more digits after the point
 //!   than the limit (20 per million tokens) is refused, and a sum or a product
 //!   too large for the decimal type makes the report fail with exit code 2.
-//! - Which path gives a call's time and model when the paths differ is not
-//!   decided (ADR-51), and a difference in time is not marked: a call whose two
-//!   paths give times on either side of the end of a period is priced in one of
-//!   the two periods, without a finding.
+//! - A call that both paths observed is priced by the event's time (ADR-51), and
+//!   a difference in time is not marked: a call whose two paths give times on
+//!   either side of the end of a period is priced in the event's period, without
+//!   a mark.
 //! - The calls `export` writes are read from the ledger whole first, as
 //!   `report`'s are (ADR-39 leaves how fast and how large open). The spans of
 //!   `--format otel-genai` are also made whole before the first line is written,

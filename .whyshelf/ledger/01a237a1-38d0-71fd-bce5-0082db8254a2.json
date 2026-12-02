@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796229642363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a237a1-38d0-71fd-bce5-0082db8254a2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "ADR-43 and ADR-51 decided from the measurements of 2026-12-02, as the author chose that day; ADR-39 and ADR-30 stay open with what was measured; ADR-40 and ADR-53 no longer call the two open; the terms that rest on ADR-40 are approved again with no change to their text. The documents were reviewed before this approval",
+  "revision": "ba927602e9cd29c8d82e03d6df1df01316dcd995",
+  "seen": "sha256:e56a476f2c5c531341001a57595ef9dc85a903b96f1824bdc665dc8232028b94",
+  "seen_address": "da1915b7e1bc6cd95e55aa9882f86352825a7769",
+  "subject": "01a235dc-387f-7164-8f4b-a1d8dcab0b19",
+  "v": 1,
+  "verb": "approve"
+}

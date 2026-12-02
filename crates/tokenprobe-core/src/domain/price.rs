@@ -43,10 +43,10 @@
 //! - Every result of pricing, a computed cost and an unpriced call alike, holds
 //!   the [`TableRef`] of the table it came from (REQ-27, ADR-47).
 //! - A call is priced from the values it carries: its tokens (ADR-41), and its
-//!   model and time as the call carries them (ADR-48); which path gives the
-//!   model and the time is open (ADR-51). Pricing does not choose again, and it
-//!   does not check again whether the split adds up to the cache writes: it
-//!   reads the call's `SplitMismatch` finding, so the two cannot disagree.
+//!   model and time as [`Call`] carries them (ADR-48,
+//!   ADR-51). Pricing does not choose again, and it does not check again
+//!   whether the split adds up to the cache writes: it reads the call's
+//!   `SplitMismatch` finding, so the two cannot disagree.
 //! - Cache writes are priced by lifetime only when that matters: when the call
 //!   has cache writes and the entry prices the two lifetimes differently. When
 //!   the two prices are equal there is nothing to choose, and the call is
