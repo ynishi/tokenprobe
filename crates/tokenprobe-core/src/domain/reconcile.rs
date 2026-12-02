@@ -2,19 +2,23 @@
 //!
 //! The event path and the transcript path both observe calls, and they should
 //! tell the same story. [`Reconciliation`] counts the calls by where they stand
-//! ([`Standing`]): those that agree, those seen by one path only, and those seen
-//! by both with something found (REQ-30). The agreement is a ratio of calls, and
-//! a range with no calls has no ratio instead of a made-up one (REQ-31).
+//! ([`Standing`]): those that agree, those that agree with something to tell,
+//! those seen by one path only, and those with a finding that points to a
+//! disagreement (REQ-30). The share that agree is a ratio of calls, and a range
+//! with none to ask about has no ratio instead of a made-up one (REQ-31).
 //!
 //! ```text
 //! Calls --Reconciliation::of--> for each call:  Call::standing -> Standing
 //!                                                counted in StandingCounts
 //!                               findings of each call counted by kind
 //!
-//! calls     = the sum of the counts of Standing::ALL
-//! agreement = Ratio::of(agreeing, calls)      None when there are no calls
-//! verdict   = Disagree when a call stands where Standing::verdict says
-//!             Disagree, Agree otherwise (also with no calls)
+//! calls      = the sum of the counts of Standing::ALL
+//! comparable = the calls in a standing with Standing::is_comparable
+//! comparable_agreement
+//!            = Ratio::of(agreeing + agreeing_marked, comparable)
+//!                                        None when there are none to ask about
+//! verdict    = Disagree when a call stands where Standing::verdict says
+//!              Disagree, Agree otherwise (also with no calls)
 //! ```
 //!
 //! Invariants:
@@ -112,61 +116,96 @@ impl Reconciliation {
         self.standings.total()
     }
 
-    /// The calls both paths observed with nothing found.
-    pub fn agreeing(&self) -> u64 {
-        self.standings.get(Standing::Agrees)
-    }
-
-    /// The calls only the event path observed.
-    pub fn event_only(&self) -> u64 {
-        self.standings.get(Standing::EventOnly)
-    }
-
-    /// The calls only the transcript path observed.
-    pub fn transcript_only(&self) -> u64 {
-        self.standings.get(Standing::TranscriptOnly)
-    }
-
-    /// The calls both paths observed, with a finding.
-    pub fn both_with_findings(&self) -> u64 {
-        self.standings.get(Standing::BothWithFindings)
-    }
-
     /// How many calls carry each kind of finding.
     pub fn findings(&self) -> &FindingCounts {
         &self.findings
     }
 
-    /// Agreeing calls over all calls, or `None` when there are no calls
-    /// (REQ-31).
-    pub fn agreement(&self) -> Option<Ratio> {
-        Ratio::of(self.agreeing(), self.calls())
+    /// The calls both paths can be asked about: those in a standing with
+    /// [`Standing::is_comparable`] (R13).
+    pub fn comparable(&self) -> u64 {
+        Standing::ALL
+            .iter()
+            .filter(|standing| standing.is_comparable())
+            .fold(0u64, |sum, standing| {
+                sum.saturating_add(self.standings.get(*standing))
+            })
+    }
+
+    /// The calls that agree (the standings whose answer is [`Verdict::Agree`],
+    /// marked or not) over the calls that can be asked, or `None` when there
+    /// are none to ask about (REQ-31).
+    pub fn comparable_agreement(&self) -> Option<Ratio> {
+        let agreeing = Standing::ALL
+            .iter()
+            .filter(|standing| standing.is_comparable() && standing.verdict() == Verdict::Agree)
+            .fold(0u64, |sum, standing| {
+                sum.saturating_add(self.standings.get(*standing))
+            });
+        Ratio::of(agreeing, self.comparable())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::domain::call::FindingKind;
-    use crate::domain::observation::ObservationKey;
-    use crate::domain::observation::fixtures::{FactSpec, request};
+    use crate::domain::observation::fixtures::FactSpec;
 
-    fn reconcile(specs: &[FactSpec], differing: &BTreeSet<ObservationKey>) -> Reconciliation {
-        let observations = specs
+    /// The count of one standing, by the name the tests use for it.
+    trait Counted {
+        fn agreeing(&self) -> u64;
+        fn agreeing_marked(&self) -> u64;
+        fn missing_from_record(&self) -> u64;
+        fn missing_from_events(&self) -> u64;
+        fn in_disagreement(&self) -> u64;
+    }
+
+    impl Counted for Reconciliation {
+        fn agreeing(&self) -> u64 {
+            self.standings().get(Standing::Agrees)
+        }
+        fn agreeing_marked(&self) -> u64 {
+            self.standings().get(Standing::AgreesMarked)
+        }
+        fn missing_from_record(&self) -> u64 {
+            self.standings().get(Standing::MissingFromRecord)
+        }
+        fn missing_from_events(&self) -> u64 {
+            self.standings().get(Standing::MissingFromEvents)
+        }
+        fn in_disagreement(&self) -> u64 {
+            self.standings().get(Standing::Disagrees)
+        }
+    }
+
+    /// The calls of the stored `specs`, numbered from 1, with the `set_apart`
+    /// specs, numbered from 1000.
+    fn calls_with(specs: &[FactSpec], set_apart: &[FactSpec]) -> Calls {
+        let stored = specs
             .iter()
             .zip(1u128..)
             .map(|(spec, n)| spec.observation(n));
-        let calls = Calls::from_observations(observations, differing).expect("no duplicate key");
-        Reconciliation::of(&calls)
+        let apart = set_apart
+            .iter()
+            .zip(1000u128..)
+            .map(|(spec, n)| spec.observation(n));
+        Calls::from_evidence(stored, apart).expect("no duplicate key")
+    }
+
+    fn reconcile(specs: &[FactSpec], set_apart: &[FactSpec]) -> Reconciliation {
+        Reconciliation::of(&calls_with(specs, set_apart))
     }
 
     /// The counts of the standings add up to `expected`, the number of calls
     /// the range was made from.
     fn assert_classes_add_up(r: &Reconciliation, expected: u64) {
         assert_eq!(
-            r.agreeing() + r.event_only() + r.transcript_only() + r.both_with_findings(),
+            r.agreeing()
+                + r.agreeing_marked()
+                + r.missing_from_record()
+                + r.missing_from_events()
+                + r.in_disagreement(),
             expected
         );
         let by_standing: u64 = Standing::ALL
@@ -178,11 +217,7 @@ mod tests {
     }
 
     fn calls_of(specs: &[FactSpec]) -> Calls {
-        let observations = specs
-            .iter()
-            .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n));
-        Calls::from_observations(observations, &BTreeSet::new()).expect("no duplicate key")
+        calls_with(specs, &[])
     }
 
     // ---- the ratio ------------------------------------------------------
@@ -206,18 +241,20 @@ mod tests {
 
     #[test]
     fn no_calls_give_zero_everywhere_and_no_agreement() {
-        let r = reconcile(&[], &BTreeSet::new());
+        let r = reconcile(&[], &[]);
         assert_eq!(
             (
                 r.calls(),
                 r.agreeing(),
-                r.event_only(),
-                r.transcript_only(),
-                r.both_with_findings()
+                r.agreeing_marked(),
+                r.missing_from_record(),
+                r.missing_from_events(),
+                r.in_disagreement(),
+                r.comparable()
             ),
-            (0, 0, 0, 0, 0)
+            (0, 0, 0, 0, 0, 0, 0)
         );
-        assert_eq!(r.agreement(), None);
+        assert_eq!(r.comparable_agreement(), None);
     }
 
     // ---- one fixture per presence and finding combination ---------------
@@ -226,70 +263,101 @@ mod tests {
     fn a_call_in_both_paths_with_no_finding_is_agreeing() {
         let r = reconcile(
             &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
-            &BTreeSet::new(),
+            &[],
         );
-        assert_eq!((r.calls(), r.agreeing(), r.both_with_findings()), (1, 1, 0));
-        assert_eq!(r.agreement(), Ratio::of(1, 1));
+        assert_eq!((r.calls(), r.agreeing(), r.in_disagreement()), (1, 1, 0));
+        assert_eq!(r.comparable_agreement(), Ratio::of(1, 1));
     }
 
     #[test]
-    fn an_event_only_call_is_event_only_and_not_agreeing() {
-        let r = reconcile(&[FactSpec::event("r1")], &BTreeSet::new());
+    fn an_event_only_call_is_missing_from_the_record_and_not_agreeing() {
+        let r = reconcile(&[FactSpec::event("r1")], &[]);
         assert_eq!(
-            (r.calls(), r.agreeing(), r.event_only(), r.transcript_only()),
+            (
+                r.calls(),
+                r.agreeing(),
+                r.missing_from_record(),
+                r.missing_from_events()
+            ),
             (1, 0, 1, 0)
         );
-        assert_eq!(r.agreement(), Ratio::of(0, 1));
+        assert_eq!(r.comparable_agreement(), Ratio::of(0, 1));
     }
 
     #[test]
-    fn a_transcript_only_call_is_transcript_only_and_not_agreeing() {
-        let r = reconcile(&[FactSpec::transcript("m1", "r1")], &BTreeSet::new());
+    fn a_transcript_only_call_is_missing_from_the_events_and_not_agreeing() {
+        let r = reconcile(&[FactSpec::transcript("m1", "r1")], &[]);
         assert_eq!(
-            (r.calls(), r.agreeing(), r.event_only(), r.transcript_only()),
+            (
+                r.calls(),
+                r.agreeing(),
+                r.missing_from_record(),
+                r.missing_from_events()
+            ),
             (1, 0, 0, 1)
         );
     }
 
     #[test]
-    fn a_call_in_both_paths_with_differing_tokens_is_both_with_findings() {
+    fn a_call_in_both_paths_with_differing_tokens_is_in_disagreement() {
         let r = reconcile(
             &[
                 FactSpec::event("r1").tokens(1, 1, 1, 2),
                 FactSpec::transcript("m1", "r1").tokens(2, 1, 1, 2),
             ],
-            &BTreeSet::new(),
+            &[],
         );
-        assert_eq!((r.calls(), r.agreeing(), r.both_with_findings()), (1, 0, 1));
+        assert_eq!((r.calls(), r.agreeing(), r.in_disagreement()), (1, 0, 1));
         assert_eq!(r.findings().get(FindingKind::TokensDiffer), 1);
     }
 
     #[test]
-    fn a_differing_received_key_makes_an_otherwise_agreeing_call_not_agree() {
-        let differing: BTreeSet<ObservationKey> =
-            [ObservationKey::Event(request("r1"))].into_iter().collect();
+    fn a_set_apart_observation_that_is_a_difference_makes_an_agreeing_call_disagree() {
         let r = reconcile(
             &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
-            &differing,
+            &[FactSpec::event("r1").tokens(99, 1, 1, 1)],
         );
-        assert_eq!((r.calls(), r.agreeing(), r.both_with_findings()), (1, 0, 1));
+        assert_eq!((r.calls(), r.agreeing(), r.in_disagreement()), (1, 0, 1));
         assert_eq!(r.findings().get(FindingKind::DifferingReceived), 1);
     }
 
     #[test]
-    fn a_one_path_call_with_a_finding_is_counted_by_its_presence_and_by_its_finding() {
+    fn a_copy_marks_the_call_without_making_it_disagree_and_is_counted_once() {
         let r = reconcile(
-            &[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)],
-            &BTreeSet::new(),
+            &[
+                FactSpec::event("r1").session("sa"),
+                FactSpec::transcript("m1", "r1").session("sa"),
+            ],
+            &[FactSpec::transcript("m1", "r1").session("sb")],
         );
-        assert_eq!((r.event_only(), r.both_with_findings()), (1, 0));
+        assert_eq!(
+            (
+                r.calls(),
+                r.agreeing(),
+                r.agreeing_marked(),
+                r.in_disagreement()
+            ),
+            (1, 0, 1, 0)
+        );
+        assert_eq!(r.findings().get(FindingKind::Copied), 1);
+        assert_eq!(r.findings().get(FindingKind::DifferingReceived), 0);
+        assert_eq!(r.comparable_agreement(), Ratio::of(1, 1));
+        assert_eq!(r.verdict(), Verdict::Agree);
+    }
+
+    #[test]
+    fn a_one_path_call_with_a_disagreement_is_in_disagreement_and_counted_by_its_finding() {
+        let r = reconcile(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)], &[]);
+        assert_eq!(
+            (r.missing_from_record(), r.in_disagreement()),
+            (0, 1),
+            "the finding decides before the path does"
+        );
         assert_eq!(r.findings().get(FindingKind::SplitMismatch), 1);
     }
 
     #[test]
     fn a_mixed_range_counts_each_class_and_the_classes_add_up_to_the_calls() {
-        let differing: BTreeSet<ObservationKey> =
-            [ObservationKey::Event(request("r6"))].into_iter().collect();
         let r = reconcile(
             &[
                 // r1, r2: agree
@@ -299,32 +367,42 @@ mod tests {
                 FactSpec::transcript("m1", "r2"),
                 // r3: event only
                 FactSpec::event("r3"),
-                // r4, r5: transcript only (r5 has several transcripts)
+                // r4: transcript only; r5: transcript only with several
+                // transcripts, which is a disagreement
                 FactSpec::transcript("m1", "r4"),
                 FactSpec::transcript("m1", "r5"),
                 FactSpec::transcript("m2", "r5"),
-                // r6: both, differing received
+                // r6: both, a different observation set apart
                 FactSpec::event("r6"),
                 FactSpec::transcript("m1", "r6"),
                 // r7: both, tokens differ
                 FactSpec::event("r7").tokens(1, 1, 1, 2),
                 FactSpec::transcript("m1", "r7").tokens(9, 1, 1, 2),
+                // r8: both, copied into another session
+                FactSpec::event("r8").session("sa"),
+                FactSpec::transcript("m1", "r8").session("sa"),
             ],
-            &differing,
+            &[
+                FactSpec::event("r6").tokens(99, 1, 1, 1),
+                FactSpec::transcript("m1", "r8").session("sb"),
+            ],
         );
-        assert_eq!(r.calls(), 7);
+        assert_eq!(r.calls(), 8);
         assert_eq!(r.agreeing(), 2);
-        assert_eq!(r.event_only(), 1);
-        assert_eq!(r.transcript_only(), 2);
-        assert_eq!(r.both_with_findings(), 2);
-        assert_classes_add_up(&r, 7);
-        assert_eq!(r.agreement(), Ratio::of(2, 7));
+        assert_eq!(r.agreeing_marked(), 1);
+        assert_eq!(r.missing_from_record(), 1);
+        assert_eq!(r.missing_from_events(), 1);
+        assert_eq!(r.in_disagreement(), 3);
+        assert_classes_add_up(&r, 8);
+        assert_eq!(r.comparable(), 8);
+        assert_eq!(r.comparable_agreement(), Ratio::of(3, 8));
         assert_eq!(
             r.findings().get(FindingKind::SeveralTranscriptObservations),
             1
         );
         assert_eq!(r.findings().get(FindingKind::DifferingReceived), 1);
         assert_eq!(r.findings().get(FindingKind::TokensDiffer), 1);
+        assert_eq!(r.findings().get(FindingKind::Copied), 1);
     }
 
     #[test]
@@ -336,10 +414,10 @@ mod tests {
                 FactSpec::event("r2"),
                 FactSpec::transcript("m1", "r2"),
             ],
-            &BTreeSet::new(),
+            &[],
         );
         assert_eq!(r.agreeing(), r.calls());
-        assert_eq!(r.agreement(), Ratio::of(2, 2));
+        assert_eq!(r.comparable_agreement(), Ratio::of(2, 2));
     }
 
     #[test]
@@ -353,10 +431,10 @@ mod tests {
                 FactSpec::event("r3"),
                 FactSpec::transcript("m1", "r3"),
             ],
-            &BTreeSet::new(),
+            &[],
         );
         assert_eq!(r.findings().get(FindingKind::FieldsDiffer), 2);
-        assert_eq!((r.agreeing(), r.both_with_findings()), (1, 2));
+        assert_eq!((r.agreeing(), r.in_disagreement()), (1, 2));
     }
 
     #[test]
@@ -366,11 +444,11 @@ mod tests {
                 FactSpec::event("r1").split(1, 1),
                 FactSpec::transcript("m1", "r1").split(2, 0),
             ],
-            &BTreeSet::new(),
+            &[],
         );
         assert_eq!(r.findings().get(FindingKind::SplitDiffers), 1);
         assert_eq!(r.findings().get(FindingKind::TokensDiffer), 0);
-        assert_eq!((r.agreeing(), r.both_with_findings()), (0, 1));
+        assert_eq!((r.agreeing(), r.in_disagreement()), (0, 1));
     }
 
     // ---- standing and verdict -------------------------------------------
@@ -381,20 +459,22 @@ mod tests {
             Standing::ALL,
             [
                 Standing::Agrees,
-                Standing::EventOnly,
-                Standing::TranscriptOnly,
-                Standing::BothWithFindings,
+                Standing::AgreesMarked,
+                Standing::MissingFromRecord,
+                Standing::MissingFromEvents,
+                Standing::Disagrees,
             ]
         );
     }
 
     #[test]
-    fn only_the_agreeing_standing_answers_agree() {
+    fn only_the_standings_that_agree_answer_agree() {
         assert_eq!(Standing::Agrees.verdict(), Verdict::Agree);
+        assert_eq!(Standing::AgreesMarked.verdict(), Verdict::Agree);
         for standing in [
-            Standing::EventOnly,
-            Standing::TranscriptOnly,
-            Standing::BothWithFindings,
+            Standing::MissingFromRecord,
+            Standing::MissingFromEvents,
+            Standing::Disagrees,
         ] {
             assert_eq!(standing.verdict(), Verdict::Disagree, "{standing:?}");
         }
@@ -402,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_range_with_no_calls_has_nothing_in_any_standing_and_agrees() {
-        let r = reconcile(&[], &BTreeSet::new());
+        let r = reconcile(&[], &[]);
         for standing in Standing::ALL {
             assert_eq!(r.standings().get(standing), 0, "{standing:?}");
         }
@@ -422,27 +502,47 @@ mod tests {
         ]);
         let r = Reconciliation::of(&calls);
         // r1 agrees, r2 is seen by the events only, r3 by the transcript only,
-        // r4 by both with differing tokens: one call in each standing.
+        // r4 by both with differing tokens. None has a note, so none stands in
+        // `AgreesMarked`.
         assert_eq!(r.standings().get(Standing::Agrees), 1);
-        assert_eq!(r.standings().get(Standing::EventOnly), 1);
-        assert_eq!(r.standings().get(Standing::TranscriptOnly), 1);
-        assert_eq!(r.standings().get(Standing::BothWithFindings), 1);
+        assert_eq!(r.standings().get(Standing::AgreesMarked), 0);
+        assert_eq!(r.standings().get(Standing::MissingFromRecord), 1);
+        assert_eq!(r.standings().get(Standing::MissingFromEvents), 1);
+        assert_eq!(r.standings().get(Standing::Disagrees), 1);
         assert_eq!(r.standings().total(), 4);
         assert_classes_add_up(&r, 4);
     }
 
     #[test]
-    fn the_verdict_is_agree_exactly_when_every_call_agrees() {
-        let ranges = [
-            (vec![], Verdict::Agree),
+    fn the_verdict_is_agree_exactly_when_no_call_stands_where_it_answers_disagree() {
+        let copy_pair = || {
+            (
+                vec![
+                    FactSpec::event("r1").session("sa"),
+                    FactSpec::transcript("m1", "r1").session("sa"),
+                ],
+                vec![FactSpec::transcript("m1", "r1").session("sb")],
+            )
+        };
+        let (copy_stored, copy_apart) = copy_pair();
+        let ranges: Vec<(Vec<FactSpec>, Vec<FactSpec>, Verdict)> = vec![
+            (vec![], vec![], Verdict::Agree),
             (
                 vec![FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
+                vec![],
                 Verdict::Agree,
             ),
-            (vec![FactSpec::event("r1")], Verdict::Disagree),
-            (vec![FactSpec::transcript("m1", "r1")], Verdict::Disagree),
+            // a copy is a note, which does not make the range answer no
+            (copy_stored, copy_apart, Verdict::Agree),
+            (vec![FactSpec::event("r1")], vec![], Verdict::Disagree),
+            (
+                vec![FactSpec::transcript("m1", "r1")],
+                vec![],
+                Verdict::Disagree,
+            ),
             (
                 vec![FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)],
+                vec![],
                 Verdict::Disagree,
             ),
             (
@@ -450,6 +550,7 @@ mod tests {
                     FactSpec::transcript("m1", "r1"),
                     FactSpec::transcript("m2", "r1"),
                 ],
+                vec![],
                 Verdict::Disagree,
             ),
             (
@@ -457,6 +558,7 @@ mod tests {
                     FactSpec::event("r1").tokens(1, 1, 1, 1),
                     FactSpec::transcript("m1", "r1").tokens(2, 1, 1, 1),
                 ],
+                vec![],
                 Verdict::Disagree,
             ),
             (
@@ -465,35 +567,45 @@ mod tests {
                     FactSpec::transcript("m1", "r1"),
                     FactSpec::event("r2"),
                 ],
+                vec![],
                 Verdict::Disagree,
             ),
         ];
-        for (number, (specs, expected)) in ranges.iter().enumerate() {
-            let r = reconcile(specs, &BTreeSet::new());
+        for (number, (stored, apart, expected)) in ranges.iter().enumerate() {
+            let r = reconcile(stored, apart);
             assert_eq!(r.verdict(), *expected, "range {number}");
-            // The condition the exit code used to be decided by.
-            let all_agree = r.agreeing() == r.calls();
-            assert_eq!(r.verdict() == Verdict::Agree, all_agree, "range {number}");
         }
     }
 
     #[test]
-    fn a_one_path_call_with_a_finding_makes_the_verdict_disagree() {
+    fn a_one_path_call_with_a_disagreement_makes_the_verdict_disagree() {
+        let r = reconcile(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)], &[]);
+        assert_eq!(r.verdict(), Verdict::Disagree);
+    }
+
+    #[test]
+    fn a_set_apart_difference_makes_the_verdict_disagree() {
         let r = reconcile(
-            &[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)],
-            &BTreeSet::new(),
+            &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
+            &[FactSpec::event("r1").tokens(99, 1, 1, 1)],
         );
         assert_eq!(r.verdict(), Verdict::Disagree);
     }
 
     #[test]
-    fn a_differing_received_key_makes_the_verdict_disagree() {
-        let differing: BTreeSet<ObservationKey> =
-            [ObservationKey::Event(request("r1"))].into_iter().collect();
-        let r = reconcile(
-            &[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")],
-            &differing,
+    fn the_totals_do_not_change_when_a_response_is_copied() {
+        // R14: a copy is one call, so the number of calls and of every figure is
+        // the same with the copy as without it.
+        let stored = [
+            FactSpec::event("r1").session("sa"),
+            FactSpec::transcript("m1", "r1").session("sa"),
+        ];
+        let without = reconcile(&stored, &[]);
+        let with = reconcile(
+            &stored,
+            &[FactSpec::transcript("m1", "r1").session("sb").prompt("pb")],
         );
-        assert_eq!(r.verdict(), Verdict::Disagree);
+        assert_eq!(without.calls(), with.calls());
+        assert_eq!(with.calls(), 1);
     }
 }

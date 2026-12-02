@@ -722,8 +722,6 @@ impl<'a> Pricing<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::domain::call::{Calls, Finding};
     use crate::domain::observation::fixtures::FactSpec;
@@ -810,7 +808,7 @@ mod tests {
             .iter()
             .zip(1u128..)
             .map(|(spec, n)| spec.observation(n));
-        Calls::from_observations(observations, &BTreeSet::new()).expect("no duplicate key")
+        Calls::from_evidence(observations, Vec::new()).expect("no duplicate key")
     }
 
     fn call_of(specs: &[FactSpec]) -> Call {
@@ -1307,7 +1305,7 @@ mod tests {
         let reversed = call_of(&[cached(event(SMALL)).split(10, 30)]);
         assert!(!reversed.findings().has(FindingKind::SplitMismatch));
         assert_eq!(priced(&table, &reversed), dec("0.00024"));
-        // The limit of this test: through `Calls::from_observations` the
+        // The limit of this test: through `Calls::from_evidence` the
         // finding and a recomputation of the sum always agree, so the calls
         // above cannot tell reading the finding from recomputing. The next
         // test can.

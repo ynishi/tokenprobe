@@ -992,7 +992,8 @@ fn a_call_whose_counts_differ_between_the_paths_has_the_finding_and_the_events_v
     let calls = calls_of(&ledger);
 
     let changed = call_of(&calls, &request("ee02", 2));
-    assert_eq!(changed.standing(), Standing::BothWithFindings);
+    // A finding that points to a disagreement puts the call in disagreement.
+    assert_eq!(changed.standing(), Standing::Disagrees);
     assert!(changed.findings().has(FindingKind::TokensDiffer));
     assert_eq!(tokens_of(changed), TokenCounts::new(11, 20, 30, 40));
     let diff = changed

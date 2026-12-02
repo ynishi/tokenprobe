@@ -69,10 +69,10 @@
 //! # Read path
 //!
 //! ```text
-//! all(scope)  walk facts/v1 ──> read, map every document ──> keep the scope
+//! all()       walk facts/v1 ──> read, map every document, whatever its session
 //!                           ──> order by canonical key
-//! keys()      walk differing/v1 ──> read, map and check EVERY record
-//!                           ──> the keys, each once however many records
+//! received()  walk differing/v1 ──> read, map and check EVERY record
+//!                           ──> the observations, each record once
 //! count()     list unreadable/v1 ──> read, map and check EVERY record
 //!                           ──> the number of records
 //! ```
@@ -208,7 +208,6 @@
 
 mod dto;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -217,13 +216,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use crate::app::ports::{
-    DifferingLog, Envelope, FactStore, InputDigest, PutOutcome, Scope, StoreError, UnreadableInput,
+    DifferingLog, Envelope, FactStore, InputDigest, PutOutcome, StoreError, UnreadableInput,
     UnreadableLog,
 };
 use crate::domain::hex::lower_hex;
 use crate::domain::ids::ObservationId;
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::observation::{Fact, FactField, Observation, ObservationKey, SourcePath};
+use crate::domain::observation::{FactField, Observation, ObservationKey, SourcePath};
 
 /// Makes the temporary names of the records written by this process differ.
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -427,16 +426,14 @@ impl FactStore for FileLedger {
         }
     }
 
-    fn all(&self, scope: &Scope) -> Result<Vec<Observation>, StoreError> {
+    fn all(&self) -> Result<Vec<Observation>, StoreError> {
         let mut found: Vec<(String, Observation)> = Vec::new();
         for entry in leaf_entries(&self.facts_root())? {
             if entry.kind != EntryKind::Document {
                 continue;
             }
             let observation = self.read_fact_file(&entry.path)?;
-            if in_scope(scope, observation.fact()) {
-                found.push((observation.key().canonical(), observation));
-            }
+            found.push((observation.key().canonical(), observation));
         }
         found.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(found
@@ -463,14 +460,14 @@ impl DifferingLog for FileLedger {
         Ok(())
     }
 
-    fn keys(&self) -> Result<BTreeSet<ObservationKey>, StoreError> {
-        let mut keys = BTreeSet::new();
+    fn received(&self) -> Result<Vec<Observation>, StoreError> {
+        let mut found = Vec::new();
         for entry in leaf_entries(&self.differing_root())? {
             if entry.kind == EntryKind::Document {
-                keys.insert(self.read_differing_file(&entry.path)?.key().clone());
+                found.push(self.read_differing_file(&entry.path)?);
             }
         }
-        Ok(keys)
+        Ok(found)
     }
 }
 
@@ -501,14 +498,6 @@ impl UnreadableLog for FileLedger {
             }
         }
         Ok(count)
-    }
-}
-
-/// Whether `fact` belongs to `scope`.
-fn in_scope(scope: &Scope, fact: &Fact) -> bool {
-    match scope {
-        Scope::All => true,
-        Scope::Session(session) => fact.session() == session,
     }
 }
 

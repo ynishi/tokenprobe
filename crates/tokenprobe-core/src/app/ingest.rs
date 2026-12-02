@@ -234,7 +234,7 @@ mod tests {
             [spec.build(), spec.clone().tokens(99, 5, 3, 2).build()],
         )
         .expect("ingested");
-        let kept = store.all(&crate::app::ports::Scope::All).expect("all");
+        let kept = store.all().expect("all");
         assert_eq!(kept, vec![spec.observation(1)]);
     }
 

@@ -136,8 +136,17 @@
 //! report puts every figure beside what it rests on: how many calls were
 //! added into it and how many were left out because the record does not carry
 //! the value (a call without a value is never added as zero). With `--session`
-//! only the calls of that session are in the report; an id the ledger holds no
-//! call of gives a report of 0 calls, and an id the ledger refuses (see
+//! only the calls of that session are in the report: the calls are put together
+//! from the whole ledger first, and a call is in the range of the session it
+//! has, which is the session its event names when it has an event (ADR-57), and
+//! not of every session an observation of it names. So the same call, with the
+//! same marks, is in the whole report and in the report of its session, and in
+//! no other. A call whose event and whose record name different sessions, and
+//! which is not a copy, is in the range of the event's session only, with a
+//! `fields_differ` finding. For a call with an event, a response copied into
+//! several sessions is read the same whatever order the records were imported
+//! in (see Limitations for what the order still decides). An id the ledger holds
+//! no call of gives a report of 0 calls, and an id the ledger refuses (see
 //! [`domain::ids::SessionId`]) is an error. With `--prices` the report also
 //! computes a cost from a price table you wrote (see "With a price table"
 //! below); without it the output is as described here and no cost is computed.
@@ -190,7 +199,7 @@
 //!  "runs":[{"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"main"},"calls":1,<figures>,"findings":{<findings>}},
 //!          {"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"agent","id":"…","parent":{"kind":"main"}},"calls":2,<figures>,"findings":{<findings>}}],
 //!  "findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,
-//!              "fields_differ":0,"split_mismatch":0,"differing_received":0},
+//!              "fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},
 //!  "without_prompt":0,"unreadable_records":0,
 //!  "cost":{"computed":{"state":"not_computed","reason":"no price table"},
 //!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
@@ -311,25 +320,34 @@
 //!
 //! Matches the calls the two paths received, the events of the provider and the
 //! session records, by request id, and lists the calls they do not agree about,
-//! each with its reason. A call does not agree when one path alone saw it, or
-//! when both saw it and something was found about it (a finding, as in
-//! [`domain::call::Finding`]); whether a call agrees, the counts and the ratio
-//! are the core's ([`domain::reconcile::Reconciliation`]), as the rules of
-//! `src/cli/mod.rs` say. `--session` and the handling of an id the
-//! ledger refuses are those of `report`.
+//! each with its reason, and apart those they agree about with something to tell.
+//! Where a call stands is the core's ([`domain::call::Call::standing`]), from
+//! the findings it carries and the paths that saw it, and the member of the
+//! output that counts it is named below. Which way a kind of finding points,
+//! toward a disagreement or as a note, is declared once, by
+//! [`domain::call::FindingKind::bearing`]; `copied` is the note. The counts, the
+//! ratio and the answer are the core's ([`domain::reconcile::Reconciliation`]),
+//! as the rules of `src/cli/mod.rs` say. A finding that points to a disagreement
+//! decides before the paths do: a call that only the events saw, with a split
+//! that does not add up, or that only the records saw, with several observations,
+//! is `in_disagreement`, not `missing_from_record` or `missing_from_events`.
+//! `--session` and the handling of an id the ledger refuses are those of
+//! `report`.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger reconcile
 //! ledger: ledger (from argument)
 //! session: all
-//! calls: 4
+//! calls: 5
 //! agreeing: 3
-//! event only: 0
-//! transcript only: 0
-//! both with findings: 1
-//! agreement: 3 of 4
+//! agreeing with marks: 1
+//! missing from the record: 0
+//! missing from the events: 0
+//! in disagreement: 1
+//! agreement of comparable calls: 4 of 5
 //! findings:
 //!   event and transcript tokens differ: 1
+//!   the same response is in another session's record: 1
 //! unreadable records: 0
 //! calls that do not agree:
 //! call: req_ee0200000000000000000001
@@ -337,6 +355,12 @@
 //!   run: main
 //!   seen by: event and transcript
 //!   reason: event and transcript tokens differ: event input 5, output 2, cache read 3, cache write 4, total 14; transcript input 1, output 2, cache read 3, cache write 4, total 10
+//! calls noted:
+//! call: req_ee0200000000000000000003
+//!   session: e1000000-0000-4000-8000-000000000000
+//!   run: main
+//!   seen by: event and transcript
+//!   note: copied into the record of session f2000000-0000-4000-8000-000000000000; the event names the session it came from
 //! $ echo $?
 //! 1
 //! ```
@@ -347,16 +371,24 @@
 //!
 //! ```text
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
-//!  "calls":4,"agreeing":3,"event_only":0,"transcript_only":0,"both_with_findings":1,
-//!  "agreement":{"numerator":3,"denominator":4},
+//!  "calls":5,"agreeing":3,"agreeing_marked":1,"missing_from_record":0,
+//!  "missing_from_events":0,"in_disagreement":1,
+//!  "comparable_agreement":{"numerator":4,"denominator":5},
 //!  "findings":{<findings>},
 //!  "unreadable_records":0,
-//!  "disagreeing":[{"request_id":"req_ee0200000000000000000001",
+//!  "not_agreeing":[{"request_id":"req_ee0200000000000000000001",
 //!                  "session":"e1000000-0000-4000-8000-000000000000",
-//!                  "run":{"kind":"main"},"presence":"both","tokens_absent":null,
+//!                  "run":{"kind":"main"},"presence":"both","standing":"in_disagreement",
+//!                  "tokens_absent":null,
 //!                  "reasons":[{"kind":"tokens_differ",
 //!                    "event":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14},
-//!                    "transcript":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10}}]}]}
+//!                    "transcript":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10}}]}],
+//!  "noted":[{"request_id":"req_ee0200000000000000000003",
+//!            "session":"e1000000-0000-4000-8000-000000000000",
+//!            "run":{"kind":"main"},"presence":"both","standing":"agreeing_marked",
+//!            "tokens_absent":null,
+//!            "reasons":[{"kind":"copied","direction":"from_event",
+//!                        "sessions":["f2000000-0000-4000-8000-000000000000"]}]}]}
 //! ```
 //!
 //! | member | meaning |
@@ -364,19 +396,25 @@
 //! | `v` | the version of the document, 1 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
-//! | `calls` | the calls in the range; it is `agreeing + event_only + transcript_only + both_with_findings`, every call being in exactly one of the four |
+//! | `calls` | the calls in the range; it is `agreeing + agreeing_marked + missing_from_record + missing_from_events + in_disagreement`, every call being in exactly one of them |
 //! | `agreeing` | calls both paths observed with nothing found |
-//! | `event_only`, `transcript_only` | calls only the events, or only the session records, observed |
-//! | `both_with_findings` | calls both paths observed, with a finding |
-//! | `agreement` | `agreeing` over `calls` as the two numbers, `numerator` and `denominator`, never as a quotient; `null` when there are no calls, the text says `no calls` |
-//! | `findings` | how many calls carry each kind of finding, the calls seen by one path only included; the same members as the `findings` of `report` |
+//! | `agreeing_marked` | calls both paths observed that carry only notes (a `copied` mark), which do not count against the agreement |
+//! | `missing_from_record` | calls only the events observed, with no finding that points to a disagreement |
+//! | `missing_from_events` | calls only the session records observed, with no finding that points to a disagreement |
+//! | `in_disagreement` | calls with a finding that points to a disagreement, whichever paths observed them |
+//! | `comparable_agreement` | `agreeing + agreeing_marked` over the calls that both paths can be asked about as the two numbers, `numerator` and `denominator`, never as a quotient; `null` when there are none, the text says `no calls` |
+//! | `findings` | how many calls carry each kind of finding, the calls seen by one path only included; the same members as the `findings` of `report`, with `copied` besides |
 //! | `unreadable_records` | records of unreadable input the ledger holds (for the whole ledger, whatever the session) |
-//! | `disagreeing` | every call that does not agree, in the order of its run (by `session`, as text, then by place, as the `runs` of `report`) and within a run by `request_id`; empty when all agree |
+//! | `not_agreeing` | every call whose standing answers no (`in_disagreement`, `missing_from_record`, `missing_from_events`), in the order of its run (by `session`, as text, then by place, as the `runs` of `report`) and within a run by `request_id`; empty when all agree |
+//! | `noted` | every call that agrees and has something to tell (`agreeing_marked`), in the same order; empty when there is none |
 //!
-//! An entry of `disagreeing` has the call's `request_id`, its `session` and its
-//! `run` (written as an entry of the `runs` of `report` writes them), its
-//! `presence` (`event_only`, `transcript_only` or `both`), `tokens_absent` and
-//! its `reasons`, in the order of their kinds. `tokens_absent` is `null` when the
+//! An entry of `not_agreeing` or of `noted` has the call's `request_id`, its
+//! `session` and its `run` (written as an entry of the `runs` of `report` writes
+//! them), its `presence` (`event_only`, `transcript_only` or `both`: which paths
+//! observed it; the `record` of `missing_from_record` is the session record,
+//! the path `transcript_only` names), its `standing` (the name of the
+//! member that counts it), `tokens_absent` and its `reasons`, in the order of
+//! their kinds. `tokens_absent` is `null` when the
 //! call has tokens, and otherwise says why it has none (`not_carried`, or
 //! `ambiguous_transcript` when several transcript observations disagree and no
 //! event chose between them); the tokens themselves are in `report`. A reason is
@@ -386,8 +424,33 @@
 //! values (tokens as in `report`, with their `total`; a split with
 //! `five_minutes` and `one_hour`), `several_transcript_observations` has the
 //! `count` of the transcript observations, `fields_differ` has the `fields` that
-//! differ (`session`, `run` or `model`), and `split_mismatch` and
-//! `differing_received` have no more.
+//! differ (`session`, `run` or `model`), `copied` has the `direction` and the
+//! other `sessions` (below), and `split_mismatch` and `differing_received` have
+//! no more. In the text a reason that points to a disagreement is a `reason:`
+//! line and one that is only a note is a `note:` line.
+//!
+//! ### A response written in the records of several sessions
+//!
+//! A fork writes, in the record of the new session, the lines of the responses
+//! made before the fork, with the same message id and request id, under the new
+//! session and another prompt (as measured with Claude Code v2.1.334; ADR-56).
+//! Records of one request that differ in nothing but the session, or in the
+//! session and the prompt, are one response: the call is counted once, and
+//! carries the mark `copied` that names the other sessions, which does not count
+//! against the agreement. Two records of one session that differ in the prompt
+//! only are not a copy; that, and a difference in any other field, is
+//! `differing_received`.
+//!
+//! `copied` has a `direction`. `from_event` says the response came from the
+//! session of the call, which is the session the call's event names, and was
+//! copied into the `sessions` the mark lists. `unknown` says only that the same
+//! response is also in the records of the `sessions` listed: the call has no
+//! event, or its event names a session that none of the records holding the
+//! response is in. In the second case the difference between the event's session
+//! and the records' is marked as any difference between the paths is
+//! (`fields_differ`, `session`), so the call is in disagreement. The session of a
+//! call is the event's when it has one, so a call is in the range of one session
+//! only (see `--session` of `report`).
 //!
 //! A call in an input that could not be read appears on neither path, so it is
 //! in no count above; `unreadable_records` says how many records of unreadable
@@ -472,7 +535,7 @@
 //! | `occurred_at`, `prompt`, `tokens`, `cache_write_split`, `reported_cost` | a value of the call that may be absent, written as a pair: `value` and `absent_reason`. When the value is there, `absent_reason` is `null`. When it is not, `value` is `null` and `absent_reason` says why (`not_carried`, or `ambiguous_transcript` when several transcript observations disagree and no event chose between them); it is never written as 0 or left out. `occurred_at` is the time as the nanoseconds since the Unix epoch, in a string, so that a reader whose numbers are floats loses none of them; `tokens` and `cache_write_split` are written as in `report` (`tokens` with its `total`) and `reported_cost` as there, from the provider's report only |
 //! | `presence` | which paths observed the call: `event_only`, `transcript_only` or `both` |
 //! | `computed_cost` | what the price table made of the call; see below |
-//! | `marks` | what was found about the call, in the order of the kinds: a list of the same form as the `reasons` of an entry of `reconcile` (each with its `kind` and the values the finding carries, both paths' values included); empty when nothing was found. It is not the `findings` of `report`, which counts calls by kind. A mark marks a value of the call and never removes one |
+//! | `marks` | what was found about the call, in the order of the kinds: a list of the same form as the `reasons` of an entry of `reconcile` (each with its `kind` and the values the finding carries, both paths' values included); empty when nothing was found. It is not the `findings` of `report`, which counts calls by kind. A mark marks a value of the call and never removes one. A response written in the records of several sessions is one call, with the mark `copied` and its `direction` and `sessions` (see `reconcile`); a mark that is only a note does not mean the call's values are not sure |
 //! | `calls` (end) | how many lines of calls the document holds, as the core counts the calls |
 //!
 //! `computed_cost` has a `state`, and the members that go with it:
@@ -762,8 +825,8 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
-//! | 1 | the command answered no: `reconcile` found a call the two paths do not agree about. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
+//! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed (`in_disagreement`, `missing_from_record`, `missing_from_events`). It is an answer, not a failure: the whole output is on standard output and standard error is empty |
 //! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
@@ -774,7 +837,19 @@
 //! The `v` member of each JSON document is its version, 1. A member may be
 //! added without raising `v` only when a reader that ignores members it does
 //! not know stays correct. A member's meaning or type changes only with `v`
-//! raised. The text
+//! raised. Until the first release, a member's meaning may change without `v`
+//! being raised; from the first release on, the rule above holds. A member whose
+//! meaning changed under this exception was given a new name, so that a reader
+//! of the old name is not silently wrong: in `reconcile`, `event_only` became
+//! `missing_from_record`, `transcript_only` became `missing_from_events`,
+//! `both_with_findings` became `in_disagreement` (a call with a finding that
+//! points to a disagreement is counted there whichever paths saw it),
+//! `agreement` became `comparable_agreement` (it counts `agreeing_marked` too)
+//! and `disagreeing` became `not_agreeing` (a call that agrees with a note is in
+//! `noted`). `differing_received` of `findings` and of the marks keeps its name
+//! and its meaning gets narrower: what a fork copies is `copied` now, and
+//! `differing_received` is a different observation of the same call that is not
+//! a copy. The text
 //! output is for a person and carries no such promise: read the JSON.
 //!
 //! The stream of `export` is one document, made of all its lines, and its version
@@ -793,7 +868,10 @@
 //! that attribute says so. An attribute under `tokenprobe.` may be added, which
 //! a reader that looks attributes up by name does not see. A line has no version
 //! of its own to raise, so the meaning or the type of an attribute under
-//! `tokenprobe.` is not changed: a change of meaning is a new name.
+//! `tokenprobe.` is not changed: a change of meaning is a new name. The one
+//! exception is the exception to the rule of `v` above, which holds until the
+//! first release: `differing_received` among the kinds of `tokenprobe.marks`
+//! means what is not a copy now, and no release has called a copy by it.
 //!
 //! # Security
 //!
@@ -893,11 +971,20 @@
 //!   process on the machine that is not a browser page can still send events.
 //! - Nothing is written to the settings of Claude Code or the shell: `setup`
 //!   only prints.
-//! - `--session` selects observations, before the calls are put together (as it
-//!   does for `report`). A call whose event and whose record name different
-//!   sessions is, over the whole ledger, a call both paths observed, with a
-//!   `fields_differ` finding; with `--session` it is a call one path observed,
-//!   under the session that path names.
+//! - What the order of the imports decides, the observation received first
+//!   being the fact (ADR-43): (a) in a call with no event (a ledger made from
+//!   the session records alone), the session and the prompt of the call are
+//!   those of the record imported first, so which session a response written in
+//!   the records of several sessions (what a fork writes) belongs to follows the
+//!   order (and, within one import, the order of the names of the files); (b)
+//!   the values of a different observation of one call that is not a copy;
+//!   (c) in a call with no event that has records of two message ids, only one
+//!   of them copied, whether the session of the copied one differs from the
+//!   call's is marked by the order (the call is in disagreement either way). A
+//!   call with an event is read the same whatever the order, for what a copy
+//!   says. The record does not say which session a fork came from, and no
+//!   direction is claimed without an event; it has not been measured whether it
+//!   holds a field that does.
 //! - A sum of the token counts of a finding that does not fit in 64 bits gives
 //!   no answer: `reconcile` fails with exit 2 instead of printing it.
 #![warn(missing_docs)]

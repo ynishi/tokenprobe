@@ -17,8 +17,8 @@
 //!     │   ──next─────────> IdSource        the id an observation is given
 //!     └   ──now──────────> Clock           when it was received
 //!
-//!   calls  ──all─────────> FactStore
-//!          ──keys────────> DifferingLog
+//!   calls  ──all─────────> FactStore       every observation, whatever the session
+//!          ──received────> DifferingLog    every observation set apart, whole
 //! ```
 //!
 //! Invariants:
@@ -66,19 +66,21 @@
 //!   adapter reads; the reason says what it is, and the adapter's own
 //!   documentation says what it takes.
 
-use std::collections::BTreeSet;
-
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
+use crate::domain::observation::{Fact, FactField, Observation};
 use crate::domain::time::Timestamp;
 
 /// The range of the ledger a read covers.
+///
+/// It is chosen after the calls are put together, by the session of each call,
+/// and never by the session of each observation (ADR-57): a store or a log
+/// does not know it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     /// Everything the ledger holds.
     All,
-    /// The facts of one session.
+    /// The calls of one session.
     Session(SessionId),
 }
 
@@ -228,8 +230,12 @@ pub trait FactStore {
     fn put(&self, observation: &Observation, envelope: &Envelope)
     -> Result<PutOutcome, StoreError>;
 
-    /// The observations in `scope`, in the order of their keys' canonical text.
-    fn all(&self, scope: &Scope) -> Result<Vec<Observation>, StoreError>;
+    /// Every observation, whatever its session, in the order of their keys'
+    /// canonical text.
+    ///
+    /// A range is not the store's to choose: it is chosen after the calls are
+    /// put together (ADR-57).
+    fn all(&self) -> Result<Vec<Observation>, StoreError>;
 }
 
 /// The keeper of differing observations: received for a key that was taken, by
@@ -245,13 +251,15 @@ pub trait DifferingLog {
         fields: &NonEmpty<FactField>,
     ) -> Result<(), StoreError>;
 
-    /// Every key for which a differing observation was recorded.
+    /// Every observation that was recorded, whole, in no particular order.
     ///
-    /// A key recorded many times appears once: the unit is the key. It does not
-    /// depend on a scope: a differing observation can differ in the session
-    /// itself, and the mark on a call must not depend on which range is asked
-    /// for. Keys of calls outside the range are ignored by the call builder.
-    fn keys(&self) -> Result<BTreeSet<ObservationKey>, StoreError>;
+    /// The same claim received again and again is recorded again and again, each
+    /// under its own id, and each is returned: telling that they are the same
+    /// is the call builder's, by [`crate::domain::observation::Fact::compare`].
+    /// It does not depend on a scope: a differing observation can differ in the
+    /// session itself (a copy does), and what a call says must not depend on
+    /// which range is asked for.
+    fn received(&self) -> Result<Vec<Observation>, StoreError>;
 }
 
 /// The maker of the id an observation is given when it is received.

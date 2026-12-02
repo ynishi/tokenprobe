@@ -49,7 +49,8 @@
 //! - The entry of a run in `runs` starts with `session`, then `run`, and the
 //!   text of a run starts with a line that names both (see
 //!   [`tokenprobe::domain::observation::Run`]). The entry of a call in
-//!   `disagreeing` has the same `session` and `run`, written the same way.
+//!   `not_agreeing` and of `noted` has the same `session` and `run`, written the
+//!   same way.
 //! - The machine-readable name of a kind of the core's (a kind of finding, why
 //!   a value is absent, which paths observed a call, the kind of a run, a
 //!   currency) is the one `tokenprobe::infra::wire_names` gives it: the members
@@ -67,7 +68,9 @@
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
-use tokenprobe::domain::call::{Call, Finding, FindingCounts, FindingKind, Presence};
+use tokenprobe::domain::call::{
+    Bearing, Call, Finding, FindingCounts, FindingKind, Presence, SameResponse, Standing,
+};
 use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
@@ -617,6 +620,7 @@ const fn finding_label(kind: FindingKind) -> &'static str {
         FindingKind::FieldsDiffer => "observations disagree about fields",
         FindingKind::SplitMismatch => "cache write split does not add up",
         FindingKind::DifferingReceived => "a differing observation was set apart",
+        FindingKind::Copied => "the same response is in another session's record",
     }
 }
 
@@ -798,14 +802,52 @@ pub(crate) struct ReconcileOutput {
     ledger: Location,
     session: Option<String>,
     calls: u64,
-    agreeing: u64,
-    event_only: u64,
-    transcript_only: u64,
-    both_with_findings: u64,
-    agreement: Option<RatioOutput>,
+    #[serde(flatten)]
+    standings: StandingsOutput,
+    comparable_agreement: Option<RatioOutput>,
     findings: FindingsOutput,
     unreadable_records: u64,
-    disagreeing: Vec<CallOutput>,
+    not_agreeing: Vec<CallOutput>,
+    noted: Vec<CallOutput>,
+}
+
+/// How many calls stand in each [`Standing`]: one member per standing, in the
+/// order of [`Standing::ALL`], named by `wire_names::standing`.
+#[derive(Debug, PartialEq, Eq)]
+struct StandingsOutput(Vec<(Standing, u64)>);
+
+impl Serialize for StandingsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (standing, number) in &self.0 {
+            map.serialize_entry(wire_names::standing(*standing), number)?;
+        }
+        map.end()
+    }
+}
+
+/// What the text says of a standing, in the lines of counts. The match is
+/// exhaustive, so a standing the core adds does not compile until it has a
+/// label here.
+const fn standing_label(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Agrees => "agreeing",
+        Standing::AgreesMarked => "agreeing with marks",
+        Standing::MissingFromRecord => "missing from the record",
+        Standing::MissingFromEvents => "missing from the events",
+        Standing::Disagrees => "in disagreement",
+    }
+}
+
+impl StandingsOutput {
+    fn of(reconciliation: &Reconciliation) -> Self {
+        Self(
+            Standing::ALL
+                .into_iter()
+                .map(|standing| (standing, reconciliation.standings().get(standing)))
+                .collect(),
+        )
+    }
 }
 
 /// A count over a count, as the core keeps it: the two numbers, not their
@@ -816,17 +858,30 @@ struct RatioOutput {
     denominator: u64,
 }
 
-/// One call the two paths do not agree about.
+/// One call of the lists of `reconcile`: one the paths do not agree about, or
+/// one they agree about with something to tell.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CallOutput {
     request_id: String,
     session: String,
     run: RunName,
     presence: PresenceName,
+    standing: StandingName,
     /// Why the call's tokens are absent, or `None` (JSON `null`) when it has
     /// them; the values themselves are in the call's reasons or in `report`.
     tokens_absent: Option<AbsentName>,
     reasons: Vec<FindingOutput>,
+}
+
+/// Where a call stands between the paths: written as the name
+/// `wire_names::standing` gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StandingName(Standing);
+
+impl Serialize for StandingName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::standing(self.0))
+    }
 }
 
 /// Why a value of a call is absent, as the core says it: written as the name
@@ -885,6 +940,11 @@ enum FindingOutput {
     },
     SplitMismatch,
     DifferingReceived,
+    /// The core's value is kept: it names the way the response was copied
+    /// (`wire_names::same_response`) and the other sessions.
+    Copied {
+        same: SameResponse,
+    },
 }
 
 impl PresenceName {
@@ -920,6 +980,16 @@ impl Serialize for FindingOutput {
             Self::FieldsDiffer { fields } => {
                 map.serialize_entry("fields", fields)?;
             }
+            Self::Copied { same } => {
+                map.serialize_entry("direction", wire_names::same_response(same))?;
+                let sessions: Vec<&str> = same
+                    .sessions()
+                    .as_slice()
+                    .iter()
+                    .map(SessionId::as_str)
+                    .collect();
+                map.serialize_entry("sessions", &sessions)?;
+            }
             Self::SplitMismatch | Self::DifferingReceived => {}
         }
         map.end()
@@ -938,6 +1008,7 @@ impl FindingOutput {
             Self::FieldsDiffer { .. } => FindingKind::FieldsDiffer,
             Self::SplitMismatch => FindingKind::SplitMismatch,
             Self::DifferingReceived => FindingKind::DifferingReceived,
+            Self::Copied { .. } => FindingKind::Copied,
         }
     }
 
@@ -963,7 +1034,18 @@ impl FindingOutput {
             },
             Finding::SplitMismatch => Self::SplitMismatch,
             Finding::DifferingReceived => Self::DifferingReceived,
+            Finding::Copied(same) => Self::Copied { same: same.clone() },
         })
+    }
+
+    /// How the text introduces the finding of a call: a reason when it points
+    /// to a disagreement, a note when it only tells something. The core says
+    /// which, by the bearing of the kind.
+    fn introduction(&self) -> &'static str {
+        match self.kind().bearing() {
+            Bearing::Disagreement => "reason",
+            Bearing::Note => "note",
+        }
     }
 
     /// The finding as one line of text: its label, then its values.
@@ -992,6 +1074,24 @@ impl FindingOutput {
             ),
             Self::SplitMismatch => finding_label(FindingKind::SplitMismatch).to_owned(),
             Self::DifferingReceived => finding_label(FindingKind::DifferingReceived).to_owned(),
+            Self::Copied { same } => {
+                let sessions = same.sessions().as_slice();
+                let names: Vec<&str> = sessions.iter().map(SessionId::as_str).collect();
+                let record = if sessions.len() == 1 {
+                    "the record of session"
+                } else {
+                    "the records of sessions"
+                };
+                match same {
+                    SameResponse::CopiedInto(_) => format!(
+                        "copied into {record} {}; the event names the session it came from",
+                        names.join(", ")
+                    ),
+                    SameResponse::AlsoIn(_) => {
+                        format!("the same response is also in {record} {}", names.join(", "))
+                    }
+                }
+            }
         }
     }
 }
@@ -1003,6 +1103,7 @@ impl CallOutput {
             session: call.session().as_str().to_owned(),
             run: RunName::of(call.run()),
             presence: PresenceName::of(call.presence()),
+            standing: StandingName(call.standing()),
             tokens_absent: match call.tokens() {
                 Measured::Present(_) => None,
                 Measured::Absent(reason) => Some(AbsentName::of(*reason)),
@@ -1027,7 +1128,7 @@ impl CallOutput {
             lines.push(format!("  tokens: absent ({})", reason.words()));
         }
         for reason in &self.reasons {
-            lines.push(format!("  reason: {}", reason.text()));
+            lines.push(format!("  {}: {}", reason.introduction(), reason.text()));
         }
         lines
     }
@@ -1035,34 +1136,36 @@ impl CallOutput {
 
 impl ReconcileOutput {
     /// The output for the calls of one session (or of all) that
-    /// `reconciliation` counts, with the calls that do not agree in the order
-    /// they are to be listed.
+    /// `reconciliation` counts, with the calls that do not agree and the calls
+    /// that agree with something to tell, each in the order they are to be
+    /// listed.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         reconciliation: &Reconciliation,
-        disagreeing: &[&Call],
+        not_agreeing: &[&Call],
+        noted: &[&Call],
         unreadable_records: u64,
     ) -> Result<Self, TotalsError> {
+        let listed = |calls: &[&Call]| -> Result<Vec<CallOutput>, TotalsError> {
+            calls.iter().map(|call| CallOutput::of(call)).collect()
+        };
         Ok(Self {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             calls: reconciliation.calls(),
-            agreeing: reconciliation.agreeing(),
-            event_only: reconciliation.event_only(),
-            transcript_only: reconciliation.transcript_only(),
-            both_with_findings: reconciliation.both_with_findings(),
-            agreement: reconciliation.agreement().map(|ratio| RatioOutput {
-                numerator: ratio.numerator(),
-                denominator: ratio.denominator(),
-            }),
+            standings: StandingsOutput::of(reconciliation),
+            comparable_agreement: reconciliation
+                .comparable_agreement()
+                .map(|ratio| RatioOutput {
+                    numerator: ratio.numerator(),
+                    denominator: ratio.denominator(),
+                }),
             findings: FindingsOutput::of(reconciliation.findings()),
             unreadable_records,
-            disagreeing: disagreeing
-                .iter()
-                .map(|call| CallOutput::of(call))
-                .collect::<Result<_, _>>()?,
+            not_agreeing: listed(not_agreeing)?,
+            noted: listed(noted)?,
         })
     }
 
@@ -1076,15 +1179,20 @@ impl ReconcileOutput {
                 Some(id) => format!("session: {id}"),
             },
             format!("calls: {}", self.calls),
-            format!("agreeing: {}", self.agreeing),
-            format!("event only: {}", self.event_only),
-            format!("transcript only: {}", self.transcript_only),
-            format!("both with findings: {}", self.both_with_findings),
-            match &self.agreement {
-                None => "agreement: no calls".to_owned(),
-                Some(ratio) => format!("agreement: {} of {}", ratio.numerator, ratio.denominator),
-            },
         ];
+        lines.extend(
+            self.standings
+                .0
+                .iter()
+                .map(|(standing, number)| format!("{}: {number}", standing_label(*standing))),
+        );
+        lines.push(match &self.comparable_agreement {
+            None => "agreement of comparable calls: no calls".to_owned(),
+            Some(ratio) => format!(
+                "agreement of comparable calls: {} of {}",
+                ratio.numerator, ratio.denominator
+            ),
+        });
         let findings = self.findings.nonzero();
         if findings.is_empty() {
             lines.push("findings: no findings".to_owned());
@@ -1095,12 +1203,17 @@ impl ReconcileOutput {
             }
         }
         lines.push(format!("unreadable records: {}", self.unreadable_records));
-        if self.disagreeing.is_empty() {
-            lines.push("calls that do not agree: none".to_owned());
-        } else {
-            lines.push("calls that do not agree:".to_owned());
-            for call in &self.disagreeing {
-                lines.extend(call.lines());
+        for (heading, calls) in [
+            ("calls that do not agree", &self.not_agreeing),
+            ("calls noted", &self.noted),
+        ] {
+            if calls.is_empty() {
+                lines.push(format!("{heading}: none"));
+            } else {
+                lines.push(format!("{heading}:"));
+                for call in calls {
+                    lines.extend(call.lines());
+                }
             }
         }
         lines.join("\n")
@@ -1570,6 +1683,10 @@ mod tests {
     }
 
     fn findings(tokens_differ: u64, differing_received: u64) -> FindingsOutput {
+        findings_with(tokens_differ, differing_received, 0)
+    }
+
+    fn findings_with(tokens_differ: u64, differing_received: u64, copied: u64) -> FindingsOutput {
         FindingsOutput(
             FindingKind::ALL
                 .into_iter()
@@ -1577,6 +1694,7 @@ mod tests {
                     let number = match kind {
                         FindingKind::TokensDiffer => tokens_differ,
                         FindingKind::DifferingReceived => differing_received,
+                        FindingKind::Copied => copied,
                         _ => 0,
                     };
                     (kind, number)
@@ -1677,13 +1795,13 @@ mod tests {
             r#""tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"counted":2,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0}},"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0}},"#,
             r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
             r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
             r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1}}],"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1},"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
             r#""without_prompt":1,"unreadable_records":0,"#,
             r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         );
@@ -1701,7 +1819,7 @@ mod tests {
             r#""cache_write_split":{"value":null,"counted":0,"absent":0},"#,
             r#""reported_cost":{"value":null,"counted":0,"absent":0}},"#,
             r#""runs":[],"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0},"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
             r#""without_prompt":0,"unreadable_records":0,"#,
             r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         );
@@ -1839,14 +1957,14 @@ unreadable records: 0";
             r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
             r#""computed_cost":{"table":TABLE,"value":{"currency":"usd","amount":"0.04"},"counted":2,"absent":0,"unpriced":{NONE}},"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0}},"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0}},"#,
             r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
             r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
             r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
             r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
             r#""computed_cost":{"table":TABLE,"value":null,"counted":0,"absent":1,"unpriced":{ONE}},"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1}}],"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1},"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
             r#""without_prompt":1,"unreadable_records":0,"#,
             r#""cost":{"computed":{"state":"computed"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         )
@@ -2018,10 +2136,9 @@ run: agent a1, started by main (session s2)
 
     /// The computed cost of no calls, as the core makes it.
     fn empty_figure() -> ComputedCostFigure {
-        use std::collections::BTreeSet;
         use tokenprobe::domain::call::Calls;
         let table = price_table();
-        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let calls = Calls::from_evidence(Vec::new(), Vec::new()).expect("no calls");
         let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
         match totals.all().cost() {
             ScopeCost::Computed { figure, .. } => figure.clone(),
@@ -2118,50 +2235,103 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         tokens(input, output, cache_read, cache_write).expect("a value")
     }
 
+    fn sessions_of(texts: &[&str]) -> tokenprobe::domain::nonempty::NonEmpty<SessionId> {
+        tokenprobe::domain::nonempty::NonEmpty::new(
+            texts
+                .iter()
+                .map(|text| SessionId::try_from(*text).expect("valid session id"))
+                .collect(),
+        )
+        .expect("one session")
+    }
+
+    fn listed_call(
+        request_id: &str,
+        session: &str,
+        presence: Presence,
+        standing: Standing,
+        reasons: Vec<FindingOutput>,
+    ) -> CallOutput {
+        CallOutput {
+            request_id: request_id.to_owned(),
+            session: session.to_owned(),
+            run: main_run(),
+            presence: PresenceName(presence),
+            standing: StandingName(standing),
+            tokens_absent: None,
+            reasons,
+        }
+    }
+
     fn fixed_reconcile() -> ReconcileOutput {
+        let mut ambiguous = listed_call(
+            "r3",
+            "s1",
+            Presence::TranscriptOnly,
+            Standing::Disagrees,
+            vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
+        );
+        ambiguous.tokens_absent = Some(AbsentName(AbsentReason::AmbiguousTranscript));
+        let mut differs = listed_call(
+            "r4",
+            "s2",
+            Presence::Both,
+            Standing::Disagrees,
+            vec![FindingOutput::TokensDiffer {
+                event: token_value(1, 2, 3, 4),
+                transcript: token_value(5, 2, 3, 4),
+            }],
+        );
+        differs.run = agent_run("a1", Parent::Main);
         ReconcileOutput {
             v: 1,
             ledger: ledger(Source::Argument),
             session: None,
-            calls: 4,
-            agreeing: 1,
-            event_only: 1,
-            transcript_only: 1,
-            both_with_findings: 1,
-            agreement: Some(RatioOutput {
-                numerator: 1,
-                denominator: 4,
+            calls: 7,
+            standings: StandingsOutput(Standing::ALL.into_iter().zip([1, 2, 1, 1, 2]).collect()),
+            comparable_agreement: Some(RatioOutput {
+                numerator: 3,
+                denominator: 7,
             }),
-            findings: findings(1, 0),
+            findings: findings_with(1, 0, 2),
             unreadable_records: 2,
-            disagreeing: vec![
-                CallOutput {
-                    request_id: "r1".to_owned(),
-                    session: "s1".to_owned(),
-                    run: main_run(),
-                    presence: PresenceName(Presence::EventOnly),
-                    tokens_absent: None,
-                    reasons: Vec::new(),
-                },
-                CallOutput {
-                    request_id: "r2".to_owned(),
-                    session: "s1".to_owned(),
-                    run: main_run(),
-                    presence: PresenceName(Presence::TranscriptOnly),
-                    tokens_absent: Some(AbsentName(AbsentReason::AmbiguousTranscript)),
-                    reasons: vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
-                },
-                CallOutput {
-                    request_id: "r3".to_owned(),
-                    session: "s2".to_owned(),
-                    run: agent_run("a1", Parent::Main),
-                    presence: PresenceName(Presence::Both),
-                    tokens_absent: None,
-                    reasons: vec![FindingOutput::TokensDiffer {
-                        event: token_value(1, 2, 3, 4),
-                        transcript: token_value(5, 2, 3, 4),
+            not_agreeing: vec![
+                listed_call(
+                    "r1",
+                    "s1",
+                    Presence::EventOnly,
+                    Standing::MissingFromRecord,
+                    Vec::new(),
+                ),
+                listed_call(
+                    "r2",
+                    "s1",
+                    Presence::TranscriptOnly,
+                    Standing::MissingFromEvents,
+                    Vec::new(),
+                ),
+                ambiguous,
+                differs,
+            ],
+            noted: vec![
+                listed_call(
+                    "r5",
+                    "s1",
+                    Presence::Both,
+                    Standing::AgreesMarked,
+                    vec![FindingOutput::Copied {
+                        same: SameResponse::CopiedInto(sessions_of(&["sb"])),
                     }],
-                },
+                ),
+                listed_call(
+                    "r6",
+                    "s1",
+                    Presence::Both,
+                    Standing::AgreesMarked,
+                    vec![FindingOutput::Copied {
+                        same: SameResponse::AlsoIn(sessions_of(&["sb", "sc"])),
+                    }],
+                ),
             ],
         }
     }
@@ -2172,14 +2342,12 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
             ledger: ledger(Source::Default),
             session: Some("s1".to_owned()),
             calls: 0,
-            agreeing: 0,
-            event_only: 0,
-            transcript_only: 0,
-            both_with_findings: 0,
-            agreement: None,
+            standings: StandingsOutput(Standing::ALL.into_iter().map(|s| (s, 0)).collect()),
+            comparable_agreement: None,
             findings: findings(0, 0),
             unreadable_records: 0,
-            disagreeing: Vec::new(),
+            not_agreeing: Vec::new(),
+            noted: Vec::new(),
         }
     }
 
@@ -2187,16 +2355,20 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
     fn a_reconciliation_is_one_json_document_with_these_members_in_this_order() {
         let expected = concat!(
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"#,
-            r#""calls":4,"agreeing":1,"event_only":1,"transcript_only":1,"both_with_findings":1,"#,
-            r#""agreement":{"numerator":1,"denominator":4},"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0},"#,
+            r#""calls":7,"agreeing":1,"agreeing_marked":2,"missing_from_record":1,"#,
+            r#""missing_from_events":1,"in_disagreement":2,"#,
+            r#""comparable_agreement":{"numerator":3,"denominator":7},"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":2},"#,
             r#""unreadable_records":2,"#,
-            r#""disagreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","tokens_absent":null,"reasons":[]},"#,
-            r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
-            r#"{"request_id":"r3","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","tokens_absent":null,"#,
+            r#""not_agreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"missing_from_record","tokens_absent":null,"reasons":[]},"#,
+            r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"missing_from_events","tokens_absent":null,"reasons":[]},"#,
+            r#"{"request_id":"r3","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"in_disagreement","tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
+            r#"{"request_id":"r4","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","standing":"in_disagreement","tokens_absent":null,"#,
             r#""reasons":[{"kind":"tokens_differ","#,
             r#""event":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"#,
-            r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14}}]}]}"#,
+            r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14}}]}],"#,
+            r#""noted":[{"request_id":"r5","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","tokens_absent":null,"reasons":[{"kind":"copied","direction":"from_event","sessions":["sb"]}]},"#,
+            r#"{"request_id":"r6","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","tokens_absent":null,"reasons":[{"kind":"copied","direction":"unknown","sessions":["sb","sc"]}]}]}"#,
         );
         assert_eq!(
             serde_json::to_string(&fixed_reconcile()).expect("serializes"),
@@ -2208,15 +2380,54 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
     fn a_reconciliation_of_no_calls_has_a_null_agreement_and_the_members_stay() {
         let expected = concat!(
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"default"},"session":"s1","#,
-            r#""calls":0,"agreeing":0,"event_only":0,"transcript_only":0,"both_with_findings":0,"#,
-            r#""agreement":null,"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0},"#,
-            r#""unreadable_records":0,"disagreeing":[]}"#,
+            r#""calls":0,"agreeing":0,"agreeing_marked":0,"missing_from_record":0,"#,
+            r#""missing_from_events":0,"in_disagreement":0,"#,
+            r#""comparable_agreement":null,"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
+            r#""unreadable_records":0,"not_agreeing":[],"noted":[]}"#,
         );
         assert_eq!(
             serde_json::to_string(&empty_reconcile()).expect("serializes"),
             expected
         );
+    }
+
+    #[test]
+    fn a_copy_is_written_with_its_direction_and_the_other_sessions_and_says_it_in_words() {
+        let from_event = FindingOutput::Copied {
+            same: SameResponse::CopiedInto(sessions_of(&["sb"])),
+        };
+        assert_eq!(
+            serde_json::to_string(&from_event).expect("serializes"),
+            r#"{"kind":"copied","direction":"from_event","sessions":["sb"]}"#
+        );
+        assert_eq!(
+            from_event.text(),
+            "copied into the record of session sb; the event names the session it came from"
+        );
+        let unknown = FindingOutput::Copied {
+            same: SameResponse::AlsoIn(sessions_of(&["sb", "sc"])),
+        };
+        assert_eq!(
+            serde_json::to_string(&unknown).expect("serializes"),
+            r#"{"kind":"copied","direction":"unknown","sessions":["sb","sc"]}"#
+        );
+        assert_eq!(
+            unknown.text(),
+            "the same response is also in the records of sessions sb, sc"
+        );
+        let one = FindingOutput::Copied {
+            same: SameResponse::AlsoIn(sessions_of(&["sb"])),
+        };
+        assert_eq!(
+            one.text(),
+            "the same response is also in the record of session sb"
+        );
+        // A copy tells something about the call and is a note; a finding that
+        // points to a disagreement is a reason.
+        assert_eq!(from_event.introduction(), "note");
+        assert_eq!(FindingOutput::SplitMismatch.introduction(), "reason");
+        assert_eq!(FindingOutput::DifferingReceived.introduction(), "reason");
     }
 
     #[test]
@@ -2270,14 +2481,16 @@ lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         let expected = "\
 ledger: /tmp/ledger (from argument)
 session: all
-calls: 4
+calls: 7
 agreeing: 1
-event only: 1
-transcript only: 1
-both with findings: 1
-agreement: 1 of 4
+agreeing with marks: 2
+missing from the record: 1
+missing from the events: 1
+in disagreement: 2
+agreement of comparable calls: 3 of 7
 findings:
   event and transcript tokens differ: 1
+  the same response is in another session's record: 2
 unreadable records: 2
 calls that do not agree:
 call: r1
@@ -2288,13 +2501,28 @@ call: r2
   session: s1
   run: main
   seen by: transcript only
+call: r3
+  session: s1
+  run: main
+  seen by: transcript only
   tokens: absent (several transcript observations disagree)
   reason: several transcript observations: 2
-call: r3
+call: r4
   session: s2
   run: agent a1, started by main
   seen by: event and transcript
-  reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4, total 10; transcript input 5, output 2, cache read 3, cache write 4, total 14";
+  reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4, total 10; transcript input 5, output 2, cache read 3, cache write 4, total 14
+calls noted:
+call: r5
+  session: s1
+  run: main
+  seen by: event and transcript
+  note: copied into the record of session sb; the event names the session it came from
+call: r6
+  session: s1
+  run: main
+  seen by: event and transcript
+  note: the same response is also in the records of sessions sb, sc";
         assert_eq!(fixed_reconcile().text(), expected);
     }
 
@@ -2305,13 +2533,15 @@ ledger: /tmp/ledger (from default)
 session: s1
 calls: 0
 agreeing: 0
-event only: 0
-transcript only: 0
-both with findings: 0
-agreement: no calls
+agreeing with marks: 0
+missing from the record: 0
+missing from the events: 0
+in disagreement: 0
+agreement of comparable calls: no calls
 findings: no findings
 unreadable records: 0
-calls that do not agree: none";
+calls that do not agree: none
+calls noted: none";
         assert_eq!(empty_reconcile().text(), expected);
     }
 
