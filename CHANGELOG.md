@@ -33,6 +33,9 @@ and this project adheres to
 - `tokenprobe setup --print`: shows the environment variables that make
   Claude Code send its events to the listener, and how to undo them. It
   changes nothing.
+- `tokenprobe reconcile`: says whether the calls received as events and the
+  calls read from transcripts agree, lists each call that does not with its
+  reasons, and exits with 1 when a call does not agree.
 
 ### Fixed
 

@@ -75,10 +75,11 @@
 //! which rule decided it (`argument`, `environment` or `default`).
 //!
 //! `import` and `listen` create the directory when it does not exist. `report`
-//! does not: a directory that does not exist is an error that says there is no
-//! ledger there, and nothing is created. A directory that exists is a ledger,
-//! and one that holds nothing is a ledger with nothing in it (a report of it has
-//! no calls); opening it lays out the ledger's own directories in it.
+//! and `reconcile` do not: a directory that does not exist is an error that
+//! says there is no ledger there, and nothing is created. A directory that
+//! exists is a ledger, and one that holds nothing is a ledger with nothing in it
+//! (a report of it has no calls); opening it lays out the ledger's own
+//! directories in it.
 //!
 //! ## `import <PATH>`
 //!
@@ -171,7 +172,7 @@
 //!
 //! With `--json` the output is one document, `ReportOutput` in
 //! `src/cli/output.rs`; `<figures>` stands for the three members `tokens`,
-//! `cache_write_split` and `reported_cost`, and `<findings>` for the six counts
+//! `cache_write_split` and `reported_cost`, and `<findings>` for the counts
 //! of `findings`:
 //!
 //! ```text
@@ -208,6 +209,93 @@
 //!
 //! Counts are JSON integers. On a report of an empty ledger `calls` is 0 and
 //! `runs` is empty.
+//!
+//! ## `reconcile [--session <ID>]`
+//!
+//! Matches the calls the two paths received, the events of the provider and the
+//! session records, by request id, and lists the calls they do not agree about,
+//! each with its reason. A call does not agree when one path alone saw it, or
+//! when both saw it and something was found about it (a finding, as in
+//! [`domain::call::Finding`]); whether a call agrees, the counts and the ratio
+//! are the core's ([`domain::reconcile::Reconciliation`]), as the rules of
+//! `src/cli/mod.rs` say. `--session` and the handling of an id the
+//! ledger refuses are those of `report`.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger reconcile
+//! ledger: ledger (from argument)
+//! session: all
+//! calls: 4
+//! agreeing: 3
+//! event only: 0
+//! transcript only: 0
+//! both with findings: 1
+//! agreement: 3 of 4
+//! findings:
+//!   event and transcript tokens differ: 1
+//! unreadable records: 0
+//! calls that do not agree:
+//! call: req_ee0200000000000000000001
+//!   session: e1000000-0000-4000-8000-000000000000
+//!   run: main
+//!   seen by: event and transcript
+//!   reason: event and transcript tokens differ: event input 5, output 2, cache read 3, cache write 4, total 14; transcript input 1, output 2, cache read 3, cache write 4, total 10
+//! $ echo $?
+//! 1
+//! ```
+//!
+//! With `--json` the output is one document, `ReconcileOutput` in
+//! `src/cli/output.rs`; `<findings>` stands for the counts of the `findings` of
+//! `report`, the same members:
+//!
+//! ```text
+//! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//!  "calls":4,"agreeing":3,"event_only":0,"transcript_only":0,"both_with_findings":1,
+//!  "agreement":{"numerator":3,"denominator":4},
+//!  "findings":{<findings>},
+//!  "unreadable_records":0,
+//!  "disagreeing":[{"request_id":"req_ee0200000000000000000001",
+//!                  "session":"e1000000-0000-4000-8000-000000000000",
+//!                  "run":{"kind":"main"},"presence":"both","tokens_absent":null,
+//!                  "reasons":[{"kind":"tokens_differ",
+//!                    "event":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14},
+//!                    "transcript":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10}}]}]}
+//! ```
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
+//! | `session` | the session asked for, or `null` for all |
+//! | `calls` | the calls in the range; it is `agreeing + event_only + transcript_only + both_with_findings`, every call being in exactly one of the four |
+//! | `agreeing` | calls both paths observed with nothing found |
+//! | `event_only`, `transcript_only` | calls only the events, or only the session records, observed |
+//! | `both_with_findings` | calls both paths observed, with a finding |
+//! | `agreement` | `agreeing` over `calls` as the two numbers, `numerator` and `denominator`, never as a quotient; `null` when there are no calls, the text says `no calls` |
+//! | `findings` | how many calls carry each kind of finding, the calls seen by one path only included; the same members as the `findings` of `report` |
+//! | `unreadable_records` | records of unreadable input the ledger holds (for the whole ledger, whatever the session) |
+//! | `disagreeing` | every call that does not agree, in the order of its run (by `session`, as text, then by place, as the `runs` of `report`) and within a run by `request_id`; empty when all agree |
+//!
+//! An entry of `disagreeing` has the call's `request_id`, its `session` and its
+//! `run` (written as an entry of the `runs` of `report` writes them), its
+//! `presence` (`event_only`, `transcript_only` or `both`), `tokens_absent` and
+//! its `reasons`, in the order of their kinds. `tokens_absent` is `null` when the
+//! call has tokens, and otherwise says why it has none (`not_carried`, or
+//! `ambiguous_transcript` when several transcript observations disagree and no
+//! event chose between them); the tokens themselves are in `report`. A reason is
+//! an object, not a count as in `findings`: its `kind` is a member name of
+//! `findings`, with the values the core's finding carries and none it does not.
+//! `tokens_differ` and `split_differs` have the `event` and the `transcript`
+//! values (tokens as in `report`, with their `total`; a split with
+//! `five_minutes` and `one_hour`), `several_transcript_observations` has the
+//! `count` of the transcript observations, `fields_differ` has the `fields` that
+//! differ (`session`, `run` or `model`), and `split_mismatch` and
+//! `differing_received` have no more.
+//!
+//! A call in an input that could not be read appears on neither path, so it is
+//! in no count above; `unreadable_records` says how many records of unreadable
+//! input the ledger holds, as in `report`. It does not change the exit code: when
+//! it is not 0, an exit 0 means that every call that could be read agrees.
 //!
 //! ## `listen [--port <PORT>]`
 //!
@@ -326,12 +414,12 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked; a report of an empty ledger is 0, and so is a `listen` that was stopped by a signal |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, a total does not fit, or the output cannot be written (a closed pipe included) |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call agrees (a range with no call included), and so is a `listen` that was stopped by a signal |
+//! | 1 | the command answered no: `reconcile` found a call the two paths do not agree about. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` or `reconcile` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, a total does not fit, or the output cannot be written (a closed pipe included) |
 //!
-//! 1 is reserved for a command whose answer is "no"; no command
-//! exits with it. What was stored before a failure stays, and the same
-//! `import` can be run again once the cause is fixed.
+//! What was stored before a failure stays, and the same `import` can be run
+//! again once the cause is fixed.
 //!
 //! ## Compatibility
 //!
@@ -383,6 +471,13 @@
 //!   process on the machine that is not a browser page can still send events.
 //! - Nothing is written to the settings of Claude Code or the shell: `setup`
 //!   only prints.
+//! - `--session` selects observations, before the calls are put together (as it
+//!   does for `report`). A call whose event and whose record name different
+//!   sessions is, over the whole ledger, a call both paths observed, with a
+//!   `fields_differ` finding; with `--session` it is a call one path observed,
+//!   under the session that path names.
+//! - A sum of the token counts of a finding that does not fit in 64 bits gives
+//!   no answer: `reconcile` fails with exit 2 instead of printing it.
 #![warn(missing_docs)]
 
 pub use tokenprobe_core::*;

@@ -1,7 +1,7 @@
 //! What the commands print: the output values, as JSON and as text.
 //!
-//! [`ImportOutput`], [`ReportOutput`], [`ListeningOutput`], [`StoppedOutput`]
-//! and [`SetupOutput`] are the shape of the output. With
+//! [`ImportOutput`], [`ReportOutput`], [`ReconcileOutput`], [`ListeningOutput`],
+//! [`StoppedOutput`] and [`SetupOutput`] are the shape of the output. With
 //! `--json` a value is written as one JSON document with serde, so the types
 //! here are the only description of the document besides the tables in the
 //! "Command line" section of the crate doc, which names these types and their
@@ -26,17 +26,27 @@
 //!   the computed cost and its reason) is defined once, on its type, and both
 //!   outputs take it from there.
 //! - Nothing here adds up or counts anything: the sums and the counts of calls
-//!   (in a run, without a prompt id) are the core's totals.
+//!   are the core's totals and its [`Reconciliation`], and a ratio is its two
+//!   numbers, never a quotient.
 //! - The entry of a run in `runs` starts with `session`, then `run`, and the
 //!   text of a run starts with a line that names both (see
-//!   [`tokenprobe::domain::observation::Run`]).
+//!   [`tokenprobe::domain::observation::Run`]). The entry of a call in
+//!   `disagreeing` has the same `session` and `run`, written the same way.
+//! - The kinds of finding are named in one place, [`finding_names`]; the
+//!   members of `findings`, the labels of the text and the `kind` of a reason
+//!   of a call are those names. A reason carries the values the core's finding
+//!   carries and none it does not.
 
+use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
-use tokenprobe::domain::call::{FindingCounts, FindingKind};
+use tokenprobe::domain::call::{Call, CallField, Finding, FindingCounts, FindingKind, Presence};
 use tokenprobe::domain::cost::Currency;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
+use tokenprobe::domain::reconcile::Reconciliation;
+use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{Figure, RunTotals, Totals, TotalsError};
 
 use super::listen::Tally;
@@ -185,6 +195,40 @@ struct SplitValue {
     one_hour: u64,
 }
 
+impl TokenValue {
+    fn of(counts: &TokenCounts) -> Result<Self, TotalsError> {
+        Ok(Self {
+            input: counts.input(),
+            output: counts.output(),
+            cache_read: counts.cache_read(),
+            cache_write: counts.cache_write(),
+            total: counts.total()?,
+        })
+    }
+
+    /// `input 1, output 2, cache read 3, cache write 4, total 10`.
+    fn words(&self) -> String {
+        format!(
+            "input {}, output {}, cache read {}, cache write {}, total {}",
+            self.input, self.output, self.cache_read, self.cache_write, self.total
+        )
+    }
+}
+
+impl SplitValue {
+    fn of(split: &CacheWriteSplit) -> Self {
+        Self {
+            five_minutes: split.five_minutes(),
+            one_hour: split.one_hour(),
+        }
+    }
+
+    /// `5 minutes 2, 1 hour 2`.
+    fn words(&self) -> String {
+        format!("5 minutes {}, 1 hour {}", self.five_minutes, self.one_hour)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CostValue {
     currency: &'static str,
@@ -217,15 +261,19 @@ enum ParentName {
     Agent { id: String },
 }
 
-/// How many calls carry each kind of finding.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct FindingsOutput {
-    tokens_differ: u64,
-    split_differs: u64,
-    several_transcript_observations: u64,
-    fields_differ: u64,
-    split_mismatch: u64,
-    differing_received: u64,
+/// How many calls carry each kind of finding: one member per kind, in the order
+/// of [`FindingKind::ALL`], named by [`finding_names`].
+#[derive(Debug, PartialEq, Eq)]
+struct FindingsOutput(Vec<(FindingKind, u64)>);
+
+impl Serialize for FindingsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (kind, number) in &self.0 {
+            map.serialize_entry(finding_names(*kind).member, number)?;
+        }
+        map.end()
+    }
 }
 
 /// What the report says about cost besides the reported figure.
@@ -309,20 +357,9 @@ fn counted<V, T>(
 impl Figures {
     fn of(totals: &RunTotals) -> Result<Self, TotalsError> {
         Ok(Self {
-            tokens: counted(totals.tokens(), |counts| {
-                Ok(TokenValue {
-                    input: counts.input(),
-                    output: counts.output(),
-                    cache_read: counts.cache_read(),
-                    cache_write: counts.cache_write(),
-                    total: counts.total()?,
-                })
-            })?,
+            tokens: counted(totals.tokens(), TokenValue::of)?,
             cache_write_split: counted(totals.cache_write_split(), |split| {
-                Ok(SplitValue {
-                    five_minutes: split.five_minutes(),
-                    one_hour: split.one_hour(),
-                })
+                Ok(SplitValue::of(split))
             })?,
             reported_cost: counted(totals.reported_cost(), |cost| {
                 Ok(CostValue {
@@ -367,40 +404,67 @@ impl RunName {
     }
 }
 
+/// How a kind of finding is named in the two outputs.
+struct FindingNames {
+    /// The member of `findings` in the JSON, and the `kind` of a reason.
+    member: &'static str,
+    /// What the text says, in the lines of counts and in the line of a call.
+    label: &'static str,
+}
+
+/// The one place a kind of finding gets its names. The match is exhaustive, so
+/// a kind the core adds does not compile until it is named here.
+const fn finding_names(kind: FindingKind) -> FindingNames {
+    match kind {
+        FindingKind::TokensDiffer => FindingNames {
+            member: "tokens_differ",
+            label: "event and transcript tokens differ",
+        },
+        FindingKind::SplitDiffers => FindingNames {
+            member: "split_differs",
+            label: "event and transcript cache write splits differ",
+        },
+        FindingKind::SeveralTranscriptObservations => FindingNames {
+            member: "several_transcript_observations",
+            label: "several transcript observations",
+        },
+        FindingKind::FieldsDiffer => FindingNames {
+            member: "fields_differ",
+            label: "observations disagree about fields",
+        },
+        FindingKind::SplitMismatch => FindingNames {
+            member: "split_mismatch",
+            label: "cache write split does not add up",
+        },
+        FindingKind::DifferingReceived => FindingNames {
+            member: "differing_received",
+            label: "a differing observation was set apart",
+        },
+    }
+}
+
+/// What the text says of a kind of finding.
+const fn finding_label(kind: FindingKind) -> &'static str {
+    finding_names(kind).label
+}
+
 impl FindingsOutput {
     fn of(counts: &FindingCounts) -> Self {
-        Self {
-            tokens_differ: counts.get(FindingKind::TokensDiffer),
-            split_differs: counts.get(FindingKind::SplitDiffers),
-            several_transcript_observations: counts.get(FindingKind::SeveralTranscriptObservations),
-            fields_differ: counts.get(FindingKind::FieldsDiffer),
-            split_mismatch: counts.get(FindingKind::SplitMismatch),
-            differing_received: counts.get(FindingKind::DifferingReceived),
-        }
+        Self(
+            FindingKind::ALL
+                .into_iter()
+                .map(|kind| (kind, counts.get(kind)))
+                .collect(),
+        )
     }
 
     /// The labels of the findings that are not zero, with their counts.
     fn nonzero(&self) -> Vec<(&'static str, u64)> {
-        [
-            ("event and transcript tokens differ", self.tokens_differ),
-            (
-                "event and transcript cache write splits differ",
-                self.split_differs,
-            ),
-            (
-                "several transcript observations",
-                self.several_transcript_observations,
-            ),
-            ("observations disagree about fields", self.fields_differ),
-            ("cache write split does not add up", self.split_mismatch),
-            (
-                "a differing observation was set apart",
-                self.differing_received,
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, number)| *number > 0)
-        .collect()
+        self.0
+            .iter()
+            .filter(|(_, number)| *number > 0)
+            .map(|(kind, number)| (finding_label(*kind), *number))
+            .collect()
     }
 }
 
@@ -547,6 +611,330 @@ fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
             counted_phrase(cost)
         ),
     });
+}
+
+// ---- reconcile --------------------------------------------------------------
+
+/// The result of `reconcile`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ReconcileOutput {
+    v: u8,
+    ledger: Location,
+    session: Option<String>,
+    calls: u64,
+    agreeing: u64,
+    event_only: u64,
+    transcript_only: u64,
+    both_with_findings: u64,
+    agreement: Option<RatioOutput>,
+    findings: FindingsOutput,
+    unreadable_records: u64,
+    disagreeing: Vec<CallOutput>,
+}
+
+/// A count over a count, as the core keeps it: the two numbers, not their
+/// quotient.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct RatioOutput {
+    numerator: u64,
+    denominator: u64,
+}
+
+/// One call the two paths do not agree about.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct CallOutput {
+    request_id: String,
+    session: String,
+    run: RunName,
+    presence: PresenceName,
+    /// Why the call's tokens are absent, or `None` (JSON `null`) when it has
+    /// them; the values themselves are in the call's reasons or in `report`.
+    tokens_absent: Option<AbsentName>,
+    reasons: Vec<FindingOutput>,
+}
+
+/// Why a value of a call is absent, as the core says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AbsentName {
+    NotCarried,
+    AmbiguousTranscript,
+}
+
+impl AbsentName {
+    fn of(reason: AbsentReason) -> Self {
+        match reason {
+            AbsentReason::NotCarried => Self::NotCarried,
+            AbsentReason::AmbiguousTranscript => Self::AmbiguousTranscript,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::NotCarried => "not carried",
+            Self::AmbiguousTranscript => "several transcript observations disagree",
+        }
+    }
+}
+
+/// Which paths observed a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PresenceName {
+    EventOnly,
+    TranscriptOnly,
+    Both,
+}
+
+/// One finding of a call, with the values the core's finding carries. It is
+/// written as an object whose `kind` is the member of `findings` for its kind
+/// ([`finding_names`]), then its values.
+#[derive(Debug, PartialEq, Eq)]
+enum FindingOutput {
+    TokensDiffer {
+        event: TokenValue,
+        transcript: TokenValue,
+    },
+    SplitDiffers {
+        event: SplitValue,
+        transcript: SplitValue,
+    },
+    SeveralTranscriptObservations {
+        count: u32,
+    },
+    FieldsDiffer {
+        fields: Vec<&'static str>,
+    },
+    SplitMismatch,
+    DifferingReceived,
+}
+
+impl PresenceName {
+    fn of(presence: Presence) -> Self {
+        match presence {
+            Presence::EventOnly => Self::EventOnly,
+            Presence::TranscriptOnly => Self::TranscriptOnly,
+            Presence::Both => Self::Both,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::EventOnly => "event only",
+            Self::TranscriptOnly => "transcript only",
+            Self::Both => "event and transcript",
+        }
+    }
+}
+
+impl Serialize for FindingOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", finding_names(self.kind()).member)?;
+        match self {
+            Self::TokensDiffer { event, transcript } => {
+                map.serialize_entry("event", event)?;
+                map.serialize_entry("transcript", transcript)?;
+            }
+            Self::SplitDiffers { event, transcript } => {
+                map.serialize_entry("event", event)?;
+                map.serialize_entry("transcript", transcript)?;
+            }
+            Self::SeveralTranscriptObservations { count } => {
+                map.serialize_entry("count", count)?;
+            }
+            Self::FieldsDiffer { fields } => {
+                map.serialize_entry("fields", fields)?;
+            }
+            Self::SplitMismatch | Self::DifferingReceived => {}
+        }
+        map.end()
+    }
+}
+
+impl FindingOutput {
+    /// The kind of the finding this was made from.
+    fn kind(&self) -> FindingKind {
+        match self {
+            Self::TokensDiffer { .. } => FindingKind::TokensDiffer,
+            Self::SplitDiffers { .. } => FindingKind::SplitDiffers,
+            Self::SeveralTranscriptObservations { .. } => {
+                FindingKind::SeveralTranscriptObservations
+            }
+            Self::FieldsDiffer { .. } => FindingKind::FieldsDiffer,
+            Self::SplitMismatch => FindingKind::SplitMismatch,
+            Self::DifferingReceived => FindingKind::DifferingReceived,
+        }
+    }
+
+    fn of(finding: &Finding) -> Result<Self, TotalsError> {
+        Ok(match finding {
+            Finding::TokensDiffer(diff) => Self::TokensDiffer {
+                event: TokenValue::of(diff.event())?,
+                transcript: TokenValue::of(diff.transcript())?,
+            },
+            Finding::SplitDiffers { event, transcript } => Self::SplitDiffers {
+                event: SplitValue::of(event),
+                transcript: SplitValue::of(transcript),
+            },
+            Finding::SeveralTranscriptObservations(count) => {
+                Self::SeveralTranscriptObservations { count: *count }
+            }
+            Finding::FieldsDiffer(fields) => Self::FieldsDiffer {
+                fields: fields
+                    .as_slice()
+                    .iter()
+                    .map(|field| match field {
+                        CallField::Session => "session",
+                        CallField::Run => "run",
+                        CallField::Model => "model",
+                    })
+                    .collect(),
+            },
+            Finding::SplitMismatch => Self::SplitMismatch,
+            Finding::DifferingReceived => Self::DifferingReceived,
+        })
+    }
+
+    /// The finding as one line of text: its label, then its values.
+    fn text(&self) -> String {
+        match self {
+            Self::TokensDiffer { event, transcript } => format!(
+                "{}: event {}; transcript {}",
+                finding_label(FindingKind::TokensDiffer),
+                event.words(),
+                transcript.words()
+            ),
+            Self::SplitDiffers { event, transcript } => format!(
+                "{}: event {}; transcript {}",
+                finding_label(FindingKind::SplitDiffers),
+                event.words(),
+                transcript.words()
+            ),
+            Self::SeveralTranscriptObservations { count } => format!(
+                "{}: {count}",
+                finding_label(FindingKind::SeveralTranscriptObservations)
+            ),
+            Self::FieldsDiffer { fields } => format!(
+                "{}: {}",
+                finding_label(FindingKind::FieldsDiffer),
+                fields.join(", ")
+            ),
+            Self::SplitMismatch => finding_label(FindingKind::SplitMismatch).to_owned(),
+            Self::DifferingReceived => finding_label(FindingKind::DifferingReceived).to_owned(),
+        }
+    }
+}
+
+impl CallOutput {
+    fn of(call: &Call) -> Result<Self, TotalsError> {
+        Ok(Self {
+            request_id: call.request_id().as_str().to_owned(),
+            session: call.session().as_str().to_owned(),
+            run: RunName::of(call.run()),
+            presence: PresenceName::of(call.presence()),
+            tokens_absent: match call.tokens() {
+                Measured::Present(_) => None,
+                Measured::Absent(reason) => Some(AbsentName::of(*reason)),
+            },
+            reasons: call
+                .findings()
+                .iter()
+                .map(FindingOutput::of)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The lines of the call, the first starting at the left edge.
+    fn lines(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!("call: {}", self.request_id),
+            format!("  session: {}", self.session),
+            format!("  run: {}", self.run.text()),
+            format!("  seen by: {}", self.presence.words()),
+        ];
+        if let Some(reason) = self.tokens_absent {
+            lines.push(format!("  tokens: absent ({})", reason.words()));
+        }
+        for reason in &self.reasons {
+            lines.push(format!("  reason: {}", reason.text()));
+        }
+        lines
+    }
+}
+
+impl ReconcileOutput {
+    /// The output for the calls of one session (or of all) that
+    /// `reconciliation` counts, with the calls that do not agree in the order
+    /// they are to be listed.
+    pub(crate) fn new(
+        location: Location,
+        session: Option<&SessionId>,
+        reconciliation: &Reconciliation,
+        disagreeing: &[&Call],
+        unreadable_records: u64,
+    ) -> Result<Self, TotalsError> {
+        Ok(Self {
+            v: VERSION,
+            ledger: location,
+            session: session.map(|id| id.as_str().to_owned()),
+            calls: reconciliation.calls(),
+            agreeing: reconciliation.agreeing(),
+            event_only: reconciliation.event_only(),
+            transcript_only: reconciliation.transcript_only(),
+            both_with_findings: reconciliation.both_with_findings(),
+            agreement: reconciliation.agreement().map(|ratio| RatioOutput {
+                numerator: ratio.numerator(),
+                denominator: ratio.denominator(),
+            }),
+            findings: FindingsOutput::of(reconciliation.findings()),
+            unreadable_records,
+            disagreeing: disagreeing
+                .iter()
+                .map(|call| CallOutput::of(call))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The output as plain text, one labelled line each, without a final line
+    /// break.
+    pub(crate) fn text(&self) -> String {
+        let mut lines = vec![
+            ledger_line(&self.ledger),
+            match &self.session {
+                None => "session: all".to_owned(),
+                Some(id) => format!("session: {id}"),
+            },
+            format!("calls: {}", self.calls),
+            format!("agreeing: {}", self.agreeing),
+            format!("event only: {}", self.event_only),
+            format!("transcript only: {}", self.transcript_only),
+            format!("both with findings: {}", self.both_with_findings),
+            match &self.agreement {
+                None => "agreement: no calls".to_owned(),
+                Some(ratio) => format!("agreement: {} of {}", ratio.numerator, ratio.denominator),
+            },
+        ];
+        let findings = self.findings.nonzero();
+        if findings.is_empty() {
+            lines.push("findings: no findings".to_owned());
+        } else {
+            lines.push("findings:".to_owned());
+            for (label, number) in findings {
+                lines.push(format!("  {label}: {number}"));
+            }
+        }
+        lines.push(format!("unreadable records: {}", self.unreadable_records));
+        if self.disagreeing.is_empty() {
+            lines.push("calls that do not agree: none".to_owned());
+        } else {
+            lines.push("calls that do not agree:".to_owned());
+            for call in &self.disagreeing {
+                lines.extend(call.lines());
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 // ---- listen -----------------------------------------------------------------
@@ -755,14 +1143,19 @@ mod tests {
     }
 
     fn findings(tokens_differ: u64, differing_received: u64) -> FindingsOutput {
-        FindingsOutput {
-            tokens_differ,
-            split_differs: 0,
-            several_transcript_observations: 0,
-            fields_differ: 0,
-            split_mismatch: 0,
-            differing_received,
-        }
+        FindingsOutput(
+            FindingKind::ALL
+                .into_iter()
+                .map(|kind| {
+                    let number = match kind {
+                        FindingKind::TokensDiffer => tokens_differ,
+                        FindingKind::DifferingReceived => differing_received,
+                        _ => 0,
+                    };
+                    (kind, number)
+                })
+                .collect(),
+        )
     }
 
     fn computed() -> CostOutput {
@@ -1015,6 +1408,210 @@ unreadable records in the ledger: 2
 calls without a prompt id: 5
 lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
         assert_eq!(fixed_import().text(), expected);
+    }
+
+    fn token_value(input: u64, output: u64, cache_read: u64, cache_write: u64) -> TokenValue {
+        tokens(input, output, cache_read, cache_write).expect("a value")
+    }
+
+    fn fixed_reconcile() -> ReconcileOutput {
+        ReconcileOutput {
+            v: 1,
+            ledger: ledger(Source::Argument),
+            session: None,
+            calls: 4,
+            agreeing: 1,
+            event_only: 1,
+            transcript_only: 1,
+            both_with_findings: 1,
+            agreement: Some(RatioOutput {
+                numerator: 1,
+                denominator: 4,
+            }),
+            findings: findings(1, 0),
+            unreadable_records: 2,
+            disagreeing: vec![
+                CallOutput {
+                    request_id: "r1".to_owned(),
+                    session: "s1".to_owned(),
+                    run: RunName::Main,
+                    presence: PresenceName::EventOnly,
+                    tokens_absent: None,
+                    reasons: Vec::new(),
+                },
+                CallOutput {
+                    request_id: "r2".to_owned(),
+                    session: "s1".to_owned(),
+                    run: RunName::Main,
+                    presence: PresenceName::TranscriptOnly,
+                    tokens_absent: Some(AbsentName::AmbiguousTranscript),
+                    reasons: vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
+                },
+                CallOutput {
+                    request_id: "r3".to_owned(),
+                    session: "s2".to_owned(),
+                    run: RunName::Agent {
+                        id: "a1".to_owned(),
+                        parent: ParentName::Main,
+                    },
+                    presence: PresenceName::Both,
+                    tokens_absent: None,
+                    reasons: vec![FindingOutput::TokensDiffer {
+                        event: token_value(1, 2, 3, 4),
+                        transcript: token_value(5, 2, 3, 4),
+                    }],
+                },
+            ],
+        }
+    }
+
+    fn empty_reconcile() -> ReconcileOutput {
+        ReconcileOutput {
+            v: 1,
+            ledger: ledger(Source::Default),
+            session: Some("s1".to_owned()),
+            calls: 0,
+            agreeing: 0,
+            event_only: 0,
+            transcript_only: 0,
+            both_with_findings: 0,
+            agreement: None,
+            findings: findings(0, 0),
+            unreadable_records: 0,
+            disagreeing: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_reconciliation_is_one_json_document_with_these_members_in_this_order() {
+        let expected = concat!(
+            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"#,
+            r#""calls":4,"agreeing":1,"event_only":1,"transcript_only":1,"both_with_findings":1,"#,
+            r#""agreement":{"numerator":1,"denominator":4},"#,
+            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0},"#,
+            r#""unreadable_records":2,"#,
+            r#""disagreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","tokens_absent":null,"reasons":[]},"#,
+            r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
+            r#"{"request_id":"r3","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","tokens_absent":null,"#,
+            r#""reasons":[{"kind":"tokens_differ","#,
+            r#""event":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"#,
+            r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14}}]}]}"#,
+        );
+        assert_eq!(
+            serde_json::to_string(&fixed_reconcile()).expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_reconciliation_of_no_calls_has_a_null_agreement_and_the_members_stay() {
+        let expected = concat!(
+            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"default"},"session":"s1","#,
+            r#""calls":0,"agreeing":0,"event_only":0,"transcript_only":0,"both_with_findings":0,"#,
+            r#""agreement":null,"#,
+            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0},"#,
+            r#""unreadable_records":0,"disagreeing":[]}"#,
+        );
+        assert_eq!(
+            serde_json::to_string(&empty_reconcile()).expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn the_findings_that_carry_values_or_none_are_written_by_kind() {
+        let split = FindingOutput::SplitDiffers {
+            event: SplitValue {
+                five_minutes: 1,
+                one_hour: 1,
+            },
+            transcript: SplitValue {
+                five_minutes: 2,
+                one_hour: 0,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&split).expect("serializes"),
+            r#"{"kind":"split_differs","event":{"five_minutes":1,"one_hour":1},"transcript":{"five_minutes":2,"one_hour":0}}"#
+        );
+        assert_eq!(
+            split.text(),
+            "event and transcript cache write splits differ: event 5 minutes 1, 1 hour 1; transcript 5 minutes 2, 1 hour 0"
+        );
+        let several = FindingOutput::SeveralTranscriptObservations { count: 2 };
+        assert_eq!(
+            serde_json::to_string(&several).expect("serializes"),
+            r#"{"kind":"several_transcript_observations","count":2}"#
+        );
+        let fields = FindingOutput::FieldsDiffer {
+            fields: vec!["session", "model"],
+        };
+        assert_eq!(
+            serde_json::to_string(&fields).expect("serializes"),
+            r#"{"kind":"fields_differ","fields":["session","model"]}"#
+        );
+        assert_eq!(
+            fields.text(),
+            "observations disagree about fields: session, model"
+        );
+        assert_eq!(
+            serde_json::to_string(&FindingOutput::SplitMismatch).expect("serializes"),
+            r#"{"kind":"split_mismatch"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FindingOutput::DifferingReceived).expect("serializes"),
+            r#"{"kind":"differing_received"}"#
+        );
+    }
+
+    #[test]
+    fn a_reconciliation_as_text_is_these_labelled_lines() {
+        let expected = "\
+ledger: /tmp/ledger (from argument)
+session: all
+calls: 4
+agreeing: 1
+event only: 1
+transcript only: 1
+both with findings: 1
+agreement: 1 of 4
+findings:
+  event and transcript tokens differ: 1
+unreadable records: 2
+calls that do not agree:
+call: r1
+  session: s1
+  run: main
+  seen by: event only
+call: r2
+  session: s1
+  run: main
+  seen by: transcript only
+  tokens: absent (several transcript observations disagree)
+  reason: several transcript observations: 2
+call: r3
+  session: s2
+  run: agent a1, started by main
+  seen by: event and transcript
+  reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4, total 10; transcript input 5, output 2, cache read 3, cache write 4, total 14";
+        assert_eq!(fixed_reconcile().text(), expected);
+    }
+
+    #[test]
+    fn a_reconciliation_of_no_calls_says_no_calls() {
+        let expected = "\
+ledger: /tmp/ledger (from default)
+session: s1
+calls: 0
+agreeing: 0
+event only: 0
+transcript only: 0
+both with findings: 0
+agreement: no calls
+findings: no findings
+unreadable records: 0
+calls that do not agree: none";
+        assert_eq!(empty_reconcile().text(), expected);
     }
 
     fn fixed_stop() -> StoppedOutput {
