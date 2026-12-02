@@ -1,29 +1,43 @@
-//! The command's code: arguments, where the ledger lives, the two commands,
-//! their output and their error.
+//! The command's code: arguments, where the ledger lives, the commands, their
+//! output and their error.
 //!
 //! ```text
 //! main ──> Args (args) ──> run ──> location::resolve ──> ledger::open
 //!                             │
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
-//!                             └─ report: Ledger::calls ─> Totals::of ─> ReportOutput
+//!                             ├─ report: Ledger::calls ─> Totals::of ─> ReportOutput
+//!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
+//!                             └─ setup:  SetupOutput   (no ledger)
 //!                             │
 //!                      output::{json | text}  ──> the text main writes to standard output
 //! ```
 //!
-//! `import` creates the ledger's directory when it is missing; `report` does
-//! not, and fails when the directory does not exist. A directory that exists is
-//! a ledger, empty when it holds nothing; opening it lays out the ledger's
-//! own directories in it.
+//! `import` and `listen` create the ledger's directory when it is missing;
+//! `report` does not, and fails when the directory does not exist. A directory
+//! that exists is a ledger, empty when it holds nothing; opening it lays out the
+//! ledger's own directories in it. `setup` does not touch a ledger.
 //!
-//! Nothing here reads the environment or prints: `main` reads the environment
-//! once and hands it in, and [`run`] returns the text to print. The commands
-//! call the core and format what it returns; what a call is, and every sum, is
-//! the core's.
+//! The rules of this code, stated here and nowhere else:
+//!
+//! - Nothing here reads the environment, prints or exits: `main` reads the
+//!   environment once and hands it in, and [`run`] returns the text to print.
+//!   The one exception is the line `listen` prints when it starts to listen: it
+//!   is handed to the `announce` function `main` gave [`run`], which prints it
+//!   at once, and the rest is returned when `listen` stops.
+//! - The commands call the core and format what it returns; what a call is, and
+//!   every sum (over the calls of a report, and over the deliveries `listen`
+//!   received), is the core's.
+//! - The only numbers made here are the counts of what only the command's own
+//!   code sees and the core cannot: how many requests `listen` took in, how
+//!   many the ledger could not take and how many it refused. They are counted,
+//!   never added up from the core's figures.
 
 mod args;
 mod error;
+mod listen;
 mod location;
 mod output;
+mod setup;
 
 use std::fs;
 use std::io;
@@ -41,16 +55,26 @@ pub(crate) use location::{Environment, Platform};
 
 use args::Command;
 use location::{Location, resolve};
-use output::{ImportOutput, ReportOutput};
+use output::{ImportOutput, ReportOutput, SetupOutput};
 
 /// Runs the command `args` asks for and returns what it prints on standard
 /// output, ending in a line break.
+///
+/// `announce` is how a command that runs for a long time says something before
+/// it ends: it prints the text it is given at once. Only `listen` calls it, once.
 pub(crate) fn run(
     args: &Args,
     environment: &Environment,
     platform: Platform,
+    announce: &mut dyn FnMut(&str) -> Result<(), CliError>,
 ) -> Result<String, CliError> {
     match &args.command {
+        Command::Listen { port } => {
+            let location = resolve(args.ledger.as_deref(), environment, platform)?;
+            let ledger = open_ledger(&location)?;
+            listen::run(args.json, *port, location, ledger, announce)
+        }
+        Command::Setup { port, .. } => render(args.json, &setup::run(*port), SetupOutput::text),
         Command::Import { path } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;

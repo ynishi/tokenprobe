@@ -1,0 +1,167 @@
+//! `tokenprobe setup --print`, run as a program: it shows what to set, how to
+//! undo it, and that it changes nothing.
+#![cfg(feature = "cli")]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+
+const NAMES: [&str; 4] = [
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
+    "OTEL_LOGS_EXPORTER",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+];
+
+/// What a run left.
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs the program in an empty working directory of its own, with no
+/// location variable, and returns what it printed and whether it left a file.
+fn tokenprobe(name: &str, arguments: &[&str]) -> (Run, bool) {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("setup")
+        .join(name);
+    if directory.exists() {
+        fs::remove_dir_all(&directory).expect("the old directory is removed");
+    }
+    fs::create_dir_all(&directory).expect("the directory is created");
+    let output = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+        .current_dir(&directory)
+        .args(arguments)
+        .env_remove("TOKENPROBE_LEDGER")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("HOME")
+        .env_remove("APPDATA")
+        .output()
+        .expect("the program runs");
+    let left_something = fs::read_dir(&directory)
+        .expect("the directory is read")
+        .next()
+        .is_some();
+    (
+        Run {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("text"),
+            stderr: String::from_utf8(output.stderr).expect("text"),
+        },
+        left_something,
+    )
+}
+
+fn has_line(text: &str, line: &str) {
+    assert!(
+        text.lines().any(|candidate| candidate == line),
+        "no line {line:?} in\n{text}"
+    );
+}
+
+#[test]
+fn the_text_has_the_four_variables_the_undo_and_that_it_changes_nothing() {
+    let (run, left_something) = tokenprobe("text", &["setup", "--print"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    assert!(!left_something, "the command wrote a file");
+
+    has_line(&run.stdout, "export CLAUDE_CODE_ENABLE_TELEMETRY=1");
+    has_line(&run.stdout, "export OTEL_LOGS_EXPORTER=otlp");
+    has_line(&run.stdout, "export OTEL_EXPORTER_OTLP_PROTOCOL=http/json");
+    has_line(
+        &run.stdout,
+        "export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318",
+    );
+    for name in NAMES {
+        has_line(&run.stdout, &format!("unset {name}"));
+    }
+    // Someone who had set a value before is told to restore it.
+    assert!(run.stdout.contains("restore its earlier value"));
+    // No metrics exporter is asked for.
+    assert!(!run.stdout.contains("METRICS"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| line.starts_with('#') && line.contains("changes nothing")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn the_port_given_is_the_one_in_the_endpoint() {
+    let (run, _) = tokenprobe("port", &["setup", "--print", "--port", "4400"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    has_line(
+        &run.stdout,
+        "export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4400",
+    );
+}
+
+#[test]
+fn the_json_is_one_document_with_the_same_content() {
+    let (run, _) = tokenprobe("json", &["--json", "setup", "--print"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    assert_eq!(run.stdout.matches('\n').count(), 1, "{:?}", run.stdout);
+    let document: Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(document["v"], 1);
+
+    let variables = document["variables"].as_array().expect("a list");
+    let names: Vec<&Value> = variables.iter().map(|variable| &variable["name"]).collect();
+    assert_eq!(names, NAMES);
+    assert_eq!(variables[0]["value"], "1");
+    assert_eq!(variables[1]["value"], "otlp");
+    assert_eq!(variables[2]["value"], "http/json");
+    assert_eq!(variables[3]["value"], "http://127.0.0.1:4318");
+
+    let export: Vec<&str> = document["export"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|line| line.as_str().expect("a text"))
+        .collect();
+    assert_eq!(
+        export[3],
+        "export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318"
+    );
+    let unset: Vec<&str> = document["unset"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|line| line.as_str().expect("a text"))
+        .collect();
+    assert_eq!(
+        unset,
+        NAMES
+            .map(|name| format!("unset {name}"))
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        document["notice"]
+            .as_str()
+            .expect("a text")
+            .contains("changes nothing")
+    );
+}
+
+#[test]
+fn without_print_it_is_a_usage_error_with_exit_2() {
+    let (run, left_something) = tokenprobe("no_print", &["setup"]);
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("--print"), "{}", run.stderr);
+    assert!(!left_something);
+}
+
+#[test]
+fn port_0_has_no_endpoint_to_show_and_is_a_usage_error() {
+    let (run, _) = tokenprobe("port_0", &["setup", "--print", "--port", "0"]);
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stdout, "");
+}

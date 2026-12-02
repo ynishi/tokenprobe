@@ -45,8 +45,8 @@
 //! tokenprobe [--ledger <DIR>] [--json] <COMMAND>
 //! ```
 //!
-//! `--ledger` and `--json` apply to both commands and may be given before or
-//! after the command's name. The parser's definition (`src/cli/args.rs`) is
+//! `--ledger` and `--json` apply to every command and may be given before or
+//! after the command's name (`setup` has no ledger and ignores `--ledger`). The parser's definition (`src/cli/args.rs`) is
 //! the description of the arguments, and `tokenprobe --help` prints it; this
 //! section adds what the help cannot say.
 //!
@@ -71,14 +71,14 @@
 //! When no rule gives a location the command stops and says to pass
 //! `--ledger`; it never falls back to a relative or a temporary directory. A
 //! location that is not valid Unicode is refused before anything is opened,
-//! whichever rule gave it. Both commands say where the ledger is and which rule
-//! decided it (`argument`, `environment` or `default`).
+//! whichever rule gave it. Every command that uses a ledger says where it is and
+//! which rule decided it (`argument`, `environment` or `default`).
 //!
-//! `import` creates the directory when it does not exist. `report` does not: a
-//! directory that does not exist is an error that says there is no ledger
-//! there, and nothing is created. A directory that exists is a ledger, and one
-//! that holds nothing is a ledger with nothing in it (a report of it has no
-//! calls); opening it lays out the ledger's own directories in it.
+//! `import` and `listen` create the directory when it does not exist. `report`
+//! does not: a directory that does not exist is an error that says there is no
+//! ledger there, and nothing is created. A directory that exists is a ledger,
+//! and one that holds nothing is a ledger with nothing in it (a report of it has
+//! no calls); opening it lays out the ledger's own directories in it.
 //!
 //! ## `import <PATH>`
 //!
@@ -209,10 +209,111 @@
 //! Counts are JSON integers. On a report of an empty ledger `calls` is 0 and
 //! `runs` is empty.
 //!
+//! ## `listen [--port <PORT>]`
+//!
+//! Waits for the events Claude Code exports and keeps the calls in them in the
+//! ledger, as they arrive. It listens at `127.0.0.1` and at no other address;
+//! the port is `PORT`, 4318 (the standard port of OTLP over HTTP) when not
+//! given, and `--port 0` lets the system choose a free one. As soon as it
+//! listens it prints one line with the address, flushed, so that a caller can
+//! read the port that was chosen:
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger listen --port 0
+//! listening: http://127.0.0.1:41873
+//! ```
+//!
+//! Both paths first take the same checks, in this order, and a request that
+//! fails one is refused before its body is read:
+//!
+//! | check | refused with |
+//! |-------|--------------|
+//! | the request has an `Origin` header (a page of a browser sent it) | 403 |
+//! | `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, the port being the one listened on (a rebound name) | 403 |
+//! | `Content-Type` is not `application/json` (parameters allowed) | 415 |
+//! | there is a `Content-Encoding` other than `identity`; nothing is decompressed | 415 |
+//!
+//! | request that passed | answer |
+//! |---------------------|--------|
+//! | `POST /v1/logs` | the body is received into the ledger as the events of one delivery: 200 and `{}`. An event that cannot be read is recorded as unreadable by the core, without its bytes, and is still 200. 503 (an empty body) when the ledger cannot take the delivery, which the exporter sends again |
+//! | `POST /v1/logs` with a body longer than 4 MiB, or one that cannot be read | 413, or 400 |
+//! | `POST /v1/metrics` | 200 and `{}`; the body is not read (so there is no limit on it), since metrics are not used, and an unanswered export is sent again |
+//! | any other path or method | 404 or 405 |
+//!
+//! Sending the same body again stores nothing new. It stops on Ctrl-C (SIGINT)
+//! or SIGTERM: it stops taking requests, waits for the ones it has, prints what
+//! it received while it ran and exits with 0. A second signal, or 10 seconds
+//! after the first, ends the wait and cuts the connections still open (the
+//! output says so). With `--json` the line that says where it listens and the
+//! output at the stop are one JSON document each, a line each (`ListeningOutput`
+//! and `StoppedOutput` in `src/cli/output.rs`):
+//!
+//! ```text
+//! {"v":1,"listening":"http://127.0.0.1:41873"}
+//! {"v":1,"ledger":{"path":"ledger","from":"argument"},
+//!  "bodies":2,"failed":0,"refused":0,"stored":3,"already_there":3,"differing":0,
+//!  "events_not_about_a_call":{"other_kinds":12,"without_call_key":0},"unreadable":0,
+//!  "last_error":null,"cut_short":false}
+//! ```
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `listening` | the address that is listened on, as the provider's endpoint setting writes it |
+//! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
+//! | `bodies` | deliveries of `/v1/logs` the ledger took in |
+//! | `failed` | deliveries of `/v1/logs` the ledger could not take (answered 503) |
+//! | `refused` | requests refused, `/v1/logs` and `/v1/metrics` together: by a check above, by the limit on the body, or because the body could not be read |
+//! | `stored`, `already_there`, `differing` | calls in the deliveries taken in that were new, the same as stored, or different from what is stored and set apart; the same counts as of `import` |
+//! | `events_not_about_a_call` | events that yielded no call: `other_kinds` (a startup or a prompt, say) and `without_call_key` (an event of a call with no request id or no usage) |
+//! | `unreadable` | inputs met in the deliveries taken in that could not be read, a repeated input counted each time |
+//! | `last_error` | the last error of the ledger as one line, as the errors of the other commands are printed, or `null`; it is never in an answer |
+//! | `cut_short` | whether the wait for open connections was ended by a second signal or by the deadline |
+//!
+//! ## `setup --print [--port <PORT>]`
+//!
+//! Shows what to set so that Claude Code sends its events to `listen`, and how to
+//! undo it. It changes nothing, and has no option that would: `--print` is
+//! required, and `setup` without it is a usage error. The shell lines to set are
+//! `export` lines, the lines to undo them `unset` lines, in a text that is also
+//! valid shell (the explanations are comments). `PORT` is the port of `listen`
+//! (4318 when not given, the same default) and is part of the endpoint.
+//!
+//! ```text
+//! $ tokenprobe setup --print
+//! # This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset.
+//! # To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:
+//! export CLAUDE_CODE_ENABLE_TELEMETRY=1
+//! export OTEL_LOGS_EXPORTER=otlp
+//! export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+//! export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+//! # To undo it, run these in the same shell:
+//! unset CLAUDE_CODE_ENABLE_TELEMETRY
+//! unset OTEL_LOGS_EXPORTER
+//! unset OTEL_EXPORTER_OTLP_PROTOCOL
+//! unset OTEL_EXPORTER_OTLP_ENDPOINT
+//! ```
+//!
+//! With `--json` the output is one document, `SetupOutput` in
+//! `src/cli/output.rs`:
+//!
+//! ```text
+//! {"v":1,"variables":[{"name":"CLAUDE_CODE_ENABLE_TELEMETRY","value":"1"},…],
+//!  "export":["export CLAUDE_CODE_ENABLE_TELEMETRY=1",…],
+//!  "unset":["unset CLAUDE_CODE_ENABLE_TELEMETRY",…],
+//!  "notice":"This command changes nothing: …restore its earlier value instead of using unset."}
+//! ```
+//!
+//! `variables` are the settings in order, each with its `name` and `value`;
+//! `export` and `unset` are the shell lines made from them. Only the settings
+//! that receiving needs are shown: the metrics exporter is not set.
+//!
 //! ## Output
 //!
 //! Standard output holds the result, and nothing else: text for a person, or
-//! with `--json` exactly one JSON document followed by a line break. The text
+//! with `--json` exactly one JSON document followed by a line break, except for
+//! `listen`, which prints two (the line that says where it listens, and the
+//! totals when it stops), a line each. The text
 //! has no colour and no layout that depends on the width of the terminal.
 //!
 //! A usage error (a wrong argument, or no command) is the argument parser's
@@ -225,11 +326,11 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked; a report of an empty ledger is 0 |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error), the ledger's location cannot be worked out, `report` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, a total does not fit, or the output cannot be written (a closed pipe included) |
+//! | 0 | the command did what it was asked; a report of an empty ledger is 0, and so is a `listen` that was stopped by a signal |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, a total does not fit, or the output cannot be written (a closed pipe included) |
 //!
-//! 1 is reserved for a command whose answer is "no"; `import` and `report`
-//! never exit with it. What was stored before a failure stays, and the same
+//! 1 is reserved for a command whose answer is "no"; no command
+//! exits with it. What was stored before a failure stays, and the same
 //! `import` can be run again once the cause is fixed.
 //!
 //! ## Compatibility
@@ -245,8 +346,21 @@
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
 //! It reads the transcripts at the path given to `import`, and reads and
-//! writes the files of the ledger's directory; it opens no network connection,
-//! sends nothing anywhere and checks for no update (REQ-35).
+//! writes the files of the ledger's directory; it makes no outgoing network
+//! connection, sends nothing anywhere and checks for no update (REQ-35). The
+//! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
+//! option can change: nothing outside the machine can reach it.
+//!
+//! Inside the machine the listener is open to any process, and a page of a
+//! browser is a process that can make a request to it: a form or a `no-cors`
+//! request needs no permission, and a name that the page controls can be made to
+//! point at `127.0.0.1`. So both of its paths refuse a request that has an
+//! `Origin` (a browser sends one from a page) or a `Host` that is not its own
+//! address and port, and take only `application/json` with no compression. The
+//! exporter of the provider sets none of these and passes; a page cannot make a
+//! request that does. What a process that is not a browser sends is what that
+//! process wrote, and is received as such. `setup` only prints; it sets nothing
+//! and reads nothing.
 //!
 //! A transcript path given by the user can appear in an error message (naming
 //! the file that could not be read) and is not stored: the ledger keeps what the
@@ -261,7 +375,14 @@
 //!   bill.
 //! - The bytes of an input that could not be read are not kept, and there is
 //!   no option to keep them; the ledger holds its digest, size and reason.
-//! - Only the session transcripts of one provider, Claude Code, are read.
+//! - Only the session transcripts and the events of one provider, Claude Code,
+//!   are read.
+//! - `listen` takes JSON bodies only, uncompressed, over HTTP/1.1, and no
+//!   address but the loopback one. It has no authentication: what keeps others
+//!   out is the loopback address and the checks of the request, and any
+//!   process on the machine that is not a browser page can still send events.
+//! - Nothing is written to the settings of Claude Code or the shell: `setup`
+//!   only prints.
 #![warn(missing_docs)]
 
 pub use tokenprobe_core::*;

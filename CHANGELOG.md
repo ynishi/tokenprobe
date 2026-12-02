@@ -28,6 +28,11 @@ and this project adheres to
   the log export becomes one fact per call event, with the cost the provider
   reports kept exactly; events that are not about a call are counted, and
   nothing that identifies a person or holds content is kept.
+- `tokenprobe listen`: receives Claude Code telemetry events on the loopback
+  address and stores them in the ledger.
+- `tokenprobe setup --print`: shows the environment variables that make
+  Claude Code send its events to the listener, and how to undo them. It
+  changes nothing.
 
 ### Fixed
 

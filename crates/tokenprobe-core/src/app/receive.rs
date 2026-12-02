@@ -55,7 +55,7 @@ use crate::app::ports::{
 };
 
 /// How a run of [`receive`] went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReceiveReport {
     ingest: IngestReport,
     unreadable: u64,
@@ -63,6 +63,16 @@ pub struct ReceiveReport {
 }
 
 impl ReceiveReport {
+    /// Adds what `other` reports to this report, so that the reports of several
+    /// deliveries make the report of all of them. Each count stops at the
+    /// largest count instead of wrapping. `ReceiveReport::default()` is the
+    /// report of no delivery.
+    pub fn absorb(&mut self, other: &Self) {
+        self.ingest.absorb(&other.ingest);
+        self.unreadable = self.unreadable.saturating_add(other.unreadable);
+        self.ignored.absorb(&other.ignored);
+    }
+
     /// How the facts read were received: new, the same, or differing.
     pub fn ingest(&self) -> &IngestReport {
         &self.ingest
@@ -223,6 +233,52 @@ mod tests {
         assert_eq!(differing.records().len(), 1);
         assert_eq!(report.unreadable(), 0);
         assert_eq!(log.count().expect("count"), 0);
+    }
+
+    #[test]
+    fn the_reports_of_two_deliveries_add_up_to_the_report_of_both() {
+        let store = FakeStore::default();
+        let differing = FakeDiffering::default();
+        let log = FakeUnreadable::default();
+        let ids = CounterIds::default();
+        let clock = clock();
+        let adapter = adapter();
+        let delivery = || {
+            EventBatch::new(
+                vec![FactSpec::event("r1").build(), FactSpec::event("r2").build()],
+                vec![input('a', "one")],
+                IgnoredEvents::new(4, 2),
+            )
+        };
+
+        let first = receive(delivery(), &store, &differing, &log, &ids, &clock, &adapter)
+            .expect("received");
+        let second = receive(delivery(), &store, &differing, &log, &ids, &clock, &adapter)
+            .expect("received");
+
+        let mut both = ReceiveReport::default();
+        both.absorb(&first);
+        both.absorb(&second);
+        let ingested = both.ingest();
+        assert_eq!(
+            (ingested.created(), ingested.same(), ingested.differing()),
+            (2, 2, 0)
+        );
+        assert_eq!(both.unreadable(), 2);
+        assert_eq!(both.ignored().other_events(), 8);
+        assert_eq!(both.ignored().without_call_key(), 4);
+        // Adding nothing changes nothing.
+        let mut same = both;
+        same.absorb(&ReceiveReport::default());
+        assert_eq!(same, both);
+    }
+
+    #[test]
+    fn a_count_that_does_not_fit_stops_at_the_largest() {
+        let mut ignored = IgnoredEvents::new(u64::MAX, 1);
+        ignored.absorb(&IgnoredEvents::new(1, 1));
+        assert_eq!(ignored.other_events(), u64::MAX);
+        assert_eq!(ignored.without_call_key(), 2);
     }
 
     #[test]
