@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796178743427,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bad40381c60ff1a04ee2ed9f74dbe0988212ae3a",
+      "hash": "sha256:ba92d0d45befeaf33f57a6910bc58a0ddbeeb594d271a6f63e22aa7749693d6e",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2344f-95d6-7105-94c7-a068ef4769a5"
+    },
+    {
+      "address": "823da36539c4fcc38193dd01da6439551a830739",
+      "hash": "sha256:fb050d9531d3b9fcbcf481d38c4250b03560415e7e2352b0a8de408d0c504a73",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    }
+  ],
+  "id": "01a23498-90ae-709c-82d1-1d0219fce3db",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The ledger keeps facts about calls as observations, one per path (ADR-40); disagreeing paths use the event's values and are marked (ADR-41); unreadable input is recorded without its bytes by default (ADR-42); the terms call, ledger and observation are worded to match; decided by the author on 2026-12-02",
+  "revision": "ab6823a45b4b541986553816fd3e46869bde6b19",
+  "seen": "sha256:33efb9a261a2c6f1f246cb5997aa2b7263bc5f445fc0df8aaf110764b9ee581e",
+  "seen_address": "28c0df8650f7127e1dfcbb1a920e6d1fbf752c33",
+  "subject": "01a2318a-3cbe-74a5-9c0b-462401448b3f",
+  "v": 1,
+  "verb": "approve"
+}

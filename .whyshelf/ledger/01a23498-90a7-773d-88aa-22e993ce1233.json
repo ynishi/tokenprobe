@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796178743427,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bfac71bee2db7fa6331715fa151ab96a2718a9ea",
+      "hash": "sha256:7140e0960314d1dd47a1f8d03816f80aa0279243f4c848321a6963162a1c2a80",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec443eaf0ef5"
+    },
+    {
+      "address": "8d0bd501fb67a1d41a445ea13ce35f50dc72918c",
+      "hash": "sha256:55b6166e8ca40273c3cf0504a92e98b98d2c7188a85bb2dea6222147524a5a44",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4764835fda"
+    },
+    {
+      "address": "823da36539c4fcc38193dd01da6439551a830739",
+      "hash": "sha256:fb050d9531d3b9fcbcf481d38c4250b03560415e7e2352b0a8de408d0c504a73",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    }
+  ],
+  "id": "01a23498-90a7-773d-88aa-22e993ce1233",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The ledger keeps facts about calls as observations, one per path (ADR-40); disagreeing paths use the event's values and are marked (ADR-41); unreadable input is recorded without its bytes by default (ADR-42); the terms call, ledger and observation are worded to match; decided by the author on 2026-12-02",
+  "revision": "ab6823a45b4b541986553816fd3e46869bde6b19",
+  "seen": "sha256:f6a9125e71a719913458072e5fd1bcb56ed86e8a603c570c755bd17114b66f9b",
+  "seen_address": "972b46b22232825332a977c6025103ce59af1deb",
+  "subject": "01a2318a-3cbe-74a5-9c0b-4621924465b3",
+  "v": 1,
+  "verb": "approve"
+}
