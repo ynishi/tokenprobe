@@ -15,6 +15,10 @@
 //!   the parts above. A caller outside the crate opens a ledger with it and
 //!   never wires the parts itself.
 //!
+//! It also holds the vocabulary of the core's edge: the names under which the
+//! core's kinds are written to the outside ([`wire_names`]), shared by every
+//! output so that a kind has one name.
+//!
 //! The outside world's formats and errors are translated here, at the edge,
 //! so that nothing past this layer sees them. An adapter that grows large
 //! moves to a crate of its own.
@@ -24,3 +28,4 @@ pub mod clock;
 pub mod fact_store;
 pub mod ids;
 pub mod ledger;
+pub mod wire_names;

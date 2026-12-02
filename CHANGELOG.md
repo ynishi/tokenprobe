@@ -36,6 +36,9 @@ and this project adheres to
 - `tokenprobe reconcile`: says whether the calls received as events and the
   calls read from transcripts agree, lists each call that does not with its
   reasons, and exits with 1 when a call does not agree.
+- Pricing in the domain of `tokenprobe-core`: a price table as a value, the
+  computed cost of a call or the reason it is unpriced, and totals that carry
+  the computed cost with the table it came from. No command reads a table yet.
 
 ### Fixed
 

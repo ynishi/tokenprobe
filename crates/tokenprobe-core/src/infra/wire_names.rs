@@ -1,0 +1,319 @@
+//! The names under which the core's kinds are written to the outside.
+//!
+//! A kind of finding, a reason a value is absent, a reason a call is unpriced
+//! and the others are enums of the domain. When a program writes them for
+//! another program to read, each has one name, and every output takes it from
+//! here: the member of a JSON document, the value of a field, a key of an
+//! attribute. A name is machine-readable and stable; what a person reads
+//! ("event and transcript tokens differ") is an output's own label and is not
+//! kept here.
+//!
+//! ```text
+//! domain kind --exhaustive match--> &'static str --> an output
+//!
+//! finding            FindingKind     absent             AbsentReason
+//! presence           Presence        call_field         CallField
+//! run_kind           RunRef          parent_kind        Parent
+//! unpriced           UnpricedKind    currency           Currency
+//! call_cost_state    CallCost        scope_cost_state   ScopeCost
+//! ```
+//!
+//! Invariants:
+//!
+//! - Every function is an exhaustive `match` on the kind, so a kind the domain
+//!   adds does not compile until it is named here, and no output keeps a name of
+//!   its own for a kind.
+//! - A name is the same wherever it is written: the name of a kind in a member
+//!   of one document is its name in a value of another.
+//! - The names of one kind differ from each other.
+//!
+//! The shape of what is written around a name (the object of a run, the order
+//! of the members) belongs to the output that writes it.
+
+use crate::domain::call::{CallField, FindingKind, Presence};
+use crate::domain::cost::Currency;
+use crate::domain::measured::AbsentReason;
+use crate::domain::observation::{Parent, RunRef};
+use crate::domain::price::{CallCost, TableCost, UnpricedKind};
+use crate::domain::totals::ScopeCost;
+
+/// The name of a kind of finding.
+pub const fn finding(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::TokensDiffer => "tokens_differ",
+        FindingKind::SplitDiffers => "split_differs",
+        FindingKind::SeveralTranscriptObservations => "several_transcript_observations",
+        FindingKind::FieldsDiffer => "fields_differ",
+        FindingKind::SplitMismatch => "split_mismatch",
+        FindingKind::DifferingReceived => "differing_received",
+    }
+}
+
+/// The name of the reason a value is absent.
+pub const fn absent(reason: AbsentReason) -> &'static str {
+    match reason {
+        AbsentReason::NotCarried => "not_carried",
+        AbsentReason::AmbiguousTranscript => "ambiguous_transcript",
+    }
+}
+
+/// The name of which paths observed a call.
+pub const fn presence(presence: Presence) -> &'static str {
+    match presence {
+        Presence::EventOnly => "event_only",
+        Presence::TranscriptOnly => "transcript_only",
+        Presence::Both => "both",
+    }
+}
+
+/// The name of the field of a call the paths disagree about.
+pub const fn call_field(field: CallField) -> &'static str {
+    match field {
+        CallField::Session => "session",
+        CallField::Run => "run",
+        CallField::Model => "model",
+    }
+}
+
+/// The name of the kind of a run's place: the main run, or an agent's.
+pub const fn run_kind(place: &RunRef) -> &'static str {
+    match place {
+        RunRef::Main => "main",
+        RunRef::Agent { .. } => "agent",
+    }
+}
+
+/// The name of the kind of a run's parent: the main run, or an agent.
+pub const fn parent_kind(parent: &Parent) -> &'static str {
+    match parent {
+        Parent::Main => "main",
+        Parent::Agent(_) => "agent",
+    }
+}
+
+/// The name of the reason a call is unpriced.
+pub const fn unpriced(kind: UnpricedKind) -> &'static str {
+    match kind {
+        UnpricedKind::TokensAbsent => "tokens_absent",
+        UnpricedKind::TimeAbsent => "time_absent",
+        UnpricedKind::ModelNotInTable => "model_not_in_table",
+        UnpricedKind::NotInEffect => "not_in_effect",
+        UnpricedKind::SplitAbsent => "split_absent",
+        UnpricedKind::SplitMismatch => "split_mismatch",
+    }
+}
+
+/// The name of a currency.
+pub const fn currency(currency: Currency) -> &'static str {
+    match currency {
+        Currency::Usd => "usd",
+    }
+}
+
+/// The name of the state of the cost of a call: priced, unpriced, or not
+/// computed because no table was given.
+pub const fn call_cost_state(cost: &CallCost<'_>) -> &'static str {
+    match cost {
+        CallCost::NotComputed => "not_computed",
+        CallCost::Table(TableCost::Priced(_)) => "priced",
+        CallCost::Table(TableCost::Unpriced(_)) => "unpriced",
+    }
+}
+
+/// The name of the state of the cost of a scope: computed, or not computed
+/// because no table was given.
+pub const fn scope_cost_state(cost: &ScopeCost<'_>) -> &'static str {
+    match cost {
+        ScopeCost::NotComputed => "not_computed",
+        ScopeCost::Computed { .. } => "computed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::domain::call::Calls;
+    use crate::domain::ids::{AgentId, ModelId};
+    use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::price::{
+        ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
+        TableVersion,
+    };
+    use crate::domain::time::Timestamp;
+    use crate::domain::totals::Totals;
+
+    fn all_distinct(names: &[&str]) -> bool {
+        names.iter().collect::<BTreeSet<_>>().len() == names.len()
+    }
+
+    #[test]
+    fn a_finding_is_named_as_the_members_of_the_documents_that_count_findings() {
+        let names: Vec<&str> = FindingKind::ALL.into_iter().map(finding).collect();
+        assert_eq!(
+            names,
+            [
+                "tokens_differ",
+                "split_differs",
+                "several_transcript_observations",
+                "fields_differ",
+                "split_mismatch",
+                "differing_received",
+            ]
+        );
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn a_reason_for_an_unpriced_call_is_named_in_the_order_the_reasons_are_tried() {
+        let names: Vec<&str> = UnpricedKind::ALL.into_iter().map(unpriced).collect();
+        assert_eq!(
+            names,
+            [
+                "tokens_absent",
+                "time_absent",
+                "model_not_in_table",
+                "not_in_effect",
+                "split_absent",
+                "split_mismatch",
+            ]
+        );
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn the_reasons_a_value_is_absent_are_named() {
+        let names = [
+            absent(AbsentReason::NotCarried),
+            absent(AbsentReason::AmbiguousTranscript),
+        ];
+        assert_eq!(names, ["not_carried", "ambiguous_transcript"]);
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn the_paths_that_observed_a_call_are_named() {
+        let names = [
+            presence(Presence::EventOnly),
+            presence(Presence::TranscriptOnly),
+            presence(Presence::Both),
+        ];
+        assert_eq!(names, ["event_only", "transcript_only", "both"]);
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn the_fields_the_paths_can_disagree_about_are_named() {
+        let names = [
+            call_field(CallField::Session),
+            call_field(CallField::Run),
+            call_field(CallField::Model),
+        ];
+        assert_eq!(names, ["session", "run", "model"]);
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn a_run_and_its_parent_are_named_by_their_kind_and_never_by_an_id() {
+        let agent = AgentId::try_from("main").expect("valid agent id");
+        assert_eq!(run_kind(&RunRef::Main), "main");
+        assert_eq!(
+            run_kind(&RunRef::Agent {
+                id: agent.clone(),
+                parent: Parent::Main,
+            }),
+            "agent",
+            "an agent whose id is `main` is still an agent"
+        );
+        assert_eq!(parent_kind(&Parent::Main), "main");
+        assert_eq!(parent_kind(&Parent::Agent(agent.clone())), "agent");
+        let places = [
+            run_kind(&RunRef::Main),
+            run_kind(&RunRef::Agent {
+                id: agent.clone(),
+                parent: Parent::Main,
+            }),
+        ];
+        assert!(all_distinct(&places));
+        assert!(all_distinct(&[
+            parent_kind(&Parent::Main),
+            parent_kind(&Parent::Agent(agent)),
+        ]));
+    }
+
+    #[test]
+    fn a_currency_is_named() {
+        assert_eq!(currency(Currency::Usd), "usd");
+    }
+
+    fn table() -> PriceTable {
+        PriceTable::new(
+            TableRef::new(
+                TableVersion::try_from("example-v").expect("valid version"),
+                TableDate::new(0).expect("in range"),
+                Currency::Usd,
+                TableDigest::from_sha256(&[0; 32]),
+            ),
+            vec![PriceEntry::new(
+                ModelId::try_from("example-model-small").expect("valid model id"),
+                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
+                ModelPrices::new(
+                    "1".parse().expect("valid"),
+                    "1".parse().expect("valid"),
+                    "1".parse().expect("valid"),
+                    "1".parse().expect("valid"),
+                    "1".parse().expect("valid"),
+                )
+                .expect("prices within the scale limit"),
+            )],
+        )
+        .expect("a table")
+    }
+
+    #[test]
+    fn the_state_of_the_cost_of_a_call_is_priced_unpriced_or_not_computed() {
+        let calls = Calls::from_observations(
+            [
+                FactSpec::event("r1").model("example-model-small"),
+                FactSpec::event("r2").model("example-model-unknown"),
+            ]
+            .iter()
+            .zip(1u128..)
+            .map(|(spec, n)| spec.observation(n)),
+            &BTreeSet::new(),
+        )
+        .expect("no duplicate key");
+        let table = table();
+        let states = |pricing: Pricing<'_>| -> Vec<&'static str> {
+            calls
+                .iter()
+                .map(|call| call_cost_state(&pricing.price(call).expect("fits")))
+                .collect()
+        };
+        assert_eq!(
+            states(Pricing::Table(&table)),
+            ["priced", "unpriced"],
+            "r1 is for a model the table has, r2 is not"
+        );
+        assert_eq!(states(Pricing::NoTable), ["not_computed", "not_computed"]);
+        // The three states are three names.
+        let mut seen: Vec<&str> = states(Pricing::Table(&table));
+        seen.extend(states(Pricing::NoTable).into_iter().take(1));
+        assert!(all_distinct(&seen));
+    }
+
+    #[test]
+    fn the_state_of_the_cost_of_a_scope_is_computed_or_not_computed() {
+        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let table = table();
+        let without = Totals::of(&calls, &Pricing::NoTable).expect("fits");
+        let with = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
+        assert_eq!(scope_cost_state(&without.all().cost()), "not_computed");
+        assert_eq!(scope_cost_state(&with.all().cost()), "computed");
+        assert!(all_distinct(&[
+            scope_cost_state(&without.all().cost()),
+            scope_cost_state(&with.all().cost()),
+        ]));
+    }
+}

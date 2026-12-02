@@ -53,6 +53,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokenprobe::app::ports::Scope;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::infra::ledger::{Ledger, open};
 
@@ -202,7 +203,8 @@ fn report(
     session: Option<&SessionId>,
 ) -> Result<ReportOutput, CliError> {
     let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
-    let totals = Totals::of(&calls)?;
+    let pricing = Pricing::NoTable;
+    let totals = Totals::of(&calls, &pricing)?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     Ok(ReportOutput::new(
         location,

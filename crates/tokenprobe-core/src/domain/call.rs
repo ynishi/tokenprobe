@@ -348,6 +348,16 @@ impl Call {
     }
 }
 
+#[cfg(test)]
+impl Call {
+    /// The call with these findings in place of its own, so that a test can give
+    /// a call a finding its values do not earn, or take one away.
+    pub(crate) fn with_findings(mut self, findings: Vec<Finding>) -> Call {
+        self.findings = Findings(findings);
+        self
+    }
+}
+
 /// Why calls cannot be built from the observations given.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CallsError {
