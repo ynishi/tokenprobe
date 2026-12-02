@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796179754440,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e694faef649987b5c1151bd7cfa35daccc87d972",
+      "hash": "sha256:fb0da200e72cd971d6d80123a0dd29b8af086c3b72c473ff4118406ac6a5bc0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa1558615df"
+    },
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a234a7-fde5-70ad-9048-f0e7ba20c39f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Two questions of the first stage are opened instead of answered without a measurement (ADR-43, ADR-44); ADR-40 says what is done with a differing second observation meanwhile, and ADR-41 covers several transcript observations with no event; REQ-8's gap for transcript-only calls is stated as the author instructed on 2026-12-02; the terms that depend on ADR-40 are approved again",
+  "revision": "879116d98e36f9b8d57368588a3064972a8915d5",
+  "seen": "sha256:e8d2929187c42dfc194d0657e993962f3101858ec97d272677962d09a1e6532d",
+  "seen_address": "70573695e5207baa3e6b83836a28c1e1c95bb7dd",
+  "subject": "01a23496-2c4d-72a5-a609-c0b548b1c90b",
+  "v": 1,
+  "verb": "approve"
+}
