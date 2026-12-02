@@ -1,0 +1,371 @@
+//! Import: read a source of past calls, keep what it could not read apart, and
+//! ingest the facts it did.
+//!
+//! A [`TranscriptSource`] turns a session record into a batch: the facts, the
+//! inputs it could not read and a count of the lines that were about no call.
+//! [`import`] records each unreadable input, hands the facts to [`ingest`] and
+//! reports all three (REQ-3, REQ-31, ADR-4, ADR-42).
+//!
+//! ```text
+//! source.read() ──> TranscriptBatch { facts, unreadable, ignored }
+//!                          │
+//!    unreadable ── clock.now() once ──> Envelope ──> unreadable_log.record (each)
+//!    facts      ───────────────────────────────────> ingest(...) ──> IngestReport
+//!    ignored    ──────────────────────────────┐
+//!                                             v
+//!                         ImportReport { ingest, unreadable, ignored }
+//! ```
+//!
+//! Invariants:
+//!
+//! - This function makes no judgement about facts: whether one is the same as a
+//!   stored one, or differs, is decided by [`ingest`] and nothing else, and
+//!   which of several facts of one call is right is not chosen here or in the
+//!   source (ADR-40, ADR-43).
+//! - Every unreadable input is recorded, in the order met, under one reading of
+//!   the clock; the log keeps one record per digest, so importing the same
+//!   source again adds no record.
+//! - The report's `unreadable` counts the inputs the source gave up, a repeated
+//!   input once for each time it was met; the number of records the log holds is
+//!   what [`UnreadableLog::count`] says.
+//! - The report's `without_prompt` counts the facts handed to the intake whose
+//!   prompt id is absent (ADR-44), so the gap is reported and not hidden.
+//! - Nothing is recorded when the source fails: it is read before anything is
+//!   written.
+//! - The time of receipt of the unreadable records is one reading of the clock;
+//!   [`ingest`] reads the clock for each fact itself and its signature takes no
+//!   time, so the times of receipt of one import can differ between the
+//!   unreadable records and the facts, and between facts.
+//!
+//! # Errors
+//!
+//! [`ImportError::Source`] wraps a [`SourceError`], [`ImportError::Ingest`] an
+//! [`IngestError`], [`ImportError::Store`] a [`StoreError`] from the unreadable
+//! log and [`ImportError::Clock`] a [`ClockError`]; the `Errors` sections of
+//! [`super::ports`] and [`super::ingest`] say what each means and how to fix it.
+//! A failure stops the run and returns the error without a report. What was
+//! recorded or stored before the failure stays, so the run can be repeated after
+//! the cause is fixed: what is already there is counted as the same.
+
+use crate::app::ingest::{IngestError, IngestReport, ingest};
+use crate::app::ports::{
+    AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, IgnoredLines,
+    SourceError, StoreError, TranscriptSource, UnreadableLog,
+};
+use crate::domain::measured::Measured;
+
+/// How a run of [`import`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportReport {
+    ingest: IngestReport,
+    unreadable: u64,
+    ignored: IgnoredLines,
+    without_prompt: u64,
+}
+
+impl ImportReport {
+    /// How the facts read were received: new, the same, or differing.
+    pub fn ingest(&self) -> &IngestReport {
+        &self.ingest
+    }
+
+    /// How many unreadable inputs were met in this run and recorded. The ledger
+    /// keeps one record per distinct input, so this can be more than the number
+    /// of records the ledger holds (`Ledger::unreadable_count`).
+    pub fn unreadable(&self) -> u64 {
+        self.unreadable
+    }
+
+    /// The lines that yielded no fact of their own.
+    pub fn ignored(&self) -> &IgnoredLines {
+        &self.ignored
+    }
+
+    /// How many of the facts read have no prompt id (ADR-44).
+    pub fn without_prompt(&self) -> u64 {
+        self.without_prompt
+    }
+}
+
+/// Why a run of [`import`] stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    /// The source could not be read.
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    /// The facts could not be received.
+    #[error(transparent)]
+    Ingest(#[from] IngestError),
+    /// The unreadable log failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The clock could not be read.
+    #[error(transparent)]
+    Clock(#[from] ClockError),
+}
+
+/// Reads `source` and receives what it holds into the ledger, as `adapter`.
+///
+/// The ports are passed in, so the use case holds no state and runs the same
+/// over any implementation.
+pub fn import(
+    source: &dyn TranscriptSource,
+    store: &dyn FactStore,
+    differing: &dyn DifferingLog,
+    unreadable: &dyn UnreadableLog,
+    ids: &dyn IdSource,
+    clock: &dyn Clock,
+    adapter: &AdapterId,
+) -> Result<ImportReport, ImportError> {
+    let (facts, inputs, ignored) = source.read()?.into_parts();
+
+    let mut recorded: u64 = 0;
+    if !inputs.is_empty() {
+        let envelope = Envelope::new(clock.now()?, adapter.clone());
+        for input in &inputs {
+            unreadable.record(input, &envelope)?;
+            // One step per input met: the count cannot reach `u64::MAX`.
+            recorded = recorded.saturating_add(1);
+        }
+    }
+
+    let mut without_prompt: u64 = 0;
+    for fact in &facts {
+        if matches!(fact.prompt(), Measured::Absent(_)) {
+            // One step per fact: the count cannot reach `u64::MAX`.
+            without_prompt = without_prompt.saturating_add(1);
+        }
+    }
+
+    let ingest = ingest(store, differing, ids, clock, adapter, facts)?;
+    Ok(ImportReport {
+        ingest,
+        unreadable: recorded,
+        ignored,
+        without_prompt,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::fakes::{
+        CounterIds, FakeDiffering, FakeSource, FakeStore, FakeUnreadable, FixedClock,
+    };
+    use crate::app::ports::{InputDigest, TranscriptBatch, UnreadableInput};
+    use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::time::Timestamp;
+
+    fn adapter() -> AdapterId {
+        AdapterId::new("test-adapter", "1").expect("valid")
+    }
+
+    fn clock() -> FixedClock {
+        FixedClock(Ok(Timestamp::from_unix_nanos(100)))
+    }
+
+    fn input(digit: char, reason: &str) -> UnreadableInput {
+        let digest = InputDigest::from_hex(&digit.to_string().repeat(64)).expect("valid");
+        UnreadableInput::new(digest, 7, reason.to_owned())
+    }
+
+    #[test]
+    fn every_unreadable_input_is_recorded_once_with_one_envelope() {
+        let source = FakeSource::of(TranscriptBatch::new(
+            Vec::new(),
+            vec![input('a', "one"), input('b', "two"), input('a', "one")],
+            IgnoredLines::new(4, 2, 1),
+        ));
+        let log = FakeUnreadable::default();
+        let report = import(
+            &source,
+            &FakeStore::default(),
+            &FakeDiffering::default(),
+            &log,
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        )
+        .expect("imported");
+
+        // The input met twice is one record; the report counts what was met.
+        assert_eq!(report.unreadable(), 3);
+        assert_eq!(log.count().expect("count"), 2);
+        let records = log.records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.reason(), "one");
+        assert_eq!(records[1].0.reason(), "two");
+        assert_eq!(records[0].1.received_at(), Timestamp::from_unix_nanos(100));
+        assert_eq!(records[0].1.adapter(), &adapter());
+        assert_eq!(report.ignored().other_kinds(), 4);
+        assert_eq!(report.ignored().without_call_key(), 2);
+        assert_eq!(report.ignored().repeated(), 1);
+    }
+
+    #[test]
+    fn the_facts_without_a_prompt_id_are_counted() {
+        use crate::domain::measured::AbsentReason;
+        let mut without = FactSpec::event("r1");
+        without.prompt = Measured::Absent(AbsentReason::NotCarried);
+        let source = FakeSource::of(TranscriptBatch::new(
+            vec![without.build(), FactSpec::event("r2").build()],
+            Vec::new(),
+            IgnoredLines::default(),
+        ));
+        let report = import(
+            &source,
+            &FakeStore::default(),
+            &FakeDiffering::default(),
+            &FakeUnreadable::default(),
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        )
+        .expect("imported");
+        assert_eq!(report.without_prompt(), 1);
+    }
+
+    #[test]
+    fn the_facts_are_passed_to_ingest() {
+        let spec = FactSpec::event("r1");
+        let source = FakeSource::of(TranscriptBatch::new(
+            vec![
+                spec.build(),
+                spec.build(),
+                spec.clone().tokens(99, 5, 3, 2).build(),
+                FactSpec::event("r2").build(),
+            ],
+            Vec::new(),
+            IgnoredLines::default(),
+        ));
+        let store = FakeStore::default();
+        let differing = FakeDiffering::default();
+        let log = FakeUnreadable::default();
+        let report = import(
+            &source,
+            &store,
+            &differing,
+            &log,
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        )
+        .expect("imported");
+
+        let ingested = report.ingest();
+        assert_eq!(
+            (ingested.created(), ingested.same(), ingested.differing()),
+            (2, 1, 1)
+        );
+        assert_eq!(store.len(), 2);
+        assert_eq!(differing.records().len(), 1);
+        assert_eq!(report.unreadable(), 0);
+        assert_eq!(log.count().expect("count"), 0);
+    }
+
+    #[test]
+    fn the_clock_is_not_read_for_unreadable_inputs_when_there_are_none() {
+        let source = FakeSource::of(TranscriptBatch::new(
+            Vec::new(),
+            Vec::new(),
+            IgnoredLines::default(),
+        ));
+        let report = import(
+            &source,
+            &FakeStore::default(),
+            &FakeDiffering::default(),
+            &FakeUnreadable::default(),
+            &CounterIds::default(),
+            &FixedClock(Err(ClockError::BeforeEpoch)),
+            &adapter(),
+        )
+        .expect("nothing needed the clock");
+        assert_eq!(report.unreadable(), 0);
+    }
+
+    #[test]
+    fn a_source_error_is_returned_and_nothing_is_written() {
+        let source = FakeSource::failing(SourceError::NotATranscript {
+            reason: "told to fail".to_owned(),
+        });
+        let store = FakeStore::default();
+        let log = FakeUnreadable::default();
+        let result = import(
+            &source,
+            &store,
+            &FakeDiffering::default(),
+            &log,
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        );
+        assert!(matches!(
+            result,
+            Err(ImportError::Source(SourceError::NotATranscript { .. }))
+        ));
+        assert_eq!(store.len(), 0);
+        assert_eq!(log.count().expect("count"), 0);
+    }
+
+    #[test]
+    fn a_clock_error_is_returned() {
+        let source = FakeSource::of(TranscriptBatch::new(
+            Vec::new(),
+            vec![input('a', "one")],
+            IgnoredLines::default(),
+        ));
+        let result = import(
+            &source,
+            &FakeStore::default(),
+            &FakeDiffering::default(),
+            &FakeUnreadable::default(),
+            &CounterIds::default(),
+            &FixedClock(Err(ClockError::OutOfRange)),
+            &adapter(),
+        );
+        assert!(matches!(
+            result,
+            Err(ImportError::Clock(ClockError::OutOfRange))
+        ));
+    }
+
+    #[test]
+    fn a_failure_of_the_unreadable_log_is_returned() {
+        let source = FakeSource::of(TranscriptBatch::new(
+            vec![FactSpec::event("r1").build()],
+            vec![input('a', "one")],
+            IgnoredLines::default(),
+        ));
+        let store = FakeStore::default();
+        let result = import(
+            &source,
+            &store,
+            &FakeDiffering::default(),
+            &FakeUnreadable::failing(),
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        );
+        assert!(matches!(result, Err(ImportError::Store(_))));
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn an_ingest_error_is_returned() {
+        let source = FakeSource::of(TranscriptBatch::new(
+            vec![FactSpec::event("r1").build()],
+            Vec::new(),
+            IgnoredLines::default(),
+        ));
+        let result = import(
+            &source,
+            &FakeStore::failing_on_put(1),
+            &FakeDiffering::default(),
+            &FakeUnreadable::default(),
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        );
+        assert!(matches!(result, Err(ImportError::Ingest(_))));
+    }
+}

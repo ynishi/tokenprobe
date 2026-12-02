@@ -1,11 +1,15 @@
 //! The ports of the ledger: what the use cases need from the outside world.
 //!
-//! The use cases in [`super::ingest`] and [`super::calls`] decide with the
-//! domain and reach the world only through the traits declared here, so that
-//! the same code runs over files, over a test double or over a database later
-//! (ADR-38). The implementations live in [`crate::infra`].
+//! The use cases in [`super::ingest`], [`super::import`] and [`super::calls`]
+//! decide with the domain and reach the world only through the traits declared
+//! here, so that the same code runs over files, over a test double or over a
+//! database later (ADR-38). The implementations live in [`crate::infra`].
 //!
 //! ```text
+//!   import ──read────────> TranscriptSource  facts, unreadable inputs, ignored lines
+//!     │   ──record───────> UnreadableLog     keeps an unreadable input, without its bytes
+//!     └   ──ingest───┐
+//!                    v
 //!   ingest ──put──────────> FactStore      keeps observations, one per key
 //!     │   ──record───────> DifferingLog    keeps a differing observation, apart
 //!     │   ──next─────────> IdSource        the id an observation is given
@@ -27,6 +31,11 @@
 //!   (ADR-40).
 //! - A stored file that cannot be read back is reported, never skipped: a
 //!   figure that silently left out a fact would be wrong without saying so.
+//! - An input that cannot be read as a fact is kept as a record of its digest,
+//!   its size, why it was refused and when, and never as its bytes (ADR-42).
+//!   The same input is one record.
+//! - A [`TranscriptSource`] chooses nothing: it reports every fact it reads, and
+//!   whether a fact is the same as a stored one is decided where it is ingested.
 //!
 //! # Errors
 //!
@@ -42,12 +51,20 @@
 //!   count of nanoseconds cannot hold. Set the clock.
 //! - [`AdapterIdError`]: the adapter's name or version is empty, too long or has
 //!   a control character; the adapter should pass a short plain text.
+//! - [`InputDigestError`]: a digest is not 64 lowercase hexadecimal characters;
+//!   the adapter should pass the hexadecimal text of a SHA-256.
+//! - [`SourceError::Io`]: the operating system refused a step of reading the
+//!   source; `context` says which and `source` why. Fix the cause (permissions,
+//!   a file removed during the read) and run again.
+//! - [`SourceError::NotATranscript`]: the path given is not something the
+//!   adapter reads; the reason says what it is, and the adapter's own
+//!   documentation says what it takes.
 
 use std::collections::BTreeSet;
 
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::observation::{FactField, Observation, ObservationKey};
+use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
 use crate::domain::time::Timestamp;
 
 /// The range of the ledger a read covers.
@@ -245,6 +262,207 @@ pub trait Clock {
     fn now(&self) -> Result<Timestamp, ClockError>;
 }
 
+/// Why a text is not the digest of an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InputDigestError {
+    /// The text is not 64 characters long.
+    #[error("a digest is 64 characters long")]
+    WrongLength,
+    /// The text has a character that is not a lowercase hexadecimal digit.
+    #[error("a digest has only the characters 0-9 and a-f")]
+    NotLowercaseHex,
+}
+
+/// The digest of the bytes of an input: their SHA-256, as 64 lowercase
+/// hexadecimal characters.
+///
+/// The ledger names the record of an unreadable input by it (ADR-42). It is
+/// made by the adapter, which holds the bytes; this type only checks the form.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InputDigest(String);
+
+impl InputDigest {
+    /// Checks that `text` is 64 lowercase hexadecimal characters and keeps it.
+    pub fn from_hex(text: &str) -> Result<Self, InputDigestError> {
+        if text.len() != 64 {
+            return Err(InputDigestError::WrongLength);
+        }
+        if !text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(InputDigestError::NotLowercaseHex);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The digest as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An input that could not be read as a fact, as the ledger keeps it: what it
+/// was and why it was refused, never its bytes (ADR-42).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableInput {
+    digest: InputDigest,
+    size: u64,
+    reason: String,
+}
+
+impl UnreadableInput {
+    /// An input of `size` bytes with `digest`, refused for `reason`.
+    ///
+    /// `reason` says what was wrong with the input and never quotes it.
+    pub fn new(digest: InputDigest, size: u64, reason: String) -> Self {
+        Self {
+            digest,
+            size,
+            reason,
+        }
+    }
+
+    /// The digest of the input's bytes.
+    pub fn digest(&self) -> &InputDigest {
+        &self.digest
+    }
+
+    /// The size of the input in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Why the input could not be read.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+/// The keeper of unreadable inputs: a record of each, without its bytes
+/// (ADR-42), so that what could not be counted is reported and not dropped
+/// (REQ-31).
+pub trait UnreadableLog {
+    /// Keeps the record of `input`. The same input (the same digest) recorded
+    /// again keeps one record, the first.
+    fn record(&self, input: &UnreadableInput, envelope: &Envelope) -> Result<(), StoreError>;
+
+    /// How many records the log holds.
+    fn count(&self) -> Result<u64, StoreError>;
+}
+
+/// How many lines a source read yielded no fact of their own, by why.
+///
+/// A line that is not about a call, or only repeats what an earlier line of the
+/// same call said, is not unreadable: it was read and holds nothing more to
+/// count. It is counted here so that nothing is dropped unseen. Together with
+/// the facts and the unreadable inputs of a batch, the counts account for every
+/// line the source read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredLines {
+    other_kinds: u64,
+    without_call_key: u64,
+    repeated: u64,
+}
+
+impl IgnoredLines {
+    /// Counts `other_kinds`, `without_call_key` and `repeated`.
+    pub fn new(other_kinds: u64, without_call_key: u64, repeated: u64) -> Self {
+        Self {
+            other_kinds,
+            without_call_key,
+            repeated,
+        }
+    }
+
+    /// Lines whose kind carries no call.
+    pub fn other_kinds(&self) -> u64 {
+        self.other_kinds
+    }
+
+    /// Lines of the kind that carries calls, but without what identifies a call.
+    pub fn without_call_key(&self) -> u64 {
+        self.without_call_key
+    }
+
+    /// Lines that only repeat what an earlier line of the same call already
+    /// gave, and so yield no fact of their own.
+    pub fn repeated(&self) -> u64 {
+        self.repeated
+    }
+}
+
+/// Everything a [`TranscriptSource`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptBatch {
+    facts: Vec<Fact>,
+    unreadable: Vec<UnreadableInput>,
+    ignored: IgnoredLines,
+}
+
+impl TranscriptBatch {
+    /// A batch of the facts read, the inputs that could not be read and the
+    /// lines that were about no call.
+    pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredLines) -> Self {
+        Self {
+            facts,
+            unreadable,
+            ignored,
+        }
+    }
+
+    /// The facts read, in the order they were read.
+    pub fn facts(&self) -> &[Fact] {
+        &self.facts
+    }
+
+    /// The inputs that could not be read, in the order they were met.
+    pub fn unreadable(&self) -> &[UnreadableInput] {
+        &self.unreadable
+    }
+
+    /// The lines that were about no call.
+    pub fn ignored(&self) -> IgnoredLines {
+        self.ignored
+    }
+
+    /// The facts, the unreadable inputs and the ignored lines, apart.
+    pub fn into_parts(self) -> (Vec<Fact>, Vec<UnreadableInput>, IgnoredLines) {
+        (self.facts, self.unreadable, self.ignored)
+    }
+}
+
+/// Why a source could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    /// The operating system refused a step.
+    #[error("{context}: {source}")]
+    Io {
+        /// Which step on which file failed.
+        context: String,
+        /// Why the operating system refused.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The path given is not something the adapter reads.
+    #[error("not a transcript: {reason}")]
+    NotATranscript {
+        /// What the path is instead.
+        reason: String,
+    },
+}
+
+/// The reader of a session record into facts: an adapter, the one place a
+/// provider's format is known (ADR-4, REQ-37).
+pub trait TranscriptSource {
+    /// Reads everything the source holds.
+    ///
+    /// A line that cannot be read is an [`UnreadableInput`] in the batch, never
+    /// an error and never dropped: the source fails only when it cannot be read
+    /// at all.
+    fn read(&self) -> Result<TranscriptBatch, SourceError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +497,33 @@ mod tests {
             AdapterId::new(&long, "1"),
             Err(AdapterIdError::Name(IdError::TooLong))
         );
+    }
+
+    #[test]
+    fn a_digest_is_64_lowercase_hex_characters() {
+        let text = "ab".repeat(32);
+        assert_eq!(InputDigest::from_hex(&text).expect("valid").as_str(), text);
+        assert_eq!(
+            InputDigest::from_hex(&"a".repeat(63)),
+            Err(InputDigestError::WrongLength)
+        );
+        assert_eq!(
+            InputDigest::from_hex(&"A".repeat(64)),
+            Err(InputDigestError::NotLowercaseHex)
+        );
+        assert_eq!(
+            InputDigest::from_hex(&"g".repeat(64)),
+            Err(InputDigestError::NotLowercaseHex)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_input_reports_what_it_was_given() {
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        let input = UnreadableInput::new(digest.clone(), 12, "why".to_owned());
+        assert_eq!(input.digest(), &digest);
+        assert_eq!(input.size(), 12);
+        assert_eq!(input.reason(), "why");
     }
 
     #[test]

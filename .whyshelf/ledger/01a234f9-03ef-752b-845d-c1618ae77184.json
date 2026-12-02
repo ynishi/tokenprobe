@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796185064400,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    }
+  ],
+  "id": "01a234f9-03ef-752b-845d-c1618ae77184",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "ADR-44 is decided: a call read from a transcript gets its prompt id by following the transcript's parent links, as measured on 2026-12-02 over 113 lines of responses; a call whose links do not lead to a prompt id has none and is counted",
+  "revision": "4ff76278d97767f5c84d2119e30c8a719d860bc8",
+  "seen": "sha256:e33f265e333b75c97ed3e9d8a1903384b828e720c09de4b13f7623401165f825",
+  "seen_address": "3a6de75ff4e5677c78cb5abeead93a80616d5cd1",
+  "subject": "01a234a5-8609-7316-9b8e-1da44b22b9ba",
+  "v": 1,
+  "verb": "approve"
+}

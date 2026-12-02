@@ -1,10 +1,10 @@
 //! The ledger as files: one JSON document per observation, in one directory.
 //!
-//! [`FileLedger`] implements the two storage ports of the ledger,
-//! [`FactStore`] and [`DifferingLog`], over a directory that holds nothing
-//! else of the ledger's: the observations are the record, and everything worked
-//! out from them can be rebuilt (REQ-7, REQ-34, ADR-38, ADR-40). Nothing is
-//! sent anywhere (REQ-35).
+//! [`FileLedger`] implements the three storage ports of the ledger,
+//! [`FactStore`], [`DifferingLog`] and [`UnreadableLog`], over a directory that
+//! holds nothing else of the ledger's: the observations are the record, and
+//! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
+//! ADR-40). Nothing is sent anywhere (REQ-35).
 //!
 //! # Layout
 //!
@@ -12,15 +12,18 @@
 //! <dir>/
 //!   facts/v1/<path>/<hh>/<digest>.json            one observation, written once
 //!   differing/v1/<path>/<digest>/<id>.json        one differing observation
+//!   unreadable/v1/<input digest>.json             one unreadable input, written once
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
 //!   <hh>      the first two characters of <digest>
 //!   <id>      the hyphenated UUID of the received observation
+//!   <input digest>  lowercase hex SHA-256 of the bytes of the input
 //! ```
 //!
-//! Inside `facts/v1` and `differing/v1` nothing is skipped silently. At the two
-//! directory levels every entry must be a directory. At the file level every
+//! Inside `facts/v1`, `differing/v1` and `unreadable/v1` nothing is skipped
+//! silently. At the two directory levels of the first two every entry must be a
+//! directory (`unreadable/v1` has only the file level). At the file level every
 //! entry must be a regular file named `*.json` (a document), or a regular file
 //! named `.tmp-*` (a write in flight: readers ignore it and
 //! [`FileLedger::open`] removes it). Anything else (a symlink, another kind of
@@ -56,6 +59,13 @@
 //! same id is already there because another writer of that record is in the
 //! middle of it.
 //!
+//! `record` of an unreadable input follows it too, with the digest of the input
+//! as the name of the final file and a unique name for each temporary one (the
+//! digest, the process id and a counter of the process). Only a final file that
+//! is already there means the input was recorded: the same input recorded twice
+//! keeps the first record and is a success (ADR-42), and a temporary file left by
+//! another write, or by a crash, never stops a record from being written.
+//!
 //! # Read path
 //!
 //! ```text
@@ -63,11 +73,14 @@
 //!                           ──> order by canonical key
 //! keys()      walk differing/v1 ──> read, map and check EVERY record
 //!                           ──> the keys, each once however many records
+//! count()     list unreadable/v1 ──> read, map and check EVERY record
+//!                           ──> the number of records
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
 //! under the directory and digest of its key, a differing record under the
-//! directory of its key and the name `<its own id>.json`.
+//! directory of its key and the name `<its own id>.json`, an unreadable-input
+//! record under `<its digest>.json`.
 //!
 //! # Invariants
 //!
@@ -83,6 +96,9 @@
 //! - A differing observation is kept whole, apart from the facts, with the id of
 //!   the observation it differs from and the fields in which it differs. It is
 //!   never merged into a fact file (ADR-40, ADR-43).
+//! - An unreadable input is kept as a record of its digest, its size, why it was
+//!   refused and when, and never as its bytes (ADR-42); there is one record per
+//!   digest, whichever copy was recorded first.
 //! - Every file is read back through checked mappers, and a file that cannot be
 //!   read is an error, never skipped.
 //!
@@ -111,6 +127,17 @@
 //! `"differing_fields":["tokens",…]`, at least one of `key`, `session`, `run`,
 //! `prompt`, `model`, `occurred_at`, `tokens`, `cache_write_split`,
 //! `reported_cost`, `attributes`, in the order the fields are declared.
+//!
+//! An unreadable-input record is
+//!
+//! ```text
+//! {"v":1, "digest":"<64 lowercase hex>", "size":<u64>, "reason":"…",
+//!  "received_at":<i64>, "adapter":{"name":"…","version":"…"}}
+//! ```
+//!
+//! where `digest` is the SHA-256 of the input's bytes, `size` their number and
+//! `reason` says what was wrong with the input without quoting it. Nothing of
+//! the input itself is written.
 //!
 //! The members of `fact`, in this order:
 //!
@@ -162,9 +189,9 @@
 //!
 //! - [`StoreError::Io`] with a context such as "creating a ledger directory",
 //!   "writing a temporary fact file", "linking a fact file", "syncing the
-//!   directory of a fact file", "reading a fact file" or "listing a ledger
-//!   directory": the operating system refused the step named, for the file
-//!   named in the parentheses. Fix the cause (permissions, a full disk, a path
+//!   directory of a fact file", "reading a fact file", "linking an
+//!   unreadable-input record" or "listing a ledger directory": the operating
+//!   system refused the step named, for the file named in the parentheses. Fix the cause (permissions, a full disk, a path
 //!   that is not a directory) and run again. The store needs hard links: a file
 //!   system without them fails every `put` with `Io` at the link step, and the
 //!   ledger directory must be on a file system that has them.
@@ -185,13 +212,20 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::app::ports::{DifferingLog, Envelope, FactStore, PutOutcome, Scope, StoreError};
+use crate::app::ports::{
+    DifferingLog, Envelope, FactStore, InputDigest, PutOutcome, Scope, StoreError, UnreadableInput,
+    UnreadableLog,
+};
 use crate::domain::ids::ObservationId;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey, SourcePath};
+
+/// Makes the temporary names of the records written by this process differ.
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// The prefix of a file that is being written.
 const TEMP_PREFIX: &str = ".tmp-";
@@ -257,6 +291,7 @@ impl FileLedger {
                 create_durably(&directory, "a ledger directory")?;
             }
         }
+        create_durably(&ledger.unreadable_root(), "a ledger directory")?;
         ledger.sweep_temporaries()?;
         Ok(ledger)
     }
@@ -267,6 +302,17 @@ impl FileLedger {
 
     fn differing_root(&self) -> PathBuf {
         self.root.join("differing").join("v1")
+    }
+
+    fn unreadable_root(&self) -> PathBuf {
+        self.root.join("unreadable").join("v1")
+    }
+
+    /// Where the record of the unreadable input with `digest` goes.
+    fn unreadable_slot(&self, digest: &InputDigest) -> Slot {
+        let dir = self.unreadable_root();
+        let file = dir.join(format!("{}{DOCUMENT_SUFFIX}", digest.as_str()));
+        Slot { dir, file }
     }
 
     fn facts_dir(&self, path: SourcePath) -> PathBuf {
@@ -295,23 +341,37 @@ impl FileLedger {
 
     /// Removes the temporary files of writes that did not finish.
     fn sweep_temporaries(&self) -> Result<(), StoreError> {
-        for root in [self.facts_root(), self.differing_root()] {
-            for entry in leaf_entries(&root)? {
-                if entry.kind == EntryKind::Temporary {
-                    match fs::remove_file(&entry.path) {
-                        Ok(()) => {}
-                        // Another opener removed it first: it is gone, as asked.
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => {
-                            return Err(io_at("removing a stale temporary file", &entry.path)(
-                                error,
-                            ));
-                        }
+        let mut entries = leaf_entries(&self.facts_root())?;
+        entries.extend(leaf_entries(&self.differing_root())?);
+        entries.extend(list(&self.unreadable_root(), Level::Files)?);
+        for entry in entries {
+            if entry.kind == EntryKind::Temporary {
+                match fs::remove_file(&entry.path) {
+                    Ok(()) => {}
+                    // Another opener removed it first: it is gone, as asked.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(io_at("removing a stale temporary file", &entry.path)(error));
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Reads the unreadable-input record at `path` and checks that it is under
+    /// the name of the digest it holds.
+    fn read_unreadable_file(&self, path: &Path) -> Result<InputDigest, StoreError> {
+        let location = path.display().to_string();
+        let bytes = fs::read(path).map_err(io_at("reading an unreadable-input record", path))?;
+        let digest = dto::decode_unreadable(&bytes, &location)?;
+        if self.unreadable_slot(&digest).file != path {
+            return Err(StoreError::Unreadable {
+                location,
+                reason: "the record is not under the name of the digest it holds".to_owned(),
+            });
+        }
+        Ok(digest)
     }
 
     /// Reads the fact file at `path` and checks that it is under its key's name.
@@ -359,7 +419,8 @@ impl FactStore for FileLedger {
     ) -> Result<PutOutcome, StoreError> {
         let slot = self.fact_slot(observation.key());
         let bytes = dto::encode_fact(observation, envelope)?;
-        match write_once(&slot, observation.id(), &bytes, "fact file", false)? {
+        let temp_name = observation.id().as_uuid().hyphenated().to_string();
+        match write_once(&slot, &temp_name, &bytes, "fact file", false)? {
             Linked::Created => Ok(PutOutcome::Created),
             Linked::AlreadyThere => Ok(PutOutcome::Exists(self.read_fact_file(&slot.file)?)),
         }
@@ -396,7 +457,8 @@ impl DifferingLog for FileLedger {
         let bytes = dto::encode_differing(received, envelope, stored, fields)?;
         // Either outcome leaves the record in place: `AlreadyThere` is the same
         // received observation recorded twice.
-        write_once(&slot, received.id(), &bytes, "differing record", true)?;
+        let temp_name = received.id().as_uuid().hyphenated().to_string();
+        write_once(&slot, &temp_name, &bytes, "differing record", true)?;
         Ok(())
     }
 
@@ -408,6 +470,36 @@ impl DifferingLog for FileLedger {
             }
         }
         Ok(keys)
+    }
+}
+
+impl UnreadableLog for FileLedger {
+    fn record(&self, input: &UnreadableInput, envelope: &Envelope) -> Result<(), StoreError> {
+        let slot = self.unreadable_slot(input.digest());
+        let bytes = dto::encode_unreadable(input, envelope)?;
+        // Either outcome leaves the record in place: `AlreadyThere` is the same
+        // input recorded twice. The temporary name is unique, so only the final
+        // link decides that.
+        let number = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!(
+            "{}-{}-{number}",
+            input.digest().as_str(),
+            std::process::id()
+        );
+        write_once(&slot, &temp_name, &bytes, "unreadable-input record", false)?;
+        Ok(())
+    }
+
+    fn count(&self) -> Result<u64, StoreError> {
+        let mut count: u64 = 0;
+        for entry in list(&self.unreadable_root(), Level::Files)? {
+            if entry.kind == EntryKind::Document {
+                self.read_unreadable_file(&entry.path)?;
+                // One step per file in a directory: the count cannot reach `u64::MAX`.
+                count = count.saturating_add(1);
+            }
+        }
+        Ok(count)
     }
 }
 
@@ -526,15 +618,13 @@ fn create_durably(dir: &Path, kind: &str) -> Result<(), StoreError> {
 /// document, and counts as the document being there.
 fn write_once(
     slot: &Slot,
-    id: &ObservationId,
+    temp_name: &str,
     bytes: &[u8],
     kind: &str,
     shared_id: bool,
 ) -> Result<Linked, StoreError> {
     create_durably(&slot.dir, &format!("a {kind}"))?;
-    let temp = slot
-        .dir
-        .join(format!("{TEMP_PREFIX}{}", id.as_uuid().hyphenated()));
+    let temp = slot.dir.join(format!("{TEMP_PREFIX}{temp_name}"));
     let writing = format!("writing a temporary {kind}");
     let created = fs::OpenOptions::new()
         .write(true)
