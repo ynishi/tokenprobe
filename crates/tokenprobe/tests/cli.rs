@@ -205,6 +205,7 @@ fn the_report_of_the_nested_session_has_its_totals_and_three_runs_that_add_up() 
         "fields_differ",
         "split_mismatch",
         "differing_received",
+        "copied",
     ] {
         assert_eq!(findings[kind], 0, "{kind}");
     }

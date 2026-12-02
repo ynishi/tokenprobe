@@ -1,13 +1,13 @@
 //! In-memory stand-ins for the ports, shared by the tests of the use cases.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use uuid::Uuid;
 
 use crate::app::ports::{
-    Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, PutOutcome, Scope, SourceError,
+    Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, PutOutcome, SourceError,
     StoreError, TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
 };
 use crate::domain::ids::ObservationId;
@@ -21,13 +21,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-pub(crate) fn in_scope(scope: &Scope, observation: &Observation) -> bool {
-    match scope {
-        Scope::All => true,
-        Scope::Session(session) => observation.fact().session() == session,
     }
 }
 
@@ -100,14 +93,13 @@ impl FactStore for FakeStore {
         }
     }
 
-    fn all(&self, scope: &Scope) -> Result<Vec<Observation>, StoreError> {
+    fn all(&self) -> Result<Vec<Observation>, StoreError> {
         if self.fail_on_all {
             return Err(failure());
         }
         Ok(locked(&self.stored)
             .values()
             .map(|(observation, _)| observation.clone())
-            .filter(|observation| in_scope(scope, observation))
             .collect())
     }
 }
@@ -150,10 +142,10 @@ impl DifferingLog for FakeDiffering {
         Ok(())
     }
 
-    fn keys(&self) -> Result<BTreeSet<ObservationKey>, StoreError> {
+    fn received(&self) -> Result<Vec<Observation>, StoreError> {
         Ok(locked(&self.records)
             .iter()
-            .map(|record| record.received.key().clone())
+            .map(|record| record.received.clone())
             .collect())
     }
 }

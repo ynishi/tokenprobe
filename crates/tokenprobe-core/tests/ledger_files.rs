@@ -226,28 +226,78 @@ fn a_call_without_a_differing_observation_has_no_mark() {
 }
 
 #[test]
-fn the_same_differing_fact_twice_is_two_records_and_one_key() {
+fn the_same_differing_fact_twice_is_two_records_and_one_difference_in_the_call() {
     let dir = fresh_dir("differing_twice");
     let ledger = open(&dir).expect("opened");
     ledger
         .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
         .expect("first ingest");
     let differing = fact(event_key("r1"), "s1", 99);
-    for _ in 0..2 {
+    let once = {
         let report = ledger
             .ingest(&adapter(), [differing.clone()])
             .expect("ingest");
         assert_eq!(report.differing(), 1);
-    }
+        ledger.calls(&Scope::All).expect("calls")
+    };
+    let report = ledger
+        .ingest(&adapter(), [differing.clone()])
+        .expect("ingest");
+    assert_eq!(report.differing(), 1);
 
     assert_eq!(files_under(&dir.join("differing")).len(), 2);
     let log = FileLedger::open(&dir).expect("opened as a log");
-    let keys = log.keys().expect("keys");
-    assert_eq!(keys.into_iter().collect::<Vec<_>>(), vec![event_key("r1")]);
+    let received = log.received().expect("received");
+    assert_eq!(received.len(), 2, "each record is returned whole");
+    assert!(received.iter().all(|observation| {
+        observation.key() == &event_key("r1") && observation.fact() == &differing
+    }));
+    assert_ne!(received[0].id(), received[1].id());
+    // Receiving the same claim again changes nothing in what the call says.
+    assert_eq!(ledger.calls(&Scope::All).expect("calls"), once);
 }
 
 #[test]
-fn keys_are_every_key_with_a_record_whatever_the_session() {
+fn a_differing_record_is_read_back_as_the_observation_it_holds_from_its_file() {
+    // The bytes of a version 1 record of a differing observation are fixed in
+    // `tests/golden/differing-v1.json`; put under the names the layout gives,
+    // they are read back whole, whatever the writer writes today.
+    const GOLDEN: &str = include_str!("golden/differing-v1.json");
+    let dir = fresh_dir("differing_golden");
+    let _ledger = open(&dir).expect("opened");
+    let key = transcript_key("msg_01", "req_01");
+    let target = dir
+        .join("differing")
+        .join("v1")
+        .join("transcript")
+        .join(hex_sha256(&key.canonical()))
+        .join("018f0000-0000-7000-8000-000000000003.json");
+    fs::create_dir_all(target.parent().expect("a directory")).expect("created");
+    fs::write(&target, GOLDEN).expect("placed");
+
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    let received = the_only(log.received().expect("received"));
+    assert_eq!(received.key(), &key);
+    assert_eq!(
+        received.id().as_uuid().to_string(),
+        "018f0000-0000-7000-8000-000000000003"
+    );
+    let fact = received.fact();
+    assert_eq!(fact.session().as_str(), "sess_02");
+    assert_eq!(
+        fact.prompt(),
+        &Measured::Present(PromptId::try_from("prompt_02").expect("valid prompt id"))
+    );
+    assert_eq!(fact.model().as_str(), "claude-sonnet");
+    assert_eq!(fact.tokens(), &TokenCounts::new(10, 20, 30, 7));
+    assert_eq!(
+        fact.cache_write_split(),
+        &Measured::Present(CacheWriteSplit::new(3, 4))
+    );
+}
+
+#[test]
+fn received_are_every_observation_with_a_record_whatever_the_session() {
     let dir = fresh_dir("keys_every");
     let ledger = open(&dir).expect("opened");
     ledger
@@ -270,11 +320,14 @@ fn keys_are_every_key_with_a_record_whatever_the_session() {
         .expect("ingested again");
 
     let log = FileLedger::open(&dir).expect("opened as a log");
-    let keys = log.keys().expect("keys");
-    assert_eq!(
-        keys.into_iter().collect::<Vec<_>>(),
-        vec![event_key("r1"), event_key("r2")]
-    );
+    let mut keys: Vec<ObservationKey> = log
+        .received()
+        .expect("received")
+        .iter()
+        .map(|observation| observation.key().clone())
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec![event_key("r1"), event_key("r2")]);
 }
 
 #[test]
@@ -322,13 +375,13 @@ fn ledger_with_two_records(name: &str) -> (PathBuf, Ledger, PathBuf, Vec<PathBuf
 }
 
 #[test]
-fn a_damaged_second_record_of_a_key_is_reported_by_keys_and_by_calls() {
+fn a_damaged_second_record_of_a_key_is_reported_by_received_and_by_calls() {
     let (dir, ledger, _, records) = ledger_with_two_records("damaged_second_record");
     let damaged = records[1].clone();
     fs::write(&damaged, b"{\"v\":1").expect("damaged");
 
     let log = FileLedger::open(&dir).expect("opened as a log");
-    match log.keys() {
+    match log.received() {
         Err(StoreError::Unreadable { location, .. }) => {
             assert_eq!(location, damaged.display().to_string());
         }
@@ -370,7 +423,7 @@ fn a_record_under_the_wrong_file_name_is_reported() {
 
     let log = FileLedger::open(&dir).expect("opened as a log");
     assert!(matches!(
-        log.keys(),
+        log.received(),
         Err(StoreError::Unreadable { location, .. }) if location == renamed.display().to_string()
     ));
 }
@@ -393,7 +446,7 @@ fn recording_the_same_received_observation_twice_keeps_one_record() {
         .expect("recorded again");
 
     assert_eq!(files_under(&dir.join("differing")).len(), 1);
-    assert_eq!(log.keys().expect("keys").len(), 1);
+    assert_eq!(log.received().expect("received").len(), 1);
 }
 
 #[test]

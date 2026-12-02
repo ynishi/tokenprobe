@@ -30,13 +30,14 @@ const NESTED_REQUESTS: [&str; 4] = [
     "req_ee0200000000000000000004",
 ];
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "tokens_differ",
     "split_differs",
     "several_transcript_observations",
     "fields_differ",
     "split_mismatch",
     "differing_received",
+    "copied",
 ];
 
 /// The directory of the transcript fixture `name`.
@@ -184,16 +185,28 @@ fn count(document: &Value, member: &str) -> u64 {
         .unwrap_or_else(|| panic!("{member} is a count in {document}"))
 }
 
-/// The four classes add up to the calls, in a document of `reconcile`.
+/// The five classes add up to the calls, in a document of `reconcile`.
 fn assert_classes_add_up(document: &Value) {
     assert_eq!(
         count(document, "calls"),
         count(document, "agreeing")
-            + count(document, "event_only")
-            + count(document, "transcript_only")
-            + count(document, "both_with_findings"),
+            + count(document, "agreeing_marked")
+            + count(document, "missing_from_record")
+            + count(document, "missing_from_events")
+            + count(document, "in_disagreement"),
         "{document}"
     );
+}
+
+/// The counts of the five classes, in the order of the document.
+fn classes(document: &Value) -> [u64; 5] {
+    [
+        count(document, "agreeing"),
+        count(document, "agreeing_marked"),
+        count(document, "missing_from_record"),
+        count(document, "missing_from_events"),
+        count(document, "in_disagreement"),
+    ]
 }
 
 /// The counts of `findings` are zero but for those named.
@@ -207,11 +220,17 @@ fn assert_findings(document: &Value, nonzero: &[(&str, u64)]) {
     }
 }
 
-/// The request ids of `disagreeing`, in the order listed.
+/// The request ids of `not_agreeing`, in the order listed.
 fn listed(document: &Value) -> Vec<&str> {
-    document["disagreeing"]
+    request_ids(document, "not_agreeing")
+}
+
+/// The request ids of the list `member` (`not_agreeing` or `noted`), in the
+/// order listed.
+fn request_ids<'a>(document: &'a Value, member: &str) -> Vec<&'a str> {
+    document[member]
         .as_array()
-        .expect("disagreeing is a list")
+        .unwrap_or_else(|| panic!("{member} is a list"))
         .iter()
         .map(|call| call["request_id"].as_str().expect("a request id"))
         .collect()
@@ -233,16 +252,14 @@ fn events_and_records_that_agree_are_exit_0_with_nothing_listed() {
     assert_eq!(document["ledger"]["from"], "argument");
     assert_eq!(document["session"], Value::Null);
     assert_eq!(document["calls"], 4);
-    assert_eq!(document["agreeing"], 4);
-    assert_eq!(document["event_only"], 0);
-    assert_eq!(document["transcript_only"], 0);
-    assert_eq!(document["both_with_findings"], 0);
+    assert_eq!(classes(&document), [4, 0, 0, 0, 0]);
     assert_classes_add_up(&document);
-    assert_eq!(document["agreement"]["numerator"], 4);
-    assert_eq!(document["agreement"]["denominator"], 4);
+    assert_eq!(document["comparable_agreement"]["numerator"], 4);
+    assert_eq!(document["comparable_agreement"]["denominator"], 4);
     assert_findings(&document, &[]);
     assert_eq!(document["unreadable_records"], 0);
-    assert_eq!(document["disagreeing"], Value::Array(Vec::new()));
+    assert_eq!(document["not_agreeing"], Value::Array(Vec::new()));
+    assert_eq!(document["noted"], Value::Array(Vec::new()));
 }
 
 #[test]
@@ -260,13 +277,15 @@ fn the_text_of_a_reconciliation_that_agrees_says_so_in_labelled_lines() {
     has_line(text, "session: all");
     has_line(text, "calls: 4");
     has_line(text, "agreeing: 4");
-    has_line(text, "event only: 0");
-    has_line(text, "transcript only: 0");
-    has_line(text, "both with findings: 0");
-    has_line(text, "agreement: 4 of 4");
+    has_line(text, "agreeing with marks: 0");
+    has_line(text, "missing from the record: 0");
+    has_line(text, "missing from the events: 0");
+    has_line(text, "in disagreement: 0");
+    has_line(text, "agreement of comparable calls: 4 of 4");
     has_line(text, "findings: no findings");
     has_line(text, "unreadable records: 0");
     has_line(text, "calls that do not agree: none");
+    has_line(text, "calls noted: none");
 }
 
 // ---- one path only ----------------------------------------------------------
@@ -278,21 +297,21 @@ fn calls_that_only_the_records_hold_are_all_listed_and_the_exit_is_1() {
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
     assert_eq!(document["calls"], 4);
-    assert_eq!(document["agreeing"], 0);
-    assert_eq!(document["event_only"], 0);
-    assert_eq!(document["transcript_only"], 4);
-    assert_eq!(document["both_with_findings"], 0);
+    // With no finding that points to a disagreement, the calls only the records
+    // hold are counted as `missing_from_events`.
+    assert_eq!(classes(&document), [0, 0, 0, 4, 0]);
     assert_classes_add_up(&document);
-    assert_eq!(document["agreement"]["numerator"], 0);
-    assert_eq!(document["agreement"]["denominator"], 4);
+    assert_eq!(document["comparable_agreement"]["numerator"], 0);
+    assert_eq!(document["comparable_agreement"]["denominator"], 4);
     assert_findings(&document, &[]);
 
     // By run (the main run, the agent, the agent it started), then request id.
     assert_eq!(listed(&document), NESTED_REQUESTS);
-    let calls = document["disagreeing"].as_array().expect("a list");
+    let calls = document["not_agreeing"].as_array().expect("a list");
     for call in calls {
         assert_eq!(call["session"], NESTED_SESSION);
         assert_eq!(call["presence"], "transcript_only");
+        assert_eq!(call["standing"], "missing_from_events");
         assert_eq!(call["reasons"], Value::Array(Vec::new()));
         assert_eq!(call["tokens_absent"], Value::Null);
     }
@@ -311,16 +330,16 @@ fn calls_that_only_the_events_hold_are_all_listed_and_the_exit_is_1() {
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
     assert_eq!(document["calls"], 4);
-    assert_eq!(document["agreeing"], 0);
-    assert_eq!(document["event_only"], 4);
-    assert_eq!(document["transcript_only"], 0);
-    assert_eq!(document["both_with_findings"], 0);
+    // With no finding that points to a disagreement, the calls only the events
+    // hold are counted as `missing_from_record`.
+    assert_eq!(classes(&document), [0, 0, 4, 0, 0]);
     assert_classes_add_up(&document);
-    assert_eq!(document["agreement"]["numerator"], 0);
-    assert_eq!(document["agreement"]["denominator"], 4);
+    assert_eq!(document["comparable_agreement"]["numerator"], 0);
+    assert_eq!(document["comparable_agreement"]["denominator"], 4);
     assert_eq!(listed(&document), NESTED_REQUESTS);
-    for call in document["disagreeing"].as_array().expect("a list") {
+    for call in document["not_agreeing"].as_array().expect("a list") {
         assert_eq!(call["presence"], "event_only");
+        assert_eq!(call["standing"], "missing_from_record");
         assert_eq!(call["reasons"], Value::Array(Vec::new()));
         assert_eq!(call["tokens_absent"], Value::Null);
     }
@@ -334,8 +353,8 @@ fn the_text_of_a_call_seen_by_one_path_names_the_path() {
     let text = answered(&run, 1);
     has_line(text, "calls: 4");
     has_line(text, "agreeing: 0");
-    has_line(text, "event only: 4");
-    has_line(text, "agreement: 0 of 4");
+    has_line(text, "missing from the record: 4");
+    has_line(text, "agreement of comparable calls: 0 of 4");
     has_line(text, "calls that do not agree:");
     has_line(text, &format!("call: {}", NESTED_REQUESTS[0]));
     has_line(text, &format!("  session: {NESTED_SESSION}"));
@@ -372,20 +391,20 @@ fn two_paths_with_different_tokens_give_a_call_with_a_finding_and_both_values() 
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
     assert_eq!(document["calls"], 4);
-    assert_eq!(document["agreeing"], 3);
-    assert_eq!(document["event_only"], 0);
-    assert_eq!(document["transcript_only"], 0);
-    assert_eq!(document["both_with_findings"], 1);
+    // A call both paths hold with a finding that points to a disagreement is
+    // counted as `in_disagreement`.
+    assert_eq!(classes(&document), [3, 0, 0, 0, 1]);
     assert_classes_add_up(&document);
-    assert_eq!(document["agreement"]["numerator"], 3);
-    assert_eq!(document["agreement"]["denominator"], 4);
+    assert_eq!(document["comparable_agreement"]["numerator"], 3);
+    assert_eq!(document["comparable_agreement"]["denominator"], 4);
     assert_findings(&document, &[("tokens_differ", 1)]);
 
     assert_eq!(listed(&document), [NESTED_REQUESTS[0]]);
-    let call = &document["disagreeing"][0];
+    let call = &document["not_agreeing"][0];
     assert_eq!(call["session"], NESTED_SESSION);
     assert_eq!(call["run"]["kind"], "main");
     assert_eq!(call["presence"], "both");
+    assert_eq!(call["standing"], "in_disagreement");
     let findings = call["reasons"].as_array().expect("a list");
     assert_eq!(findings.len(), 1);
     let finding = &findings[0];
@@ -410,8 +429,8 @@ fn the_text_of_a_call_with_different_tokens_shows_both_values() {
     let text = answered(&run, 1);
     has_line(text, "calls: 4");
     has_line(text, "agreeing: 3");
-    has_line(text, "both with findings: 1");
-    has_line(text, "agreement: 3 of 4");
+    has_line(text, "in disagreement: 1");
+    has_line(text, "agreement of comparable calls: 3 of 4");
     has_line(text, "findings:");
     has_line(text, "  event and transcript tokens differ: 1");
     has_line(text, "calls that do not agree:");
@@ -433,21 +452,20 @@ fn an_empty_ledger_is_exit_0_and_its_agreement_is_null() {
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
     assert_eq!(document["calls"], 0);
-    assert_eq!(document["agreeing"], 0);
-    assert_eq!(document["event_only"], 0);
-    assert_eq!(document["transcript_only"], 0);
-    assert_eq!(document["both_with_findings"], 0);
+    assert_eq!(classes(&document), [0, 0, 0, 0, 0]);
     assert_classes_add_up(&document);
     // The member stays, and it is not 0 percent.
-    assert_eq!(document["agreement"], Value::Null);
+    assert_eq!(document["comparable_agreement"], Value::Null);
     assert_findings(&document, &[]);
-    assert_eq!(document["disagreeing"], Value::Array(Vec::new()));
+    assert_eq!(document["not_agreeing"], Value::Array(Vec::new()));
+    assert_eq!(document["noted"], Value::Array(Vec::new()));
 
     let run = in_ledger(&ledger, false, &["reconcile"]);
     let text = answered(&run, 0);
     has_line(text, "calls: 0");
-    has_line(text, "agreement: no calls");
+    has_line(text, "agreement of comparable calls: no calls");
     has_line(text, "calls that do not agree: none");
+    has_line(text, "calls noted: none");
 }
 
 // ---- one session ------------------------------------------------------------
@@ -463,11 +481,10 @@ fn a_session_narrows_the_range_and_with_it_the_answer() {
     let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
     assert_eq!(whole["session"], Value::Null);
     assert_eq!(whole["calls"], 9);
-    assert_eq!(whole["agreeing"], 4);
-    assert_eq!(whole["transcript_only"], 5);
+    assert_eq!(classes(&whole), [4, 0, 0, 5, 0]);
     assert_classes_add_up(&whole);
     // Ordered by session as text, then by run.
-    let sessions: Vec<&Value> = whole["disagreeing"]
+    let sessions: Vec<&Value> = whole["not_agreeing"]
         .as_array()
         .expect("a list")
         .iter()
@@ -485,8 +502,8 @@ fn a_session_narrows_the_range_and_with_it_the_answer() {
     );
     assert_eq!(nested["session"], NESTED_SESSION);
     assert_eq!(nested["calls"], 4);
-    assert_eq!(nested["agreeing"], 4);
-    assert_eq!(nested["disagreeing"], Value::Array(Vec::new()));
+    assert_eq!(classes(&nested), [4, 0, 0, 0, 0]);
+    assert_eq!(nested["not_agreeing"], Value::Array(Vec::new()));
 
     // One of the sessions the records alone hold.
     let one = document(
@@ -495,10 +512,10 @@ fn a_session_narrows_the_range_and_with_it_the_answer() {
     );
     assert_eq!(one["session"], SESSION_A);
     assert_eq!(one["calls"], 3);
-    assert_eq!(one["transcript_only"], 3);
+    assert_eq!(classes(&one), [0, 0, 0, 3, 0]);
     assert_classes_add_up(&one);
     assert_eq!(listed(&one).len(), 3);
-    for call in one["disagreeing"].as_array().expect("a list") {
+    for call in one["not_agreeing"].as_array().expect("a list") {
         assert_eq!(call["session"], SESSION_A);
     }
 
@@ -513,7 +530,7 @@ fn a_session_narrows_the_range_and_with_it_the_answer() {
     );
     assert_eq!(none["session"], "no-such-session");
     assert_eq!(none["calls"], 0);
-    assert_eq!(none["agreement"], Value::Null);
+    assert_eq!(none["comparable_agreement"], Value::Null);
 
     let text_run = in_ledger(&ledger, false, &["reconcile", "--session", SESSION_A]);
     let text = answered(&text_run, 1);
@@ -668,11 +685,11 @@ fn import_lines(ledger: &Path, name: &str, lines: &[String]) -> Value {
     document(&run, 0)
 }
 
-/// The entry of `disagreeing` for the call `request`.
+/// The entry of `not_agreeing` for the call `request`.
 fn entry<'a>(document: &'a Value, request: &str) -> &'a Value {
-    document["disagreeing"]
+    document["not_agreeing"]
         .as_array()
-        .expect("disagreeing is a list")
+        .expect("not_agreeing is a list")
         .iter()
         .find(|call| call["request_id"] == request)
         .unwrap_or_else(|| panic!("{request} is listed in {document}"))
@@ -702,10 +719,10 @@ fn the_list_is_in_the_order_of_the_runs_and_not_of_the_request_ids() {
     assert_eq!(receive_new(&ledger, &events), 2);
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
-    assert_eq!(document["event_only"], 2);
+    assert_eq!(document["missing_from_record"], 2);
     assert_eq!(listed(&document), [request(2), request(1)]);
-    assert_eq!(document["disagreeing"][0]["run"]["kind"], "main");
-    assert_eq!(document["disagreeing"][1]["run"]["kind"], "agent");
+    assert_eq!(document["not_agreeing"][0]["run"]["kind"], "main");
+    assert_eq!(document["not_agreeing"][1]["run"]["kind"], "agent");
 }
 
 // ---- what the core finds, as the output says it ----------------------------
@@ -760,10 +777,11 @@ fn each_finding_of_the_core_reaches_the_output_with_its_values() {
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
     assert_eq!(document["calls"], 5);
-    assert_eq!(document["agreeing"], 0);
-    assert_eq!(document["event_only"], 1);
-    assert_eq!(document["transcript_only"], 1);
-    assert_eq!(document["both_with_findings"], 3);
+    // A finding that points to a disagreement decides before the path does, so
+    // the call of the records only (several observations) and the call of the
+    // events only (a differing observation set apart) stand in disagreement,
+    // where they used to stand as `transcript_only` and `event_only`.
+    assert_eq!(classes(&document), [0, 0, 0, 0, 5]);
     assert_classes_add_up(&document);
     assert_findings(
         &document,
@@ -889,4 +907,486 @@ fn an_empty_session_id_is_refused_with_exit_2() {
     let run = in_ledger(&ledger, true, &["reconcile", "--session", ""]);
     let line = failure(&run);
     assert!(line.contains("--session"), "{line}");
+}
+
+// ---- a forked session --------------------------------------------------------
+//
+// The records and the event of these tests are made here from invented ids and
+// numbers: the record of a session holds a user line and the line of a response,
+// the response of the records of two sessions has one message id and one request
+// id, and the event names the session the response was made in. Which of two
+// sessions is named first, in the order of the names of their files, changes with
+// the ids the test gives them.
+
+const FORK_LOW: &str = "f7000000-0000-4000-8000-000000000001";
+const FORK_HIGH: &str = "f7000000-0000-4000-8000-000000000002";
+const FORK_THIRD: &str = "f7000000-0000-4000-8000-000000000003";
+const FORK_REQUEST: &str = "req_f7010000000000000000001";
+const FORK_MESSAGE: &str = "msg_f7010000000000000000001";
+
+/// A directory for the test `name`, empty, made again by each run: each name is
+/// used by one test, and what an earlier run left under it is removed first.
+fn fixed_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("reconcile-forks")
+        .join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("the directory is created");
+    dir
+}
+
+/// The record of `session`: the user's line, and the line of the response that
+/// every record that holds the response writes the same but for the session and
+/// the prompt it hangs from.
+fn fork_record_text(session: &str) -> String {
+    let user = serde_json::json!({
+        "type": "user",
+        "uuid": format!("{session}-u"),
+        "parentUuid": null,
+        "promptId": format!("{session}-prompt"),
+        "sessionId": session,
+        "timestamp": "2026-12-02T09:00:00.000Z",
+        "message": {"role": "user", "content": "placeholder"}
+    });
+    let response = serde_json::json!({
+        "type": "assistant",
+        "uuid": format!("{session}-a"),
+        "parentUuid": format!("{session}-u"),
+        "timestamp": "2026-12-02T09:00:01.000Z",
+        "sessionId": session,
+        "requestId": FORK_REQUEST,
+        "message": {
+            "id": FORK_MESSAGE,
+            "model": "model-a",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "placeholder"}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 40
+            }
+        }
+    });
+    format!("{user}\n{response}\n")
+}
+
+/// Writes the record of `session` into `directory` and returns its path.
+fn write_fork_record(directory: &Path, session: &str) -> PathBuf {
+    fs::create_dir_all(directory).expect("the directory is created");
+    let path = directory.join(format!("{session}.jsonl"));
+    fs::write(&path, fork_record_text(session)).expect("the record is written");
+    path
+}
+
+/// The body of one event of the response, made in `session`.
+fn fork_event_body(session: &str) -> String {
+    body(vec![serde_json::json!({
+        "timeUnixNano": "1796184001000000000",
+        "attributes": [
+            text("event.name", "api_request"),
+            text("session.id", session),
+            text("prompt.id", &format!("{session}-prompt")),
+            text("request_id", FORK_REQUEST),
+            text("model", "model-a"),
+            int("input_tokens", 10),
+            int("output_tokens", 20),
+            int("cache_read_tokens", 30),
+            int("cache_creation_tokens", 40)
+        ]
+    })])
+}
+
+/// Imports the file or the directory at `path` into the ledger, as the command.
+fn import_path(ledger: &Path, path: &Path) -> Value {
+    let run = in_ledger(
+        ledger,
+        true,
+        &["import", path.to_str().expect("a text path")],
+    );
+    document(&run, 0)
+}
+
+/// Three ledgers of the response of the session `original`, copied into the
+/// record of the session `fork`, with the event that names `original`: the
+/// record of the original imported first, the record of the fork imported first,
+/// and the two in one import, which reads the files in the order of their names.
+fn forked_ledgers(name: &str, original: &str, fork: &str) -> Vec<(&'static str, PathBuf)> {
+    let records = fixed_dir(&format!("{name}-records"));
+    let original_file = write_fork_record(&records, original);
+    let fork_file = write_fork_record(&records, fork);
+    let mut ledgers = Vec::new();
+    for (label, imports) in [
+        ("original first", vec![&original_file, &fork_file]),
+        ("fork first", vec![&fork_file, &original_file]),
+        ("one import", vec![&records]),
+    ] {
+        let ledger = fixed_dir(&format!("{name}-{}", label.replace(' ', "-")));
+        for path in imports {
+            import_path(&ledger, path);
+        }
+        assert_eq!(receive_new(&ledger, &fork_event_body(original)), 1);
+        ledgers.push((label, ledger));
+    }
+    ledgers
+}
+
+/// The document of a run without where the ledger is, which differs by ledger.
+fn without_location(mut document: Value) -> Value {
+    document
+        .as_object_mut()
+        .expect("a document is an object")
+        .remove("ledger");
+    document
+}
+
+/// The sessions to ask a forked ledger about: none (all), the original, the fork.
+fn scopes<'a>(original: &'a str, fork: &'a str) -> [Vec<&'a str>; 3] {
+    [
+        Vec::new(),
+        vec!["--session", original],
+        vec!["--session", fork],
+    ]
+}
+
+/// `reconcile --json` with the further arguments, answered with `code`.
+fn reconciled(ledger: &Path, further: &[&str], code: i32) -> Value {
+    let mut arguments = vec!["reconcile"];
+    arguments.extend_from_slice(further);
+    document(&in_ledger(ledger, true, &arguments), code)
+}
+
+/// `report --json` with the further arguments.
+fn reported(ledger: &Path, further: &[&str]) -> Value {
+    let mut arguments = vec!["report"];
+    arguments.extend_from_slice(further);
+    document(&in_ledger(ledger, true, &arguments), 0)
+}
+
+#[test]
+fn a_fork_agrees_with_a_mark_whichever_record_is_imported_first_and_for_every_range() {
+    for (name, original, fork) in [
+        ("original-named-first", FORK_LOW, FORK_HIGH),
+        ("fork-named-first", FORK_HIGH, FORK_LOW),
+    ] {
+        let ledgers = forked_ledgers(name, original, fork);
+        let mut wholes = Vec::new();
+        let mut originals = Vec::new();
+        let mut forks = Vec::new();
+        for (label, ledger) in &ledgers {
+            let whole = reconciled(ledger, &[], 0);
+            assert_eq!(whole["calls"], 1, "{name} {label}");
+            assert_eq!(classes(&whole), [0, 1, 0, 0, 0], "{name} {label}");
+            assert_eq!(whole["comparable_agreement"]["numerator"], 1);
+            assert_eq!(whole["comparable_agreement"]["denominator"], 1);
+            assert_findings(&whole, &[("copied", 1)]);
+            assert_eq!(listed(&whole), Vec::<&str>::new(), "{name} {label}");
+            assert_eq!(request_ids(&whole, "noted"), [FORK_REQUEST]);
+            let call = &whole["noted"][0];
+            assert_eq!(call["session"], original, "{name} {label}");
+            assert_eq!(call["presence"], "both");
+            assert_eq!(call["standing"], "agreeing_marked");
+            assert_eq!(
+                call["reasons"],
+                serde_json::json!([{
+                    "kind": "copied",
+                    "direction": "from_event",
+                    "sessions": [fork]
+                }]),
+                "{name} {label}"
+            );
+            wholes.push(without_location(whole));
+
+            // The range of the session it came from holds the call; the fork's
+            // range does not: the call is the event's session's.
+            let in_original = reconciled(ledger, &["--session", original], 0);
+            assert_eq!(in_original["calls"], 1, "{name} {label}");
+            assert_eq!(classes(&in_original), [0, 1, 0, 0, 0], "{name} {label}");
+            originals.push(without_location(in_original));
+            let in_fork = reconciled(ledger, &["--session", fork], 0);
+            assert_eq!(in_fork["calls"], 0, "{name} {label}");
+            assert_eq!(classes(&in_fork), [0, 0, 0, 0, 0], "{name} {label}");
+            forks.push(without_location(in_fork));
+        }
+        // The same answer, whatever the order of the imports.
+        for (scope, documents) in [("all", &wholes), ("original", &originals), ("fork", &forks)] {
+            let first = &documents[0];
+            for other in documents {
+                assert_eq!(other, first, "{name}: range {scope}");
+            }
+        }
+        // Over the whole ledger and in the range of the original the call is
+        // the same, apart from which session was asked for.
+        let mut in_original = originals[0].clone();
+        let mut whole = wholes[0].clone();
+        for document in [&mut in_original, &mut whole] {
+            document
+                .as_object_mut()
+                .expect("an object")
+                .remove("session");
+        }
+        assert_eq!(in_original, whole, "{name}");
+    }
+}
+
+#[test]
+fn the_text_of_a_fork_notes_where_the_response_was_copied_and_agrees() {
+    let ledgers = forked_ledgers("fork-text", FORK_LOW, FORK_HIGH);
+    for (label, ledger) in &ledgers {
+        let run = in_ledger(ledger, false, &["reconcile"]);
+        let text = answered(&run, 0);
+        has_line(text, "calls: 1");
+        has_line(text, "agreeing: 0");
+        has_line(text, "agreeing with marks: 1");
+        has_line(text, "missing from the record: 0");
+        has_line(text, "in disagreement: 0");
+        has_line(text, "agreement of comparable calls: 1 of 1");
+        has_line(
+            text,
+            "  the same response is in another session's record: 1",
+        );
+        has_line(text, "calls that do not agree: none");
+        has_line(text, "calls noted:");
+        has_line(text, &format!("call: {FORK_REQUEST}"));
+        has_line(text, &format!("  session: {FORK_LOW}"));
+        has_line(
+            text,
+            &format!(
+                "  note: copied into the record of session {FORK_HIGH}; \
+                 the event names the session it came from"
+            ),
+        );
+        assert!(!text.contains("reason:"), "{label}: {text}");
+    }
+}
+
+#[test]
+fn the_totals_of_a_report_count_a_copied_response_once_for_every_range() {
+    let alone = fixed_dir("fork-report-alone");
+    let records = fixed_dir("fork-report-alone-records");
+    import_path(&alone, &write_fork_record(&records, FORK_LOW));
+    assert_eq!(receive_new(&alone, &fork_event_body(FORK_LOW)), 1);
+    let alone_report = reported(&alone, &[]);
+    assert_eq!(alone_report["calls"], 1);
+
+    let ledgers = forked_ledgers("fork-report", FORK_LOW, FORK_HIGH);
+    for (label, ledger) in &ledgers {
+        for further in [Vec::new(), vec!["--session", FORK_LOW]] {
+            let report = reported(ledger, &further);
+            assert_eq!(report["calls"], 1, "{label} {further:?}");
+            assert_eq!(report["totals"], alone_report["totals"], "{label}");
+            assert_eq!(report["totals"]["tokens"]["counted"], 1);
+            assert_eq!(report["totals"]["tokens"]["value"]["input"], 10);
+            assert_eq!(report["totals"]["tokens"]["value"]["total"], 100);
+            assert_eq!(report["findings"]["copied"], 1, "{label}");
+            // One run, the main run of the session the call is in.
+            let runs = report["runs"].as_array().expect("a list");
+            assert_eq!(runs.len(), 1, "{label}");
+            assert_eq!(runs[0]["session"], FORK_LOW, "{label}");
+        }
+        let in_fork = reported(ledger, &["--session", FORK_HIGH]);
+        assert_eq!(in_fork["calls"], 0, "{label}");
+        assert_eq!(in_fork["totals"]["tokens"]["counted"], 0);
+    }
+}
+
+/// The lines of an export that are calls, as documents.
+fn exported_calls(run: &Run) -> Vec<Value> {
+    answered(run, 0)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a line is JSON"))
+        .filter(|line| line["kind"] == "call")
+        .collect()
+}
+
+#[test]
+fn an_export_carries_the_copied_mark_in_both_forms_and_the_call_once() {
+    let ledgers = forked_ledgers("fork-export", FORK_LOW, FORK_HIGH);
+    for (label, ledger) in &ledgers {
+        let run = in_ledger(ledger, false, &["export", "--format", "json"]);
+        let calls = exported_calls(&run);
+        assert_eq!(calls.len(), 1, "{label}");
+        assert_eq!(calls[0]["session"], FORK_LOW, "{label}");
+        assert_eq!(
+            calls[0]["marks"],
+            serde_json::json!([{
+                "kind": "copied",
+                "direction": "from_event",
+                "sessions": [FORK_HIGH]
+            }]),
+            "{label}"
+        );
+
+        let in_original = in_ledger(
+            ledger,
+            false,
+            &["export", "--format", "json", "--session", FORK_LOW],
+        );
+        assert_eq!(exported_calls(&in_original).len(), 1, "{label}");
+        let in_fork = in_ledger(
+            ledger,
+            false,
+            &["export", "--format", "json", "--session", FORK_HIGH],
+        );
+        assert!(exported_calls(&in_fork).is_empty(), "{label}");
+
+        let spans = in_ledger(ledger, false, &["export", "--format", "otel-genai"]);
+        let lines: Vec<Value> = answered(&spans, 0)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a line is JSON"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{label}");
+        let attributes = lines[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+            .as_array()
+            .expect("attributes");
+        let marks = attributes
+            .iter()
+            .find(|attribute| attribute["key"] == "tokenprobe.marks")
+            .expect("the marks are written");
+        assert_eq!(
+            marks["value"],
+            serde_json::json!({"arrayValue": {"values": [{"stringValue": "copied"}]}}),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn importing_the_same_records_again_changes_nothing_in_what_reconcile_and_report_say() {
+    let records = fixed_dir("fork-repeat-records");
+    let original_file = write_fork_record(&records, FORK_LOW);
+    let fork_file = write_fork_record(&records, FORK_HIGH);
+    let once = fixed_dir("fork-repeat-once");
+    let thrice = fixed_dir("fork-repeat-thrice");
+    for ledger in [&once, &thrice] {
+        let first = import_path(ledger, &fork_file);
+        assert_eq!(first["stored"], 1);
+        assert_eq!(receive_new(ledger, &fork_event_body(FORK_LOW)), 1);
+    }
+    // A copy is set apart by every import of the original, as ADR-43 keeps
+    // doing for what differs: the import says so each time, and a file is kept
+    // for each.
+    for (ledger, times) in [(&once, 1), (&thrice, 3)] {
+        for _ in 0..times {
+            let imported = import_path(ledger, &original_file);
+            assert_eq!(imported["stored"], 0);
+            assert_eq!(imported["differing"], 1);
+        }
+    }
+
+    for further in scopes(FORK_LOW, FORK_HIGH) {
+        let once_document = without_location(reconciled(&once, &further, 0));
+        let thrice_document = without_location(reconciled(&thrice, &further, 0));
+        assert_eq!(once_document, thrice_document, "{further:?}");
+        let once_report = without_location(reported(&once, &further));
+        let thrice_report = without_location(reported(&thrice, &further));
+        assert_eq!(once_report, thrice_report, "{further:?}");
+    }
+}
+
+#[test]
+fn a_call_whose_event_and_record_name_two_sessions_is_in_the_events_range_only() {
+    // The record names the session FORK_HIGH and the event FORK_LOW, and it is
+    // not a copy: one record, one event. The call is the event's session's, in
+    // the whole ledger and in that range, with the difference marked; it is not
+    // a call of one path in either range (ADR-57).
+    let ledger = fixed_dir("fork-two-sessions");
+    let records = fixed_dir("fork-two-sessions-records");
+    import_path(&ledger, &write_fork_record(&records, FORK_HIGH));
+    assert_eq!(receive_new(&ledger, &fork_event_body(FORK_LOW)), 1);
+
+    let whole = reconciled(&ledger, &[], 1);
+    assert_eq!(whole["calls"], 1);
+    assert_eq!(classes(&whole), [0, 0, 0, 0, 1]);
+    assert_eq!(listed(&whole), [FORK_REQUEST]);
+    let call = &whole["not_agreeing"][0];
+    assert_eq!(call["session"], FORK_LOW);
+    assert_eq!(call["presence"], "both");
+    assert_eq!(kinds(call), ["fields_differ"]);
+    assert_eq!(call["reasons"][0]["fields"], serde_json::json!(["session"]));
+
+    let in_events_session = reconciled(&ledger, &["--session", FORK_LOW], 1);
+    assert_eq!(in_events_session["not_agreeing"], whole["not_agreeing"]);
+    assert_eq!(in_events_session["calls"], 1);
+    assert_eq!(classes(&in_events_session), [0, 0, 0, 0, 1]);
+    let in_record_session = reconciled(&ledger, &["--session", FORK_HIGH], 0);
+    assert_eq!(in_record_session["calls"], 0);
+
+    assert_eq!(reported(&ledger, &["--session", FORK_LOW])["calls"], 1);
+    assert_eq!(reported(&ledger, &["--session", FORK_HIGH])["calls"], 0);
+}
+
+#[test]
+fn an_event_in_a_session_no_record_holds_the_response_in_says_no_direction_and_disagrees() {
+    for (label, order) in [
+        ("low-first", [FORK_LOW, FORK_HIGH]),
+        ("high-first", [FORK_HIGH, FORK_LOW]),
+    ] {
+        let ledger = fixed_dir(&format!("fork-no-origin-{label}"));
+        let records = fixed_dir(&format!("fork-no-origin-{label}-records"));
+        for session in order {
+            import_path(&ledger, &write_fork_record(&records, session));
+        }
+        assert_eq!(receive_new(&ledger, &fork_event_body(FORK_THIRD)), 1);
+
+        let whole = reconciled(&ledger, &[], 1);
+        assert_eq!(classes(&whole), [0, 0, 0, 0, 1], "{label}");
+        assert_eq!(request_ids(&whole, "noted"), Vec::<&str>::new());
+        let call = &whole["not_agreeing"][0];
+        assert_eq!(call["session"], FORK_THIRD, "{label}");
+        assert_eq!(kinds(call), ["fields_differ", "copied"], "{label}");
+        assert_eq!(call["reasons"][0]["fields"], serde_json::json!(["session"]));
+        assert_eq!(
+            call["reasons"][1],
+            serde_json::json!({
+                "kind": "copied",
+                "direction": "unknown",
+                "sessions": [FORK_LOW, FORK_HIGH]
+            }),
+            "{label}"
+        );
+        // The same call in the range of the event's session.
+        let in_range = reconciled(&ledger, &["--session", FORK_THIRD], 1);
+        assert_eq!(in_range["not_agreeing"], whole["not_agreeing"], "{label}");
+
+        let run = in_ledger(&ledger, false, &["reconcile"]);
+        let text = answered(&run, 1);
+        has_line(
+            text,
+            "  reason: observations disagree about fields: session",
+        );
+        has_line(
+            text,
+            &format!(
+                "  note: the same response is also in the records of sessions {FORK_LOW}, {FORK_HIGH}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_copy_in_a_ledger_of_the_records_alone_says_no_direction_and_is_missing_from_the_events() {
+    for (label, order) in [
+        ("low-first", [FORK_LOW, FORK_HIGH]),
+        ("high-first", [FORK_HIGH, FORK_LOW]),
+    ] {
+        let ledger = fixed_dir(&format!("fork-records-only-{label}"));
+        let records = fixed_dir(&format!("fork-records-only-{label}-records"));
+        for session in order {
+            import_path(&ledger, &write_fork_record(&records, session));
+        }
+        let whole = reconciled(&ledger, &[], 1);
+        assert_eq!(classes(&whole), [0, 0, 0, 1, 0], "{label}");
+        let call = &whole["not_agreeing"][0];
+        assert_eq!(call["presence"], "transcript_only");
+        assert_eq!(call["standing"], "missing_from_events");
+        assert_eq!(kinds(call), ["copied"]);
+        assert_eq!(call["reasons"][0]["direction"], "unknown");
+        // The session of the call is that of the record imported first, a
+        // limit of a ledger of the records alone (ADR-56).
+        assert_eq!(call["session"], order[0], "{label}");
+    }
 }

@@ -540,15 +540,13 @@ impl ExactSizeIterator for Runs<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::domain::call::FindingKind;
     use crate::domain::ids::{ModelId, SessionId};
     use crate::domain::measured::AbsentReason;
+    use crate::domain::observation::Parent;
     use crate::domain::observation::RunRef;
-    use crate::domain::observation::fixtures::{FactSpec, agent, request};
-    use crate::domain::observation::{ObservationKey, Parent};
+    use crate::domain::observation::fixtures::{FactSpec, agent};
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, TableDate, TableDigest, TableVersion, UnpricedKind,
     };
@@ -564,15 +562,21 @@ mod tests {
     }
 
     fn calls_of(specs: &[FactSpec]) -> Calls {
-        calls_with(specs, &BTreeSet::new())
+        calls_with(specs, &[])
     }
 
-    fn calls_with(specs: &[FactSpec], differing: &BTreeSet<ObservationKey>) -> Calls {
+    /// The calls of the stored `specs`, numbered from 1, with the `set_apart`
+    /// specs, numbered from 1000.
+    fn calls_with(specs: &[FactSpec], set_apart: &[FactSpec]) -> Calls {
         let observations = specs
             .iter()
             .zip(1u128..)
             .map(|(spec, n)| spec.observation(n));
-        Calls::from_observations(observations, differing).expect("no duplicate key")
+        let apart = set_apart
+            .iter()
+            .zip(1000u128..)
+            .map(|(spec, n)| spec.observation(n));
+        Calls::from_evidence(observations, apart).expect("no duplicate key")
     }
 
     fn dec(text: &str) -> Decimal {
@@ -654,11 +658,9 @@ mod tests {
 
     #[test]
     fn findings_are_counted_by_kind_over_added_and_not_added_calls_alike() {
-        let differing: BTreeSet<ObservationKey> =
-            [ObservationKey::Event(request("r1"))].into_iter().collect();
         let calls = calls_with(
             &[
-                // r1: differing received
+                // r1: differing received (set apart below)
                 FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 1),
                 // r2: tokens differ across paths
                 FactSpec::event("r2").tokens(1, 1, 1, 2).split(1, 1),
@@ -671,7 +673,7 @@ mod tests {
                 // r5: clean
                 FactSpec::event("r5").tokens(1, 1, 1, 2).split(1, 1),
             ],
-            &differing,
+            &[FactSpec::event("r1").tokens(9, 1, 1, 2).split(1, 1)],
         );
         let totals = totals_of(&calls);
         let findings = totals.all().totals().tokens().findings();
@@ -686,17 +688,44 @@ mod tests {
 
     #[test]
     fn a_call_with_a_finding_still_adds_its_value_to_the_total() {
-        let differing: BTreeSet<ObservationKey> =
-            [ObservationKey::Event(request("r1"))].into_iter().collect();
         let calls = calls_with(
             &[FactSpec::event("r1").tokens(4, 3, 2, 1).no_split()],
-            &differing,
+            &[FactSpec::event("r1").tokens(9, 3, 2, 1).no_split()],
         );
         let totals = totals_of(&calls);
         let tokens = totals.all().totals().tokens();
         assert_eq!(tokens.value(), &TokenCounts::new(4, 3, 2, 1));
         assert_eq!(tokens.counted(), 1);
         assert_eq!(tokens.findings().get(FindingKind::DifferingReceived), 1);
+    }
+
+    #[test]
+    fn a_response_copied_into_another_session_is_one_call_and_adds_up_once() {
+        // R14: a copy is one call, in the session of its event, so its figures
+        // are counted once and the runs are those of the call alone.
+        let stored = [
+            FactSpec::event("r1").session("sa").tokens(4, 3, 2, 1),
+            FactSpec::transcript("m1", "r1")
+                .session("sa")
+                .tokens(4, 3, 2, 1),
+        ];
+        let alone = totals_of(&calls_of(&stored));
+        let copied = totals_of(&calls_with(
+            &stored,
+            &[FactSpec::transcript("m1", "r1")
+                .session("sb")
+                .prompt("pb")
+                .tokens(4, 3, 2, 1)],
+        ));
+        let figures = copied.all().totals();
+        assert_eq!(figures.calls(), 1);
+        assert_eq!(figures.tokens().counted(), 1);
+        assert_eq!(
+            figures.tokens().value(),
+            alone.all().totals().tokens().value()
+        );
+        assert_eq!(copied.runs().len(), alone.runs().len());
+        assert_eq!(figures.tokens().findings().get(FindingKind::Copied), 1);
     }
 
     #[test]

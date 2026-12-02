@@ -712,12 +712,12 @@ mod tests {
     };
 
     fn calls_of(specs: &[FactSpec]) -> Calls {
-        Calls::from_observations(
+        Calls::from_evidence(
             specs
                 .iter()
                 .zip(1u128..)
                 .map(|(spec, n)| spec.observation(n)),
-            &BTreeSet::new(),
+            Vec::new(),
         )
         .expect("no duplicate key")
     }
@@ -1292,6 +1292,33 @@ mod tests {
         assert_eq!(
             attribute(span(&mismatch), MARKS),
             Some(&json!({"arrayValue": {"values": [{"stringValue": "split_mismatch"}]}}))
+        );
+    }
+
+    #[test]
+    fn a_response_copied_into_another_session_is_one_span_with_the_copied_mark() {
+        let stored = [
+            FactSpec::event("r1").session("sa"),
+            FactSpec::transcript("m1", "r1").session("sa"),
+        ];
+        let apart = [FactSpec::transcript("m1", "r1").session("sb")];
+        let calls = Calls::from_evidence(
+            stored
+                .iter()
+                .zip(1u128..)
+                .map(|(spec, n)| spec.observation(n)),
+            apart
+                .iter()
+                .zip(100u128..)
+                .map(|(spec, n)| spec.observation(n)),
+        )
+        .expect("no duplicate key");
+        let export = export(&calls, &Pricing::NoTable).expect("exports");
+        let lines = lines_of(&export);
+        assert_eq!(lines.len(), 1, "a copy is one call and one span");
+        assert_eq!(
+            attribute(span(&lines[0]), MARKS),
+            Some(&json!({"arrayValue": {"values": [{"stringValue": "copied"}]}}))
         );
     }
 

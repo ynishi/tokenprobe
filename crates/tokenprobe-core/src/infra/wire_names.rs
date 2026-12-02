@@ -16,7 +16,8 @@
 //! run_kind           RunRef          parent_kind        Parent
 //! unpriced           UnpricedKind    currency           Currency
 //! call_cost_state    CallCost        scope_cost_state   ScopeCost
-//! pricing_state      Pricing
+//! pricing_state      Pricing         standing           Standing
+//! same_response      SameResponse
 //! ```
 //!
 //! Invariants:
@@ -31,7 +32,7 @@
 //! The shape of what is written around a name (the object of a run, the order
 //! of the members) belongs to the output that writes it.
 
-use crate::domain::call::{CallField, FindingKind, Presence};
+use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
 use crate::domain::cost::Currency;
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef};
@@ -47,6 +48,29 @@ pub const fn finding(kind: FindingKind) -> &'static str {
         FindingKind::FieldsDiffer => "fields_differ",
         FindingKind::SplitMismatch => "split_mismatch",
         FindingKind::DifferingReceived => "differing_received",
+        FindingKind::Copied => "copied",
+    }
+}
+
+/// The name of where a call stands between the paths: the member of a
+/// reconciliation that counts the calls in it, and the `standing` of a call
+/// that is listed.
+pub const fn standing(stands: Standing) -> &'static str {
+    match stands {
+        Standing::Agrees => "agreeing",
+        Standing::AgreesMarked => "agreeing_marked",
+        Standing::MissingFromRecord => "missing_from_record",
+        Standing::MissingFromEvents => "missing_from_events",
+        Standing::Disagrees => "in_disagreement",
+    }
+}
+
+/// The name of the direction a response written in several sessions is said to
+/// have been copied: from the session the call's event names, or unknown.
+pub const fn same_response(same: &SameResponse) -> &'static str {
+    match same {
+        SameResponse::CopiedInto(_) => "from_event",
+        SameResponse::AlsoIn(_) => "unknown",
     }
 }
 
@@ -170,7 +194,8 @@ mod tests {
 
     use super::*;
     use crate::domain::call::Calls;
-    use crate::domain::ids::{AgentId, ModelId};
+    use crate::domain::ids::{AgentId, ModelId, SessionId};
+    use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
@@ -195,8 +220,37 @@ mod tests {
                 "fields_differ",
                 "split_mismatch",
                 "differing_received",
+                "copied",
             ]
         );
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn where_a_call_stands_is_named_as_the_members_that_count_the_calls_in_it() {
+        let names: Vec<&str> = Standing::ALL.into_iter().map(standing).collect();
+        assert_eq!(
+            names,
+            [
+                "agreeing",
+                "agreeing_marked",
+                "missing_from_record",
+                "missing_from_events",
+                "in_disagreement",
+            ]
+        );
+        assert!(all_distinct(&names));
+    }
+
+    #[test]
+    fn the_direction_of_a_copy_is_named_and_the_names_differ() {
+        let sessions =
+            NonEmpty::new(vec![SessionId::try_from("sb").expect("valid")]).expect("one session");
+        let names = [
+            same_response(&SameResponse::CopiedInto(sessions.clone())),
+            same_response(&SameResponse::AlsoIn(sessions)),
+        ];
+        assert_eq!(names, ["from_event", "unknown"]);
         assert!(all_distinct(&names));
     }
 
@@ -310,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_state_of_the_cost_of_a_call_is_priced_unpriced_or_not_computed() {
-        let calls = Calls::from_observations(
+        let calls = Calls::from_evidence(
             [
                 FactSpec::event("r1").model("example-model-small"),
                 FactSpec::event("r2").model("example-model-unknown"),
@@ -318,7 +372,7 @@ mod tests {
             .iter()
             .zip(1u128..)
             .map(|(spec, n)| spec.observation(n)),
-            &BTreeSet::new(),
+            Vec::new(),
         )
         .expect("no duplicate key");
         let table = table();
@@ -342,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_state_of_the_cost_of_a_scope_is_computed_or_not_computed() {
-        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let calls = Calls::from_evidence(Vec::new(), Vec::new()).expect("no calls");
         let table = table();
         let without = Totals::of(&calls, &Pricing::NoTable).expect("fits");
         let with = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
@@ -356,7 +410,7 @@ mod tests {
 
     #[test]
     fn whether_a_run_computes_a_cost_has_the_name_of_the_state_of_the_cost_of_its_scopes() {
-        let calls = Calls::from_observations(Vec::new(), &BTreeSet::new()).expect("no calls");
+        let calls = Calls::from_evidence(Vec::new(), Vec::new()).expect("no calls");
         let table = table();
         for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
             let totals = Totals::of(&calls, &pricing).expect("fits");

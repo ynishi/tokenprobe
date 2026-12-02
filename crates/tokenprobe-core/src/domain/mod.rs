@@ -27,7 +27,8 @@
 //! Each judgement has one place that makes it: whether two facts are the same
 //! ([`observation::Fact::compare`]), whether two token counts are the same
 //! ([`tokens::TokenCounts::diff`]), which observations are one call and what
-//! the call rests on ([`call::Calls::from_observations`]), where a call stands
+//! the call rests on ([`call::Calls::from_evidence`]), which way a finding
+//! points ([`call::FindingKind::bearing`]), where a call stands
 //! between the paths ([`call::Call::standing`]), what a range answers
 //! ([`reconcile::Reconciliation::verdict`]), what a call costs by a table
 //! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
