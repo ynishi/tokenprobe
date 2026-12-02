@@ -1,18 +1,22 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`], [`Ledger::import_transcripts`] and [`Ledger::calls`]; it
-//! never builds the parts or passes ports itself, so the wiring is written in
-//! one place.
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`]
+//! and [`Ledger::calls`]; it never builds the parts or passes ports itself, so
+//! the wiring is written in one place.
 //!
 //! ```text
-//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapter's id }
+//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids }
 //!
 //! write path   Ledger::ingest
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
 //!              Ledger::import_transcripts(path)
 //!                ──> app::import::import(TranscriptFiles(path), files, files, files,
 //!                                        ids, clock, the adapter's id)
+//!              Ledger::receive_events(body)
+//!                ──> claude_code::decode(body) ──> EventBatch
+//!                ──> app::receive::receive(batch, files, files, files,
+//!                                          ids, clock, the events adapter's id)
 //! read path    Ledger::calls  ──> app::calls::calls(files, files, scope)
 //!              Ledger::unreadable_count ──> files.count()
 //! ```
@@ -26,12 +30,13 @@
 //!
 //! [`open`] returns an [`OpenError`]: [`OpenError::Store`] when the directory
 //! cannot be created or swept, and [`OpenError::Adapter`] when the name or
-//! version of the transcript adapter is refused, which is a defect of the build
+//! version of either adapter is refused, which is a defect of the build
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
-//! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::calls`] a
+//! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
+//! a [`ReceiveError`], [`Ledger::calls`] a
 //! [`ReadError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
 //! docs of [`crate::app::ingest`], [`crate::app::import`],
-//! [`crate::app::calls`], [`crate::app::ports`] and
+//! [`crate::app::receive`], [`crate::app::calls`], [`crate::app::ports`] and
 //! [`crate::infra::claude_code`] say what each means and how to fix it.
 
 use std::path::Path;
@@ -40,9 +45,10 @@ use crate::app::calls::{ReadError, calls};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
+use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
 use crate::domain::observation::Fact;
-use crate::infra::claude_code::{TranscriptFiles, adapter_id};
+use crate::infra::claude_code::{TranscriptFiles, adapter_id, decode, events_adapter_id};
 use crate::infra::clock::SystemClock;
 use crate::infra::fact_store::files::FileLedger;
 use crate::infra::ids::UuidV7Ids;
@@ -54,6 +60,7 @@ pub struct Ledger {
     ids: UuidV7Ids,
     clock: SystemClock,
     transcript_adapter: AdapterId,
+    events_adapter: AdapterId,
 }
 
 /// Why a ledger could not be opened.
@@ -62,9 +69,9 @@ pub enum OpenError {
     /// The directory could not be created or swept.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The name or version of the transcript adapter is refused. The adapter's
-    /// name and version are constants of this build, so this is a defect of the
-    /// build and not of the directory.
+    /// The name or version of an adapter is refused. The adapters' names and
+    /// versions are constants of this build, so this is a defect of the build
+    /// and not of the directory.
     #[error(transparent)]
     Adapter(#[from] AdapterIdError),
 }
@@ -78,6 +85,7 @@ pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
         ids: UuidV7Ids,
         clock: SystemClock,
         transcript_adapter: adapter_id()?,
+        events_adapter: events_adapter_id()?,
     })
 }
 
@@ -111,6 +119,21 @@ impl Ledger {
             &self.ids,
             &self.clock,
             &self.transcript_adapter,
+        )
+    }
+
+    /// Reads one request body of the provider's log export (see
+    /// [`crate::infra::claude_code::decode`]) and receives what it holds: the
+    /// facts into the ledger, and a record of each input that could not be read.
+    pub fn receive_events(&self, body: &[u8]) -> Result<ReceiveReport, ReceiveError> {
+        receive(
+            decode(body),
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.ids,
+            &self.clock,
+            &self.events_adapter,
         )
     }
 

@@ -9,6 +9,8 @@
 //!   import ──read────────> TranscriptSource  facts, unreadable inputs, ignored lines
 //!     │   ──record───────> UnreadableLog     keeps an unreadable input, without its bytes
 //!     └   ──ingest───┐
+//!   receive ──record─> UnreadableLog     (its EventBatch is made by an adapter)
+//!     └   ──ingest───┤
 //!                    v
 //!   ingest ──put──────────> FactStore      keeps observations, one per key
 //!     │   ──record───────> DifferingLog    keeps a differing observation, apart
@@ -36,6 +38,10 @@
 //!   The same input is one record.
 //! - A [`TranscriptSource`] chooses nothing: it reports every fact it reads, and
 //!   whether a fact is the same as a stored one is decided where it is ingested.
+//!   An [`EventBatch`] is made by an adapter in the same way: it holds every
+//!   fact read, and sameness is decided at the intake.
+//! - A batch accounts for every record it was made from: each gave a fact, was
+//!   counted in [`IgnoredEvents`], or is an [`UnreadableInput`].
 //!
 //! # Errors
 //!
@@ -276,12 +282,47 @@ pub enum InputDigestError {
 /// The digest of the bytes of an input: their SHA-256, as 64 lowercase
 /// hexadecimal characters.
 ///
-/// The ledger names the record of an unreadable input by it (ADR-42). It is
-/// made by the adapter, which holds the bytes; this type only checks the form.
+/// The ledger names the record of an unreadable input by it (ADR-42). The
+/// adapter that holds the bytes hashes them and hands over the 32 bytes of the
+/// hash ([`InputDigest::from_sha256`]); a text is only checked for its form
+/// ([`InputDigest::from_hex`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputDigest(String);
 
+/// The lowercase hexadecimal digit of the low four bits of `nibble`.
+fn hex_digit(nibble: u8) -> char {
+    match nibble & 0x0f {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        8 => '8',
+        9 => '9',
+        10 => 'a',
+        11 => 'b',
+        12 => 'c',
+        13 => 'd',
+        14 => 'e',
+        _ => 'f',
+    }
+}
+
 impl InputDigest {
+    /// The digest of the 32 bytes of a SHA-256 hash, written in lowercase
+    /// hexadecimal. It cannot fail: any 32 bytes have such a text.
+    pub fn from_sha256(hash: &[u8; 32]) -> Self {
+        let mut text = String::with_capacity(64);
+        for byte in hash {
+            text.push(hex_digit(byte >> 4));
+            text.push(hex_digit(*byte));
+        }
+        Self(text)
+    }
+
     /// Checks that `text` is 64 lowercase hexadecimal characters and keeps it.
     pub fn from_hex(text: &str) -> Result<Self, InputDigestError> {
         if text.len() != 64 {
@@ -432,6 +473,80 @@ impl TranscriptBatch {
     }
 }
 
+/// How many records of a body of events yielded no fact of their own, by why.
+///
+/// A record that is not about a call, or is about one but carries nothing that
+/// identifies it, is not unreadable: it was read and holds no fact. It is
+/// counted here so that nothing is dropped unseen. Together with the facts and
+/// the unreadable inputs of a batch, the counts account for every record the
+/// batch was made from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredEvents {
+    other_events: u64,
+    without_call_key: u64,
+}
+
+impl IgnoredEvents {
+    /// Counts `other_events` and `without_call_key`.
+    pub fn new(other_events: u64, without_call_key: u64) -> Self {
+        Self {
+            other_events,
+            without_call_key,
+        }
+    }
+
+    /// Records that are not about a call.
+    pub fn other_events(&self) -> u64 {
+        self.other_events
+    }
+
+    /// Records of the kind that carries a call, without what identifies it.
+    pub fn without_call_key(&self) -> u64 {
+        self.without_call_key
+    }
+}
+
+/// Everything an adapter made of what the provider's events sent in one
+/// delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventBatch {
+    facts: Vec<Fact>,
+    unreadable: Vec<UnreadableInput>,
+    ignored: IgnoredEvents,
+}
+
+impl EventBatch {
+    /// A batch of the facts read, the inputs that could not be read and the
+    /// records that were about no call.
+    pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredEvents) -> Self {
+        Self {
+            facts,
+            unreadable,
+            ignored,
+        }
+    }
+
+    /// The facts read, in the order they were read.
+    pub fn facts(&self) -> &[Fact] {
+        &self.facts
+    }
+
+    /// The inputs that could not be read, in the order they were met.
+    pub fn unreadable(&self) -> &[UnreadableInput] {
+        &self.unreadable
+    }
+
+    /// The records that were about no call.
+    pub fn ignored(&self) -> IgnoredEvents {
+        self.ignored
+    }
+
+    /// The facts, the unreadable inputs and the ignored records, apart.
+    pub fn into_parts(self) -> (Vec<Fact>, Vec<UnreadableInput>, IgnoredEvents) {
+        (self.facts, self.unreadable, self.ignored)
+    }
+}
+
 /// Why a source could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -524,6 +639,35 @@ mod tests {
         assert_eq!(input.digest(), &digest);
         assert_eq!(input.size(), 12);
         assert_eq!(input.reason(), "why");
+    }
+
+    #[test]
+    fn a_digest_of_a_hash_is_its_bytes_in_lowercase_hexadecimal() {
+        let mut hash = [0u8; 32];
+        hash[0] = 0x01;
+        hash[1] = 0xab;
+        hash[31] = 0xff;
+        let digest = InputDigest::from_sha256(&hash);
+        assert_eq!(digest.as_str().len(), 64);
+        assert!(digest.as_str().starts_with("01ab"));
+        assert!(digest.as_str().ends_with("ff"));
+        // A text built this way is one the checked constructor accepts.
+        assert_eq!(InputDigest::from_hex(digest.as_str()), Ok(digest));
+    }
+
+    #[test]
+    fn a_batch_of_events_gives_back_its_parts() {
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        let input = UnreadableInput::new(digest, 1, "why".to_owned());
+        let batch = EventBatch::new(Vec::new(), vec![input.clone()], IgnoredEvents::new(5, 2));
+        assert!(batch.facts().is_empty());
+        assert_eq!(batch.unreadable(), std::slice::from_ref(&input));
+        assert_eq!(batch.ignored().other_events(), 5);
+        assert_eq!(batch.ignored().without_call_key(), 2);
+        let (facts, unreadable, ignored) = batch.into_parts();
+        assert!(facts.is_empty());
+        assert_eq!(unreadable, vec![input]);
+        assert_eq!(ignored, IgnoredEvents::new(5, 2));
     }
 
     #[test]
