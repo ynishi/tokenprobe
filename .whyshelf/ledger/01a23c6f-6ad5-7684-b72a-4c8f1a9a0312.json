@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796310264483,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "5f3828b5dd51b2d94968863b50b9774008249696",
+      "hash": "sha256:c5028dcf421f2ffe83cd5dfa539306b1b865690fbf7b8936d7dce485ee11e844",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aabcf792a22"
+    }
+  ],
+  "id": "01a23c6f-6ad5-7684-b72a-4c8f1a9a0312",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "ADR-36 and ADR-31 are decided from a measurement of hooks against both paths (2026-12-03): a cvr run's id is the provider's agent id, and the subagent that made a commit is told by the agent id in the PostToolUse hook; decided by the author on 2026-12-03",
+  "revision": "d0e3419999a63680fe126ef7dcf09aa2f6d85553",
+  "seen": "sha256:6d87e2098d9634800c3497c6a34777616af679c37198b2715af26d1471b260d4",
+  "seen_address": "38095223adc552592843fcc1bf1b34fa754f24d3",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec632b779e6b",
+  "v": 1,
+  "verb": "approve"
+}
