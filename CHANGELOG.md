@@ -87,3 +87,9 @@ and this project adheres to
 
 - The report kept the main runs of different sessions as one run. Each entry
   per run now names its session, and the runs of different sessions are apart.
+- A line Claude Code writes in a session transcript for a request the API
+  refused, marked as an API error and stating no tokens, was read as a call,
+  and reconciliation counted it as missing from the events. It is an error
+  response now: `import` counts it under `lines_not_about_a_call` as
+  `error_responses`, and it is no call. A line so marked that states tokens is
+  an unreadable input.

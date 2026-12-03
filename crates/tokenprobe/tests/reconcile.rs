@@ -2128,3 +2128,57 @@ fn the_same_event_received_again_with_another_kind_is_a_differing_observation_an
     assert_eq!(again["outside_record"], 1);
     assert_findings(&again, &[]);
 }
+
+#[test]
+fn a_marked_response_line_is_not_stored_and_is_not_missing_from_the_events() {
+    let ledger = fixed_dir("error-response");
+    let records = fixed_dir("error-response-records");
+    // The line the provider writes for a request that failed: marked, no counts.
+    let failed = serde_json::json!({
+        "type": "assistant",
+        "uuid": kind_uuid(2000),
+        "parentUuid": kind_uuid(0),
+        "timestamp": kind_time(3),
+        "sessionId": KIND_SESSION,
+        "requestId": kind_request(3),
+        "isApiErrorMessage": true,
+        "message": {
+            "id": kind_message(3),
+            "model": "<synthetic>",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "placeholder"}],
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+            }
+        }
+    })
+    .to_string();
+    write_lines(
+        &records.join(format!("{KIND_SESSION}.jsonl")),
+        &[
+            kind_user_line(KIND_SESSION, 0, KIND_PROMPT, None),
+            kind_response_line(KIND_SESSION, 0, 1, None),
+            kind_response_line(KIND_SESSION, 0, 2, None),
+            failed,
+        ],
+    );
+    let imported = import_path(&ledger, &records);
+    assert_eq!(imported["stored"], 2);
+    assert_eq!(imported["lines_not_about_a_call"]["error_responses"], 1);
+    assert_eq!(imported["lines_not_about_a_call"]["without_call_key"], 0);
+    assert_eq!(imported["unreadable"], 0);
+
+    let events = vec![
+        kind_event(1, KIND_SESSION, None, None),
+        kind_event(2, KIND_SESSION, None, None),
+    ];
+    assert_eq!(receive_new(&ledger, &body(events)), 2);
+
+    let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
+    assert_eq!(whole["calls"], 2);
+    assert_eq!(classes(&whole), [2, 0, 0, 0, 0]);
+    assert_eq!(listed(&whole), Vec::<&str>::new());
+}

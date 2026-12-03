@@ -503,7 +503,7 @@ fn the_text_output_has_labelled_lines_and_no_json() {
     has_line(&import.stdout, "calls without a prompt id: 0");
     has_line(
         &import.stdout,
-        "lines not about a call: 3 of other kinds, 0 without a call key, 0 repeated",
+        "lines not about a call: 3 of other kinds, 0 without a call key, 0 error responses, 0 repeated",
     );
 
     let report = in_ledger(&ledger, false, &["report"]);

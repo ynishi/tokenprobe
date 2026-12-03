@@ -454,20 +454,29 @@ pub trait UnreadableLog {
 /// same call said, is not unreadable: it was read and holds nothing more to
 /// count. It is counted here so that nothing is dropped unseen. Together with
 /// the facts and the unreadable inputs of a batch, the counts account for every
-/// line the source read.
+/// line the source read: `lines read = facts + other kinds + without call key +
+/// error responses + repeated + unreadable inputs`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IgnoredLines {
     other_kinds: u64,
     without_call_key: u64,
+    error_responses: u64,
     repeated: u64,
 }
 
 impl IgnoredLines {
-    /// Counts `other_kinds`, `without_call_key` and `repeated`.
-    pub fn new(other_kinds: u64, without_call_key: u64, repeated: u64) -> Self {
+    /// Counts `other_kinds`, `without_call_key`, `error_responses` and
+    /// `repeated`.
+    pub fn new(
+        other_kinds: u64,
+        without_call_key: u64,
+        error_responses: u64,
+        repeated: u64,
+    ) -> Self {
         Self {
             other_kinds,
             without_call_key,
+            error_responses,
             repeated,
         }
     }
@@ -480,6 +489,12 @@ impl IgnoredLines {
     /// Lines of the kind that carries calls, but without what identifies a call.
     pub fn without_call_key(&self) -> u64 {
         self.without_call_key
+    }
+
+    /// Response lines the source states answer a request that failed and used
+    /// no tokens: not calls (ADR-58).
+    pub fn error_responses(&self) -> u64 {
+        self.error_responses
     }
 
     /// Lines that only repeat what an earlier line of the same call already

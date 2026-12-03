@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796291438581,
+  "expires": null,
+  "frame": [],
+  "id": "01a23b50-281c-7087-917e-a63e0a461ee4",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Error responses and interrupted calls (ADR-58, ADR-59, TERM-23; TERM-1 narrowed), approved by the author on 2026-12-03 after the design passed its review and the documents were reviewed; ADR-30 stays open with the measurement of 2026-12-03 and narrower needs; ADR-43 and ADR-56 gain that measurement as a material, their decisions unchanged",
+  "revision": "abacd5e0f9d25f2cb79a1dd27a40168eba5c9f90",
+  "seen": "sha256:13505a62185d5940fd7e4acf306fed6669cbfe0bb5d13f5447f7f2a0d88c1348",
+  "seen_address": "ea619c556d2533e00524468cf64a418990e952c8",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec5df04c48d6",
+  "v": 1,
+  "verb": "approve"
+}

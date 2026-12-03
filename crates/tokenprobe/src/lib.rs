@@ -105,7 +105,7 @@
 //! unreadable inputs met: 0
 //! unreadable records in the ledger: 0
 //! calls without a prompt id: 0
-//! lines not about a call: 3 of other kinds, 0 without a call key, 0 repeated
+//! lines not about a call: 3 of other kinds, 0 without a call key, 0 error responses, 0 repeated
 //! ```
 //!
 //! With `--json` the output is one document, `ImportOutput` in
@@ -115,7 +115,7 @@
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},
 //!  "stored":4,"already_there":0,"differing":0,
 //!  "unreadable":0,"unreadable_records":0,"without_prompt":0,
-//!  "lines_not_about_a_call":{"other_kinds":3,"without_call_key":0,"repeated":0}}
+//!  "lines_not_about_a_call":{"other_kinds":3,"without_call_key":0,"error_responses":0,"repeated":0}}
 //! ```
 //!
 //! | member | meaning |
@@ -128,7 +128,7 @@
 //! | `unreadable` | inputs met in this import that could not be read, a repeated input counted each time |
 //! | `unreadable_records` | records of unreadable input the ledger holds now, one per distinct input |
 //! | `without_prompt` | facts read by this import, repeats of stored ones included, whose prompt id could not be found; not the same number as the `without_prompt` of the report, which counts calls |
-//! | `lines_not_about_a_call` | lines that yielded no call: `other_kinds` (a user line, say), `without_call_key` (a response with no request id or no usage) and `repeated` (a response line that repeats an earlier one) |
+//! | `lines_not_about_a_call` | lines that yielded no call: `other_kinds` (a user line, say), `without_call_key` (a response with no request id or no usage), `error_responses` (a response line the source states answers a request that failed and used no tokens) and `repeated` (a response line that repeats an earlier one) |
 //!
 //! ## `report [--session <ID>] [--prices <FILE>]`
 //!
@@ -916,7 +916,18 @@
 //! correct. `differing_received` of `findings` and of the marks keeps its name
 //! and its meaning gets narrower: what a fork copies is `copied` now, and
 //! `differing_received` is a different observation of the same call that is not
-//! a copy. The text
+//! a copy. `error_responses` of `lines_not_about_a_call` of `import` is a new
+//! member: a response line the source states answers a request that failed and
+//! used no tokens, which is not a call (ADR-58). `without_call_key` of the same
+//! member gets narrower: a marked line is counted in `error_responses` whatever
+//! it lacks (message, usage or request id). `unreadable` and `unreadable_records`
+//! count more: a marked line that states a count above 0, and an assistant line
+//! whose `isApiErrorMessage` is not true or false (with or without a request
+//! id), which were stored or counted as `without_call_key` before. A reader
+//! that adds up the lines must include `error_responses`. For lines imported
+//! with this reading, `stored` and the counts of `report` and `reconcile` do not
+//! count such a line as a call; a fact stored from one by an earlier import
+//! stays (see Limitations). The text
 //! output is for a person and carries no such promise: read the JSON.
 //!
 //! The stream of `export` is one document, made of all its lines, and its version
@@ -1066,6 +1077,15 @@
 //!   holds a field that does.
 //! - A sum of the token counts of a finding that does not fit in 64 bits gives
 //!   no answer: `reconcile` fails with exit 2 instead of printing it.
+//! - Facts in a ledger are never removed, so a fact stored under an earlier
+//!   reading of the adapter stays. A response line that is counted as an error
+//!   response and was stored as a call by an earlier version stays in that
+//!   ledger, and `report` and `reconcile` keep counting it as a call;
+//!   `reconcile` counts it as missing from the events. To read the records
+//!   again, import them into a new ledger. A new ledger holds only what is
+//!   imported into it: the events received by `listen` cannot be carried over.
+//! - A line is marked as an API error as measured with Claude Code v2.1.334;
+//!   another version may mark it another way.
 #![warn(missing_docs)]
 
 pub use tokenprobe_core::*;

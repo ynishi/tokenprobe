@@ -181,7 +181,7 @@ mod tests {
         let source = FakeSource::of(TranscriptBatch::new(
             Vec::new(),
             vec![input('a', "one"), input('b', "two"), input('a', "one")],
-            IgnoredLines::new(4, 2, 1),
+            IgnoredLines::new(4, 2, 3, 1),
         ));
         let log = FakeUnreadable::default();
         let report = import(
@@ -206,6 +206,7 @@ mod tests {
         assert_eq!(records[0].1.adapter(), &adapter());
         assert_eq!(report.ignored().other_kinds(), 4);
         assert_eq!(report.ignored().without_call_key(), 2);
+        assert_eq!(report.ignored().error_responses(), 3);
         assert_eq!(report.ignored().repeated(), 1);
     }
 

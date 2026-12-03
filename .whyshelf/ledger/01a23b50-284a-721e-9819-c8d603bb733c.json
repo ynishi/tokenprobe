@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796291438581,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a23b50-284a-721e-9819-c8d603bb733c",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Error responses and interrupted calls (ADR-58, ADR-59, TERM-23; TERM-1 narrowed), approved by the author on 2026-12-03 after the design passed its review and the documents were reviewed; ADR-30 stays open with the measurement of 2026-12-03 and narrower needs; ADR-43 and ADR-56 gain that measurement as a material, their decisions unchanged",
+  "revision": "abacd5e0f9d25f2cb79a1dd27a40168eba5c9f90",
+  "seen": "sha256:ba6367a12ae40a0948a52232e102edeabbbf25fcb18784675bf132ce0a52b01f",
+  "seen_address": "e00356025084e0fece59225b40f9a1f1fd9a145f",
+  "subject": "01a23b47-1b7c-75cc-84c5-a99e2a6eda4e",
+  "v": 1,
+  "verb": "approve"
+}

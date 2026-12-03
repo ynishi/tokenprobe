@@ -40,13 +40,18 @@
 //!   gives a call its prompt, ADR-44).
 //! - A line of `type` `assistant`: `timestamp`, `sessionId`, `agentId`,
 //!   `requestId`, `version`, `requestedModel`, `effort`, `isSidechain`,
-//!   `message.id`, `message.model`, `message.stop_reason` and, in
-//!   `message.usage`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
-//!   `cache_creation_input_tokens`, `cache_creation.ephemeral_5m_input_tokens`,
+//!   `isApiErrorMessage`, `message.id`, `message.model`, `message.stop_reason`
+//!   and, in `message.usage`, `input_tokens`, `output_tokens`,
+//!   `cache_read_input_tokens`, `cache_creation_input_tokens`,
+//!   `cache_creation.ephemeral_5m_input_tokens`,
 //!   `cache_creation.ephemeral_1h_input_tokens`, `service_tier`, `speed`,
 //!   `inference_geo`, `output_tokens_details.thinking_tokens` and
 //!   `server_tool_use.web_search_requests` and `.web_fetch_requests`.
 //! - The meta file beside a subagent's record: `parentAgentId`.
+//!
+//! A line of `type` `assistant` whose `isApiErrorMessage` is true is an error
+//! response (TERM-23), not a call (ADR-58): it yields no fact and is counted
+//! apart. If it states a count above zero, it is an unreadable input.
 //!
 //! # What is kept
 //!

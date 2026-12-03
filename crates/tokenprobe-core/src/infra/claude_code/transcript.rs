@@ -13,7 +13,10 @@
 //!            │            │
 //!            │            ├─ every line: uuid, parentUuid, promptId ──> index of the file
 //!            │            ├─ other type ───────────────────────────> other_kinds
-//!            │            └─ assistant
+//!            │            └─ assistant, the mark checked first
+//!            │                 `isApiErrorMessage` not true or false ─> unreadable input
+//!            │                 marked ─────────────────────────────> error_responses
+//!            │                   (a count above 0 ─────────────────> unreadable input)
 //!            │                 no requestId or no usage ───────────> without_call_key
 //!            │                 a value that is not valid ──────────> unreadable input
 //!            │                 the run cannot be told ─────────────> unreadable input
@@ -44,8 +47,8 @@
 //!
 //! - Every line is accounted for exactly once:
 //!   `lines read = lines that began a fact + repeated + other kinds + without
-//!   call key + unreadable inputs`. The facts of a batch are the lines that began
-//!   one, and the counts are those of [`IgnoredLines`].
+//!   call key + error responses + unreadable inputs`. The facts of a batch are
+//!   the lines that began one, and the counts are those of [`IgnoredLines`].
 //! - One fact for each response and each distinct fact in it. One response is
 //!   written as several lines that repeat one usage, and a line whose fact is
 //!   one the response already has, apart from its time, is a repeat and yields
@@ -60,13 +63,16 @@
 //!   members used, no member that holds content, a path or an account is read
 //!   into a value that outlives the line, and the reason of an unreadable input
 //!   states what was wrong with the line, never what it said.
-//! - A value that is there and is not valid is never dropped quietly: a member of
-//!   another JSON type, an id the domain refuses, a time that is not a time, a
-//!   count that is not a whole number of zero or more, an attribute member of
-//!   another type, a prompt id that is not valid on the line the chain reaches,
-//!   make an unreadable input that names the member. Absent means only that the
-//!   member is not there, or that the chain of `parentUuid` ends, or loops,
-//!   before it reaches a prompt id (REQ-4).
+//! - On a line that yields a fact, a value that is there and is not valid is
+//!   never dropped quietly: a member of another JSON type, an id the domain
+//!   refuses, a time that is not a time, a count that is not a whole number of
+//!   zero or more, an attribute member of another type, a prompt id that is not
+//!   valid on the line the chain reaches, make an unreadable input that names
+//!   the member. Absent means only that the member is not there, or that the
+//!   chain of `parentUuid` ends, or loops, before it reaches a prompt id
+//!   (REQ-4). A line without a call key is checked
+//!   for its chain members only, and an error response for its chain members,
+//!   its mark and its counts: it yields no fact, so nothing else of it is read.
 //! - The chain of lines is never followed through a member of an unexpected
 //!   form. A response line whose `uuid` or `parentUuid` is there and is not text
 //!   (or null, for the parent) is an unreadable input. A line of another kind
@@ -139,7 +145,12 @@ impl TranscriptSource for TranscriptFiles {
         Ok(TranscriptBatch::new(
             found.facts,
             found.unreadable,
-            IgnoredLines::new(found.other_kinds, found.without_call_key, found.repeated),
+            IgnoredLines::new(
+                found.other_kinds,
+                found.without_call_key,
+                found.error_responses,
+                found.repeated,
+            ),
         ))
     }
 }
@@ -151,6 +162,7 @@ struct Found {
     unreadable: Vec<UnreadableInput>,
     other_kinds: u64,
     without_call_key: u64,
+    error_responses: u64,
     repeated: u64,
 }
 
@@ -240,6 +252,7 @@ struct AssistantLine {
     requested_model: Member<String>,
     effort: Member<String>,
     is_sidechain: Member<bool>,
+    is_api_error_message: Member<bool>,
     message: Option<Obj<Message>>,
 }
 
@@ -348,12 +361,53 @@ where
     }
 }
 
-fn count_of(member: &Member<u64>, name: &str) -> Result<u64, String> {
+/// A count that may be missing; one that is there and is not a whole number of
+/// zero or more is an error that names it.
+fn optional_count_of(member: &Member<u64>, name: &str) -> Result<Option<u64>, String> {
     match member {
-        Member::Is(count) => Ok(*count),
-        Member::Missing => Err(format!("`{name}` is missing")),
+        Member::Is(count) => Ok(Some(*count)),
+        Member::Missing => Ok(None),
         Member::Wrong => Err(format!("`{name}` is not a whole number of zero or more")),
     }
+}
+
+fn count_of(member: &Member<u64>, name: &str) -> Result<u64, String> {
+    optional_count_of(member, name)?.ok_or_else(|| format!("`{name}` is missing"))
+}
+
+/// The first count of the usage of a line marked as an API error that is above
+/// zero, by its name. A count that is missing states nothing; one that is not a
+/// whole number of zero or more is an error whichever comes first.
+fn first_count_above_zero(usage: &Usage) -> Result<Option<&'static str>, String> {
+    let mut counts = vec![
+        (&usage.input_tokens, "message.usage.input_tokens"),
+        (&usage.output_tokens, "message.usage.output_tokens"),
+        (
+            &usage.cache_read_input_tokens,
+            "message.usage.cache_read_input_tokens",
+        ),
+        (
+            &usage.cache_creation_input_tokens,
+            "message.usage.cache_creation_input_tokens",
+        ),
+    ];
+    if let Some(creation) = object_of(&usage.cache_creation, "message.usage.cache_creation")? {
+        counts.push((
+            &creation.ephemeral_5m_input_tokens,
+            "message.usage.cache_creation.ephemeral_5m_input_tokens",
+        ));
+        counts.push((
+            &creation.ephemeral_1h_input_tokens,
+            "message.usage.cache_creation.ephemeral_1h_input_tokens",
+        ));
+    }
+    let mut first = None;
+    for (member, name) in counts {
+        if optional_count_of(member, name)?.is_some_and(|count| count > 0) {
+            first = first.or(Some(name));
+        }
+    }
+    Ok(first)
 }
 
 /// The object a member holds, if it is there; a member of another type is an
@@ -607,6 +661,9 @@ enum Kind {
     NoCall,
     /// A line of the kind that carries calls, without what identifies a call.
     WithoutCallKey,
+    /// A line the provider marks as the answer to a request that failed, and
+    /// that states no tokens (ADR-58).
+    ErrorResponse,
     /// A response line.
     Call(Box<Call>),
     /// A line that cannot be read, and why.
@@ -657,6 +714,16 @@ fn read_assistant(line: &[u8], placement: &mut Placement) -> Kind {
     let Ok(assistant) = serde_json::from_slice::<AssistantLine>(line) else {
         return Kind::Unreadable("a member of the line has an unexpected shape".to_owned());
     };
+    match assistant.is_api_error_message {
+        Member::Wrong => {
+            return Kind::Unreadable("`isApiErrorMessage` is not true or false".to_owned());
+        }
+        // The provider states on the line that it answers a failed request. The
+        // line yields no fact, only a count, so its session, run, model and ids
+        // are deliberately not checked, as for a line without a call key.
+        Member::Is(true) => return error_response_of(&assistant),
+        Member::Is(false) | Member::Missing => {}
+    }
     let Some(Obj(message)) = &assistant.message else {
         return Kind::WithoutCallKey;
     };
@@ -668,6 +735,24 @@ fn read_assistant(line: &[u8], placement: &mut Placement) -> Kind {
     }
     match call_of(&assistant, message, usage, placement) {
         Ok(call) => Kind::Call(Box::new(call)),
+        Err(reason) => Kind::Unreadable(reason),
+    }
+}
+
+/// What a line marked as an API error is: an error response when it states no
+/// tokens, an unreadable input when it states any or a count that is not valid.
+fn error_response_of(assistant: &AssistantLine) -> Kind {
+    let Some(Obj(message)) = &assistant.message else {
+        return Kind::ErrorResponse;
+    };
+    let Some(Obj(usage)) = &message.usage else {
+        return Kind::ErrorResponse;
+    };
+    match first_count_above_zero(usage) {
+        Ok(None) => Kind::ErrorResponse,
+        Ok(Some(name)) => Kind::Unreadable(format!(
+            "`{name}` is above 0 on a line marked as an API error"
+        )),
         Err(reason) => Kind::Unreadable(reason),
     }
 }
@@ -818,6 +903,9 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
                     }
                     Kind::WithoutCallKey => {
                         found.without_call_key = found.without_call_key.saturating_add(1);
+                    }
+                    Kind::ErrorResponse => {
+                        found.error_responses = found.error_responses.saturating_add(1);
                     }
                     Kind::Unreadable(reason) => {
                         found.unreadable.push(unreadable_of(line, reason));
@@ -1005,6 +1093,155 @@ mod tests {
         assert_eq!(head.uuid, Member::Wrong);
         assert_eq!(head.parent_uuid, Member::Missing);
         assert_eq!(head.prompt_id, Member::Is("p".to_owned()));
+    }
+
+    /// An assistant line with `mark` as the text of `isApiErrorMessage` (none
+    /// when empty), `usage` as the text of `message.usage` and a request id.
+    fn marked_line(mark: &str, usage: &str) -> String {
+        let mark = if mark.is_empty() {
+            String::new()
+        } else {
+            format!(r#""isApiErrorMessage":{mark},"#)
+        };
+        format!(
+            r#"{{"type":"assistant","uuid":"u","parentUuid":null,{mark}"sessionId":"s","requestId":"r","message":{{"id":"m","model":"<synthetic>","usage":{usage}}}}}"#
+        )
+    }
+
+    const ZEROS: &str = r#"{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}"#;
+
+    fn kind_of(line: &str) -> Kind {
+        let mut placement = Placement::of(Path::new("s.jsonl"));
+        match read_line(line.as_bytes(), &mut placement) {
+            Read::Line { kind, .. } => kind,
+            Read::Refused(reason) => panic!("the line is refused: {reason}"),
+        }
+    }
+
+    fn unreadable_reason(line: &str) -> String {
+        match kind_of(line) {
+            Kind::Unreadable(reason) => reason,
+            _ => panic!("the line should be unreadable"),
+        }
+    }
+
+    #[test]
+    fn a_marked_line_with_zero_counts_is_an_error_response() {
+        assert!(matches!(
+            kind_of(&marked_line("true", ZEROS)),
+            Kind::ErrorResponse
+        ));
+    }
+
+    #[test]
+    fn a_marked_line_with_counts_missing_is_an_error_response() {
+        assert!(matches!(
+            kind_of(&marked_line("true", "{}")),
+            Kind::ErrorResponse
+        ));
+        assert!(matches!(
+            kind_of(&marked_line("true", r#"{"cache_creation":{}}"#)),
+            Kind::ErrorResponse
+        ));
+    }
+
+    #[test]
+    fn a_marked_line_without_a_request_id_is_an_error_response() {
+        let line = r#"{"type":"assistant","uuid":"u","parentUuid":null,"isApiErrorMessage":true,"message":{"usage":{"input_tokens":0}}}"#;
+        assert!(matches!(kind_of(line), Kind::ErrorResponse));
+    }
+
+    #[test]
+    fn a_marked_line_that_states_a_count_above_zero_is_unreadable() {
+        for (usage, name) in [
+            (r#"{"input_tokens":1}"#, "message.usage.input_tokens"),
+            (r#"{"output_tokens":1}"#, "message.usage.output_tokens"),
+            (
+                r#"{"cache_read_input_tokens":1}"#,
+                "message.usage.cache_read_input_tokens",
+            ),
+            (
+                r#"{"cache_creation_input_tokens":1}"#,
+                "message.usage.cache_creation_input_tokens",
+            ),
+            (
+                r#"{"cache_creation":{"ephemeral_5m_input_tokens":1}}"#,
+                "message.usage.cache_creation.ephemeral_5m_input_tokens",
+            ),
+            (
+                r#"{"cache_creation":{"ephemeral_1h_input_tokens":1}}"#,
+                "message.usage.cache_creation.ephemeral_1h_input_tokens",
+            ),
+        ] {
+            assert_eq!(
+                unreadable_reason(&marked_line("true", usage)),
+                format!("`{name}` is above 0 on a line marked as an API error"),
+                "{usage}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marked_line_with_no_message_or_no_usage_is_an_error_response() {
+        let head = r#"{"type":"assistant","uuid":"u","parentUuid":null,"isApiErrorMessage":true"#;
+        assert!(matches!(kind_of(&format!("{head}}}")), Kind::ErrorResponse));
+        assert!(matches!(
+            kind_of(&format!(r#"{head},"message":{{"id":"m"}}}}"#)),
+            Kind::ErrorResponse
+        ));
+    }
+
+    #[test]
+    fn a_marked_line_with_a_cache_creation_that_is_not_an_object_is_unreadable() {
+        assert_eq!(
+            unreadable_reason(&marked_line("true", r#"{"cache_creation":[1]}"#)),
+            "`message.usage.cache_creation` is not an object"
+        );
+    }
+
+    #[test]
+    fn a_mark_that_is_not_a_boolean_on_a_line_without_a_request_id_is_unreadable() {
+        let line = r#"{"type":"assistant","uuid":"u","parentUuid":null,"isApiErrorMessage":1,"message":{"usage":{}}}"#;
+        assert_eq!(
+            unreadable_reason(line),
+            "`isApiErrorMessage` is not true or false"
+        );
+    }
+
+    #[test]
+    fn a_marked_line_with_a_count_that_is_not_a_number_is_unreadable_and_names_it() {
+        for (usage, name) in [
+            (r#"{"input_tokens":"1"}"#, "message.usage.input_tokens"),
+            (r#"{"output_tokens":-1}"#, "message.usage.output_tokens"),
+            (
+                r#"{"cache_creation":{"ephemeral_1h_input_tokens":1.5}}"#,
+                "message.usage.cache_creation.ephemeral_1h_input_tokens",
+            ),
+        ] {
+            let reason = unreadable_reason(&marked_line("true", usage));
+            assert_eq!(
+                reason,
+                format!("`{name}` is not a whole number of zero or more")
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_that_is_not_true_or_false_is_unreadable_and_names_the_member() {
+        assert_eq!(
+            unreadable_reason(&marked_line(r#""true""#, ZEROS)),
+            "`isApiErrorMessage` is not true or false"
+        );
+    }
+
+    #[test]
+    fn a_line_marked_false_is_a_call_as_a_line_not_marked_is() {
+        let usage = r#"{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}"#;
+        assert!(matches!(
+            kind_of(&marked_line("false", usage)),
+            Kind::Call(_)
+        ));
+        assert!(matches!(kind_of(&marked_line("", usage)), Kind::Call(_)));
     }
 
     #[test]
