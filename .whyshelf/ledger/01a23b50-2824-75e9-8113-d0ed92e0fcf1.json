@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796291438581,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e694faef649987b5c1151bd7cfa35daccc87d972",
+      "hash": "sha256:fb0da200e72cd971d6d80123a0dd29b8af086c3b72c473ff4118406ac6a5bc0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa1558615df"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    }
+  ],
+  "id": "01a23b50-2824-75e9-8113-d0ed92e0fcf1",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Error responses and interrupted calls (ADR-58, ADR-59, TERM-23; TERM-1 narrowed), approved by the author on 2026-12-03 after the design passed its review and the documents were reviewed; ADR-30 stays open with the measurement of 2026-12-03 and narrower needs; ADR-43 and ADR-56 gain that measurement as a material, their decisions unchanged",
+  "revision": "abacd5e0f9d25f2cb79a1dd27a40168eba5c9f90",
+  "seen": "sha256:db2d77394ba1021bd9fe21e16474d6d71b8c5740f525c9d74c3b7b04a04e6164",
+  "seen_address": "be25a6c152f41792b89c1d3ec04973da309373ec",
+  "subject": "01a23b47-1b36-72b2-921b-ff07e2ebd231",
+  "v": 1,
+  "verb": "approve"
+}

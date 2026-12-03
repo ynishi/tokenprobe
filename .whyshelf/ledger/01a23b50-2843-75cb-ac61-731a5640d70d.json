@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796291438581,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c9b53d5e540dc544924bbb90fa32743d4e580145",
+      "hash": "sha256:796c083622947550119c299ab42ab5c7b94b7fb926ead870ad552e4ad6c90f1d",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "56"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2380d-73a2-74cb-b60c-cc24db7ec0fe"
+    }
+  ],
+  "id": "01a23b50-2843-75cb-ac61-731a5640d70d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Error responses and interrupted calls (ADR-58, ADR-59, TERM-23; TERM-1 narrowed), approved by the author on 2026-12-03 after the design passed its review and the documents were reviewed; ADR-30 stays open with the measurement of 2026-12-03 and narrower needs; ADR-43 and ADR-56 gain that measurement as a material, their decisions unchanged",
+  "revision": "abacd5e0f9d25f2cb79a1dd27a40168eba5c9f90",
+  "seen": "sha256:4a3ee15f234cc27949ed62397766ed15d7b3c78e07433e1e6084c8993af064fd",
+  "seen_address": "fa2ca1008263ddff2b35e8396083b28dcb09e96c",
+  "subject": "01a2380d-73a2-74cb-b60c-cc27eb042a14",
+  "v": 1,
+  "verb": "approve"
+}
