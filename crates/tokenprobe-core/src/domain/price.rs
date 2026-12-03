@@ -804,10 +804,11 @@ mod tests {
     }
 
     fn calls_of(specs: &[FactSpec]) -> Calls {
-        let observations = specs
-            .iter()
-            .zip(1u128..)
-            .map(|(spec, n)| spec.observation(n));
+        let observations = specs.iter().zip(1u128..).map(|(spec, n)| {
+            crate::domain::call::Received::new(spec.observation(n), |_| {
+                crate::domain::kind::EventKind::NotStated
+            })
+        });
         Calls::from_evidence(observations, Vec::new()).expect("no duplicate key")
     }
 

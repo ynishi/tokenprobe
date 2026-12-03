@@ -16,6 +16,7 @@
 //!                      |            received fact with its id), ObservationKey,
 //!                      |            RunRef (a place in a session), Run (a
 //!                      |            session and a place: one run)
+//!                 kind  |          what the event of a call says the call was for
 //!                     call          Calls: observations joined by request id
 //!                    /  |  \
 //!               totals  |   reconcile  Figures with what they rest on, per Run;
@@ -27,8 +28,9 @@
 //! Each judgement has one place that makes it: whether two facts are the same
 //! ([`observation::Fact::compare`]), whether two token counts are the same
 //! ([`tokens::TokenCounts::diff`]), which observations are one call and what
-//! the call rests on ([`call::Calls::from_evidence`]), which way a finding
-//! points ([`call::FindingKind::bearing`]), where a call stands
+//! the call rests on ([`call::Calls::from_evidence`]), whether the record
+//! carries a call of a kind ([`kind::EventKind::is_outside_record`]), which way
+//! a finding points ([`call::FindingKind::bearing`]), where a call stands
 //! between the paths ([`call::Call::standing`]), what a range answers
 //! ([`reconcile::Reconciliation::verdict`]), what a call costs by a table
 //! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
@@ -44,6 +46,7 @@ pub mod call;
 pub mod cost;
 pub mod hex;
 pub mod ids;
+pub mod kind;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;

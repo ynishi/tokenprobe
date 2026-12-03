@@ -19,6 +19,8 @@
 //!
 //!   calls  ──all─────────> FactStore       every observation, whatever the session
 //!          ──received────> DifferingLog    every observation set apart, whole
+//!          ──kind_of─────> KindReader      the kind the event of a fact says
+//!          ──source──────> KindReader      what the kinds were read with
 //! ```
 //!
 //! Invariants:
@@ -42,6 +44,10 @@
 //!   fact read, and sameness is decided at the intake.
 //! - A batch accounts for every record it was made from: each gave a fact, was
 //!   counted in [`IgnoredEvents`], or is an [`UnreadableInput`].
+//! - A [`KindReader`] reads the kind of a call from the fact its event already
+//!   keeps, when the ledger is read, so that a corrected list of kinds applies
+//!   to a ledger already written, and says which list it read with
+//!   ([`KindSource`]).
 //!
 //! # Errors
 //!
@@ -67,6 +73,7 @@
 //!   documentation says what it takes.
 
 use crate::domain::ids::{IdError, ObservationId, SessionId};
+use crate::domain::kind::EventKind;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
 use crate::domain::time::Timestamp;
@@ -82,6 +89,74 @@ pub enum Scope {
     All,
     /// The calls of one session.
     Session(SessionId),
+}
+
+/// The provider and its version that a list of kinds was measured with, as
+/// text.
+///
+/// It is told by the adapter that holds the list and is output as it is, so
+/// that a figure that rests on the list says what it was measured with
+/// (REQ-27). It follows the rules every id text follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderVersion(String);
+
+impl ProviderVersion {
+    /// Checks the text by the rules every id text follows and keeps it.
+    pub fn new(text: &str) -> Result<Self, AdapterIdError> {
+        crate::domain::ids::validate(text).map_err(AdapterIdError::Version)?;
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The text, as given.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a reading of the kinds of calls rests on: the adapter that read them,
+/// in its version, and the version of the provider its list of kinds was
+/// measured with (REQ-27).
+///
+/// It is not part of any call. The kind of a call is read from what the ledger
+/// keeps whenever the ledger is read, so which list was used is told beside the
+/// calls ([`crate::app::calls::ReadCalls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindSource {
+    adapter: AdapterId,
+    measured_with: ProviderVersion,
+}
+
+impl KindSource {
+    /// A list read by `adapter` that was measured with `measured_with`.
+    pub fn new(adapter: AdapterId, measured_with: ProviderVersion) -> Self {
+        Self {
+            adapter,
+            measured_with,
+        }
+    }
+
+    /// The adapter that reads the kinds, and its version.
+    pub fn adapter(&self) -> &AdapterId {
+        &self.adapter
+    }
+
+    /// The provider's version the list was measured with.
+    pub fn measured_with(&self) -> &ProviderVersion {
+        &self.measured_with
+    }
+}
+
+/// The reader of the kind of a call from the fact of its event: an adapter, the
+/// one place a provider's words for a kind are known (ADR-55).
+pub trait KindReader {
+    /// The kind the event of `fact` says.
+    ///
+    /// It is asked of the facts of events only, and reads what the fact already
+    /// keeps; it chooses nothing a ledger holds.
+    fn kind_of(&self, fact: &Fact) -> EventKind;
+
+    /// What the readings of this reader rest on.
+    fn source(&self) -> &KindSource;
 }
 
 /// Why a text is not an adapter's name or version.
@@ -655,6 +730,33 @@ mod tests {
         assert!(facts.is_empty());
         assert_eq!(unreadable, vec![input]);
         assert_eq!(ignored, IgnoredEvents::new(5, 2));
+    }
+
+    #[test]
+    fn a_provider_version_keeps_its_text_and_refuses_one_that_is_not_an_id_text() {
+        assert_eq!(
+            ProviderVersion::new("example-provider 1.2")
+                .expect("valid")
+                .as_str(),
+            "example-provider 1.2"
+        );
+        assert_eq!(
+            ProviderVersion::new(""),
+            Err(AdapterIdError::Version(IdError::Empty))
+        );
+        assert_eq!(
+            ProviderVersion::new("a\nb"),
+            Err(AdapterIdError::Version(IdError::ControlCharacter))
+        );
+    }
+
+    #[test]
+    fn a_kind_source_names_the_adapter_and_what_it_was_measured_with() {
+        let adapter = AdapterId::new("a", "1").expect("valid");
+        let measured = ProviderVersion::new("p 2").expect("valid");
+        let source = KindSource::new(adapter.clone(), measured.clone());
+        assert_eq!(source.adapter(), &adapter);
+        assert_eq!(source.measured_with(), &measured);
     }
 
     #[test]

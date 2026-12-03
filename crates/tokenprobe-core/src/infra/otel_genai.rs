@@ -703,8 +703,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::domain::call::Received;
     use crate::domain::cost::{Currency, Decimal};
     use crate::domain::ids::ModelId;
+    use crate::domain::kind::EventKind;
     use crate::domain::measured::AbsentReason;
     use crate::domain::observation::fixtures::{FactSpec, agent};
     use crate::domain::price::{
@@ -716,10 +718,15 @@ mod tests {
             specs
                 .iter()
                 .zip(1u128..)
-                .map(|(spec, n)| spec.observation(n)),
+                .map(|(spec, n)| not_stated(spec.observation(n))),
             Vec::new(),
         )
         .expect("no duplicate key")
+    }
+
+    /// An observation as received, its event not stating a kind.
+    fn not_stated(observation: crate::domain::observation::Observation) -> Received {
+        Received::new(observation, |_| EventKind::NotStated)
     }
 
     fn decimal(text: &str) -> Decimal {
@@ -1306,7 +1313,7 @@ mod tests {
             stored
                 .iter()
                 .zip(1u128..)
-                .map(|(spec, n)| spec.observation(n)),
+                .map(|(spec, n)| not_stated(spec.observation(n))),
             apart
                 .iter()
                 .zip(100u128..)

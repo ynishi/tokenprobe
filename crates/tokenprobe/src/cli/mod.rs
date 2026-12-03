@@ -7,7 +7,7 @@
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
 //!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
-//!                             ├─ reconcile: Ledger::calls ─> Reconciliation::of ─> ReconcileOutput
+//!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
 //!                             │                                    └─ otel-genai: otel_genai::export
 //!                             │                                         ─> one line per span ─> out

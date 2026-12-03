@@ -2,18 +2,22 @@
 //!
 //! Every figure the project reports starts from the calls of a range, so there
 //! is one way in: [`calls`] reads every observation and every observation set
-//! apart, hands both to [`Calls::from_evidence`], which alone decides what is
-//! one call and what it rests on (REQ-2, ADR-40), and then chooses the range
-//! (ADR-57).
+//! apart, gives each event observation the kind its event says, hands all of it
+//! to [`Calls::from_evidence`], which alone decides what is one call and what it
+//! rests on (REQ-2, ADR-40), and then chooses the range (ADR-57).
 //!
 //! ```text
-//!           store.all() ───────────────┐   every observation, whatever the session
-//!           differing.received() ──────┴─> Calls::from_evidence ──> Calls (whole ledger)
+//!           store.all() ──Received::new(obs, kinds.kind_of)─┐   every observation,
+//!                                                           │   whatever the session
+//!           differing.received() ───────────────────────────┴─> Calls::from_evidence
+//!                                                                  ──> Calls (whole ledger)
 //!                                                │                    │
 //!                                          CallsError -> ReadError::Calls
 //!                                                                     v
 //! scope ──> Scope::All              ───────────────────────────────> Calls
 //!           Scope::Session(id)      ──> Calls::of_session(&id) ─────> Calls
+//!
+//! kinds.source() ──> ReadCalls::kind_sources, beside the calls
 //! ```
 //!
 //! Invariants:
@@ -21,6 +25,10 @@
 //! - This is the one place the application builds [`Calls`]; a report, an
 //!   export and a reconciliation take their calls from here, so they agree on
 //!   what a call is.
+//! - A kind is read when the ledger is read, from what the ledger already keeps
+//!   of an event, by the [`KindReader`] given: nothing about a kind is stored,
+//!   and the list the kinds were read with is told beside the calls
+//!   ([`ReadCalls::kind_sources`]). It is asked of event observations only.
 //! - A range is chosen after the calls are put together, by the session of each
 //!   call and not by the session of each observation (ADR-57): the same call,
 //!   with the same marks, is in the whole ledger and in the range of its
@@ -41,8 +49,8 @@
 //! with one key, or more transcript observations for one request than can be
 //! counted), which means the ledger holds files that do not belong to it.
 
-use crate::app::ports::{DifferingLog, FactStore, Scope, StoreError};
-use crate::domain::call::{Calls, CallsError};
+use crate::app::ports::{DifferingLog, FactStore, KindReader, KindSource, Scope, StoreError};
+use crate::domain::call::{Calls, CallsError, Received};
 
 /// Why the calls of a range could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -55,36 +63,91 @@ pub enum ReadError {
     Calls(#[from] CallsError),
 }
 
+/// The calls of a range, with what their kinds were read with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCalls {
+    calls: Calls,
+    kind_sources: Vec<KindSource>,
+}
+
+impl ReadCalls {
+    /// The calls of the range.
+    pub fn calls(&self) -> &Calls {
+        &self.calls
+    }
+
+    /// What the kinds of the calls were read with: one for each list that was
+    /// used (REQ-27).
+    pub fn kind_sources(&self) -> &[KindSource] {
+        &self.kind_sources
+    }
+
+    /// The calls, without what their kinds were read with.
+    pub fn into_calls(self) -> Calls {
+        self.calls
+    }
+}
+
 /// The calls of `scope`: the stored observations and those set apart, joined by
 /// request id and marked, kept to the calls of the session when one is asked
-/// for.
+/// for, with the kind of each call's event as `kinds` reads it and the list the
+/// kinds were read with.
 pub fn calls(
     store: &dyn FactStore,
     differing: &dyn DifferingLog,
+    kinds: &dyn KindReader,
     scope: &Scope,
-) -> Result<Calls, ReadError> {
-    let stored = store.all()?;
+) -> Result<ReadCalls, ReadError> {
+    let stored = store
+        .all()?
+        .into_iter()
+        .map(|observation| Received::new(observation, |fact| kinds.kind_of(fact)));
     let set_apart = differing.received()?;
     let calls = Calls::from_evidence(stored, set_apart)?;
-    Ok(match scope {
+    let calls = match scope {
         Scope::All => calls,
         Scope::Session(session) => calls.of_session(session),
+    };
+    Ok(ReadCalls {
+        calls,
+        kind_sources: vec![kinds.source().clone()],
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::fakes::{FakeDiffering, FakeStore};
-    use crate::app::ports::{AdapterId, Envelope};
+    use crate::app::fakes::{FakeDiffering, FakeKinds, FakeStore};
+    use crate::app::ports::{AdapterId, Envelope, KindReader, ProviderVersion};
     use crate::domain::call::{Finding, FindingKind, Presence, SameResponse, Standing};
     use crate::domain::ids::SessionId;
+    use crate::domain::kind::{CallKind, EventKind, KindLabel};
     use crate::domain::measured::Measured;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::FactField;
     use crate::domain::observation::fixtures::{FactSpec, request};
     use crate::domain::time::Timestamp;
     use crate::domain::tokens::TokenCounts;
+
+    /// The calls of `scope`, read by a reader that says no event states a kind
+    /// (the tests of kinds call `super::calls` with their own reader). It takes
+    /// the place of the use case's name here so that a test that does not care
+    /// about kinds does not name a reader.
+    fn calls(
+        store: &dyn FactStore,
+        differing: &dyn DifferingLog,
+        scope: &Scope,
+    ) -> Result<Calls, ReadError> {
+        super::calls(store, differing, &fake_kinds(), scope).map(ReadCalls::into_calls)
+    }
+
+    /// A reader of kinds that says no event states a kind until it is told one.
+    fn fake_kinds() -> FakeKinds {
+        FakeKinds::new(KindSource::new(
+            AdapterId::new("fake-kinds", "1").expect("valid"),
+            ProviderVersion::new("fake-provider 1").expect("valid"),
+        ))
+    }
 
     fn envelope() -> Envelope {
         Envelope::new(
@@ -255,6 +318,104 @@ mod tests {
             let in_b = calls(&store, &differing, &Scope::Session(session("sb"))).expect("calls");
             assert!(in_b.is_empty(), "copy first: {copy_first}");
         }
+    }
+
+    fn upkeep() -> EventKind {
+        EventKind::Unrecorded(KindLabel::new("upkeep"))
+    }
+
+    #[test]
+    fn each_event_has_the_kind_the_reader_says_and_a_call_with_no_event_has_none() {
+        let store = FakeStore::default();
+        put(&store, &FactSpec::event("r1"), 1);
+        put(&store, &FactSpec::event("r2"), 2);
+        put(&store, &FactSpec::transcript("m3", "r3"), 3);
+        let kinds = fake_kinds().saying(request("r1"), upkeep());
+        let read =
+            super::calls(&store, &FakeDiffering::default(), &kinds, &Scope::All).expect("calls");
+        let found: Vec<(String, CallKind)> = read
+            .calls()
+            .iter()
+            .map(|call| (call.request_id().as_str().to_owned(), call.kind().clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("r1".to_owned(), CallKind::Event(upkeep())),
+                ("r2".to_owned(), CallKind::Event(EventKind::NotStated)),
+                ("r3".to_owned(), CallKind::NoEvent),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_reader_is_asked_for_the_events_only() {
+        let store = FakeStore::default();
+        put(&store, &FactSpec::event("r1"), 1);
+        put(&store, &FactSpec::transcript("m1", "r1"), 2);
+        put(&store, &FactSpec::transcript("m2", "r2"), 3);
+        let differing = FakeDiffering::default();
+        set_apart(&differing, &FactSpec::event("r1").tokens(99, 5, 3, 2), 4, 1);
+        let kinds = fake_kinds();
+        super::calls(&store, &differing, &kinds, &Scope::All).expect("calls");
+        assert_eq!(kinds.asked(), 1, "one event, not the records or the copy");
+    }
+
+    #[test]
+    fn a_call_of_a_kind_outside_the_record_that_only_the_events_saw_stands_outside_it() {
+        let store = FakeStore::default();
+        put(&store, &FactSpec::event("r1"), 1);
+        put(&store, &FactSpec::event("r2"), 2);
+        let kinds = fake_kinds().saying(request("r1"), upkeep());
+        let read =
+            super::calls(&store, &FakeDiffering::default(), &kinds, &Scope::All).expect("calls");
+        let standings: Vec<Standing> = read.calls().iter().map(|call| call.standing()).collect();
+        assert_eq!(
+            standings,
+            [Standing::OutsideRecord, Standing::MissingFromRecord]
+        );
+    }
+
+    #[test]
+    fn the_range_does_not_change_the_kind_of_a_call() {
+        let store = FakeStore::default();
+        put(&store, &FactSpec::event("r1").session("s1"), 1);
+        put(&store, &FactSpec::event("r2").session("s2"), 2);
+        let kinds = fake_kinds().saying(request("r2"), upkeep());
+        let whole =
+            super::calls(&store, &FakeDiffering::default(), &kinds, &Scope::All).expect("calls");
+        let in_range = super::calls(
+            &store,
+            &FakeDiffering::default(),
+            &kinds,
+            &Scope::Session(session("s2")),
+        )
+        .expect("calls");
+        let call = in_range.calls().iter().next().expect("one call");
+        assert_eq!(call.kind(), &CallKind::Event(upkeep()));
+        assert!(whole.calls().iter().any(|candidate| candidate == call));
+    }
+
+    #[test]
+    fn the_calls_come_with_what_their_kinds_were_read_with_whatever_the_range() {
+        let store = FakeStore::default();
+        put(&store, &FactSpec::event("r1").session("s1"), 1);
+        let kinds = fake_kinds();
+        for scope in [
+            Scope::All,
+            Scope::Session(session("s1")),
+            Scope::Session(session("none")),
+        ] {
+            let read =
+                super::calls(&store, &FakeDiffering::default(), &kinds, &scope).expect("calls");
+            assert_eq!(
+                read.kind_sources(),
+                std::slice::from_ref(kinds.source()),
+                "{scope:?}"
+            );
+        }
+        assert_eq!(kinds.source().adapter().name(), "fake-kinds");
+        assert_eq!(kinds.source().measured_with().as_str(), "fake-provider 1");
     }
 
     #[test]

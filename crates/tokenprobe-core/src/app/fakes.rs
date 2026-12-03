@@ -7,12 +7,14 @@ use std::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::app::ports::{
-    Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, PutOutcome, SourceError,
-    StoreError, TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
+    Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, KindReader, KindSource,
+    PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource, UnreadableInput,
+    UnreadableLog,
 };
-use crate::domain::ids::ObservationId;
+use crate::domain::ids::{ObservationId, RequestId};
+use crate::domain::kind::EventKind;
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::observation::{FactField, Observation, ObservationKey};
+use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
 use crate::domain::time::Timestamp;
 
 /// Locks `mutex`. A double that panicked in another test thread left the data
@@ -147,6 +149,51 @@ impl DifferingLog for FakeDiffering {
             .iter()
             .map(|record| record.received.clone())
             .collect())
+    }
+}
+
+/// A reader of kinds that says what it was told for the event of a request id,
+/// and that the event states no kind for any other. It counts how often it was
+/// asked.
+pub(crate) struct FakeKinds {
+    told: BTreeMap<RequestId, EventKind>,
+    source: KindSource,
+    asked: AtomicU64,
+}
+
+impl FakeKinds {
+    /// A reader that rests on `source` and says no kind until it is told one.
+    pub(crate) fn new(source: KindSource) -> Self {
+        Self {
+            told: BTreeMap::new(),
+            source,
+            asked: AtomicU64::new(0),
+        }
+    }
+
+    /// The event of `request_id` says `kind`.
+    pub(crate) fn saying(mut self, request_id: RequestId, kind: EventKind) -> Self {
+        self.told.insert(request_id, kind);
+        self
+    }
+
+    /// How many facts it was asked the kind of.
+    pub(crate) fn asked(&self) -> u64 {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl KindReader for FakeKinds {
+    fn kind_of(&self, fact: &Fact) -> EventKind {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.told
+            .get(fact.key().request_id())
+            .cloned()
+            .unwrap_or(EventKind::NotStated)
+    }
+
+    fn source(&self) -> &KindSource {
+        &self.source
     }
 }
 

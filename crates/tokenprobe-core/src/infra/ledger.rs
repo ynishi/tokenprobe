@@ -6,7 +6,8 @@
 //! the wiring is written in one place.
 //!
 //! ```text
-//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids }
+//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
+//!                        the reader of kinds }
 //!
 //! write path   Ledger::ingest
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
@@ -17,7 +18,8 @@
 //!                ──> claude_code::decode(body) ──> EventBatch
 //!                ──> app::receive::receive(batch, files, files, files,
 //!                                          ids, clock, the events adapter's id)
-//! read path    Ledger::calls  ──> app::calls::calls(files, files, scope)
+//! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
+//!              Ledger::calls      ──> read_calls, without what the kinds were read with
 //!              Ledger::unreadable_count ──> files.count()
 //! ```
 //!
@@ -41,14 +43,16 @@
 
 use std::path::Path;
 
-use crate::app::calls::{ReadError, calls};
+use crate::app::calls::{ReadCalls, ReadError, calls};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
 use crate::domain::observation::Fact;
-use crate::infra::claude_code::{TranscriptFiles, adapter_id, decode, events_adapter_id};
+use crate::infra::claude_code::{
+    ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, kind_reader,
+};
 use crate::infra::clock::SystemClock;
 use crate::infra::fact_store::files::FileLedger;
 use crate::infra::ids::UuidV7Ids;
@@ -61,6 +65,7 @@ pub struct Ledger {
     clock: SystemClock,
     transcript_adapter: AdapterId,
     events_adapter: AdapterId,
+    kinds: ClaudeCodeKinds,
 }
 
 /// Why a ledger could not be opened.
@@ -86,6 +91,7 @@ pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
         clock: SystemClock,
         transcript_adapter: adapter_id()?,
         events_adapter: events_adapter_id()?,
+        kinds: kind_reader()?,
     })
 }
 
@@ -142,8 +148,15 @@ impl Ledger {
         self.files.count()
     }
 
-    /// The calls of `scope`, built from what the ledger holds.
+    /// The calls of `scope`, built from what the ledger holds, with what their
+    /// kinds were read with.
+    pub fn read_calls(&self, scope: &Scope) -> Result<ReadCalls, ReadError> {
+        calls(&self.files, &self.files, &self.kinds, scope)
+    }
+
+    /// The calls of `scope`, built from what the ledger holds: what
+    /// [`Ledger::read_calls`] returns, without what the kinds were read with.
     pub fn calls(&self, scope: &Scope) -> Result<Calls, ReadError> {
-        calls(&self.files, &self.files, scope)
+        self.read_calls(scope).map(ReadCalls::into_calls)
     }
 }

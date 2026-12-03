@@ -10,8 +10,10 @@
 //! - [`ports`]: the traits of the ledger ([`ports::FactStore`],
 //!   [`ports::DifferingLog`], [`ports::UnreadableLog`], [`ports::IdSource`],
 //!   [`ports::Clock`]), the trait of a reader of past calls
-//!   ([`ports::TranscriptSource`]) and the values that cross them
+//!   ([`ports::TranscriptSource`]), the trait of a reader of the kind of a call
+//!   ([`ports::KindReader`]) and the values that cross them
 //!   ([`ports::Scope`], [`ports::Envelope`], [`ports::AdapterId`],
+//!   [`ports::KindSource`],
 //!   [`ports::PutOutcome`], [`ports::TranscriptBatch`], [`ports::EventBatch`],
 //!   [`ports::IgnoredLines`], [`ports::IgnoredEvents`],
 //!   [`ports::UnreadableInput`]) with their errors.
@@ -23,7 +25,8 @@
 //!   delivery of events, record what it could not read, and ingest the facts it
 //!   did. [`import`] and [`receive`] take a batch in through one function.
 //! - [`calls`]: read the ledger and build [`crate::domain::call::Calls`], the
-//!   one way in for every figure.
+//!   one way in for every figure, with the kind of each call's event as a
+//!   [`ports::KindReader`] reads it and the list the kinds were read with.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
