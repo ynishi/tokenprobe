@@ -63,7 +63,8 @@ fn lines_read(dir: &Path) -> usize {
 }
 
 /// What the batch accounts for: the lines that began a fact, the repeats, the
-/// lines of other kinds, those without a call key and the unreadable inputs.
+/// lines of other kinds, those without a call key, the error responses and the
+/// unreadable inputs.
 fn accounted(batch: &TranscriptBatch) -> usize {
     let ignored = batch.ignored();
     let counted = |number: u64| usize::try_from(number).expect("a small count");
@@ -71,6 +72,7 @@ fn accounted(batch: &TranscriptBatch) -> usize {
         + counted(ignored.repeated())
         + counted(ignored.other_kinds())
         + counted(ignored.without_call_key())
+        + counted(ignored.error_responses())
         + batch.unreadable().len()
 }
 
@@ -503,4 +505,36 @@ fn every_line_of_every_fixture_is_accounted_for_exactly_once() {
         cases += 1;
     }
     assert!(cases >= 10, "the fixtures were found");
+}
+
+#[test]
+fn a_line_marked_as_an_api_error_is_counted_apart_and_every_line_is_accounted_for_once() {
+    let dir = fresh_dir("error_response_accounting");
+    let zeros = r#"{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
+    let marked = |usage: &str| {
+        format!(
+            r#"{{"type":"assistant","uuid":"u","parentUuid":null,"isApiErrorMessage":true,"sessionId":"s","requestId":"r","message":{{"id":"m","model":"<synthetic>","usage":{usage}}}}}"#
+        )
+    };
+    let call = Asst::new(1, 0).line();
+    let lines = [
+        call.clone(),
+        call,
+        marked(zeros),
+        marked(r#"{"input_tokens":1}"#),
+        r#"{"type":"user"}"#.to_owned(),
+        "not json".to_owned(),
+    ];
+    write(&dir, "s.jsonl", &lines.join("\n"));
+    let batch = read(&dir);
+
+    let ignored = batch.ignored();
+    assert_eq!(batch.facts().len(), 1);
+    assert_eq!(ignored.repeated(), 1);
+    assert_eq!(ignored.error_responses(), 1);
+    assert_eq!(ignored.other_kinds(), 1);
+    assert_eq!(ignored.without_call_key(), 0);
+    assert_eq!(batch.unreadable().len(), 2);
+    assert_eq!(accounted(&batch), lines.len());
+    assert_eq!(accounted(&batch), lines_read(&dir));
 }

@@ -130,6 +130,7 @@ pub(crate) struct ImportOutput {
 struct LinesNotAboutACall {
     other_kinds: u64,
     without_call_key: u64,
+    error_responses: u64,
     repeated: u64,
 }
 
@@ -149,6 +150,7 @@ impl ImportOutput {
             lines_not_about_a_call: LinesNotAboutACall {
                 other_kinds: report.ignored().other_kinds(),
                 without_call_key: report.ignored().without_call_key(),
+                error_responses: report.ignored().error_responses(),
                 repeated: report.ignored().repeated(),
             },
         }
@@ -169,9 +171,10 @@ impl ImportOutput {
             ),
             format!("calls without a prompt id: {}", self.without_prompt),
             format!(
-                "lines not about a call: {} of other kinds, {} without a call key, {} repeated",
+                "lines not about a call: {} of other kinds, {} without a call key, {} error responses, {} repeated",
                 self.lines_not_about_a_call.other_kinds,
                 self.lines_not_about_a_call.without_call_key,
+                self.lines_not_about_a_call.error_responses,
                 self.lines_not_about_a_call.repeated
             ),
         ]
@@ -2293,6 +2296,7 @@ run: agent a1, started by main (session s2)
             lines_not_about_a_call: LinesNotAboutACall {
                 other_kinds: 7,
                 without_call_key: 8,
+                error_responses: 6,
                 repeated: 9,
             },
         }
@@ -2304,7 +2308,7 @@ run: agent a1, started by main (session s2)
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"environment"},"#,
             r#""stored":4,"already_there":1,"differing":2,"unreadable":3,"unreadable_records":2,"#,
             r#""without_prompt":5,"#,
-            r#""lines_not_about_a_call":{"other_kinds":7,"without_call_key":8,"repeated":9}}"#,
+            r#""lines_not_about_a_call":{"other_kinds":7,"without_call_key":8,"error_responses":6,"repeated":9}}"#,
         );
         assert_eq!(
             serde_json::to_string(&fixed_import()).expect("serializes"),
@@ -2322,7 +2326,7 @@ differing: 2
 unreadable inputs met: 3
 unreadable records in the ledger: 2
 calls without a prompt id: 5
-lines not about a call: 7 of other kinds, 8 without a call key, 9 repeated";
+lines not about a call: 7 of other kinds, 8 without a call key, 6 error responses, 9 repeated";
         assert_eq!(fixed_import().text(), expected);
     }
 
