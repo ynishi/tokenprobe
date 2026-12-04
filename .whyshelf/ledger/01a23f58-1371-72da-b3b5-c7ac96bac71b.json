@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796359066389,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    }
+  ],
+  "id": "01a23f58-1371-72da-b3b5-c7ac96bac71b",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer approved the links spec (ADR-60 to ADR-66, TERM-24, TERM-25, and the changes to TERM-4, TERM-5, ADR-35, ADR-39, REQ-10) on 2026-12-04",
+  "revision": "bc22842e839607f29c693eb0c0ecd9ba8296b54a",
+  "seen": "sha256:890d35f2d4e78f500fc32b3a393e91d0dc5c14492c59086a21db31ef3a9260ea",
+  "seen_address": "33246cf7e9c9a57285b682471f6db1a6c6b42235",
+  "subject": "01a23f1a-3432-7779-bf32-1ee5aacada9a",
+  "v": 1,
+  "verb": "approve"
+}

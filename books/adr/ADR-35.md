@@ -4,7 +4,7 @@ key: "ADR-35"
 amends: ["ADR-3"]
 chosen: "Work is an issue on the hosting service, with one branch per issue that reaches `main` by pull request (CONTRIBUTING.md). A pull request is merged by squash once its checks pass and its body records the local review it had; no approval by a second person is asked for. No book of tasks is declared. The repository is not developed under the cvr workflow for now"
 kind: "decision"
-materials: ["CONTRIBUTING.md states the loop from issue to pull request", "Whether cvr is usable in a repository other than its own was not checked when this was decided", "GitHub does not accept the approval of a pull request from its author (GitHub documentation, read 2026-12); the project has one maintainer (SECURITY.md)", "CodeRabbit, the review service looked at, asks for write access to code, pull requests, issues and workflows (its documentation, read 2026-12)"]
+materials: ["CONTRIBUTING.md states the loop from issue to pull request", "Whether cvr is usable in a repository other than its own was not checked when this was decided", "GitHub does not accept the approval of a pull request from its author (GitHub documentation, read 2026-12); the project has one maintainer (SECURITY.md)", "CodeRabbit, the review service looked at, asks for write access to code, pull requests, issues and workflows (its documentation, read 2026-12)", "Decision of the maintainer, 2026-12-04: the links stage reads no record of cvr; whether this repository moves under cvr is looked at again when tokenprobe's adapter for cvr's records is built (ADR-3)"]
 rejected: ["A book of tasks beside the requirements, decisions and terms", "The cvr workflow from the first change", "An automated review service as a condition of merging"]
 title: "This repository is developed by issue, branch and pull request, merged on a recorded local review, with no book of tasks and not under the cvr workflow"
 ---
@@ -26,4 +26,4 @@ An automated review service was looked at and not made a condition: its review i
 
 Squash cuts the evidence each commit of a branch carried (ADR-28). That costs nothing here, by the reading of ADR-3 below.
 
-This reads ADR-3 narrowly: the authors' own development that the figures are first checked against is their work under the cvr workflow, which need not be the development of this repository. Whether this repository moves under cvr is looked at again when cvr's records are first read, at the start of links (ADR-36).
+This reads ADR-3 narrowly: the authors' own development that the figures are first checked against is their work under the cvr workflow, which need not be the development of this repository. Whether this repository moves under cvr is looked at again when tokenprobe's adapter for cvr's records is built.

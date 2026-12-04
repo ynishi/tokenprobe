@@ -3,6 +3,7 @@ id: "01a23452-7e2f-776b-96ed-8bbe234c5ad7"
 key: "ADR-39"
 amends: ["ADR-38"]
 kind: "open"
+materials: ["Decision of the maintainer, 2026-12-04: the design of links adds two kinds of fact (the mark kept before a tool call, and the commit sighting), each kind in a directory of its own, and one kind of record (a correction of a link)"]
 needs: "The time to read the files of a ledger many times larger than the one measured (2,108 observations), including calls observed by both paths; and a statement of which changes of shape still came up while the stages were built"
 title: "Whether reading the fact files is fast enough, and when the shape of the facts counts as settled for a database"
 when: "Intake, ledger and reconciliation"

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796359066389,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8b63e5f1de61d8ac700e895f471c75019f36e1b5",
+      "hash": "sha256:a15dcbbc7a6b732c8f2655983e2f07f0217156b80a2a278b541b152358068690",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec55a8f4cd13"
+    },
+    {
+      "address": "07929ed5946c7083055fbd2aeb9b8d6a406cdeb9",
+      "hash": "sha256:f1fce15b3f355ed36d9e8ee556cda1265bee37f1d22d37e7a45bc26846397c28",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "62"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23f1a-3432-7779-bf32-1ee1df61c27e"
+    }
+  ],
+  "id": "01a23f58-13c2-7602-8929-0ca0c80aef05",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer approved the links spec (ADR-60 to ADR-66, TERM-24, TERM-25, and the changes to TERM-4, TERM-5, ADR-35, ADR-39, REQ-10) on 2026-12-04",
+  "revision": "bc22842e839607f29c693eb0c0ecd9ba8296b54a",
+  "seen": "sha256:ecd0b0e08ce80380f3c17ed31d0796bd7c349232b5fd1e4a87777a94fbe528de",
+  "seen_address": "08ed26f50d1db6db4e95101b9114a3158c2a5cb7",
+  "subject": "01a23f1a-3432-7779-bf32-1ee719fdf644",
+  "v": 1,
+  "verb": "approve"
+}
