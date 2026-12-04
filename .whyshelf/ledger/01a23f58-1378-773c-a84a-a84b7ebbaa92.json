@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796359066389,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bad40381c60ff1a04ee2ed9f74dbe0988212ae3a",
+      "hash": "sha256:ba92d0d45befeaf33f57a6910bc58a0ddbeeb594d271a6f63e22aa7749693d6e",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2344f-95d6-7105-94c7-a068ef4769a5"
+    },
+    {
+      "address": "8756e63cb85928a044e5d28a42769dcc9834d42a",
+      "hash": "sha256:a9c5dfef6d0933ee46cfd94aea314b8d22edca592f524c6f6a7f61acede9fbf8",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    },
+    {
+      "address": "33246cf7e9c9a57285b682471f6db1a6c6b42235",
+      "hash": "sha256:890d35f2d4e78f500fc32b3a393e91d0dc5c14492c59086a21db31ef3a9260ea",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "66"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23f1a-3432-7779-bf32-1ee5aacada9a"
+    }
+  ],
+  "id": "01a23f58-1378-773c-a84a-a84b7ebbaa92",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer approved the links spec (ADR-60 to ADR-66, TERM-24, TERM-25, and the changes to TERM-4, TERM-5, ADR-35, ADR-39, REQ-10) on 2026-12-04",
+  "revision": "bc22842e839607f29c693eb0c0ecd9ba8296b54a",
+  "seen": "sha256:0cfab9ba5dc9ed58e7ad81b87b1bb9e758032a0f0f7c21581011a5a8aea9c9aa",
+  "seen_address": "17fb90f30b064a0226bfad486bdbc340cc2aa74c",
+  "subject": "01a2318a-3cbe-74a5-9c0b-462401448b3f",
+  "v": 1,
+  "verb": "approve"
+}

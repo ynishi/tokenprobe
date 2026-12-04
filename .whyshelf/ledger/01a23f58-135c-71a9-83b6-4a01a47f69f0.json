@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796359066389,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    }
+  ],
+  "id": "01a23f58-135c-71a9-83b6-4a01a47f69f0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer approved the links spec (ADR-60 to ADR-66, TERM-24, TERM-25, and the changes to TERM-4, TERM-5, ADR-35, ADR-39, REQ-10) on 2026-12-04",
+  "revision": "bc22842e839607f29c693eb0c0ecd9ba8296b54a",
+  "seen": "sha256:ced034ca9d599a7fbf0ddbf0f5c31390a36fcd851b4ca26de4d1f232a4bfcc7f",
+  "seen_address": "7e8c697890e29e67e6ca693489cd7ae78c7eae94",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec56b8f878af",
+  "v": 1,
+  "verb": "approve"
+}

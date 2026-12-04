@@ -2,7 +2,7 @@
 id: "01a2318a-3c40-77c8-8dbf-9aa936c81202"
 key: "REQ-10"
 area: "link"
-basis: ["Measured: the telemetry event of a commit carries the full hash; the transcript and the hook input carry seven characters, and nothing for a quiet commit"]
+basis: ["Measured: the telemetry event of a commit carries the full hash; the transcript and the hook input carry seven characters, and nothing for a quiet commit", "Measured (2026-12-04, Claude Code v2.1.336, sessions without a person in a repository made for measuring, the measuring hooks added for that process and the agent started without leaving the user's own settings out): the hook input carried the id of the tool call in every PreToolUse and PostToolUse input of Bash measured (34 and 31), and of 10 summary lines of git in the output it held, 9 resolved to exactly one commit, 1 to none and 0 to several"]
 title: "A commit is linked as a pair of run and full hash, with the kind of evidence kept"
 ---
 ## Requirement

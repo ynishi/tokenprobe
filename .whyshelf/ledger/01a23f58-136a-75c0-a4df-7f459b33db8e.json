@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796359066389,
+  "expires": null,
+  "frame": [],
+  "id": "01a23f58-136a-75c0-a4df-7f459b33db8e",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer approved the links spec (ADR-60 to ADR-66, TERM-24, TERM-25, and the changes to TERM-4, TERM-5, ADR-35, ADR-39, REQ-10) on 2026-12-04",
+  "revision": "bc22842e839607f29c693eb0c0ecd9ba8296b54a",
+  "seen": "sha256:02a25b4e517bba41522c36be3a97e48e889443e1a4a1317c96d754cb1cac1477",
+  "seen_address": "8da6766e111db618b65d3254634d0fea39e9ef39",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec6261199fc1",
+  "v": 1,
+  "verb": "approve"
+}
