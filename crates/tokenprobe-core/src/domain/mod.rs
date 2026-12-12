@@ -11,11 +11,15 @@
 //!
 //! ```text
 //! nonempty ids time measured tokens cost attributes hex values with rules
-//!                      \
-//!                   observation     Fact (what one path said), Observation (a
-//!                      |            received fact with its id), ObservationKey,
-//!                      |            RunRef (a place in a session), Run (a
-//!                      |            session and a place: one run)
+//!    |                \
+//!    `-- commit        \          git's facts: hashes, a short hash and its
+//!                       \         resolution, an entry of a journal of HEAD
+//!                   observation   Fact (what one path said), Observation (a
+//!                      |          received fact with its id), ObservationKey,
+//!                      |          RunRef (a place in a session), Run (a
+//!                      |          session and a place: one run), SeenPlace
+//!                      |          (the place an agent id tells), SeenRun (a
+//!                      |          hook's run)
 //!                 kind  |          what the event of a call says the call was for
 //!                     call          Calls: observations joined by request id
 //!                    /  |  \
@@ -34,15 +38,20 @@
 //! between the paths ([`call::Call::standing`]), what a range answers
 //! ([`reconcile::Reconciliation::verdict`]), what a call costs by a table
 //! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
-//! reconciliation ([`reconcile::Reconciliation::of`]). The totals and the
-//! reconciliation only count what a call carries; they never compare tokens, and
-//! the totals add what the table made of each call without pricing it again.
+//! reconciliation ([`reconcile::Reconciliation::of`]), what a short hash
+//! resolves to ([`commit::HashLookup::resolve`]), whether an agent id makes the
+//! main run or an agent's ([`observation::SeenPlace::from_agent`]) and which run
+//! of a ledger a hook's run is ([`observation::SeenRun::match_in`]). The totals
+//! and the reconciliation only count what a call carries; they never compare
+//! tokens, and the totals add what the table made of each call without pricing
+//! it again.
 //!
 //! Types here carry no serialisation: the shape a value is stored or sent in
 //! belongs to the edge, which maps to and from these types.
 
 pub mod attributes;
 pub mod call;
+pub mod commit;
 pub mod cost;
 pub mod hex;
 pub mod ids;

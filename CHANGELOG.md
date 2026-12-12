@@ -57,6 +57,10 @@ and this project adheres to
   the conversion, the conventions' version and the ledger's own input are on
   every line. A call with no time is counted, not exported, and the count is
   written on every line and on standard error.
+- Commits in the domain of `tokenprobe-core`: object, commit and short hashes,
+  what a repository answered for a short hash and the one rule that resolves
+  it, an entry of a journal of HEAD, and the run a hook names with the rule
+  that matches it to a run of the ledger. No command changes.
 
 ### Changed
 
