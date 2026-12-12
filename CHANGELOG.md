@@ -70,6 +70,14 @@ and this project adheres to
   estimate, the entries added to a journal with their places, the comparison of
   two sightings and of two marks, and the entry that only moved HEAD, which
   adds no commit. No command changes.
+- The rule of links in the domain of `tokenprobe-core`: the links worked out
+  from commit sightings and the calls of a ledger, the reason a commit is left
+  unlinked, whether estimates count, the share linked, the replacements of one
+  commit by another and where following them ends, and what could not be read,
+  told from what was read and held nothing: sightings that read no journal,
+  journals by why they gave a call no span, and printed short hashes that name
+  no commit, by reason. A journal that had a position and is found gone, turned
+  off or unreadable gives the call no span. No command changes.
 
 ### Changed
 

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797097042671,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+      "hash": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9"
+    }
+  ],
+  "id": "01a26b54-b32b-70db-aa91-9a611f80192d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read against issue #93, the maintainer's decision of 2026-12-12 (one replacement from two entries has the stronger strength) and ADR-61, 62; reviewed with the implementation by an independent agent",
+  "revision": "13371e09c9747de40713f17bbc4f27dbb6e46653",
+  "seen": "sha256:53516ff6c1db36a8d4350bc9078f27d4547f591058bee0fe5674a79ef8082089",
+  "seen_address": "3bc7c1e9d1d582e29ed138ccb03da1284a2d690b",
+  "subject": "01a26b37-8823-7010-8033-b780e50ce95f",
+  "v": 1,
+  "verb": "approve"
+}

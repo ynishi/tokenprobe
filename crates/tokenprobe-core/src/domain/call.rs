@@ -497,7 +497,8 @@ impl Standing {
     }
 }
 
-/// Adds one to a count of calls.
+/// Adds one to a count of what the domain counts: calls, and what the rules
+/// over commit sightings count.
 ///
 /// The count is of things held in memory, so it cannot reach `u64::MAX`;
 /// saturating keeps the function total without a panic path.

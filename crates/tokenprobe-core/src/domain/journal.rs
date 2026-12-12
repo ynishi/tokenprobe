@@ -4,13 +4,12 @@
 //!
 //! The module does not know git's words (the reflog, the setting that turns a
 //! journal off): an edge translates them into these types. It does not decide
-//! which entry makes a commit a call made, which run made it, or whether a call
-//! has a span in a journal that had a position and is found gone, turned off or
-//! unreadable after the call. It hands those outcomes on, apart from one
-//! another and with the position, to the rule that works out links. Which entry
-//! adds a commit is decided in [`crate::domain::link`]; which run made it, and
-//! whether a call has a span in a journal that is gone, off or unreadable, are
-//! for the rule over all sightings, which is not in this module.
+//! which entry makes a commit a call made, or which run made it. It hands the
+//! outcomes of the journals on, apart from one another and with the position,
+//! to the rule that works out links. A journal from which nothing was read as
+//! added gives the call no span (ADR-61, ADR-72): [`JournalSpans::added`] gives
+//! it no entry. Which entry adds a commit is decided in
+//! [`crate::domain::link`], and so is which run made it.
 //!
 //! ```text
 //! before the call                          after the call
@@ -26,12 +25,15 @@
 //!                                              v
 //!                                           JournalSpans
 //!                                             marked (one or more):
-//!                                               Kept { at, Added(..) | Lost(TooShort | EntryDiffers)
-//!                                                          | WorktreeGone | OffNow | Unreadable }
+//!                                               Kept { at, Added(..)
+//!                                                          | NotRead(Lost(TooShort | EntryDiffers)
+//!                                                                    | WorktreeGone | OffNow | Unreadable) }
 //!                                               NoPosition(Off | NoEntries | Unreadable)  the mark's value
 //!                                             unmarked: On | Unreadable
 //!                                           added() -> PlacedEntry*   the entries read as
 //!                                             added, each with its place
+//!                                           readings() -> (JournalId, Read | Unread(why))*
+//!                                             what each journal said for the call
 //! ```
 //!
 //! Invariants:
@@ -54,8 +56,14 @@
 //!   least one, and the journals that had none. A journal is in one part only.
 //!   A new outcome is made by [`HeadMarks::since`] alone; [`JournalSpans::restore`]
 //!   only puts back what was kept.
-//! - A journal that had no position, and a journal that had no mark, give the
-//!   call no span (ADR-61).
+//! - A journal that had no position, a journal that had no mark, and a journal
+//!   from which nothing was read as added ([`KeptOutcome::NotRead`]), give the
+//!   call no span (ADR-61, ADR-72).
+//! - What each journal says for the call, its position held or why nothing was
+//!   read, is worked out once, by one private function; the entries added,
+//!   [`JournalSpans::readings`] and the check of [`JournalSpans::restore`] are
+//!   made from it. The module counts nothing (REQ-31: the counts are worked out
+//!   over the sightings, in the module of links).
 //! - The reasons a mark kept no position are listed once, in
 //!   [`NoPositionAtMark`]; the mark and the outcome hold the same value.
 //! - The place of the entry added at index `i` is [`JournalPlace::after`]`(i)` of
@@ -203,7 +211,7 @@ pub enum JournalMark {
 
 /// Why the mark kept no position: the one list of these reasons, held by the
 /// mark and carried into the outcome unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NoPositionAtMark {
     /// The journal is turned off.
     Off,
@@ -246,11 +254,13 @@ impl HeadMarks {
     /// paired at once with that position:
     ///
     /// - `Tail::WorktreeGone`, `Tail::Off` and `Tail::Unreadable` are said as
-    ///   they are.
+    ///   [`KeptOutcome::NotRead`], with [`NotRead::WorktreeGone`],
+    ///   [`NotRead::OffNow`] and [`NotRead::Unreadable`].
     /// - `Tail::Entries` with no entry: the journal does not reach the position
-    ///   ([`Lost::TooShort`]).
+    ///   ([`KeptOutcome::NotRead`] with [`NotRead::Lost`] of [`Lost::TooShort`]).
     /// - `Tail::Entries` whose first entry is not equal, as a whole, to the
-    ///   entry kept: [`Lost::EntryDiffers`].
+    ///   entry kept: [`KeptOutcome::NotRead`] with [`NotRead::Lost`] of
+    ///   [`Lost::EntryDiffers`].
     /// - `Tail::Entries` whose first entry is the entry kept: the entries after
     ///   it, oldest first, are the entries added.
     ///
@@ -303,7 +313,7 @@ pub enum HeadMarksError {
 
 /// What the edge found of a worktree's journal at the hook after a call, for a
 /// worktree it listed. Kept as it is, in the outcome, for a journal with no mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NowState {
     /// The journal is on, with entries or none.
     On,
@@ -402,17 +412,24 @@ pub enum MarkedOutcome {
     NoPosition(NoPositionAtMark),
 }
 
-/// What a journal that had a position says. Whether the call has a span in the
-/// journal when it is `WorktreeGone`, `OffNow` or `Unreadable` is not decided
-/// here: it is for the rule that works out links.
+/// What a journal that had a position says (ADR-61, ADR-68, ADR-72).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeptOutcome {
     /// The position held. The entries added since, oldest first, none included;
     /// the entry at index `i` is at `at.after(i)`, which is never `None` for an
     /// outcome made or restored here.
     Added(Vec<JournalEntry>),
-    /// The position was lost: nothing is read as added, and the call has no span
-    /// in the journal (ADR-61).
+    /// Nothing was read as added, for this reason: the call has no span in the
+    /// journal.
+    NotRead(NotRead),
+}
+
+/// What a journal that had a position says when nothing was read as added from
+/// it: the call has no span in it (ADR-61, ADR-68, ADR-72). The four stay apart
+/// from one another, so they can be counted apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NotRead {
+    /// The position was lost.
     Lost(Lost),
     /// The worktree of the journal is not there any more.
     WorktreeGone,
@@ -428,7 +445,7 @@ pub enum KeptOutcome {
 
 /// What was seen of a position that did not hold. Each is an observation, and
 /// each has more than one cause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lost {
     /// The journal, still on, ends before the position kept. Causes: older
     /// entries expired (`git reflog expire`, `gc`), entries were deleted, the
@@ -451,6 +468,29 @@ pub enum Lost {
 pub struct JournalSpans {
     marked: BTreeMap<JournalId, MarkedOutcome>,
     unmarked: BTreeMap<JournalId, NowState>,
+}
+
+/// Why a journal gave the call no span, as it is counted: the part of the
+/// outcomes it is in, with that part's own reason (ADR-72, REQ-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unread {
+    /// A journal that had a position, and from which nothing was read as added.
+    Kept(NotRead),
+    /// A journal whose mark kept no position.
+    NoPosition(NoPositionAtMark),
+    /// A journal that had no mark.
+    Unmarked(NowState),
+}
+
+/// What one journal said at the hook after a call, for what it gives the call:
+/// its position held and it was read (entries added or none), or nothing was
+/// read, for this reason (ADR-72, REQ-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalReading {
+    /// The position held; the journal was read, and it may have no entry added.
+    Read,
+    /// Nothing was read as added, for this reason: the call has no span.
+    Unread(Unread),
 }
 
 /// One entry read as added, with the journal and the place it is at: the three
@@ -476,6 +516,35 @@ impl PlacedEntry {
     /// The entry.
     pub fn entry(&self) -> &JournalEntry {
         &self.entry
+    }
+}
+
+/// What one journal that had a mark said: the entries added from the position,
+/// or why nothing was read.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum Said<'a> {
+    Added {
+        at: JournalPlace,
+        entries: &'a [JournalEntry],
+    },
+    Unread(Unread),
+}
+
+/// The one match on what a marked journal said (`MarkedOutcome`, `KeptOutcome`):
+/// `JournalSpans::added`, `JournalSpans::readings` and the check of
+/// `JournalSpans::restore` are made from it. No arm is a catch-all, so a new
+/// outcome fails to compile here.
+fn said(outcome: &MarkedOutcome) -> Said<'_> {
+    match outcome {
+        MarkedOutcome::Kept {
+            at,
+            outcome: KeptOutcome::Added(entries),
+        } => Said::Added { at: *at, entries },
+        MarkedOutcome::Kept {
+            outcome: KeptOutcome::NotRead(why),
+            ..
+        } => Said::Unread(Unread::Kept(*why)),
+        MarkedOutcome::NoPosition(why) => Said::Unread(Unread::NoPosition(*why)),
     }
 }
 
@@ -509,11 +578,8 @@ impl JournalSpans {
             }
         }
         for (journal, outcome) in &marked {
-            if let MarkedOutcome::Kept {
-                at,
-                outcome: KeptOutcome::Added(entries),
-            } = outcome
-                && last_place(*at, entries.len()).is_none()
+            if let Said::Added { at, entries } = said(outcome)
+                && last_place(at, entries.len()).is_none()
             {
                 return Err(JournalSpansError::PlaceOverflow(*journal));
             }
@@ -542,24 +608,9 @@ impl JournalSpans {
     pub fn added(&self) -> Vec<PlacedEntry> {
         let mut placed = Vec::new();
         for (journal, marked) in &self.marked {
-            let (at, entries) = match marked {
-                MarkedOutcome::Kept {
-                    at,
-                    outcome: KeptOutcome::Added(entries),
-                } => (*at, entries),
-                MarkedOutcome::Kept {
-                    outcome:
-                        KeptOutcome::Lost(Lost::TooShort | Lost::EntryDiffers)
-                        | KeptOutcome::WorktreeGone
-                        | KeptOutcome::OffNow
-                        | KeptOutcome::Unreadable,
-                    ..
-                }
-                | MarkedOutcome::NoPosition(
-                    NoPositionAtMark::Off
-                    | NoPositionAtMark::NoEntries
-                    | NoPositionAtMark::Unreadable,
-                ) => continue,
+            let (at, entries) = match said(marked) {
+                Said::Added { at, entries } => (at, entries),
+                Said::Unread(_) => continue,
             };
             let places = std::iter::successors(at.after(0), |place| place.after(0));
             for (place, entry) in places.zip(entries) {
@@ -571,6 +622,28 @@ impl JournalSpans {
             }
         }
         placed
+    }
+
+    /// What each journal said for the call: marked journals first and then
+    /// unmarked ones, each in the order of the identifiers. A marked journal is
+    /// said by the one private function that tells what it gives the call
+    /// (`said`), an unmarked one is [`Unread::Unmarked`] with the state found.
+    ///
+    /// The module counts nothing; the counts are worked out over the sightings,
+    /// in the module of links.
+    pub fn readings(&self) -> Vec<(JournalId, JournalReading)> {
+        let marked = self.marked.iter().map(|(journal, outcome)| {
+            let reading = match said(outcome) {
+                Said::Added { .. } => JournalReading::Read,
+                Said::Unread(why) => JournalReading::Unread(why),
+            };
+            (*journal, reading)
+        });
+        let unmarked = self
+            .unmarked
+            .iter()
+            .map(|(journal, state)| (*journal, JournalReading::Unread(Unread::Unmarked(*state))));
+        marked.chain(unmarked).collect()
     }
 }
 
@@ -603,9 +676,9 @@ fn by_journal<T>(
 /// the answer of the edge and the position that asked meet.
 fn judge(position: &Position, tail: Tail) -> KeptOutcome {
     match tail {
-        Tail::WorktreeGone => KeptOutcome::WorktreeGone,
-        Tail::Off => KeptOutcome::OffNow,
-        Tail::Unreadable => KeptOutcome::Unreadable,
+        Tail::WorktreeGone => KeptOutcome::NotRead(NotRead::WorktreeGone),
+        Tail::Off => KeptOutcome::NotRead(NotRead::OffNow),
+        Tail::Unreadable => KeptOutcome::NotRead(NotRead::Unreadable),
         Tail::Entries(entries) => judge_entries(position, entries),
     }
 }
@@ -631,14 +704,14 @@ fn last_place(at: JournalPlace, added: usize) -> Option<JournalPlace> {
 fn judge_entries(position: &Position, entries: Vec<JournalEntry>) -> KeptOutcome {
     let mut entries = entries.into_iter();
     let Some(first) = entries.next() else {
-        return KeptOutcome::Lost(Lost::TooShort);
+        return KeptOutcome::NotRead(NotRead::Lost(Lost::TooShort));
     };
     if first != position.newest {
-        return KeptOutcome::Lost(Lost::EntryDiffers);
+        return KeptOutcome::NotRead(NotRead::Lost(Lost::EntryDiffers));
     }
     let added: Vec<JournalEntry> = entries.collect();
     if last_place(position.newest_at, added.len()).is_none() {
-        return KeptOutcome::Unreadable;
+        return KeptOutcome::NotRead(NotRead::Unreadable);
     }
     KeptOutcome::Added(added)
 }
@@ -793,13 +866,14 @@ mod tests {
         let rest = vec![made(Some(2), 3), made(Some(3), 4)];
         let mut with_rest = vec![newest.clone()];
         with_rest.extend(rest.clone());
-        let too_short = KeptOutcome::Lost(Lost::TooShort);
-        let differs = KeptOutcome::Lost(Lost::EntryDiffers);
+        let not_read = KeptOutcome::NotRead;
+        let too_short = not_read(NotRead::Lost(Lost::TooShort));
+        let differs = not_read(NotRead::Lost(Lost::EntryDiffers));
         let added_none = KeptOutcome::Added(vec![]);
         let kept_rows = vec![
-            (Tail::WorktreeGone, KeptOutcome::WorktreeGone),
-            (Tail::Off, KeptOutcome::OffNow),
-            (Tail::Unreadable, KeptOutcome::Unreadable),
+            (Tail::WorktreeGone, not_read(NotRead::WorktreeGone)),
+            (Tail::Off, not_read(NotRead::OffNow)),
+            (Tail::Unreadable, not_read(NotRead::Unreadable)),
             (Tail::Entries(vec![]), too_short),
             (Tail::Entries(vec![amended(1, 2)]), differs),
             (Tail::Entries(vec![newest.clone()]), added_none),
@@ -915,9 +989,9 @@ mod tests {
         let (spans, asked) = run(&head, &listed, &answers);
 
         let one_added = kept_outcome(2, KeptOutcome::Added(vec![added]));
-        let gone = kept_outcome(4, KeptOutcome::WorktreeGone);
-        let off_now = kept_outcome(6, KeptOutcome::OffNow);
-        let unread = kept_outcome(7, KeptOutcome::Unreadable);
+        let gone = kept_outcome(4, KeptOutcome::NotRead(NotRead::WorktreeGone));
+        let off_now = kept_outcome(6, KeptOutcome::NotRead(NotRead::OffNow));
+        let unread = kept_outcome(7, KeptOutcome::NotRead(NotRead::Unreadable));
         let no_position = MarkedOutcome::NoPosition(NoPositionAtMark::Off);
         let no_entries = MarkedOutcome::NoPosition(NoPositionAtMark::NoEntries);
         let no_read = MarkedOutcome::NoPosition(NoPositionAtMark::Unreadable);
@@ -982,7 +1056,7 @@ mod tests {
         let (spans, asked) = run(&head, &now(vec![]), &answers);
         assert_eq!(asked.len(), 2);
         let marked = spans.marked();
-        let unread = kept_outcome(2, KeptOutcome::Unreadable);
+        let unread = kept_outcome(2, KeptOutcome::NotRead(NotRead::Unreadable));
         let nothing = kept_outcome(3, KeptOutcome::Added(vec![]));
         assert_eq!(marked.get(&journal(1)), Some(&unread));
         assert_eq!(marked.get(&journal(2)), Some(&nothing));
@@ -1122,7 +1196,8 @@ mod tests {
 
     #[test]
     fn a_reading_one_entry_off_is_a_lost_position_except_where_nothing_can_tell() {
-        let lost = |n: u64| kept_outcome(n, KeptOutcome::Lost(Lost::EntryDiffers));
+        let differs = KeptOutcome::NotRead(NotRead::Lost(Lost::EntryDiffers));
+        let lost = |n: u64| kept_outcome(n, differs.clone());
         let two_kept = KeptOutcome::Added(vec![made(Some(2), 2), made(Some(2), 3)]);
         let one_kept = KeptOutcome::Added(vec![made(Some(2), 3)]);
         let after_expiry = KeptOutcome::Added(vec![made(Some(1), 2)]);
@@ -1388,7 +1463,7 @@ mod tests {
             Tail::Entries(vec![newest.clone(), made(Some(2), 3)]),
         );
         let (spans, _) = run(&head, &now(vec![]), &answers);
-        let expected = kept_outcome(u64::MAX, KeptOutcome::Unreadable);
+        let expected = kept_outcome(u64::MAX, KeptOutcome::NotRead(NotRead::Unreadable));
         assert_eq!(spans.marked().get(&journal(1)), Some(&expected));
         assert!(spans.added().is_empty());
     }
@@ -1453,6 +1528,199 @@ mod tests {
         let position = at(5, newest.clone());
         assert_eq!(position.newest_at(), place(5));
         assert_eq!(position.newest(), &newest);
+    }
+
+    /// One row of the table of what `readings` says of one journal: its mark
+    /// (none: a journal with no mark, beside another that has one), how
+    /// `JournalsNow` lists it, what the reader answers, and what it said.
+    struct ReadingRow {
+        name: &'static str,
+        mark: Option<JournalMark>,
+        listed: Option<NowState>,
+        tail: Option<Tail>,
+        expected: JournalReading,
+    }
+
+    #[test]
+    fn each_journal_says_that_it_was_read_or_why_it_was_not() {
+        let target = journal(1);
+        let newest = made(Some(1), 2);
+        let added = made(Some(2), 3);
+        let kept_not_read = |why: NotRead| JournalReading::Unread(Unread::Kept(why));
+        let no_position = |why: NoPositionAtMark| JournalReading::Unread(Unread::NoPosition(why));
+        let unmarked = |state: NowState| JournalReading::Unread(Unread::Unmarked(state));
+        let rows = vec![
+            ReadingRow {
+                name: "kept, the position held, one entry added",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![newest.clone(), added])),
+                expected: JournalReading::Read,
+            },
+            ReadingRow {
+                name: "kept, the position held, nothing added",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![newest.clone()])),
+                expected: JournalReading::Read,
+            },
+            ReadingRow {
+                name: "kept, lost: too short",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![])),
+                expected: kept_not_read(NotRead::Lost(Lost::TooShort)),
+            },
+            ReadingRow {
+                name: "kept, lost: the entry differs",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![amended(1, 2)])),
+                expected: kept_not_read(NotRead::Lost(Lost::EntryDiffers)),
+            },
+            ReadingRow {
+                name: "kept, the worktree is gone",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::WorktreeGone),
+                expected: kept_not_read(NotRead::WorktreeGone),
+            },
+            ReadingRow {
+                name: "kept, off now",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Off),
+                expected: kept_not_read(NotRead::OffNow),
+            },
+            ReadingRow {
+                name: "kept, unreadable",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Unreadable),
+                expected: kept_not_read(NotRead::Unreadable),
+            },
+            ReadingRow {
+                name: "no position: off",
+                mark: Some(off()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: no_position(NoPositionAtMark::Off),
+            },
+            ReadingRow {
+                name: "no position: no entries",
+                mark: Some(empty()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: no_position(NoPositionAtMark::NoEntries),
+            },
+            ReadingRow {
+                name: "no position: unreadable",
+                mark: Some(blind()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: no_position(NoPositionAtMark::Unreadable),
+            },
+            ReadingRow {
+                name: "no mark, on now",
+                mark: None,
+                listed: Some(NowState::On),
+                tail: None,
+                expected: unmarked(NowState::On),
+            },
+            ReadingRow {
+                name: "no mark, unreadable now",
+                mark: None,
+                listed: Some(NowState::Unreadable),
+                tail: None,
+                expected: unmarked(NowState::Unreadable),
+            },
+        ];
+        assert_eq!(rows.len(), 12);
+        for row in rows {
+            let (marked_id, mark) = match row.mark {
+                Some(mark) => (target, mark),
+                None => (journal(2), off()),
+            };
+            let head = marks(vec![(marked_id, mark)]);
+            let listed = match row.listed {
+                Some(state) => vec![(target, state)],
+                None => vec![],
+            };
+            let mut answers = BTreeMap::new();
+            if let Some(tail) = row.tail {
+                answers.insert(target, tail);
+            }
+            let (spans, _) = run(&head, &now(listed), &answers);
+            let said_of_target: Vec<_> = spans
+                .readings()
+                .into_iter()
+                .filter(|(id, _)| *id == target)
+                .collect();
+            assert_eq!(said_of_target, vec![(target, row.expected)], "{}", row.name);
+        }
+    }
+
+    #[test]
+    fn the_readings_come_marked_journals_first_each_in_the_order_of_the_identifiers() {
+        let newest = made(Some(1), 2);
+        let head = marks(vec![(journal(5), kept(3, &newest)), (journal(2), off())]);
+        let listed = now(vec![
+            (journal(9), NowState::Unreadable),
+            (journal(1), NowState::On),
+        ]);
+        let mut answers = BTreeMap::new();
+        answers.insert(journal(5), Tail::Entries(vec![newest.clone()]));
+        let (spans, _) = run(&head, &listed, &answers);
+        let expected = vec![
+            (
+                journal(2),
+                JournalReading::Unread(Unread::NoPosition(NoPositionAtMark::Off)),
+            ),
+            (journal(5), JournalReading::Read),
+            (
+                journal(1),
+                JournalReading::Unread(Unread::Unmarked(NowState::On)),
+            ),
+            (
+                journal(9),
+                JournalReading::Unread(Unread::Unmarked(NowState::Unreadable)),
+            ),
+        ];
+        assert_eq!(spans.readings(), expected);
+    }
+
+    #[test]
+    fn what_a_marked_journal_said_is_the_entries_added_or_why_none_was_read() {
+        let entry = made(Some(2), 3);
+        let added = kept_outcome(3, KeptOutcome::Added(vec![entry.clone()]));
+        let expected = Said::Added {
+            at: place(3),
+            entries: &[entry],
+        };
+        assert_eq!(said(&added), expected);
+
+        let kept_pair = |why: NotRead| {
+            let outcome = kept_outcome(3, KeptOutcome::NotRead(why));
+            (outcome, Unread::Kept(why))
+        };
+        let no_position_pair = |why: NoPositionAtMark| {
+            let outcome = MarkedOutcome::NoPosition(why);
+            (outcome, Unread::NoPosition(why))
+        };
+        let cases = [
+            kept_pair(NotRead::Lost(Lost::TooShort)),
+            kept_pair(NotRead::Lost(Lost::EntryDiffers)),
+            kept_pair(NotRead::WorktreeGone),
+            kept_pair(NotRead::OffNow),
+            kept_pair(NotRead::Unreadable),
+            no_position_pair(NoPositionAtMark::Off),
+            no_position_pair(NoPositionAtMark::NoEntries),
+            no_position_pair(NoPositionAtMark::Unreadable),
+        ];
+        assert_eq!(cases.len(), 8);
+        for (index, (outcome, why)) in cases.into_iter().enumerate() {
+            assert_eq!(said(&outcome), Said::Unread(why), "case {index}");
+        }
     }
 
     #[test]

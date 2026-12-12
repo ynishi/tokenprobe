@@ -29,10 +29,13 @@
 //!                  |    |              agreement between the two paths
 //!                  `--- price          a price table, and the cost it computes
 //!                                      for a call
-//! commit journal observation ids time nonempty
+//! commit journal observation ids time nonempty call reconcile
 //!    `-- link                      what a commit sighting claims and the evidence
 //!                                  it rests on; whether two sightings or two
-//!                                  marks are the same
+//!                                  marks are the same; links, shares and
+//!                                  replacements; how many sightings and journals
+//!                                  were not read, and how many printed short
+//!                                  hashes name no commit
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -47,17 +50,25 @@
 //! reconciliation ([`reconcile::Reconciliation::of`]), what a short hash
 //! resolves to ([`commit::HashLookup::resolve`]), what each journal of HEAD
 //! says after a call ([`journal::HeadMarks::since`]), the entries added with
-//! their places ([`journal::JournalSpans::added`]), what a commit sighting claims
-//! ([`link::sighting::SightingContent::claims`]), whether evidence is a record
-//! ([`link::evidence::Evidence::strength`]), whether two sightings are the same
-//! ([`link::sighting::SightingContent::compare`]), what identifies a sighting
-//! ([`link::sighting::SightingContent::identity`]), whether two marks are the
-//! same ([`link::sighting::HeadMark::compare`]), whether an agent id makes
-//! the main run or an agent's ([`observation::SeenPlace::from_agent`]) and which
-//! run of a ledger a hook's run is ([`observation::SeenRun::match_in`]). The totals
-//! and the reconciliation only count what a call carries; they never compare
-//! tokens, and the totals add what the table made of each call without pricing
-//! it again.
+//! their places ([`journal::JournalSpans::added`]), what each journal said for
+//! the call ([`journal::JournalSpans::readings`]), what a commit sighting claims
+//! ([`link::sighting::SightingContent::claims`]), whether a sighting read the
+//! journals ([`link::sighting::SightingContent::journals`]), whether evidence is
+//! a record ([`link::evidence::Evidence::strength`]), whether two sightings are
+//! the same ([`link::sighting::SightingContent::compare`]), what identifies a
+//! sighting ([`link::sighting::SightingContent::identity`]), whether two marks
+//! are the same ([`link::sighting::HeadMark::compare`]), whether an agent id
+//! makes the main run or an agent's ([`observation::SeenPlace::from_agent`]),
+//! which run of a ledger a hook's run is ([`observation::SeenRun::match_in`]),
+//! how many sightings and journals were not read
+//! ([`link::links::Readings::of`]), how many short hashes name no commit, by
+//! reason ([`link::links::ShortCounts::of`]), which commits are linked
+//! ([`link::links::Links::of`]), whether evidence counts
+//! ([`link::links::EvidencePolicy::admit`]), the share linked
+//! ([`link::share::LinkShare::of`]) and where replacements lead
+//! ([`link::replacement::Replacements::follow`]). The totals and the
+//! reconciliation only count what a call carries; they never compare tokens, and
+//! the totals add what the table made of each call without pricing it again.
 //!
 //! Types here carry no serialisation: the shape a value is stored or sent in
 //! belongs to the edge, which maps to and from these types.

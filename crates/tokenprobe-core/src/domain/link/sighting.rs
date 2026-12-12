@@ -18,6 +18,7 @@
 //!     claims()   --> SightingClaims
 //!     compare()  --> Same | Differs(Run | Call | End | Span)*
 //!     identity() --> ByCall(CallKey) | ByContent(&SightingContent)
+//!     journals() --> NoCallId | NoMark | Read(&JournalSpans)
 //!   name()       --> Identified(CallKey) | Unidentified { run, seen_at }
 //! ```
 //!
@@ -284,18 +285,28 @@ impl SightingContent {
         }
     }
 
+    /// Whether the sighting read the journals, and what they said (ADR-61): the
+    /// one match on [`SightedCall`] and [`CallSpan`] for it. The entries a
+    /// sighting holds and the counts of what was not read are made from it.
+    pub fn journals(&self) -> JournalsRead<'_> {
+        match &self.call {
+            SightedCall::Unidentified { .. } => JournalsRead::NoCallId,
+            SightedCall::Identified { span, .. } => match span {
+                CallSpan::NoMark => JournalsRead::NoMark,
+                CallSpan::Journals(spans) => JournalsRead::Read(spans),
+            },
+        }
+    }
+
     /// The entries read as added that add a commit: the one match on the kind of
     /// an entry (ADR-70).
     ///
     /// Empty for a sighting without the id of its call, or whose call found no
     /// mark: no journal was read.
     fn held_entries(&self) -> Vec<PlacedEntry> {
-        let spans = match &self.call {
-            SightedCall::Unidentified { .. } => return Vec::new(),
-            SightedCall::Identified { span, .. } => match span {
-                CallSpan::NoMark => return Vec::new(),
-                CallSpan::Journals(spans) => spans,
-            },
+        let spans = match self.journals() {
+            JournalsRead::NoCallId | JournalsRead::NoMark => return Vec::new(),
+            JournalsRead::Read(spans) => spans,
         };
         spans
             .added()
@@ -424,6 +435,18 @@ pub enum CallSpan {
     NoMark,
     /// What each journal said after the call (ADR-68).
     Journals(JournalSpans),
+}
+
+/// Whether a sighting read the journals, and what they said (ADR-61): made by
+/// [`SightingContent::journals`] alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalsRead<'a> {
+    /// The hook input had no id of the call: no mark can be found.
+    NoCallId,
+    /// The call found no mark.
+    NoMark,
+    /// What each journal said after the call.
+    Read(&'a JournalSpans),
 }
 
 /// How the call ended, as the hook after it was named (ADR-61).
@@ -874,6 +897,23 @@ mod tests {
         assert_eq!(cases.len(), 5);
         for (index, (mark, expected)) in cases.into_iter().enumerate() {
             assert_eq!(base().compare(&mark), expected, "case {index}");
+        }
+    }
+
+    #[test]
+    fn a_sighting_says_whether_it_read_the_journals() {
+        let spans = spans_of(vec![(1, vec![made(Some(2), 3)])]);
+        let with_journals = identified(succeeded(vec![]), CallSpan::Journals(spans.clone()));
+        let no_mark = identified(succeeded(vec![]), CallSpan::NoMark);
+        let no_id = unidentified(succeeded(vec![]));
+        let cases = [
+            (no_id, JournalsRead::NoCallId),
+            (no_mark, JournalsRead::NoMark),
+            (with_journals, JournalsRead::Read(&spans)),
+        ];
+        assert_eq!(cases.len(), 3);
+        for (index, (content, expected)) in cases.iter().enumerate() {
+            assert_eq!(&content.journals(), expected, "case {index}");
         }
     }
 

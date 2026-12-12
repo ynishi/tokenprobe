@@ -1,5 +1,7 @@
-//! What a commit sighting claims and the evidence it rests on (ADR-60, ADR-61,
-//! ADR-63, ADR-66, ADR-70, ADR-71; REQ-10, REQ-11).
+//! What a commit sighting claims and the evidence it rests on, and the links,
+//! the share linked and the replacements worked out from the sightings and the
+//! calls of the ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-66, ADR-70,
+//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-11; REQ-10, REQ-11).
 //!
 //! ```text
 //! hook before a call:  HeadMark { key: CallKey { session, call }, marks: HeadMarks }
@@ -21,7 +23,34 @@
 //! Evidence::strength:  NamedAndAdded -> Record; the others -> Estimate
 //! SightingContent::compare: Same | Differs(fields)
 //! SightingContent::identity: ByCall(key) | ByContent(content)         (ADR-60)
+//! SightingContent::journals: NoCallId | NoMark | Read(spans)          (ADR-61)
 //! HeadMark::compare:        Same | Differs(Key?, Journal(id)*)
+//! ```
+//!
+//! What the sightings of a ledger's runs add up to:
+//!
+//! ```text
+//! KeptSightings::new(sightings)   each identity once, in the order of the names,
+//!                                 the claims of each worked out once
+//! SpanIndex::of(sightings)        the entries the claims hold, collected; a call's
+//!                                 span is what JournalSpans::added read (ADR-72)
+//! SpanIndex::standing(evidence)   Alone(strength) | Shared(entries)        (ADR-61)
+//!
+//! Links::of(calls, sightings, policy), per commit, in this order:
+//!   standing Shared for a claim           -> Unlinked(SpansOverlap)
+//!   two or more runs claim it             -> Unlinked(SeveralRuns)
+//!   SeenRun::match_in  Several            -> Unlinked(RunAmbiguous)
+//!   strongest(claims) not admitted        -> Unlinked(EstimateNotCounted)
+//!   else                                  -> Linked(Ledger(run) | NoCalls(seen))
+//!
+//! LinkShare::of(links): record | estimate | unlinked, over commits; ratio None over none
+//! Readings::of(sightings): by SightingContent::journals, sightings that read no
+//!                          journal; journals by what they said (JournalSpans::readings);
+//!                          the one place the counts are worked out
+//! ShortCounts::of(links): short hashes that name no commit, by reason, each
+//!                         sighting's once                                 (ADR-73)
+//! Replacements::of(sightings): amend entries held -> before, after, strength by standing
+//! Replacements::follow(from, policy) -> Stands | Forked | Uncounted | Returns
 //! ```
 //!
 //! Invariants:
@@ -40,13 +69,41 @@
 //!   is decided by [`sighting::SightingContent::identity`] alone; the name it
 //!   is reported by is made from that.
 //! - A sighting without the id of its call reads no journal, and a call that
-//!   failed has no output read: their types hold no such field.
+//!   failed has no output read: their types hold no such field. Whether a
+//!   sighting read the journals is [`sighting::SightingContent::journals`]
+//!   alone.
 //! - A short hash whose answer could not be read is kept, apart from one that
 //!   resolved to no commit.
+//! - A call's span is decided by the module of journals
+//!   ([`crate::domain::journal::JournalSpans::added`]); whether another span
+//!   holds an entry is one function of this module, and one entry is one equal
+//!   [`crate::domain::journal::PlacedEntry`] (ADR-68).
+//! - Which of the claims of one run on a commit is the stronger evidence is
+//!   chosen in one place (`strongest`), and whether evidence counts is
+//!   [`links::EvidencePolicy::admit`] alone (ADR-11). The strength of a
+//!   replacement that two entries give is not that choice: it is the stronger
+//!   of two [`evidence::Strength`] values (ADR-74).
+//! - Each reason a commit is not linked means the reasons before it in
+//!   [`links::UnlinkedReason`] did not hold. Two runs' claims leave a commit
+//!   unlinked whatever the policy (ADR-61).
+//! - [`links::KeptSightings`] holds each identity once and puts the sightings in
+//!   the order of their names, so the links do not depend on the order they
+//!   were given in, but for the order, in [`links::Links::shorts`], of two
+//!   sightings without the id of their call that share a run and a time.
+//! - The share is over the commits judged, each once; a short hash that names
+//!   no commit is counted apart (ADR-73). A share over none has no value
+//!   (REQ-31).
+//! - A replacement is a record only when the claim of its after stands alone as
+//!   a record (ADR-61, ADR-62). One pair from two entries is one replacement,
+//!   the stronger (ADR-74). A before with two afters is a fork whatever their
+//!   strength; the policy decides only whether a replacement is followed.
+//! - A rule that follows replacements stops: it starts from the commit it
+//!   follows and passes each commit once.
 //!
 //! What a sighting alone cannot tell: whether another call's span holds the
 //! same entry, which ADR-61 asks of a record. It is worked out over all the
-//! sightings, not here.
+//! sightings, by one function that [`links::Links::of`] and
+//! [`replacement::Replacements::of`] both use.
 //!
 //! Limits:
 //!
@@ -57,12 +114,31 @@
 //!   read for the lines git prints when it makes a commit; were a line that only
 //!   says where HEAD now is read as naming a commit, a call that moved HEAD
 //!   would claim that commit. A claim drawn from the output alone is still a
-//!   claim when the rule for two runs is applied (ADR-61).
+//!   claim when the rule for two runs is applied (ADR-61), so a line that only
+//!   looks like a summary line can leave another run's commit unlinked.
+//! - A journal that had a position and is found gone, off or unreadable gives
+//!   the call no span, so an entry the call held there does not stop another
+//!   call's record (ADR-72), as with a lost position.
 //! - The kinds of evidence are the ones a commit sighting gives; ADR-10's other
 //!   kinds are added with the adapters that read them.
+//! - The before of an amend known only from the transcript (ADR-22, ADR-62) is
+//!   not handled: no observation carries it.
 //!
-//! The functions here return no error: what cannot be resolved or read is a
-//! value.
+//! # Errors
+//!
+//! What cannot be resolved or read is a value, not an error. The two errors
+//! refuse sightings the store should not hand over:
+//!
+//! - [`links::KeptSightingError::OtherIdentity`]: a sighting put apart for a
+//!   first one has another identity than the first. The store paired the wrong
+//!   sightings; find where it decides that two are of one identity.
+//! - [`links::KeptSightingsError::SameIdentity`]: two sightings have one
+//!   identity. The store keeps the first of an identity and puts the others
+//!   apart (ADR-43, ADR-71), so it hands over one; find where it keeps them.
 
 pub mod evidence;
+pub mod links;
+pub mod replacement;
+pub mod share;
 pub mod sighting;
+mod span;
