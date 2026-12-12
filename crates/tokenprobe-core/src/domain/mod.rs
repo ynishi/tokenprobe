@@ -50,7 +50,8 @@
 //! reconciliation ([`reconcile::Reconciliation::of`]), what a short hash
 //! resolves to ([`commit::HashLookup::resolve`]), what each journal of HEAD
 //! says after a call ([`journal::HeadMarks::since`]), whether marks were taken
-//! in the repository asked after ([`journal::HeadMarks::taken_in`]), the entries
+//! in the repository asked after ([`journal::HeadMarks::taken_in`]), whether a
+//! text is the id of a journal ([`journal::JournalId::from_hex`]), the entries
 //! added with their places ([`journal::JournalSpans::added`]), what each journal
 //! said for the call ([`journal::JournalSpans::readings`]), what a commit
 //! sighting claims ([`link::sighting::SightingContent::claims`]), whether a

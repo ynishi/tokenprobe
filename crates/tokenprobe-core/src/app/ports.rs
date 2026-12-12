@@ -65,6 +65,11 @@
 //!   run again; what was stored before the failure stays.
 //! - [`StoreError::Unreadable`]: a stored file cannot be read back; the remedy
 //!   is on the variant.
+//! - [`StoreError::NoFirst`]: the caller set a mark or a sighting apart for a
+//!   key or an identity that holds no first one, and nothing was written. The
+//!   caller is wrong, not a file: it calls `set_mark_apart` and
+//!   `set_sighting_apart` only after a put returned the first one. Fix the
+//!   caller.
 //! - [`ClockError::BeforeEpoch`]: the system clock reads a time before 1970.
 //!   Set the clock.
 //! - [`ClockError::OutOfRange`]: the system clock reads a time that a 64-bit
@@ -282,6 +287,17 @@ pub enum StoreError {
         location: String,
         /// What is wrong with it.
         reason: String,
+    },
+    /// A mark or a sighting was set apart for a key or an identity under which
+    /// nothing is stored, so there is no first one to set it apart from.
+    ///
+    /// `location` names where the first one would be. Nothing was written. It is
+    /// a fault of the caller, not of a file: a later value is handed over only
+    /// after a put found the first one. Fix the caller.
+    #[error("{location} holds no first value to set a later one apart from")]
+    NoFirst {
+        /// Where the first value of the key or the identity would be.
+        location: String,
     },
 }
 

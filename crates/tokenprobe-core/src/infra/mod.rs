@@ -4,8 +4,9 @@
 //! What this layer holds:
 //!
 //! - [`fact_store`]: the ledger's file store, which keeps observations,
-//!   differing observations and records of unreadable inputs as files in one
-//!   directory ([`fact_store::files::FileLedger`]).
+//!   differing observations, records of unreadable inputs, and the marks and
+//!   commit sightings of the hooks as files in one directory
+//!   ([`fact_store::files::FileLedger`]).
 //! - [`claude_code`]: the adapter for Claude Code, which reads its session
 //!   records ([`claude_code::TranscriptFiles`]) and the events it exports
 //!   ([`claude_code::decode`]) into facts.

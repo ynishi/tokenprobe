@@ -115,6 +115,9 @@
 //!
 //! # Errors
 //!
+//! - [`JournalIdError::NotLowerHex`]: a stored text is not an id written by
+//!   [`JournalId::to_hex`]. The file was edited or damaged, or the code that
+//!   writes it is wrong; find which.
 //! - [`HeadMarksError::Duplicate`] and [`JournalsNowError::Duplicate`]: the edge
 //!   listed one worktree twice, or its way of making a [`JournalId`] gave two
 //!   paths one id. Find where the id is made.
@@ -132,7 +135,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use super::commit::JournalEntry;
-use super::hex::lower_hex;
+use super::hex::{from_lower_hex, lower_hex};
 use super::nonempty::NonEmpty;
 
 /// The name of one worktree's journal of HEAD: the SHA-256 of the worktree's
@@ -155,6 +158,27 @@ impl JournalId {
     pub fn to_hex(&self) -> String {
         lower_hex(&self.0)
     }
+
+    /// The id that `text` writes: exactly 64 lowercase hexadecimal characters, as
+    /// [`JournalId::to_hex`] makes them. The one way a stored id is read back.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalIdError::NotLowerHex`]: the text is not 64 characters of `0-9`
+    /// and `a-f`.
+    pub fn from_hex(text: &str) -> Result<Self, JournalIdError> {
+        from_lower_hex::<32>(text)
+            .map(Self)
+            .ok_or(JournalIdError::NotLowerHex)
+    }
+}
+
+/// Why a text is not the id of a journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum JournalIdError {
+    /// The text is not exactly 64 characters, each one of `0-9` and `a-f`.
+    #[error("a journal id is 64 characters, each one of 0-9 and a-f")]
+    NotLowerHex,
 }
 
 /// The place of one entry in one journal: its number counted from the oldest
@@ -1807,5 +1831,33 @@ mod tests {
         let id = journal(0xab);
         assert_eq!(id.to_hex(), "ab".repeat(32));
         assert_eq!(id.as_bytes(), &[0xab; 32]);
+    }
+
+    #[test]
+    fn a_journal_id_is_read_back_from_the_text_it_is_written_as() {
+        let bytes: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).expect("below 32"));
+        let id = JournalId::from_sha256(&bytes);
+        assert_eq!(JournalId::from_hex(&id.to_hex()), Ok(id));
+    }
+
+    #[test]
+    fn only_exactly_64_lowercase_hexadecimal_characters_are_a_journal_id() {
+        let cases = [
+            ("a capital letter", format!("{}A", "a".repeat(63))),
+            ("63 characters", "a".repeat(63)),
+            ("65 characters", "a".repeat(65)),
+            (
+                "a character that is not a digit",
+                format!("{}g", "a".repeat(63)),
+            ),
+            ("nothing", String::new()),
+        ];
+        for (name, text) in cases {
+            assert_eq!(
+                JournalId::from_hex(&text),
+                Err(JournalIdError::NotLowerHex),
+                "{name}"
+            );
+        }
     }
 }

@@ -1,8 +1,11 @@
-//! The ledger as files: one JSON document per observation, in one directory.
+//! The ledger as files: one JSON document per observation, mark and sighting, in
+//! one directory.
 //!
-//! [`FileLedger`] implements the three storage ports of the ledger,
-//! [`FactStore`], [`DifferingLog`] and [`UnreadableLog`], over a directory that
-//! holds nothing else of the ledger's: the observations are the record, and
+//! [`FileLedger`] implements the five storage ports of the ledger,
+//! [`FactStore`], [`DifferingLog`], [`UnreadableLog`],
+//! [`MarkStore`](crate::app::ports::hook::MarkStore) and
+//! [`SightingStore`](crate::app::ports::hook::SightingStore), over a directory
+//! that holds nothing else of the ledger's: the observations are the record, and
 //! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
 //! ADR-40). Nothing is sent anywhere (REQ-35).
 //!
@@ -13,58 +16,76 @@
 //!   facts/v1/<path>/<hh>/<digest>.json            one observation, written once
 //!   differing/v1/<path>/<digest>/<id>.json        one differing observation
 //!   unreadable/v1/<input digest>.json             one unreadable input, written once
+//!   marks/v1/first/<hh>/<key digest>.json         the first mark of a key, written once
+//!   marks/v1/apart/<key digest>/<mark digest>.json
+//!                                                 a later mark of the key, set apart
+//!   sightings/v1/first/<hh>/<identity digest>.json
+//!                                                 the first sighting of an identity
+//!   sightings/v1/apart/<identity digest>/<content digest>.json
+//!                                                 a later sighting of the identity
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
-//!   <hh>      the first two characters of <digest>
+//!   <hh>      the first two characters of the digest in the name
 //!   <id>      the hyphenated UUID of the received observation
 //!   <input digest>  lowercase hex SHA-256 of the bytes of the input
 //! ```
 //!
-//! Inside `facts/v1`, `differing/v1` and `unreadable/v1` nothing is skipped
-//! silently. At the two directory levels of the first two every entry must be a
-//! directory (`unreadable/v1` has only the file level). At the file level every
-//! entry must be a regular file named `*.json` (a document), or a regular file
-//! named `.tmp-*` (a write in flight: readers ignore it and
-//! [`FileLedger::open`] removes it). Anything else (a symlink, another kind of
-//! file, any other name, a name that is not UTF-8) is reported as
-//! [`StoreError::Unreadable`] naming it, because a ledger that quietly walked
-//! past an entry could give a figure without a fact it should have counted.
+//! The digests of a mark and of a sighting are defined under
+//! [Marks and sightings](#marks-and-sightings).
+//!
+//! Inside `facts/v1`, `differing/v1`, `unreadable/v1` and `sightings/v1` nothing
+//! is skipped silently. At the two directory levels of the first two every entry
+//! must be a directory (`unreadable/v1` has only the file level); `sightings/v1`
+//! has the two directories `first` and `apart` and the two levels below them. At
+//! the file level every entry must be a regular file named `*.json` (a document),
+//! or a regular file named `.tmp-*` (a write in flight, or what a crash left:
+//! readers ignore it, and nothing in the ledger removes it). Anything else (a
+//! symlink, another kind of file, any other name, a name that is not UTF-8) is
+//! reported as [`StoreError::Unreadable`] naming it, because a ledger that
+//! quietly walked past an entry could give a figure without a fact it should have
+//! counted. `marks/v1` is not walked: a mark is looked for by its name.
 //!
 //! # Write path
 //!
 //! ```text
 //! put(observation, envelope)
 //!   create the slot's directories, syncing the parent of each new one
-//!   serialize ──> .tmp-<id> in the destination directory
+//!   serialize ──> .tmp-<name> in the destination directory
 //!                   write_all, sync_all
 //!                       │
-//!                 hard_link(.tmp-<id>, <digest>.json)
+//!                 hard_link(.tmp-<name>, <digest>.json)
 //!                       │
 //!        ┌──────────────┴───────────────┐
-//!   linked: sync the directory     AlreadyExists: remove .tmp-<id>
-//!           remove .tmp-<id>               sync the directory
+//!   linked: sync the directory     AlreadyExists: remove .tmp-<name>
+//!           remove .tmp-<name>             sync the directory
 //!           ──> Created                    read the file there
 //!                                          ──> Exists(stored)
 //! ```
 //!
-//! A `.tmp-<id>` that is already gone when it is removed (another process's
-//! `open` swept it) is not an error. The directory is synced in both branches so
-//! that a writer that lost the race never reports a fact that is not durable.
+//! The name of a temporary file is new to each write: it begins with the digest
+//! of the document (the id of the received observation for a differing record),
+//! and goes on with the process id and a counter of the process. A file of that
+//! name that is already there, left by a process of the same id that crashed, is
+//! not the writer's own and is left as it is; the counter goes on until a name is
+//! free. So only the last hard link decides whether a document is already there:
+//! no other writer's temporary file, and none a crash left, is ever taken for it,
+//! and a temporary file that stays is never read and stops no write.
 //!
-//! `record` follows the same sequence for a file under `differing/`. There the
-//! name of both files is the received observation's id, so recording the same
-//! received observation twice is a success that keeps one record: it is so when
-//! the link finds the record already there, and when the temporary file of the
-//! same id is already there because another writer of that record is in the
-//! middle of it.
+//! A `.tmp-<name>` that is already gone when it is removed was removed from
+//! outside the ledger: the document is in place, so that is what was asked and it
+//! is not an error. The directory is synced in both branches so that a writer
+//! that lost the race never reports a fact that is not durable.
+//!
+//! `record` follows the same sequence for a file under `differing/`. The name of
+//! the final file is the received observation's id, so recording the same
+//! received observation twice, or at once by two writers, is a success that keeps
+//! one record: one link creates the record and the other finds it there.
 //!
 //! `record` of an unreadable input follows it too, with the digest of the input
-//! as the name of the final file and a unique name for each temporary one (the
-//! digest, the process id and a counter of the process). Only a final file that
-//! is already there means the input was recorded: the same input recorded twice
-//! keeps the first record and is a success (ADR-42), and a temporary file left by
-//! another write, or by a crash, never stops a record from being written.
+//! as the name of the final file. Only a final file that is already there means
+//! the input was recorded: the same input recorded twice keeps the first record
+//! and is a success (ADR-42).
 //!
 //! # Read path
 //!
@@ -75,12 +96,16 @@
 //!                           ──> the observations, each record once
 //! count()     list unreadable/v1 ──> read, map and check EVERY record
 //!                           ──> the number of records
+//! mark(key)   look at the one name of the key ──> none | not a file | read and check
+//! sightings() walk sightings/v1 ──> read, map and check EVERY first and later one
+//!                           ──> each first one with the later ones of its identity
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
 //! under the directory and digest of its key, a differing record under the
 //! directory of its key and the name `<its own id>.json`, an unreadable-input
-//! record under `<its digest>.json`.
+//! record under `<its digest>.json`, and the files of marks and sightings under
+//! the names [Marks and sightings](#marks-and-sightings) gives.
 //!
 //! # Invariants
 //!
@@ -99,6 +124,10 @@
 //! - An unreadable input is kept as a record of its digest, its size, why it was
 //!   refused and when, and never as its bytes (ADR-42); there is one record per
 //!   digest, whichever copy was recorded first.
+//! - A mark and a sighting are written once and never rewritten, in the same way,
+//!   and a later one that differs is kept whole beside the first, never in its
+//!   place (ADR-38, ADR-43, ADR-71). The store never compares two of them: it
+//!   names a file by what the domain says identifies the value, and that is all.
 //! - Every file is read back through checked mappers, and a file that cannot be
 //!   read is an error, never skipped.
 //!
@@ -171,14 +200,197 @@
 //! fully populated fact file; a test compares it with what the code writes, so
 //! a change to these bytes is a change of the format.
 //!
+//! # Marks and sightings
+//!
+//! A mark is what the hook before a tool call kept: where each journal of HEAD of
+//! the repository stood. A sighting is what the hook after the call saw (TERM-4,
+//! TERM-24). Each is one file, and it says which reader made it and with which
+//! version (ADR-38). The rules below are the rules of the facts' files, with the
+//! names made as follows.
+//!
+//! ## Where a file goes
+//!
+//! - The key of a mark is the session and the id of the tool call. Its text is the
+//!   session id, a line break and the tool call id; one function makes it, and an
+//!   id has no control character, so the text cannot be read two ways. The key
+//!   digest is the SHA-256 of that text.
+//! - What identifies a sighting is the domain's to say, by
+//!   [`SightingContent::identity`](crate::domain::link::sighting::SightingContent::identity):
+//!   the key of its call when the hook input carried the id of the tool call,
+//!   else its content. The identity digest is the SHA-256 of `call`, a line break
+//!   and the text of the key in the first case, and of `content`, a line break
+//!   and the bytes of the content in the second. The bytes of the content are
+//!   the bytes of the member that holds it in the file, as they are written.
+//! - A digest is only a name. It never decides whether two values are the same,
+//!   and the store compares nothing: the use case does, with
+//!   [`HeadMark::compare`](crate::domain::link::sighting::HeadMark::compare) and
+//!   [`SightingContent::compare`](crate::domain::link::sighting::SightingContent::compare).
+//! - The first mark of a key is under `marks/v1/first/`, and the first sighting
+//!   of an identity under `sightings/v1/first/`, in the directory of the first two
+//!   characters of the digest. A later one that differs is kept whole under
+//!   `apart/`, in the directory of the digest of the first one and under the
+//!   digest of its own bytes: of the bytes of the marks of its journals for a
+//!   mark, and of the bytes of its content for a sighting. The time seen and the
+//!   reader are not in those bytes, so the same later value set apart twice is
+//!   one file. A later sighting is put under this rule whether it was identified
+//!   by its call or by its content.
+//!
+//! ## How it is written
+//!
+//! - A file is written once, as a fact's is: a hard link of a complete, synced
+//!   file, never rewritten (see the write path above).
+//! - The name of the temporary file is new to each write (see the write path
+//!   above). Writers of one key at once, in one process or in several, are told
+//!   apart only by the link: one creates the file, and the others are returned
+//!   the one stored. A temporary file left by a crash therefore never makes a
+//!   later write say that a file was written when it was not.
+//! - The directories of marks and of sightings are not made by opening the
+//!   ledger: the first write that needs one makes it. Before that there is
+//!   nothing to read: `mark` finds no mark and `sightings` returns none.
+//! - A later one is set apart only where a first one is. The store looks for the
+//!   first file before it writes, and when there is none it writes nothing, makes
+//!   no directory and returns [`StoreError::NoFirst`]. The use cases set a value
+//!   apart only after a put returned the first one.
+//!
+//! ## How it is read
+//!
+//! - The version is read first. Every object refuses a member it does not list,
+//!   and every member is written, so a file that lacks one is refused and nothing
+//!   is filled in. A value that has one of several forms is written under the
+//!   name of its form, never told by which members are there, and no member is
+//!   `null`.
+//! - A value is built with the constructors of the domain, so a value no hook
+//!   could have made is refused: a hash that is not 40 lowercase hexadecimal
+//!   characters, a short hash of fewer than 4 or more than 40, a journal id that
+//!   is not 64, a place that is 0, an answer that lists an object not beginning
+//!   with the short hash asked, a journal in two places, a sighting that read the
+//!   journals and marked none.
+//! - A list is written in a fixed order, and is read only in it, each item once.
+//!   The journals of a mark, and the marked and the unmarked journals of a
+//!   sighting, are in the order of their ids. The fields in which a later value
+//!   differs are at least one, in the order the comparison lists them; for a
+//!   mark that is the key, if it is named, then the journals. A mark is kept under
+//!   its key, so the key is never what a mark set apart differs in, but the form
+//!   can say it, as the type of the comparison can. A list
+//!   that is its own order is read as written: the objects a short hash names, in
+//!   the order the repository listed them, the short hashes in the order the
+//!   output printed them, the entries added, oldest first.
+//! - A file is accepted only under the name of what it holds: the digest of its
+//!   key, of its identity, of its content, and for a later one the digest of the
+//!   first one it is apart from. So what a put or `mark` returns has the key
+//!   asked, and a later sighting has the identity of its first.
+//! - `mark` finds no mark when nothing is under the name of the key, and reports
+//!   a name that is not a regular file (a symlink, a directory) as unreadable. A
+//!   put that finds its name taken reads the first one back the same way.
+//! - `sightings` returns each first sighting with the later ones of its identity,
+//!   in the order of the names. A later one with no first one, a directory that
+//!   is neither `first` nor `apart` and any other entry the layout does not allow
+//!   are unreadable; a temporary file is skipped.
+//!
+//! ## Examples
+//!
+//! Each example is a file under the crate's `tests/golden/`, shown as it is. A
+//! test writes the same value and compares the bytes, and reads the file back, so
+//! a change to these bytes is a change of the format.
+//!
+//! A mark:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/mark-v1.json")]
+#![doc = "```"]
+//!
+//! This mark was kept before the tool call `toolu_01` of the session `sess_01`,
+//! by the reader `hook-reader` in its version 1.0.0. The repository had three
+//! worktrees, each named by a digest that is not a path, in the order of their
+//! ids. The first journal stood at its third entry, which moved HEAD from one
+//! commit to another and was neither an amend nor a move to a commit that was
+//! there. The second stood at its first entry, which moved HEAD from nothing: that
+//! is written as the first entry, not left out. The third kept no position,
+//! because its journal is turned off; a journal that has no entry yet or could
+//! not be read says so in the same place.
+//!
+//! A mark set apart, from the first mark above:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/mark-apart-v1.json")]
+#![doc = "```"]
+//!
+//! A mark that differs from the first of its key has the same members and says in
+//! what it differs, in the order the comparison lists them. This one differs in
+//! the first journal only, which stood a place further on, at an amend. The key
+//! is the same, as it is for every mark set apart: it is the name the mark is
+//! kept under. The list can name the key all the same, before the journals, as
+//! the comparison of two marks can, so that every mark has a form.
+//!
+//! A sighting of a call that had the id of its tool call and found no mark:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/sighting-no-mark-v1.json")]
+#![doc = "```"]
+//!
+//! The hook saw this call at the time the file gives, in nanoseconds since the
+//! Unix epoch. That time is not part of what is compared: two sightings of one
+//! call that differ in it only are the same (ADR-71). What is compared is the
+//! run (the session, and the agent when the call was an agent's), and the call: it
+//! succeeded, its output printed one short hash, and the repository could not be
+//! asked about it, which is kept as unanswered and not dropped (ADR-75). The call
+//! found no mark, so no journal was read for it. The same is said, for the other
+//! two reasons a call with the id of its tool call reads no journal, by
+//! `sighting-mark-elsewhere-v1.json` (the mark found was taken in another
+//! repository) and `sighting-repository-unread-v1.json` (a mark was found, and
+//! the repository could not be read after the call).
+//!
+//! A sighting that read the journals:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/sighting-journals-v1.json")]
+#![doc = "```"]
+//!
+//! This call succeeded and its output printed two short hashes. For the first the
+//! repository named two objects, a commit and an object of another kind, so the
+//! short hash names no one commit; for the second it could not be asked. The call
+//! found its mark in this repository, and the journals said, in the order of
+//! their ids: the first held its position (the third entry) and two entries were
+//! added after it, an amend and a move of HEAD to a commit that was there; the
+//! second held a position that was lost, because the journal ends before it; the
+//! third had had no position, so nothing was read from it. Two more journals had
+//! no mark; they are listed with whether they are on now or could not be told.
+//!
+//! A sighting of a call that had no id of its tool call:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/sighting-unidentified-v1.json")]
+#![doc = "```"]
+//!
+//! With no id there is no mark to find, so such a call says nothing of the
+//! journals, and the sighting is identified by its content. This one was an
+//! agent's call, and it failed, so its output was not read.
+//!
+//! A sighting set apart, from the first sighting of the call above that found no
+//! mark:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/sighting-apart-v1.json")]
+#![doc = "```"]
+//!
+//! The same call was seen again, and it says something else: that it failed, and
+//! that the repository could not be read after it. It is kept whole beside the
+//! first sighting, with what it differs in, in the order the comparison lists
+//! them, and it is read back as one of the later sightings of the first one.
+//!
 //! # Opening
 //!
-//! [`FileLedger::open`] creates the directory tree when it is missing, syncing
-//! the parent of each directory it creates, and removes the `.tmp-` files an
-//! interrupted write left in it. A process that opens the directory while
-//! another is in the middle of a write can remove that writer's temporary file;
-//! the writer's link then fails with [`StoreError::Io`], and the write can be
-//! repeated. Open the ledger before starting writers.
+//! [`FileLedger::open`] creates the directory tree of the facts, the differing
+//! records and the unreadable inputs when it is missing, syncing the parent of
+//! each directory it creates. The directories of marks and of sightings are made
+//! by the first write that needs them, so a ledger that is only read is opened
+//! without writing there. Opening removes nothing. A hook opens the ledger in
+//! every process it runs in, so a process that opens it may find the temporary
+//! file of a write another process is in the middle of, and nothing tells that
+//! file from one a crash left; removing it would fail the other write. A
+//! temporary file that stays is never read and stops no write, because the name
+//! of every temporary file is new to its write. What a crash leaves costs the
+//! room of the file.
 //!
 //! On a system that cannot open a directory to sync it, the directory sync is
 //! skipped and the file is still synced before it gets its name.
@@ -196,17 +408,26 @@
 //!   system without them fails every `put` with `Io` at the link step, and the
 //!   ledger directory must be on a file system that has them.
 //!   What holds after a failure: before the link, no fact file was made and the
-//!   temporary file is removed (or the next open removes it). After the link,
-//!   the fact file is in place complete, even when a later step (the directory
-//!   sync, removing the temporary file) returned the error; running the intake
-//!   again finds it and counts it as the same.
+//!   temporary file is removed (or, when even that failed, it stays: it is never
+//!   read and stops no write). After the link, the fact file is in place
+//!   complete, even when a later step (the directory sync, removing the
+//!   temporary file) returned the error; running the intake again finds it and
+//!   counts it as the same.
 //! - [`StoreError::Unreadable`]: the file named in `location` is cut short, is
 //!   not JSON, is of an unknown version, holds a value the domain refuses (an
 //!   empty id, a text that is not a decimal, a UUID that is not hyphenated
-//!   lowercase, an attribute name twice), is under a name that is not its
-//!   key's, or is an entry the layout does not allow (a symlink, a stray file).
+//!   lowercase, an attribute name twice, a hash that is not 40 lowercase
+//!   hexadecimal characters, a list of journals out of the order of their ids),
+//!   lacks a member or has one the format does not list, is under a name that is
+//!   not its key's, or is an entry the layout does not allow (a symlink, a stray
+//!   file, a later sighting with no first one).
+//! - [`StoreError::NoFirst`]: a mark or a sighting was set apart for a key or an
+//!   identity that has no first one, so nothing was written. The caller is wrong,
+//!   not a file; fix the caller.
 
 mod dto;
+mod hook;
+mod hook_dto;
 
 use std::fs;
 use std::io::{self, Write};
@@ -236,8 +457,8 @@ const DOCUMENT_SUFFIX: &str = ".json";
 /// Both paths, in the order their directories are created.
 const PATHS: [SourcePath; 2] = [SourcePath::Event, SourcePath::Transcript];
 
-/// The ledger's observations and differing observations, kept as files under
-/// one directory.
+/// The ledger's observations, differing observations, unreadable inputs, marks
+/// and sightings, kept as files under one directory.
 ///
 /// It holds the directory's path and nothing else, so it can be shared between
 /// threads, and several of them (or several processes) can write at once.
@@ -280,8 +501,12 @@ enum Linked {
 }
 
 impl FileLedger {
-    /// Opens the ledger in `dir`: creates the directory tree when it is
-    /// missing and removes the temporary files an interrupted write left.
+    /// Opens the ledger in `dir`: creates the directory tree of the facts, the
+    /// differing records and the unreadable inputs when it is missing. It removes
+    /// nothing: a temporary file an interrupted write left stays, is never read
+    /// and stops no write. The directories of marks and sightings are made by the
+    /// first write that needs them, so opening a ledger to read it writes
+    /// nothing there.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let ledger = Self {
             root: dir.to_path_buf(),
@@ -292,7 +517,6 @@ impl FileLedger {
             }
         }
         create_durably(&ledger.unreadable_root(), "a ledger directory")?;
-        ledger.sweep_temporaries()?;
         Ok(ledger)
     }
 
@@ -306,6 +530,14 @@ impl FileLedger {
 
     fn unreadable_root(&self) -> PathBuf {
         self.root.join("unreadable").join("v1")
+    }
+
+    fn marks_root(&self) -> PathBuf {
+        self.root.join("marks").join("v1")
+    }
+
+    fn sightings_root(&self) -> PathBuf {
+        self.root.join("sightings").join("v1")
     }
 
     /// Where the record of the unreadable input with `digest` goes.
@@ -337,26 +569,6 @@ impl FileLedger {
         let dir = self.differing_dir(key.path()).join(key_digest(key));
         let file = dir.join(format!("{}{DOCUMENT_SUFFIX}", id.as_uuid().hyphenated()));
         Slot { dir, file }
-    }
-
-    /// Removes the temporary files of writes that did not finish.
-    fn sweep_temporaries(&self) -> Result<(), StoreError> {
-        let mut entries = leaf_entries(&self.facts_root())?;
-        entries.extend(leaf_entries(&self.differing_root())?);
-        entries.extend(list(&self.unreadable_root(), Level::Files)?);
-        for entry in entries {
-            if entry.kind == EntryKind::Temporary {
-                match fs::remove_file(&entry.path) {
-                    Ok(()) => {}
-                    // Another opener removed it first: it is gone, as asked.
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(io_at("removing a stale temporary file", &entry.path)(error));
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Reads the unreadable-input record at `path` and checks that it is under
@@ -419,8 +631,7 @@ impl FactStore for FileLedger {
     ) -> Result<PutOutcome, StoreError> {
         let slot = self.fact_slot(observation.key());
         let bytes = dto::encode_fact(observation, envelope)?;
-        let temp_name = observation.id().as_uuid().hyphenated().to_string();
-        match write_once(&slot, &temp_name, &bytes, "fact file", false)? {
+        match write_once(&slot, &key_digest(observation.key()), &bytes, "fact file")? {
             Linked::Created => Ok(PutOutcome::Created),
             Linked::AlreadyThere => Ok(PutOutcome::Exists(self.read_fact_file(&slot.file)?)),
         }
@@ -454,9 +665,10 @@ impl DifferingLog for FileLedger {
         let slot = self.differing_slot(received.key(), received.id());
         let bytes = dto::encode_differing(received, envelope, stored, fields)?;
         // Either outcome leaves the record in place: `AlreadyThere` is the same
-        // received observation recorded twice.
-        let temp_name = received.id().as_uuid().hyphenated().to_string();
-        write_once(&slot, &temp_name, &bytes, "differing record", true)?;
+        // received observation recorded twice, or at once by two writers, of
+        // which one creates the record and the other finds it.
+        let name = received.id().as_uuid().hyphenated().to_string();
+        write_once(&slot, &name, &bytes, "differing record")?;
         Ok(())
     }
 
@@ -476,15 +688,9 @@ impl UnreadableLog for FileLedger {
         let slot = self.unreadable_slot(input.digest());
         let bytes = dto::encode_unreadable(input, envelope)?;
         // Either outcome leaves the record in place: `AlreadyThere` is the same
-        // input recorded twice. The temporary name is unique, so only the final
-        // link decides that.
-        let number = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!(
-            "{}-{}-{number}",
-            input.digest().as_str(),
-            std::process::id()
-        );
-        write_once(&slot, &temp_name, &bytes, "unreadable-input record", false)?;
+        // input recorded twice. Only the final link decides that.
+        let name = input.digest().as_str();
+        write_once(&slot, name, &bytes, "unreadable-input record")?;
         Ok(())
     }
 
@@ -511,12 +717,23 @@ fn path_name(path: SourcePath) -> &'static str {
 
 /// The digest that names the files of `key`: a name and nothing more.
 fn key_digest(key: &ObservationKey) -> String {
-    sha256_hex(&key.canonical())
+    sha256_hex(key.canonical())
 }
 
-/// The SHA-256 of `text`'s UTF-8 bytes, as lowercase hexadecimal.
-fn sha256_hex(text: &str) -> String {
-    lower_hex(&Sha256::digest(text.as_bytes()))
+/// The SHA-256 of `data`'s bytes (a text's UTF-8 bytes), as lowercase
+/// hexadecimal.
+fn sha256_hex(data: impl AsRef<[u8]>) -> String {
+    lower_hex(&Sha256::digest(data.as_ref()))
+}
+
+/// A name for the temporary file of a write of the document named by `digest`:
+/// the digest, the process id and a counter of the process, which goes up at each
+/// call. No other call of a process has it. A process that began again with the
+/// same id would count from 0 and could make a name an earlier one left, so a
+/// writer takes it only when [`create_temporary`] finds the name free.
+fn unique_temp_name(digest: &str) -> String {
+    let number = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{digest}-{}-{number}", std::process::id())
 }
 
 /// Turns an I/O error into a [`StoreError::Io`] naming the step and the file.
@@ -600,30 +817,14 @@ fn create_durably(dir: &Path, kind: &str) -> Result<(), StoreError> {
 ///
 /// The bytes are written and synced under a temporary name first, so the name
 /// appears only with its whole content, and it is given by a hard link, which
-/// fails when the name exists instead of replacing it. With `shared_id`, a
-/// temporary file of the same id already there is another writer of the same
-/// document, and counts as the document being there.
-fn write_once(
-    slot: &Slot,
-    temp_name: &str,
-    bytes: &[u8],
-    kind: &str,
-    shared_id: bool,
-) -> Result<Linked, StoreError> {
+/// fails when the name exists instead of replacing it. That link alone decides
+/// whether the document is already there: the temporary name begins with `name`
+/// and is new to every write (see [`create_temporary`]), so no other writer, and
+/// no file a crash left, is ever taken for the document.
+fn write_once(slot: &Slot, name: &str, bytes: &[u8], kind: &str) -> Result<Linked, StoreError> {
     create_durably(&slot.dir, &format!("a {kind}"))?;
-    let temp = slot.dir.join(format!("{TEMP_PREFIX}{temp_name}"));
     let writing = format!("writing a temporary {kind}");
-    let created = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp);
-    let mut file = match created {
-        Ok(file) => file,
-        Err(error) if shared_id && error.kind() == io::ErrorKind::AlreadyExists => {
-            return Ok(Linked::AlreadyThere);
-        }
-        Err(error) => return Err(io_at(&writing, &temp)(error)),
-    };
+    let (mut file, temp) = create_temporary(&slot.dir, name, &writing)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| {
@@ -650,9 +851,39 @@ fn write_once(
     }
 }
 
+/// Makes the temporary file of a write in `dir`, under a name that begins with
+/// `name` and that nothing else holds.
+///
+/// A name is made by [`unique_temp_name`]. A file of that name that is already
+/// there (one a crashed process of the same id left, whose counter began again at
+/// 0) is not the writer's own and is left as it is: the counter goes on and the
+/// next name is tried, until one is free.
+fn create_temporary(
+    dir: &Path,
+    name: &str,
+    writing: &str,
+) -> Result<(fs::File, PathBuf), StoreError> {
+    loop {
+        let temp = dir.join(format!("{TEMP_PREFIX}{}", unique_temp_name(name)));
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp);
+        match created {
+            Ok(file) => return Ok((file, temp)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_at(writing, &temp)(error)),
+        }
+    }
+}
+
 /// Removes the temporary file of a write whose link succeeded or found the name
-/// taken. A file already gone was removed by another process's sweep, which is
-/// what was asked.
+/// taken.
+///
+/// A file already gone was removed from outside the ledger; the document is in
+/// place, so that is what was asked. Nothing in the ledger removes a temporary
+/// file but the writer that made it, and an error here would call a put that is
+/// durable a failed one.
 fn remove_temporary(temp: &Path, kind: &str) -> Result<(), StoreError> {
     match fs::remove_file(temp) {
         Ok(()) => Ok(()),
@@ -667,8 +898,8 @@ fn remove_temporary(temp: &Path, kind: &str) -> Result<(), StoreError> {
 /// Removes a temporary file after a step has already failed.
 ///
 /// The failure of the step is the error the caller reports, so a failure to
-/// remove the file is not reported over it; the next [`FileLedger::open`] sweeps
-/// whatever is left.
+/// remove the file is not reported over it. What is left is never read and stops
+/// no later write.
 fn discard_temporary(temp: &Path) {
     drop(fs::remove_file(temp));
 }

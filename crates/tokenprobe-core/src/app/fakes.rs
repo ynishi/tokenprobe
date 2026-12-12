@@ -553,6 +553,11 @@ impl MarkStore for FakeMarkStore {
         fields: &NonEmpty<MarkField>,
     ) -> Result<(), StoreError> {
         self.written_by(adapter);
+        if !locked(&self.stored).contains_key(mark.key()) {
+            return Err(StoreError::NoFirst {
+                location: "the first mark of the key".to_owned(),
+            });
+        }
         let mut apart = locked(&self.apart);
         if !apart.iter().any(|(kept, _)| kept == mark) {
             apart.push((mark.clone(), fields.as_slice().to_vec()));
@@ -652,9 +657,12 @@ impl SightingStore for FakeSightingStore {
             .iter()
             .position(|(first, _)| first.content().identity() == identity);
         let same = |kept: &CommitSighting| kept.content() == sighting.content();
-        if let Some((_, later)) = position.and_then(|index| records.get_mut(index))
-            && !later.iter().any(same)
-        {
+        let Some((_, later)) = position.and_then(|index| records.get_mut(index)) else {
+            return Err(StoreError::NoFirst {
+                location: "the first sighting of the identity".to_owned(),
+            });
+        };
+        if !later.iter().any(same) {
             later.push(sighting.clone());
         }
         let mut apart = locked(&self.apart);

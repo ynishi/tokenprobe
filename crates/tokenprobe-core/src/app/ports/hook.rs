@@ -365,6 +365,9 @@ pub trait MarkStore {
     /// Keeps `mark`, which differs from the mark stored under its key in
     /// `fields`, whole and apart from the marks. Setting the same mark apart
     /// twice keeps one.
+    ///
+    /// When no mark is stored under the key of `mark` there is none to set it
+    /// apart from: nothing is written and the answer is [`StoreError::NoFirst`].
     fn set_mark_apart(
         &self,
         mark: &HeadMark,
@@ -402,6 +405,10 @@ pub trait SightingStore {
     /// It is called only for a sighting identified by its call: two sightings
     /// identified by their content and of one identity have equal contents, so
     /// none of them differs.
+    ///
+    /// When no sighting is stored under the identity of `sighting` there is none
+    /// to set it apart from: nothing is written and the answer is
+    /// [`StoreError::NoFirst`].
     fn set_sighting_apart(
         &self,
         sighting: &CommitSighting,

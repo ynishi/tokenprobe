@@ -15,8 +15,10 @@
 //!                              \_____ StoreError::Unreadable { location, reason }
 //! ```
 //!
-//! The members of the format are described in [`super`], which is the format's
-//! only description.
+//! The members of the format of a fact file, a differing record and an
+//! unreadable-input record are described in [`super`]. The helpers that read and
+//! write the version, the adapter and an id are shared with the files of marks
+//! and sightings, which have their own types in `hook_dto`.
 //!
 //! Invariants:
 //!
@@ -50,7 +52,7 @@ use crate::domain::time::Timestamp;
 use crate::domain::tokens::{CacheWriteSplit, TokenCounts};
 
 /// The version of the format this module writes and reads.
-const VERSION: u64 = 1;
+pub(super) const VERSION: u64 = 1;
 
 /// A differing record read back. The rest of the record (envelope, stored id,
 /// fields) is checked on the way in and is not needed by a reader.
@@ -100,7 +102,7 @@ struct UnreadableFileDto {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AdapterDto {
+pub(super) struct AdapterDto {
     name: String,
     version: String,
 }
@@ -340,22 +342,21 @@ pub(super) fn encode_unreadable(
 /// `location`, every member checked.
 pub(super) fn decode_unreadable(bytes: &[u8], location: &str) -> Result<InputDigest, StoreError> {
     let dto: UnreadableFileDto = parse(bytes, location)?;
-    AdapterId::new(&dto.adapter.name, &dto.adapter.version)
-        .map_err(|error| unreadable(location, format!("the adapter is not valid: {error}")))?;
+    adapter_from_dto(dto.adapter).map_err(|reason| unreadable(location, reason))?;
     InputDigest::from_hex(&dto.digest)
         .map_err(|error| unreadable(location, format!("the digest is not valid: {error}")))
 }
 
 // ---- reading and writing bytes ------------------------------------------
 
-fn unreadable(location: &str, reason: String) -> StoreError {
+pub(super) fn unreadable(location: &str, reason: String) -> StoreError {
     StoreError::Unreadable {
         location: location.to_owned(),
         reason,
     }
 }
 
-fn serialize<T: Serialize>(dto: &T, context: &str) -> Result<Vec<u8>, StoreError> {
+pub(super) fn serialize<T: Serialize>(dto: &T, context: &str) -> Result<Vec<u8>, StoreError> {
     // Encoding these DTOs to JSON cannot fail: they hold only strings, integers
     // and objects with string keys, and writing to memory does not fail. The
     // error is still mapped, and not hidden, in case a DTO ever stops being so.
@@ -366,7 +367,7 @@ fn serialize<T: Serialize>(dto: &T, context: &str) -> Result<Vec<u8>, StoreError
 }
 
 /// Reads the version first, then the whole file as `T`.
-fn parse<T: DeserializeOwned>(bytes: &[u8], location: &str) -> Result<T, StoreError> {
+pub(super) fn parse<T: DeserializeOwned>(bytes: &[u8], location: &str) -> Result<T, StoreError> {
     let probe: VersionProbe = serde_json::from_slice(bytes)
         .map_err(|error| unreadable(location, format!("not a stored file: {error}")))?;
     if probe.v != VERSION {
@@ -387,7 +388,7 @@ fn id_text(id: &ObservationId) -> String {
     id.as_uuid().hyphenated().to_string()
 }
 
-fn adapter_to_dto(adapter: &AdapterId) -> AdapterDto {
+pub(super) fn adapter_to_dto(adapter: &AdapterId) -> AdapterDto {
     AdapterDto {
         name: adapter.name().to_owned(),
         version: adapter.version().to_owned(),
@@ -501,11 +502,17 @@ fn id_from_text(text: &str, what: &str) -> Result<ObservationId, String> {
     Ok(ObservationId::from_uuid(uuid))
 }
 
-fn text_id<T>(text: &str, what: &str) -> Result<T, String>
+pub(super) fn text_id<T>(text: &str, what: &str) -> Result<T, String>
 where
     T: for<'a> TryFrom<&'a str, Error = IdError>,
 {
     T::try_from(text).map_err(|error| format!("{what} is not valid: {error}"))
+}
+
+/// The adapter a file names, checked by the adapter's own constructor.
+pub(super) fn adapter_from_dto(adapter: AdapterDto) -> Result<AdapterId, String> {
+    AdapterId::new(&adapter.name, &adapter.version)
+        .map_err(|error| format!("the adapter is not valid: {error}"))
 }
 
 /// Reads what the two file kinds share: the observation and its envelope.
@@ -516,8 +523,7 @@ fn receipt_from_dto(
     fact: FactDto,
 ) -> Result<(Observation, Envelope), String> {
     let id = id_from_text(id, "the observation id")?;
-    let adapter = AdapterId::new(&adapter.name, &adapter.version)
-        .map_err(|error| format!("the adapter is not valid: {error}"))?;
+    let adapter = adapter_from_dto(adapter)?;
     let envelope = Envelope::new(Timestamp::from_unix_nanos(received_at), adapter);
     Ok((Observation::new(id, fact_from_dto(fact)?), envelope))
 }
