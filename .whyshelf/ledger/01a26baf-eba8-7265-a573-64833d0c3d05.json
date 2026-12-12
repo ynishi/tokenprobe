@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797103020901,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a26baf-eba8-7265-a573-64833d0c3d05",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read against issue #97, ADR-72 and REQ-31, from which it follows, and ADR-61, 64, 66, 68; where the lines are drawn (nothing kept outside a repository, a repository that could not be read is kept, a call without the id of its tool call is kept only when its output named a short hash) was decided by the agent in charge of the plan under the maintainer's delegation; reviewed with the implementation by an independent agent",
+  "revision": "6cd3dbd198f662db4efa3721472c88db149dd77b",
+  "seen": "sha256:cb438125a0a418dc1ebabf3387a1b8eb08bd7e8c4291eafcd3218a8fc5411f53",
+  "seen_address": "979e48fefec8711a283cb5a2221946f4844775de",
+  "subject": "01a26b93-0175-72a2-ba82-660b3f410773",
+  "v": 1,
+  "verb": "approve"
+}
