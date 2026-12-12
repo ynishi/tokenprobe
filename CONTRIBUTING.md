@@ -29,6 +29,29 @@ Four categories. Assign at least one when you open an issue.
 | `refactor`    | behaviour unchanged                                  |
 | `chore`       | production code untouched — CI, tests, tooling, docs |
 
+### Milestones
+
+The order of the work is the milestones of the hosting service. A milestone is
+an outcome, not a period or a topic, and the milestones are worked in order:
+the next one starts when the current one has no open issue left. What is not in
+the current plan is in the milestone `Later`. To pick what to work on, take an
+open issue of the earliest milestone that has one.
+
+Every issue has a milestone, except an umbrella
+([PUBLIC_DEVELOPMENT.md](PUBLIC_DEVELOPMENT.md#role-of-each-public-artifact)
+describes it). An umbrella has no milestone, so `just spec-gate` refuses a
+commit that names it.
+
+What is found while working on an issue is not fixed on its branch. It becomes
+an issue of its own, and what it blocks decides where it goes:
+
+- it blocks the end of the current milestone: the current milestone;
+- it blocks nothing there: a later milestone, or `Later`;
+- it would change a requirement that is approved: stop, and hand it to the
+  maintainer.
+
+Close a milestone when it has no open issue, then start the next.
+
 ## Branches
 
 Never work on `main`. One branch per issue, cut from `origin/main` after a fetch
@@ -53,9 +76,22 @@ remove the worktree once the branch is merged.
 
 ## Verification
 
-`just check` is the definition of green, and CI is where it runs, on every pull
-request and every push to `main`. It formats, lints with warnings denied, tests,
-and runs `cargo deny`.
+A recipe is named here by when it runs and what it is for. The `Justfile` says
+what it runs, and is the one place that does, along with the version of
+whyshelf the specification checks are written against.
+
+- `just check` is the definition of green: what must hold of the tree while the
+  work goes on.
+- `just spec-gate` is what the branch owes before it is handed over: what ties
+  its commits to the issues and to the documents of the books. It reads the
+  issues with `gh`, and fails where `gh` is missing rather than skipping.
+- `just ci` is what a pull request must pass.
+- `just pre-push` is run after the last commit, over the tree that is pushed.
+
+CI runs, for each event, what `ci-for` in the `Justfile` chooses. Linting the
+shell scripts (`script-lint`) is run there and not by the recipes above, so that
+a setup without shellcheck can still use them; `just script-lint` runs it by
+hand.
 
 Report what was actually run; "I did not verify X" is a usable report, a green
 claim resting on a recipe nobody ran is not.
@@ -67,6 +103,13 @@ what the project must do, what was decided and the words it uses are documents
 under `books/`, declared in `.whyshelf/books.toml` and checked by
 `just spec-check`. A decision that changes what the project must do is written
 there.
+
+A decision that the work stands on is written into the books before the work
+starts. The rest of a design is written once per milestone, after the
+implementation has passed: an approval stops holding when anything it stands on
+is edited, so a design written whole in advance is approved again at every edit
+of what it describes. Who approves is in [Approval](#approval), at the end of
+this section.
 
 The documentation of the code is the rustdoc, and nothing else: there is no `docs/`
 directory, and a reader needs `cargo doc` and the code, no more. When two texts
@@ -130,6 +173,21 @@ in the commit message.
 A decision that outlives a single change is written in the doc of the code it
 constrains, with the measurement that settled it.
 
+### Approval
+
+A document of the books is approved by the maintainer. An agent the maintainer
+has put in charge of the plan as a whole may run the approval command in the
+maintainer's name, and records itself with `--ran-by`, when the document is what
+its issue and the decisions already made say. A document that changes or adds a
+requirement is handed to the maintainer. The agent that implements a change, and
+the agents it uses, do not approve.
+
+The gate does not check that last rule: a commit has the same author whoever
+made it, and nothing in the record tells the one who implemented from the one
+who ran the approval. It is kept by the `--ran-by` record and by the
+`## Local review` of the pull request ([Pull requests](#pull-requests)), where
+a reader can judge it.
+
 ## Preferred commit format
 
 ```text
@@ -143,6 +201,16 @@ Verified: <the recipes actually run, and their outcome>
 Refs #<issue>
 ```
 
+- `Refs #<issue>` is one issue to a line, and the whole line has that form:
+  `Refs #54, #55` and `Refs: #54` are refused. The issue is open and has a
+  milestone ([Milestones](#milestones)), and is not a pull request. A merge
+  commit need not name an issue; the commits it carries do.
+- A change that implements a document of the books names it after the `Refs`
+  line, in a last paragraph of its own: `Whyshelf-Within: <doc>, <doc>`. Git
+  reads a trailer only there, and a line that shares its paragraph with another
+  is not read, so `just spec-gate` refuses it. The documents named, and what
+  they stand on (a document one replaces apart), are approved with the approval
+  holding.
 - No AI attribution of any kind — no `Co-Authored-By`, no "Generated with", no
   `Signed-off-by`. `just commit-msg-check` looks for them.
 - `cargo fmt` output and clippy fixes go in their own commits, separate from
@@ -165,7 +233,8 @@ takes it.
 If you develop here with a coding agent, the loop that works is:
 
 ```text
-issue -> just worktree-new -> implement -> just check
+issue of the earliest open milestone -> just worktree-new -> implement
+      -> just check
       -> review locally, fix what it found
       -> commit
       -> git fetch origin -> just pre-push
@@ -189,9 +258,9 @@ are performed by a human hand.
 
 ## Pull requests
 
-1. `git fetch origin`, then `just pre-push`. `pre-push` is `branch-check`,
-   `commit-msg-check` and `check`. None of them writes to anything remote, so
-   being denied `git push` is no reason to skip it. Report the result.
+1. `git fetch origin`, then `just pre-push` ([Verification](#verification)
+   says what it is for). It writes to nothing remote, so being denied `git push`
+   is no reason to skip it. Report the result.
 2. **Write the PR body to a file** outside the tree, so that the command is
    `--body-file <path>` and what is read before posting is the bytes that are
    posted. Where the file lives is your setup's choice; that it is a file, and
@@ -216,7 +285,9 @@ are performed by a human hand.
    A squash leaves one commit on `main` per pull request, so a commit corrected
    on the branch does not reach `main` twice. The message is written by hand
    because `commit-msg-check` never sees it, and the hosting service's default
-   squash message can add attribution lines.
+   squash message can add attribution lines. Copy the `Refs` line of the branch
+   into it, and the `Whyshelf-Within` paragraph if the branch has one: the push
+   to `main` is checked for them as the branch was, and CI fails without them.
 
 The PR body records what changed, what was verified — or a statement that
 it was not — and what it
