@@ -19,6 +19,30 @@ enabled = false
 name = "domain"
 paths = ["crates/tokenprobe-core/src/domain/**"]
 
+# Two modules of the domain whose line is drawn on its own (see `journal-knows-no-call` below).
+[[scopes]]
+name = "domain-journal"
+paths = [
+    "crates/tokenprobe-core/src/domain/journal.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/domain/journal/**",
+]
+
+[[scopes]]
+name = "domain-observed"
+paths = [
+    "crates/tokenprobe-core/src/domain/observation.rs",
+    "crates/tokenprobe-core/src/domain/ids.rs",
+    "crates/tokenprobe-core/src/domain/call.rs",
+    "crates/tokenprobe-core/src/domain/time.rs",
+    # arch-lint maps `use super::ids::ObservationId` to `domain/ids/ObservationId.rs`, a file that
+    # is not there; the `/**` form below is what makes a use of an item of the module reach it.
+    "crates/tokenprobe-core/src/domain/observation/**",
+    "crates/tokenprobe-core/src/domain/ids/**",
+    "crates/tokenprobe-core/src/domain/call/**",
+    "crates/tokenprobe-core/src/domain/time/**",
+]
+
 [[scopes]]
 name = "app"
 paths = ["crates/tokenprobe-core/src/app/**"]
@@ -33,6 +57,12 @@ paths = ["crates/tokenprobe-core/src/infra/**"]
 name = "core-layers"
 order = ["infra", "app", "domain"]
 message = "core depends inward only: infra -> app -> domain."
+
+[[deny-scope-dep]]
+name = "journal-knows-no-call"
+from = "domain-journal"
+to = ["domain-observed"]
+message = "domain::journal holds the positions in git's journals only; which call, run or time a mark belongs to is for the rule that works out links."
 
 [[restrict-use]]
 name = "pure-domain"
