@@ -1,6 +1,7 @@
 //! The sightings a store hands over, the links worked out from them and the
 //! calls of the ledger, and what could not be read (ADR-43, ADR-60, ADR-61,
-//! ADR-65, ADR-71, ADR-72, ADR-73, ADR-11; REQ-10, REQ-12, REQ-27, REQ-31).
+//! ADR-65, ADR-71, ADR-72, ADR-73, ADR-75, ADR-11; REQ-10, REQ-12, REQ-27,
+//! REQ-31).
 //!
 //! ```text
 //! KeptSighting::new(first, later)  --> KeptSighting { sighting, Differing }
@@ -677,10 +678,16 @@ fn judge_run(claims: RunDrawn, ledger: &BTreeSet<Run>, policy: EvidencePolicy) -
 /// others said: those whose position held (entries added or none) and, apart,
 /// those that gave no span, by why (ADR-61, ADR-72; REQ-31: what was not read is
 /// told from what was read and held nothing).
+///
+/// The counts are over the sightings kept, which are not every call (ADR-75): a
+/// journal in a state that [`SightingContent::keeping`] counts for nothing is in
+/// them only through a sighting kept for another reason.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readings {
     no_call_id: u64,
     no_mark: u64,
+    mark_elsewhere: u64,
+    repository_unread: u64,
     read: u64,
     unread: BTreeMap<Unread, u64>,
 }
@@ -689,13 +696,17 @@ impl Readings {
     /// The one place the counts are worked out: each sighting by
     /// [`SightingContent::journals`], and each journal of those that read them
     /// by [`JournalSpans::readings`](crate::domain::journal::JournalSpans::readings);
-    /// one is added by `call::increment`.
+    /// one is added by `call::increment`. A sighting that found a mark of another
+    /// repository, or that could not read the repository, is one count of its own
+    /// and adds none among the journals (ADR-75).
     pub fn of(sightings: &KeptSightings) -> Readings {
         let mut readings = Readings::default();
         for claimed in sightings.iter() {
             match claimed.kept().sighting().content().journals() {
                 JournalsRead::NoCallId => increment(&mut readings.no_call_id),
                 JournalsRead::NoMark => increment(&mut readings.no_mark),
+                JournalsRead::MarkElsewhere => increment(&mut readings.mark_elsewhere),
+                JournalsRead::RepositoryUnread => increment(&mut readings.repository_unread),
                 JournalsRead::Read(spans) => {
                     for (_, reading) in spans.readings() {
                         match reading {
@@ -721,6 +732,17 @@ impl Readings {
         self.no_mark
     }
 
+    /// Sightings whose call found a mark taken in another repository (ADR-75).
+    pub fn mark_elsewhere(&self) -> u64 {
+        self.mark_elsewhere
+    }
+
+    /// Sightings whose call found a mark and could not read the repository at the
+    /// hook after it (ADR-75).
+    pub fn repository_unread(&self) -> u64 {
+        self.repository_unread
+    }
+
     /// Journals whose position held: the journal was read, with entries added or
     /// none.
     pub fn read(&self) -> u64 {
@@ -742,7 +764,8 @@ pub enum ShortReason {
     Several,
     /// The repository found one object, and it is not a commit.
     NotACommit,
-    /// The repository's answer could not be read.
+    /// The repository's answer could not be read, or the repository could not be
+    /// asked.
     Unanswered,
 }
 
@@ -1708,6 +1731,53 @@ mod tests {
         )]);
         assert_eq!(readings.no_call_id(), 0);
         assert_eq!(readings.no_mark(), 1);
+        assert_eq!(readings.read(), 0);
+        assert!(readings.unread().is_empty());
+    }
+
+    #[test]
+    fn a_mark_elsewhere_and_an_unread_repository_are_counted_apart_from_the_journals() {
+        let s1 = seen("s1");
+        let cases = [
+            (
+                "a mark of another repository",
+                CallSpan::MarkElsewhere,
+                (1, 0),
+            ),
+            (
+                "a repository that was not read",
+                CallSpan::RepositoryUnread,
+                (0, 1),
+            ),
+        ];
+        assert_eq!(cases.len(), 2);
+        for (name, span, expected) in cases {
+            let readings = readings_of(vec![identified(&s1, "t1", succeeded(&[3]), span)]);
+            let counted = (readings.mark_elsewhere(), readings.repository_unread());
+            assert_eq!(counted, expected, "{name}");
+            assert_eq!(readings.no_call_id() + readings.no_mark(), 0, "{name}");
+            assert_eq!(readings.read(), 0, "{name}");
+            assert!(readings.unread().is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn each_sighting_that_read_no_journal_is_counted_once_under_its_own_reason() {
+        let s1 = seen("s1");
+        let readings = readings_of(vec![
+            unidentified(&s1, succeeded(&[3])),
+            identified(&s1, "t1", succeeded(&[]), CallSpan::NoMark),
+            identified(&s1, "t2", succeeded(&[]), CallSpan::MarkElsewhere),
+            identified(&s1, "t3", succeeded(&[]), CallSpan::RepositoryUnread),
+            identified(&s1, "t4", succeeded(&[]), CallSpan::RepositoryUnread),
+        ]);
+        let counted = (
+            readings.no_call_id(),
+            readings.no_mark(),
+            readings.mark_elsewhere(),
+            readings.repository_unread(),
+        );
+        assert_eq!(counted, (1, 1, 1, 2));
         assert_eq!(readings.read(), 0);
         assert!(readings.unread().is_empty());
     }

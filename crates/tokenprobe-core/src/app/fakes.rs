@@ -1,18 +1,26 @@
 //! In-memory stand-ins for the ports, shared by the tests of the use cases.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use uuid::Uuid;
 
-use crate::app::ports::{
-    Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, KindReader, KindSource,
-    PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource, UnreadableInput,
-    UnreadableLog,
+use crate::app::ports::hook::{
+    MarkStore, Opened, Repositories, Repository, RepositoryError, RepositoryNow, RepositoryStep,
+    SightingRecord, SightingStore, WorkingDir,
 };
+use crate::app::ports::{
+    AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, KindReader,
+    KindSource, PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource,
+    UnreadableInput, UnreadableLog,
+};
+use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{ObservationId, RequestId};
+use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
+use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
 use crate::domain::time::Timestamp;
@@ -300,5 +308,367 @@ pub(crate) struct FixedClock(pub(crate) Result<Timestamp, ClockError>);
 impl Clock for FixedClock {
     fn now(&self) -> Result<Timestamp, ClockError> {
         self.0
+    }
+}
+
+/// What a [`FakeRepository`] was asked, and in which order.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) marks: u64,
+    pub(crate) now: u64,
+    pub(crate) candidates: Vec<ShortHash>,
+    pub(crate) tails: Vec<JournalId>,
+}
+
+/// The error a double gives when it is told to fail at `step`.
+fn refused(step: RepositoryStep) -> RepositoryError {
+    RepositoryError::Refused {
+        step,
+        reason: "told to fail".to_owned(),
+    }
+}
+
+/// A repository that says what it was told and counts what it is asked. A
+/// short hash it was told nothing about has no candidates, a journal it was told
+/// nothing about cannot be read, and it can be told to fail.
+#[derive(Clone)]
+pub(crate) struct FakeRepository {
+    marks: Option<HeadMarks>,
+    now: Option<RepositoryNow>,
+    candidates: BTreeMap<ShortHash, Vec<Candidate>>,
+    failing: BTreeSet<ShortHash>,
+    tails: BTreeMap<JournalId, Tail>,
+    asked: Arc<Mutex<Asked>>,
+}
+
+impl FakeRepository {
+    /// A repository whose journals were marked as `marks` and are now `now`.
+    pub(crate) fn new(marks: HeadMarks, now: RepositoryNow) -> Self {
+        Self {
+            marks: Some(marks),
+            now: Some(now),
+            candidates: BTreeMap::new(),
+            failing: BTreeSet::new(),
+            tails: BTreeMap::new(),
+            asked: Arc::new(Mutex::new(Asked::default())),
+        }
+    }
+
+    /// The marks cannot be listed.
+    pub(crate) fn failing_marks(mut self) -> Self {
+        self.marks = None;
+        self
+    }
+
+    /// The journals now cannot be listed.
+    pub(crate) fn failing_now(mut self) -> Self {
+        self.now = None;
+        self
+    }
+
+    /// The objects whose names begin with `short` are `candidates`.
+    pub(crate) fn naming(mut self, short: ShortHash, candidates: Vec<Candidate>) -> Self {
+        self.candidates.insert(short, candidates);
+        self
+    }
+
+    /// The objects whose names begin with `short` cannot be listed.
+    pub(crate) fn failing_on(mut self, short: ShortHash) -> Self {
+        self.failing.insert(short);
+        self
+    }
+
+    /// The journal `journal` holds `tail` from whatever place it is asked.
+    pub(crate) fn reading(mut self, journal: JournalId, tail: Tail) -> Self {
+        self.tails.insert(journal, tail);
+        self
+    }
+
+    /// What every copy of this repository was asked, in order.
+    pub(crate) fn asked(&self) -> Asked {
+        locked(&self.asked).clone()
+    }
+}
+
+impl Repository for FakeRepository {
+    fn marks(&self) -> Result<HeadMarks, RepositoryError> {
+        let mut asked = locked(&self.asked);
+        asked.marks = asked.marks.saturating_add(1);
+        self.marks
+            .clone()
+            .ok_or_else(|| refused(RepositoryStep::Worktrees))
+    }
+
+    fn now(&self) -> Result<RepositoryNow, RepositoryError> {
+        let mut asked = locked(&self.asked);
+        asked.now = asked.now.saturating_add(1);
+        self.now
+            .clone()
+            .ok_or_else(|| refused(RepositoryStep::Worktrees))
+    }
+
+    fn candidates(&self, short: &ShortHash) -> Result<Vec<Candidate>, RepositoryError> {
+        locked(&self.asked).candidates.push(short.clone());
+        if self.failing.contains(short) {
+            return Err(refused(RepositoryStep::Candidates));
+        }
+        Ok(self.candidates.get(short).cloned().unwrap_or_default())
+    }
+
+    fn tail(&self, question: &TailQuestion) -> Tail {
+        locked(&self.asked).tails.push(*question.journal());
+        self.tails
+            .get(question.journal())
+            .cloned()
+            .unwrap_or(Tail::Unreadable)
+    }
+}
+
+/// What a [`FakeRepositories`] answers to every directory.
+enum Answer {
+    Repository(FakeRepository),
+    NotARepository,
+    OtherObjectNames,
+    Fails,
+}
+
+/// An opener that gives the same answer for every directory, and keeps the
+/// directories it was asked about.
+pub(crate) struct FakeRepositories {
+    answer: Answer,
+    dirs: Mutex<Vec<PathBuf>>,
+}
+
+impl FakeRepositories {
+    fn answering(answer: Answer) -> Self {
+        Self {
+            answer,
+            dirs: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every directory is in `repository`.
+    pub(crate) fn holding(repository: FakeRepository) -> Self {
+        Self::answering(Answer::Repository(repository))
+    }
+
+    /// Every directory is in no repository.
+    pub(crate) fn not_a_repository() -> Self {
+        Self::answering(Answer::NotARepository)
+    }
+
+    /// Every directory is in a repository that names its objects otherwise.
+    pub(crate) fn other_object_names() -> Self {
+        Self::answering(Answer::OtherObjectNames)
+    }
+
+    /// No directory can be opened.
+    pub(crate) fn failing() -> Self {
+        Self::answering(Answer::Fails)
+    }
+
+    /// The directories asked about, in order.
+    pub(crate) fn opened(&self) -> Vec<PathBuf> {
+        locked(&self.dirs).clone()
+    }
+}
+
+impl Repositories for FakeRepositories {
+    fn open(&self, dir: &WorkingDir) -> Result<Opened, RepositoryError> {
+        locked(&self.dirs).push(dir.as_path().to_owned());
+        match &self.answer {
+            Answer::Repository(repository) => Ok(Opened::Repository(Box::new(repository.clone()))),
+            Answer::NotARepository => Ok(Opened::NotARepository),
+            Answer::OtherObjectNames => Ok(Opened::OtherObjectNames),
+            Answer::Fails => Err(refused(RepositoryStep::Open)),
+        }
+    }
+}
+
+/// A store of marks over a map, one per key, which counts how often it was
+/// called and keeps the adapters it was given.
+#[derive(Default)]
+pub(crate) struct FakeMarkStore {
+    stored: Mutex<BTreeMap<CallKey, HeadMark>>,
+    apart: Mutex<Vec<(HeadMark, Vec<MarkField>)>>,
+    adapters: Mutex<Vec<AdapterId>>,
+    calls: AtomicU64,
+}
+
+impl FakeMarkStore {
+    /// A store that holds `mark` already.
+    pub(crate) fn holding(mark: HeadMark) -> Self {
+        let store = Self::default();
+        locked(&store.stored).insert(mark.key().clone(), mark);
+        store
+    }
+
+    /// The marks stored, in the order of their keys.
+    pub(crate) fn stored(&self) -> Vec<HeadMark> {
+        locked(&self.stored).values().cloned().collect()
+    }
+
+    /// The marks set apart, each with the fields in which it differed.
+    pub(crate) fn apart(&self) -> Vec<(HeadMark, Vec<MarkField>)> {
+        locked(&self.apart).clone()
+    }
+
+    /// The adapter of each put and each set apart, in order.
+    pub(crate) fn adapters(&self) -> Vec<AdapterId> {
+        locked(&self.adapters).clone()
+    }
+
+    /// How many times any method was called.
+    pub(crate) fn calls(&self) -> u64 {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn written_by(&self, adapter: &AdapterId) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        locked(&self.adapters).push(adapter.clone());
+    }
+}
+
+impl MarkStore for FakeMarkStore {
+    fn put_mark(
+        &self,
+        mark: &HeadMark,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<HeadMark>, StoreError> {
+        self.written_by(adapter);
+        let mut stored = locked(&self.stored);
+        match stored.get(mark.key()) {
+            Some(first) => Ok(PutOutcome::Exists(first.clone())),
+            None => {
+                stored.insert(mark.key().clone(), mark.clone());
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn set_mark_apart(
+        &self,
+        mark: &HeadMark,
+        adapter: &AdapterId,
+        fields: &NonEmpty<MarkField>,
+    ) -> Result<(), StoreError> {
+        self.written_by(adapter);
+        let mut apart = locked(&self.apart);
+        if !apart.iter().any(|(kept, _)| kept == mark) {
+            apart.push((mark.clone(), fields.as_slice().to_vec()));
+        }
+        Ok(())
+    }
+
+    fn mark(&self, key: &CallKey) -> Result<Option<HeadMark>, StoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(locked(&self.stored).get(key).cloned())
+    }
+}
+
+/// A store of sightings over a list, one first sighting per identity with the
+/// later ones put apart for it, which counts how often it was called and keeps
+/// the adapters it was given.
+#[derive(Default)]
+pub(crate) struct FakeSightingStore {
+    records: Mutex<Vec<(CommitSighting, Vec<CommitSighting>)>>,
+    apart: Mutex<Vec<(CommitSighting, Vec<SightingField>)>>,
+    adapters: Mutex<Vec<AdapterId>>,
+    calls: AtomicU64,
+}
+
+impl FakeSightingStore {
+    /// A store that holds `records` as they are given, without looking at their
+    /// identities.
+    pub(crate) fn holding(records: Vec<SightingRecord>) -> Self {
+        let held = records
+            .into_iter()
+            .map(SightingRecord::into_parts)
+            .collect();
+        Self {
+            records: Mutex::new(held),
+            ..Self::default()
+        }
+    }
+
+    /// Every first sighting with the later ones put apart for it, in the order
+    /// they were first stored.
+    pub(crate) fn kept(&self) -> Vec<(CommitSighting, Vec<CommitSighting>)> {
+        locked(&self.records).clone()
+    }
+
+    /// The sightings set apart, each with the fields in which it differed.
+    pub(crate) fn apart(&self) -> Vec<(CommitSighting, Vec<SightingField>)> {
+        locked(&self.apart).clone()
+    }
+
+    /// The adapter of each put and each set apart, in order.
+    pub(crate) fn adapters(&self) -> Vec<AdapterId> {
+        locked(&self.adapters).clone()
+    }
+
+    /// How many times any method was called.
+    pub(crate) fn calls(&self) -> u64 {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn written_by(&self, adapter: &AdapterId) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        locked(&self.adapters).push(adapter.clone());
+    }
+}
+
+impl SightingStore for FakeSightingStore {
+    fn put_sighting(
+        &self,
+        sighting: &CommitSighting,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<CommitSighting>, StoreError> {
+        self.written_by(adapter);
+        let mut records = locked(&self.records);
+        let identity = sighting.content().identity();
+        match records
+            .iter()
+            .find(|(first, _)| first.content().identity() == identity)
+        {
+            Some((first, _)) => Ok(PutOutcome::Exists(first.clone())),
+            None => {
+                records.push((sighting.clone(), Vec::new()));
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn set_sighting_apart(
+        &self,
+        sighting: &CommitSighting,
+        adapter: &AdapterId,
+        fields: &NonEmpty<SightingField>,
+    ) -> Result<(), StoreError> {
+        self.written_by(adapter);
+        let mut records = locked(&self.records);
+        let identity = sighting.content().identity();
+        let position = records
+            .iter()
+            .position(|(first, _)| first.content().identity() == identity);
+        let same = |kept: &CommitSighting| kept.content() == sighting.content();
+        if let Some((_, later)) = position.and_then(|index| records.get_mut(index))
+            && !later.iter().any(same)
+        {
+            later.push(sighting.clone());
+        }
+        let mut apart = locked(&self.apart);
+        if !apart.iter().any(|(kept, _)| same(kept)) {
+            apart.push((sighting.clone(), fields.as_slice().to_vec()));
+        }
+        Ok(())
+    }
+
+    fn sightings(&self) -> Result<Vec<SightingRecord>, StoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(locked(&self.records)
+            .iter()
+            .map(|(first, later)| SightingRecord::new(first.clone(), later.clone()))
+            .collect())
     }
 }

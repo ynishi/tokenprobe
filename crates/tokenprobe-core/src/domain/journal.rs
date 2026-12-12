@@ -34,6 +34,9 @@
 //!                                             added, each with its place
 //!                                           readings() -> (JournalId, Read | Unread(why))*
 //!                                             what each journal said for the call
+//!
+//! HeadMarks::taken_in(lasting) --> Here | Elsewhere   do the marks hold the journal of
+//!                                                     the worktree that lasts?
 //! ```
 //!
 //! Invariants:
@@ -64,6 +67,9 @@
 //!   [`JournalSpans::readings`] and the check of [`JournalSpans::restore`] are
 //!   made from it. The module counts nothing (REQ-31: the counts are worked out
 //!   over the sightings, in the module of links).
+//! - Whether marks were taken in the repository asked after is
+//!   [`HeadMarks::taken_in`] alone: the marks hold the journal named or they do
+//!   not.
 //! - The reasons a mark kept no position are listed once, in
 //!   [`NoPositionAtMark`]; the mark and the outcome hold the same value.
 //! - The place of the entry added at index `i` is [`JournalPlace::after`]`(i)` of
@@ -72,13 +78,20 @@
 //!   [`JournalPlace`], which one private function states (`last_place`): a
 //!   reading past it is `Unreadable` (ADR-70), and `restore` refuses one.
 //!
+//! Whether a set of marks was taken in the repository whose journals are asked
+//! after the call is [`HeadMarks::taken_in`]'s, from one journal the edge names:
+//! the journal of the worktree that lasts as long as the repository does. A
+//! worktree removed during the call leaves that journal where it is, so a mark
+//! of another repository and a mark of this one that lost a worktree are not
+//! mistaken for each other.
+//!
 //! What the types do not close, and the edge keeps: a reading that starts from
 //! another place than the one asked, a [`Tail`] of the wrong variant, a state of
 //! a journal told differently in two places, a [`JournalId`] that stands for
-//! another worktree, and a [`HeadMarks`] and a [`JournalsNow`] that are of
-//! another repository or of another moment: neither holds a repository or a
-//! time, so it is for the edge to tell that both are of one repository, and to
-//! read the journals as they are now within the hook after the call.
+//! another worktree (the journal of the worktree that lasts included), and a
+//! [`HeadMarks`] and a [`JournalsNow`] that are of another moment: neither holds
+//! a time, so it is for the edge to read the journals as they are now within the
+//! hook after the call.
 //!
 //! Limits:
 //!
@@ -246,6 +259,22 @@ impl HeadMarks {
         &self.0
     }
 
+    /// Whether the marks were taken in the repository whose lasting journal is
+    /// `lasting`: they were when they marked that journal, whatever the mark. The
+    /// one place this is decided.
+    ///
+    /// `lasting` is the journal of the worktree that is there for as long as the
+    /// repository is; which worktree that is, is the edge's knowledge. Another
+    /// journal of the repository that is gone, or new, does not change the
+    /// answer.
+    pub fn taken_in(&self, lasting: &JournalId) -> MarkOrigin {
+        if self.0.contains_key(lasting) {
+            MarkOrigin::Here
+        } else {
+            MarkOrigin::Elsewhere
+        }
+    }
+
     /// What each journal says at the hook after the call: the one rule (ADR-61,
     /// ADR-68, ADR-69).
     ///
@@ -301,6 +330,16 @@ impl HeadMarks {
             .collect();
         JournalSpans { marked, unmarked }
     }
+}
+
+/// Whether a set of marks was taken in a given repository, as
+/// [`HeadMarks::taken_in`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkOrigin {
+    /// The marks hold the repository's lasting journal: they were taken here.
+    Here,
+    /// The marks do not hold it: they were taken in another repository.
+    Elsewhere,
 }
 
 /// Why a set of marks cannot be made.
@@ -784,6 +823,46 @@ mod tests {
         MarkedOutcome::Kept {
             at: place(n),
             outcome,
+        }
+    }
+
+    #[test]
+    fn marks_were_taken_here_when_they_hold_the_lasting_journal_whatever_the_others() {
+        let newest = made(Some(1), 2);
+        let cases = [
+            (
+                "the lasting journal only",
+                marks(vec![(journal(1), off())]),
+                MarkOrigin::Here,
+            ),
+            (
+                "the lasting journal and others",
+                marks(vec![
+                    (journal(1), kept(3, &newest)),
+                    (journal(2), off()),
+                    (journal(3), blind()),
+                ]),
+                MarkOrigin::Here,
+            ),
+            (
+                "the lasting journal, with no position kept for it",
+                marks(vec![(journal(1), blind()), (journal(2), kept(3, &newest))]),
+                MarkOrigin::Here,
+            ),
+            (
+                "other journals, none of them the lasting one",
+                marks(vec![(journal(2), kept(3, &newest)), (journal(3), empty())]),
+                MarkOrigin::Elsewhere,
+            ),
+            (
+                "one other journal",
+                marks(vec![(journal(9), off())]),
+                MarkOrigin::Elsewhere,
+            ),
+        ];
+        assert_eq!(cases.len(), 5);
+        for (name, held, expected) in cases {
+            assert_eq!(held.taken_in(&journal(1)), expected, "{name}");
         }
     }
 
