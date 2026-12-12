@@ -450,6 +450,42 @@ fn recording_the_same_received_observation_twice_keeps_one_record() {
 }
 
 #[test]
+fn recording_the_same_received_observation_at_once_keeps_one_record_and_fails_for_none() {
+    const WRITERS: usize = 8;
+    let dir = fresh_dir("record_at_once");
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    let received = Observation::new(
+        ObservationId::from_uuid(Uuid::from_u128(5)),
+        fact(event_key("r1"), "s1", 99),
+    );
+    let envelope = Envelope::new(Timestamp::from_unix_nanos(7), adapter());
+    let stored = ObservationId::from_uuid(Uuid::from_u128(4));
+    let fields = NonEmpty::new(vec![FactField::Tokens]).expect("one field");
+    let barrier = Barrier::new(WRITERS);
+
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..WRITERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    log.record(&received, &envelope, stored, &fields)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("the thread did not panic"))
+            .collect()
+    });
+
+    for result in results {
+        result.expect("recorded");
+    }
+    assert_eq!(files_under(&dir.join("differing")).len(), 1);
+    assert_eq!(log.received().expect("received").len(), 1);
+}
+
+#[test]
 fn a_symlink_named_like_a_fact_file_is_reported() {
     #[cfg(unix)]
     {
@@ -662,7 +698,7 @@ fn a_file_under_the_wrong_name_is_reported() {
 }
 
 #[test]
-fn opening_removes_the_temporary_files_of_an_interrupted_write() {
+fn opening_leaves_the_temporary_files_of_an_interrupted_write_unread_and_in_the_way_of_nothing() {
     let dir = fresh_dir("stale_temporaries");
     let ledger = open(&dir).expect("opened");
     ledger
@@ -682,11 +718,27 @@ fn opening_removes_the_temporary_files_of_an_interrupted_write() {
 
     let reopened = open(&dir).expect("reopened");
 
-    assert!(!stale_fact.exists());
-    assert!(!stale_record.exists());
+    // Opening removes nothing: the files of the interrupted writes stay, and the
+    // files of the ledger with them.
+    assert!(stale_fact.exists());
+    assert!(stale_record.exists());
     assert!(fact_file.exists());
     assert!(record_file.exists());
+    // They are not read.
     assert_eq!(reopened.calls(&Scope::All).expect("calls").len(), 1);
+    // A later write goes through: a fact of another key, and a differing
+    // observation of the key the temporary file is in the directory of.
+    let report = reopened
+        .ingest(&adapter(), [fact(event_key("r2"), "s1", 10)])
+        .expect("ingested after the open");
+    assert_eq!(report.created(), 1);
+    let report = reopened
+        .ingest(&adapter(), [fact(event_key("r1"), "s1", 98)])
+        .expect("a differing one ingested after the open");
+    assert_eq!(report.differing(), 1);
+    assert!(stale_fact.exists());
+    assert!(stale_record.exists());
+    assert_eq!(reopened.calls(&Scope::All).expect("calls").len(), 2);
 }
 
 #[test]

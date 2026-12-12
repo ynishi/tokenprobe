@@ -68,6 +68,23 @@ paths = ["crates/tokenprobe-core/src/app/**"]
 name = "infra"
 paths = ["crates/tokenprobe-core/src/infra/**"]
 
+# Two modules of infra whose line is drawn on its own (see `store-knows-no-source` below).
+[[scopes]]
+name = "infra-fact-store"
+paths = [
+    "crates/tokenprobe-core/src/infra/fact_store/mod.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/infra/fact_store/**",
+]
+
+[[scopes]]
+name = "infra-claude-code"
+paths = [
+    "crates/tokenprobe-core/src/infra/claude_code/mod.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/infra/claude_code/**",
+]
+
 # Top layer first. infra may use app and domain, app may use domain, domain uses neither.
 # Set `adjacent_only = true` to also forbid infra reaching past app straight into domain.
 [[layering]]
@@ -87,6 +104,12 @@ name = "journal-knows-no-call"
 from = "domain-journal"
 to = ["domain-observed", "domain-link"]
 message = "domain::journal holds the positions in git's journals only; which call, run or time a mark belongs to, and what it claims, are for domain::link."
+
+[[deny-scope-dep]]
+name = "store-knows-no-source"
+from = "infra-fact-store"
+to = ["infra-claude-code"]
+message = "the ledger's files know the domain's values only; an agent's words stay in its adapter."
 
 [[restrict-use]]
 name = "pure-domain"

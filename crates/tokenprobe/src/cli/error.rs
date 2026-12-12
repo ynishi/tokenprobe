@@ -21,15 +21,16 @@
 //!   path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
-//! - `Open`: the directory cannot be created, or its tree cannot be checked
-//!   and swept of what an interrupted write left. A stray or damaged entry in
-//!   the tree is reported here, naming it: restore it from a backup or move it
-//!   out of the ledger. Also check the path and its permissions.
+//! - `Open`: the directory or a directory of its tree cannot be created. Check
+//!   the path and its permissions. Opening does not read the tree: a stray or
+//!   damaged entry in it is reported by the command that reads it (`Calls` and
+//!   `Unreadable` below), naming it.
 //! - `Import`: the path is not a transcript file or a directory, cannot be
 //!   read, or what was read cannot be stored. The source says which.
 //! - `Calls` and `Unreadable`: the ledger holds a file that cannot be read
-//!   back (damaged, from a newer version, or not the ledger's own) and it
-//!   appeared after the ledger was opened. The source names the file.
+//!   back (damaged, from a newer version, or not the ledger's own), or an
+//!   entry the layout does not allow, such as a stray file. The source names
+//!   it: restore it from a backup or move it out of the ledger.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it

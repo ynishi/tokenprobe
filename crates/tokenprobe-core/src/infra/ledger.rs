@@ -31,7 +31,7 @@
 //! # Errors
 //!
 //! [`open`] returns an [`OpenError`]: [`OpenError::Store`] when the directory
-//! cannot be created or swept, and [`OpenError::Adapter`] when the name or
+//! cannot be created, and [`OpenError::Adapter`] when the name or
 //! version of either adapter is refused, which is a defect of the build
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
@@ -71,7 +71,7 @@ pub struct Ledger {
 /// Why a ledger could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    /// The directory could not be created or swept.
+    /// The directory could not be created.
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The name or version of an adapter is refused. The adapters' names and
@@ -83,7 +83,8 @@ pub enum OpenError {
 
 /// Opens the ledger in `dir`, creating the directory when it is missing.
 ///
-/// Opening removes the temporary files an interrupted write left behind.
+/// Opening removes nothing: a temporary file an interrupted write left stays,
+/// is never read and stops no write.
 pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
     Ok(Ledger {
         files: FileLedger::open(dir)?,

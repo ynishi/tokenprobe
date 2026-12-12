@@ -92,9 +92,31 @@ and this project adheres to
   keeps none. A mark of another repository and a repository that could not be
   read are counted once per sighting, apart from the journals. No command
   changes.
+- The marks and commit sightings of the hooks as files in the ledger, in
+  `tokenprobe-core`: a mark is named by its key and a sighting by its identity,
+  each is written once, and a later one that differs is kept whole beside the
+  first. Read back, each goes through the checks of the domain, and a file that
+  lacks a member, has one it does not know, is of another version, lists its
+  journals out of order or is under another name is reported as unreadable and
+  never skipped. A mark or a sighting set apart for a key or an identity that
+  has no first one writes nothing and is refused. No command changes.
 
 ### Changed
 
+- Opening a ledger no longer removes the temporary files an interrupted write
+  left. A hook opens the ledger in every process it runs in, and an open that
+  removed the temporary file of another process's write failed that write. Such
+  a file is never read and stops no later write; it keeps its room on the disk
+  until it is removed from outside the ledger. A stray or damaged entry in the
+  ledger's directory is no longer found by opening: the command that reads it
+  reports it, naming it.
+- The temporary file of every write of the ledger has a name that is new to that
+  write, and a file of that name that is already there is left as it is. A fact
+  was written through a temporary file named by the id of the observation, and a
+  differing record through one named by its id that another writer of the record
+  was taken to be using; a file of that name that a crash had left made the write
+  of the record report success without writing it. Writers of one document at
+  once still end with one file and no error.
 - A response that a fork wrote again in the new session's transcript is one
   call with a mark, `copied`, that names the other sessions; it is a note and
   no longer makes `reconcile` answer that a call does not agree.

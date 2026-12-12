@@ -1,0 +1,1 @@
+{"v":1,"adapter":{"name":"hook-reader","version":"1.0.0"},"seen_at":1700000000000000000,"content":{"run":{"session_id":"sess_01","place":{"kind":"main"}},"call":{"identified":{"tool_call_id":"toolu_01","end":"failed","span":"repository_unread"}}}}

@@ -1,5 +1,5 @@
 //! The record of unreadable inputs over a real directory: what is written, what
-//! is already there, what is refused when read back, and what opening sweeps.
+//! is already there, what is refused when read back, and what opening leaves.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -118,13 +118,17 @@ fn a_stray_entry_among_the_records_is_unreadable() {
 }
 
 #[test]
-fn opening_removes_the_temporary_files_among_the_records() {
-    let dir = fresh_dir("sweep");
+fn opening_leaves_the_temporary_files_among_the_records_unread_and_in_the_way_of_nothing() {
+    let dir = fresh_dir("temporaries_stay");
     FileLedger::open(&dir).expect("opened");
     let stale = records_dir(&dir).join(".tmp-left-over");
     fs::write(&stale, b"half a record").expect("written");
 
     let log = FileLedger::open(&dir).expect("opened again");
-    assert!(!stale.exists());
+    assert!(stale.exists());
     assert_eq!(log.count().expect("count"), 0);
+    log.record(&input('e', "first"), &envelope())
+        .expect("recorded after the open");
+    assert!(stale.exists());
+    assert_eq!(log.count().expect("count"), 1);
 }
