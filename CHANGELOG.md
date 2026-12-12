@@ -82,6 +82,11 @@ and this project adheres to
   kind that only the events hold is still missing from the record. The output
   names what read the kinds (`kind_sources`), and each listed call has its
   `kind`.
+- `serde_json` is at 1.0.157 in the lock file, past RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650. Both are about a `serde_json::Value` or `Map` built from
+  outside input; the command reads its input into typed structures and builds
+  neither, so the update changes what an advisory check reports, not what the
+  command does.
 
 ### Fixed
 
