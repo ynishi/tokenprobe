@@ -28,6 +28,23 @@ paths = [
     "crates/tokenprobe-core/src/domain/journal/**",
 ]
 
+# The module of git's facts, and the module of links that reads it.
+[[scopes]]
+name = "domain-commit"
+paths = [
+    "crates/tokenprobe-core/src/domain/commit.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/domain/commit/**",
+]
+
+[[scopes]]
+name = "domain-link"
+paths = [
+    "crates/tokenprobe-core/src/domain/link.rs",
+    # `use super::link::Item` is mapped to `domain/link/Item.rs`; the `/**` form makes it reach.
+    "crates/tokenprobe-core/src/domain/link/**",
+]
+
 [[scopes]]
 name = "domain-observed"
 paths = [
@@ -58,11 +75,18 @@ name = "core-layers"
 order = ["infra", "app", "domain"]
 message = "core depends inward only: infra -> app -> domain."
 
+# `from` takes one scope, not a list: one rule for each.
+[[deny-scope-dep]]
+name = "commit-knows-no-link"
+from = "domain-commit"
+to = ["domain-link"]
+message = "domain::commit holds git's facts only; domain::link reads it, never the other way."
+
 [[deny-scope-dep]]
 name = "journal-knows-no-call"
 from = "domain-journal"
-to = ["domain-observed"]
-message = "domain::journal holds the positions in git's journals only; which call, run or time a mark belongs to is for the rule that works out links."
+to = ["domain-observed", "domain-link"]
+message = "domain::journal holds the positions in git's journals only; which call, run or time a mark belongs to, and what it claims, are for domain::link."
 
 [[restrict-use]]
 name = "pure-domain"

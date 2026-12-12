@@ -21,7 +21,9 @@
 //!
 //! JournalEntry { new, kind }   one entry of a journal of HEAD
 //!   kind: Amend { replaced }   an amend always names the commit it replaced
-//!       | Other { old }        anything else; no old for the first entry
+//!       | Moved { old }        HEAD moved to a commit that was there; no commit made (ADR-70)
+//!       | Other { old }        anything else, an entry the edge cannot tell included;
+//!                              no old for the first entry
 //! ```
 //!
 //! Invariants:
@@ -37,13 +39,14 @@
 //!   commit a short hash is, or why it is none, is decided by
 //!   [`HashLookup::resolve`] alone (ADR-60, REQ-10). A short hash that does not
 //!   resolve is not linked.
-//! - A [`JournalEntry`] holds the three things ADR-64 keeps of an entry: the old
-//!   and the new value, and whether it is an amend. An amend entry always names
-//!   the commit it replaced, and the type has no way to say otherwise.
+//! - A [`JournalEntry`] holds what ADR-64 and ADR-70 keep of an entry: the old
+//!   and the new value, and whether it is an amend or only moved HEAD. An amend
+//!   entry always names the commit it replaced, and the type has no way to say
+//!   otherwise.
 //!
 //! Limits: only the 40-character names of the SHA-1 object format are handled.
-//! An entry says whether it is an amend and nothing finer: a commit and a merge
-//! look the same (ADR-64).
+//! An entry says whether it is an amend, whether it only moved HEAD, and nothing
+//! finer: a commit and a merge look the same (ADR-64, ADR-70).
 //!
 //! # Errors
 //!
@@ -320,8 +323,9 @@ pub enum UnresolvedReason {
     NotACommit(ObjectHash),
 }
 
-/// Whether an entry of a journal of HEAD is an amend, with the commit HEAD moved
-/// from. Git's words (`commit (amend):`) are translated at the edge.
+/// Whether an entry of a journal of HEAD is an amend, only moved HEAD to a commit
+/// that was there (ADR-70), or neither, with the commit HEAD moved from. Git's
+/// words (`commit (amend):`) are translated at the edge.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntryKind {
     /// An amend: the new commit took the place of `replaced` (ADR-62). An amend
@@ -330,8 +334,15 @@ pub enum EntryKind {
         /// The commit the amend replaced: the one HEAD moved from.
         replaced: CommitHash,
     },
-    /// Anything else that moved HEAD: a commit, a merge, a checkout, a reset, a
-    /// cherry-pick.
+    /// HEAD moved to a commit that was there before, as the journal states it
+    /// (a checkout, a reset, a fast-forward): the entry made no commit (ADR-70).
+    Moved {
+        /// The commit HEAD moved from; `None` for the first entry of a journal,
+        /// whose old value is all zeros.
+        old: Option<CommitHash>,
+    },
+    /// Anything else that moved HEAD: a commit, a merge commit, a cherry-pick, a
+    /// revert, and an entry whose words the edge does not know.
     Other {
         /// The commit HEAD moved from; `None` for the first entry of a journal,
         /// whose old value is all zeros.
@@ -341,7 +352,7 @@ pub enum EntryKind {
 
 /// One entry of a journal of HEAD: the commit HEAD moved to, and whether it was
 /// an amend, with the commit it moved from (ADR-64: the old and the new value,
-/// and whether it is an amend).
+/// and whether it is an amend or only moved HEAD (ADR-70)).
 ///
 /// It makes no judgement, so it cannot fail to be built. That an amend names
 /// what it replaced is held by [`EntryKind::Amend`].
@@ -362,7 +373,8 @@ impl JournalEntry {
         &self.new
     }
 
-    /// Whether the entry is an amend, and the commit HEAD moved from.
+    /// Whether the entry is an amend, only moved HEAD, or neither, and the commit
+    /// HEAD moved from.
     pub fn kind(&self) -> &EntryKind {
         &self.kind
     }
@@ -399,12 +411,23 @@ pub(crate) mod fixtures {
         )
     }
 
-    /// An entry that is not an amend: HEAD moved from `old` (none for the first
-    /// entry) to `new`.
-    pub(crate) fn moved(old: Option<u8>, new: u8) -> JournalEntry {
+    /// An entry that is not an amend and does not only move HEAD: HEAD moved from
+    /// `old` (none for the first entry) to `new`.
+    pub(crate) fn made(old: Option<u8>, new: u8) -> JournalEntry {
         JournalEntry::new(
             commit(new),
             EntryKind::Other {
+                old: old.map(commit),
+            },
+        )
+    }
+
+    /// An entry that only moved HEAD to a commit that was there (ADR-70): HEAD
+    /// moved from `old` (none for the first entry) to `new`.
+    pub(crate) fn checked_out(old: Option<u8>, new: u8) -> JournalEntry {
+        JournalEntry::new(
+            commit(new),
+            EntryKind::Moved {
                 old: old.map(commit),
             },
         )
@@ -413,7 +436,7 @@ pub(crate) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{amended, commit, moved, object, short_of};
+    use super::fixtures::{amended, checked_out, commit, made, object, short_of};
     use super::*;
     use crate::domain::hex::lower_hex;
 
@@ -622,18 +645,31 @@ mod tests {
                 },
             ),
             (
-                moved(Some(1), 2),
+                made(Some(1), 2),
                 commit(2),
                 EntryKind::Other {
                     old: Some(commit(1)),
                 },
             ),
-            (moved(None, 1), commit(1), EntryKind::Other { old: None }),
+            (made(None, 1), commit(1), EntryKind::Other { old: None }),
+            (
+                checked_out(Some(1), 2),
+                commit(2),
+                EntryKind::Moved {
+                    old: Some(commit(1)),
+                },
+            ),
         ];
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 4);
         for (entry, new, kind) in cases {
             assert_eq!(entry.new_commit(), &new);
             assert_eq!(entry.kind(), &kind);
         }
+    }
+
+    #[test]
+    fn an_entry_that_only_moved_head_is_not_equal_to_one_that_made_a_commit() {
+        // The old and the new value are one commit, as after `checkout -b`.
+        assert_ne!(checked_out(Some(2), 2), made(Some(2), 2));
     }
 }
