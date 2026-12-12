@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797083651220,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "5f3828b5dd51b2d94968863b50b9774008249696",
+      "hash": "sha256:c5028dcf421f2ffe83cd5dfa539306b1b865690fbf7b8936d7dce485ee11e844",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aabcf792a22"
+    }
+  ],
+  "id": "01a26a88-5cce-754c-b4dd-b83a702bf282",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read against issue #89 and the maintainer's decisions of 2026-12-12: the rule is applied by the hook after the call and its outcome kept per journal, one entry is the entry at one place of one journal, and the position is compared on the entry whole. Each amends ADR-61 only in those readings, changes no requirement, and leaves ADR-64's words as they are",
+  "revision": "22cbd94ed5fef9950595633a2fcd28c51590ba5a",
+  "seen": "sha256:5c334c2ba339e874724b0b549307934278780e9b3000676e9af031634022c6eb",
+  "seen_address": "a646c940f12707e660f0bf770a8a14ed69c52bd6",
+  "subject": "01a26a73-0b44-7151-9079-a96f7a805ea2",
+  "v": 1,
+  "verb": "approve"
+}
