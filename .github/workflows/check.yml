@@ -1,5 +1,7 @@
-# Runs `just check`, the definition of green. The gates live in the Justfile;
-# this file only provides a machine to run them on.
+# Runs `just ci-for`, which chooses by event what to run: what a pull request
+# must pass, or what a push to `main` and a manual run are checked by. The gates
+# live in the Justfile; this file only provides a machine to run them on and
+# says which event it is.
 #
 # No path is left out: a check that a pull request must pass has to report on
 # every pull request, and one that never starts stays pending.
@@ -18,18 +20,32 @@ concurrency:
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # The whole history: the gate of the branch starts at the merge base with
+      # origin/main, and the gate of a push at the commit before it.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       # rust-toolchain.toml pins the version and components.
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
+      # The Justfile is the one place that says which whyshelf.
+      - id: whyshelf
+        run: echo "version=$(just --evaluate whyshelf_version)" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
-      - run: just check
+          tool: cargo-deny,whyshelf-cli@${{ steps.whyshelf.outputs.version }}
+      # The event arrives as environment variables, not as text in the command.
+      - run: just ci-for "$EVENT" "$BEFORE"
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

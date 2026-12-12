@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797068423105,
+  "expires": null,
+  "frame": [],
+  "id": "01a269a0-0160-7420-b96c-3a502a0332ea",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read against issue #54 and the maintainer's decisions of 2026-12-12: the order of work in milestones, the gate on issues and named documents, when a design enters the books, and who approves. It changes no requirement and leaves ADR-35's merge on a recorded local review standing",
+  "revision": "e91e3a80cb68a838c328ee9eab07d3a3f150f93e",
+  "seen": "sha256:1898dab8528afafc922089f2edc7c5393df85312033016141a3c799e8a4dfeea",
+  "seen_address": "ec3f7be679cf3f544d2ce0f8aa01e44e6191f62f",
+  "subject": "01a2698a-36e7-74c8-8873-1c1404ac2168",
+  "v": 1,
+  "verb": "approve"
+}

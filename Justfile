@@ -1,15 +1,21 @@
 
-# `check` is the definition of green. CI runs it (check.yml), and
-# `pr-body-check` on a pull request's body (local-review.yml); a gate added to
-# `check` is picked up there without a second edit.
+# `check` is the definition of green, and `ci` is what a pull request owes. CI
+# runs `ci-for` (check.yml), which chooses by event what to run, and
+# `pr-body-check` on a pull request's body (local-review.yml). A gate added to
+# `check` is picked up by every event; one added to `ci` only by a pull request
+# and by `pre-push`, and a push to main is chosen in `ci-for`.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# The one place that says which whyshelf the specification checks are written
+# against. The scripts take it as an argument and CI installs this version.
+whyshelf_version := "0.5.0"
 
 default:
     @just --list
 
-# Everything a change owes before it is pushed.
-check: rust-fmt-check rust-clippy rust-test rust-doc deny
+# What must hold of the tree while the work goes on; it needs the pinned whyshelf.
+check: rust-fmt-check rust-clippy rust-test rust-doc deny spec-check spec-gate-test
 
 rust-fmt-check:
     cargo fmt --all -- --check
@@ -27,11 +33,31 @@ rust-doc:
 deny:
     cargo deny check
 
-# The specification under books/ (.whyshelf/books.toml). Not part of `check`:
-# it needs the `whyshelf` command, which `check` does not ask for.
+# The specification under books/ (.whyshelf/books.toml) is sound and in form.
+# It needs the whyshelf of `whyshelf_version`, and is part of `check`.
 spec-check:
-    whyshelf check > /dev/null
-    @echo "spec-check: ok"
+    bash scripts/spec-gate.sh check {{whyshelf_version}}
+
+# The behaviour of scripts/spec-gate.sh, run against stand-ins for `gh` and
+# `whyshelf`: it needs neither, nor a network.
+spec-gate-test:
+    bash scripts/spec-gate-test.sh
+
+# What the branch owes the specification and the issues before it is handed
+# over: each commit since the branch left origin/main names an open issue that
+# has a milestone, and a document it names is approved. It reads the issues with
+# `gh` and fails where `gh` is missing, never skipping.
+spec-gate:
+    bash scripts/spec-gate.sh branch {{whyshelf_version}}
+
+# The same for the commits of a push to main, since the commit before the push.
+spec-gate-pushed $before:
+    bash scripts/spec-gate.sh pushed {{whyshelf_version}} "$before"
+
+# Lints the shell scripts. It is run from `ci-for` only, because shellcheck is
+# not asked of every setup; where it is missing this fails and does not skip.
+script-lint:
+    shellcheck scripts/*.sh
 
 # One worktree per issue, cut from a freshly fetched origin/main.
 worktree-new type slug:
@@ -68,9 +94,36 @@ commit-msg-check:
     fi
     echo "commit-msg-check: $range ok"
 
+# What a pull request must pass: `check` and the gate of the branch.
+ci: check spec-gate
+
+# What CI runs for an event, the one place that chooses. The event is the
+# hosting service's name for it; `before` is the commit before a push.
+ci-for $event $before="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Both arrive as environment variables, not as text pasted into the script.
+    case "$event" in
+        pull_request)
+            just script-lint ci
+            ;;
+        push)
+            just script-lint check
+            just spec-gate-pushed "$before"
+            ;;
+        workflow_dispatch)
+            just script-lint check
+            echo "ci-for: dispatch: the branch gate runs on a pull request and on a push" >&2
+            ;;
+        *)
+            echo "ci-for: no choice is made for the event '$event'" >&2
+            exit 1
+            ;;
+    esac
+
 # The gate before a push: run it after the last commit, over the tree that is
 # actually pushed.
-pre-push: branch-check commit-msg-check check
+pre-push: branch-check commit-msg-check ci
 
 # A pull request body records its local review (CONTRIBUTING.md, "Pull
 # requests"): a `## Local review` heading with text under it. It checks that the

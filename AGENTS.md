@@ -7,7 +7,10 @@
   [.whyshelf/books.toml](.whyshelf/books.toml). `whyshelf status` lists them,
   `whyshelf get <KEY>` shows one, and `just spec-check` checks them. A change
   to behaviour names the requirement it serves; a decision is written as a
-  document there, not in a comment.
+  document there, not in a comment. Who approves a document:
+  [CONTRIBUTING.md](CONTRIBUTING.md#approval).
+- What to work on next: an open issue of the earliest open milestone of the
+  hosting service ([CONTRIBUTING.md](CONTRIBUTING.md#milestones)).
 - Disclosure policy — read before anything ships:
   [PUBLIC_DEVELOPMENT.md](PUBLIC_DEVELOPMENT.md)
 - Issue, branch, commit and PR conventions:
@@ -21,8 +24,9 @@
 - Never work on `main`; one branch per issue, cut from `origin/main` after a
   fetch. `just worktree-new <type> <slug>` from the main checkout does that and
   runs `just branch-check`.
-- `just check` is green. [CONTRIBUTING.md](CONTRIBUTING.md#verification) says
-  what it covers.
+- `just check` is green while you work, and `just pre-push` before you hand the
+  change over. [CONTRIBUTING.md](CONTRIBUTING.md#verification) says what each
+  is for, and the `Justfile` what it runs.
 - Review a change locally before it is committed, and record the review in the
   PR body. [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) says what the record
   holds and what checks it;
