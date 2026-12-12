@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797092523781,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    }
+  ],
+  "id": "01a26b0f-bf3f-700f-b7fb-491b3166b36f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read against issue #56, the maintainer's decisions of 2026-12-12 (the time seen is not compared; ADR-43 holds for marks) and ADR-43, 60; reviewed with the implementation by an independent agent",
+  "revision": "475252cb73e90e2b29cad1a43a4e6ccb378ac7fa",
+  "seen": "sha256:76b4444232180b5181ad8166457350325d71b040644c94b6213328fdc5eb05d6",
+  "seen_address": "3e2b2ca8b8e9d27c0dbdb09316d57d7c81d846df",
+  "subject": "01a26b00-5a12-7234-8709-14fbfd6e7838",
+  "v": 1,
+  "verb": "approve"
+}
