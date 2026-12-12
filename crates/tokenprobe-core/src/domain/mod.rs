@@ -49,12 +49,15 @@
 //! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
 //! reconciliation ([`reconcile::Reconciliation::of`]), what a short hash
 //! resolves to ([`commit::HashLookup::resolve`]), what each journal of HEAD
-//! says after a call ([`journal::HeadMarks::since`]), the entries added with
-//! their places ([`journal::JournalSpans::added`]), what each journal said for
-//! the call ([`journal::JournalSpans::readings`]), what a commit sighting claims
-//! ([`link::sighting::SightingContent::claims`]), whether a sighting read the
-//! journals ([`link::sighting::SightingContent::journals`]), whether evidence is
-//! a record ([`link::evidence::Evidence::strength`]), whether two sightings are
+//! says after a call ([`journal::HeadMarks::since`]), whether marks were taken
+//! in the repository asked after ([`journal::HeadMarks::taken_in`]), the entries
+//! added with their places ([`journal::JournalSpans::added`]), what each journal
+//! said for the call ([`journal::JournalSpans::readings`]), what a commit
+//! sighting claims ([`link::sighting::SightingContent::claims`]), whether a
+//! sighting read the journals ([`link::sighting::SightingContent::journals`]),
+//! whether a sighting is worth keeping
+//! ([`link::sighting::SightingContent::keeping`]), whether evidence is a record
+//! ([`link::evidence::Evidence::strength`]), whether two sightings are
 //! the same ([`link::sighting::SightingContent::compare`]), what identifies a
 //! sighting ([`link::sighting::SightingContent::identity`]), whether two marks
 //! are the same ([`link::sighting::HeadMark::compare`]), whether an agent id

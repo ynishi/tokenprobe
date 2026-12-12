@@ -1,0 +1,1236 @@
+//! Hook: take in the hook before a tool call and the hook after it, record an
+//! input that cannot be read, and read the sightings back as the links take them
+//! (ADR-42, ADR-60, ADR-61, ADR-64, ADR-68, ADR-71, ADR-75; REQ-31).
+//!
+//! The hook before a call keeps the mark of every journal of HEAD; the hook after
+//! it keeps a commit sighting when it is worth keeping. Every judgement is the
+//! domain's: this module asks the ports and puts what they return into the value
+//! the domain judges.
+//!
+//! ```text
+//! before:
+//!   no id of the call ──────────────────────────────> NoCallId
+//!   open(dir)  NotARepository | OtherObjectNames ───> NotInRepository | OtherObjectNames
+//!              Err ───────────────────────────────> Err(HookError::Repository)
+//!              Repository: HeadMark::new(key, marks)
+//!                put_mark   Created ───────────────> Stored
+//!                           Exists(first) ─ first.compare(mark)
+//!                                Same ────────────> Same
+//!                                Differs(f) ──────> set_mark_apart ──> Differs(f)
+//!
+//! after:
+//!   open(dir)  NotARepository | OtherObjectNames ───> nothing kept
+//!              Err ──────────────> no repository, problem RepositoryNotOpened
+//!   end        Failed ───────────> CallEnd::Failed          (no candidates asked)
+//!              Succeeded(shorts) ─ candidates(short), in order printed
+//!                 HashLookup::new Ok ──> Answered | Err or no repository ──> Unanswered
+//!   call       no id ────────────> SightedCall::Unidentified { end }
+//!              id: mark(key)  none ─> NoMark
+//!                  Some ─ now() Err or no repository ─> RepositoryUnread
+//!                         mark.marks().taken_in(lasting)  Elsewhere ─> MarkElsewhere
+//!                                                         Here ─> Journals(since(..))
+//!   SightingContent::keeping   Empty ─────────────────> NothingSeen
+//!                              Keep ─ put_sighting   Created ─> Stored
+//!                                     Exists(first) ─ compare ─> Same | set apart, Differs
+//!
+//! unreadable input ─ clock.now() once ─> Envelope ─> unreadable.record ─> Unreadable
+//! read_sightings:   store.sightings() ─> KeptSighting::new each ─> KeptSightings::new
+//! ```
+//!
+//! Invariants:
+//!
+//! - Only the use cases of this module sit between a port and the domain, and
+//!   each judgement has one place in the domain: the candidates are a lookup by
+//!   [`HashLookup::new`], the run's place is [`SeenPlace::from_agent`], whether
+//!   the marks are of this repository is
+//!   [`HeadMarks::taken_in`](crate::domain::journal::HeadMarks::taken_in), what
+//!   the journals say is
+//!   [`HeadMarks::since`](crate::domain::journal::HeadMarks::since), whether a
+//!   sighting is kept is [`SightingContent::keeping`], and whether two marks or
+//!   two sightings are the same is [`HeadMark::compare`] and
+//!   [`SightingContent::compare`]. The store never compares (ADR-38).
+//! - A mark was found for the call and the repository could not be read at the
+//!   hook after it: that is one value of the sighting,
+//!   [`CallSpan::RepositoryUnread`], made in one place; no journal outcome is
+//!   made for it (ADR-75). With no mark the span is `NoMark`, with no id of the
+//!   call the call is `Unidentified`, and a short hash the repository could not
+//!   be asked about is `Unanswered`.
+//! - A hook before a call that cannot ask the repository keeps no mark and
+//!   fails; the hook after the call then finds no mark.
+//! - A hook after a call does not fail for a repository that could not be asked:
+//!   what could not be told is kept as such, and the failure is a
+//!   [`AfterProblem`] shown to the user and never kept.
+//! - The clock is read when something is kept or recorded, once.
+//!
+//! # Errors
+//!
+//! [`HookError::Repository`] is a mark that could not be taken, because the
+//! repository could not be asked before the call; fix the cause it names and
+//! the next hook takes the mark. [`HookError::Store`] and [`HookError::Clock`]
+//! wrap the errors of the stores and of the clock; the `Errors` section of
+//! [`super::ports`] says how to fix each. What was kept before a failure stays.
+//! [`ReadSightingsError::Kept`] and [`ReadSightingsError::Twins`] say that the
+//! store paired the sightings wrongly; the `Errors` section of
+//! [`crate::domain::link`] says where to look.
+
+use crate::app::ports::hook::{
+    AfterEnd, AfterInput, BeforeInput, HookRead, MarkStore, Opened, Repositories, Repository,
+    RepositoryError, SightingStore,
+};
+use crate::app::ports::{
+    AdapterId, Clock, ClockError, Envelope, PutOutcome, StoreError, UnreadableLog,
+};
+use crate::domain::commit::{HashLookup, HashLookupError, ShortHash};
+use crate::domain::ids::{SessionId, ToolCallId};
+use crate::domain::journal::MarkOrigin;
+use crate::domain::link::links::{
+    KeptSighting, KeptSightingError, KeptSightings, KeptSightingsError,
+};
+use crate::domain::link::sighting::{
+    CallEnd, CallKey, CallSpan, CommitSighting, HeadMark, Keeping, MarkComparison, MarkField,
+    Printed, SightedCall, SightingComparison, SightingContent, SightingField,
+};
+use crate::domain::nonempty::NonEmpty;
+use crate::domain::observation::{SeenPlace, SeenRun};
+
+/// The ports a hook is taken in through, and the adapter it is taken in as.
+pub struct HookPorts<'a> {
+    /// Opens the repository a hook ran in.
+    pub repositories: &'a dyn Repositories,
+    /// Keeps the marks taken before a tool call.
+    pub marks: &'a dyn MarkStore,
+    /// Keeps the sightings made after it.
+    pub sightings: &'a dyn SightingStore,
+    /// Keeps an input that cannot be read.
+    pub unreadable: &'a dyn UnreadableLog,
+    /// The time a sighting is seen at, and an unreadable input is received at.
+    pub clock: &'a dyn Clock,
+    /// The adapter the hook is taken in as.
+    pub adapter: &'a AdapterId,
+}
+
+/// What taking one hook input in came to.
+#[derive(Debug)]
+pub enum HookOutcome {
+    /// The hook before a call.
+    Before(MarkOutcome),
+    /// The hook after a call. Problems happen only after a call, so only this
+    /// variant holds them.
+    After {
+        /// What came of the sighting.
+        sighting: SightingOutcome,
+        /// What could not be asked of the repository, in the order it was asked.
+        problems: Vec<AfterProblem>,
+    },
+    /// An input read, and not one the intake takes: nothing was done.
+    NotTaken,
+    /// An input that could not be read: it was recorded (ADR-42).
+    Unreadable,
+}
+
+/// What came of the mark before a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkOutcome {
+    /// The mark is stored under its key.
+    Stored,
+    /// A mark was stored under the key, and is the same: nothing was written.
+    Same,
+    /// A mark was stored under the key, and differs in these fields: the new one
+    /// was set apart whole (ADR-43, ADR-71).
+    Differs(NonEmpty<MarkField>),
+    /// The input had no id of the tool call: no mark can be found by it later, so
+    /// none was taken.
+    NoCallId,
+    /// The directory is in no repository: no mark was taken (ADR-75).
+    NotInRepository,
+    /// The repository names its objects otherwise than by 40 hexadecimal
+    /// characters: it is not read and no mark was taken.
+    OtherObjectNames,
+}
+
+/// What came of the sighting after a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SightingOutcome {
+    /// The sighting is stored under its identity.
+    Stored,
+    /// A sighting was stored under the identity, and is the same: nothing was
+    /// written.
+    Same,
+    /// A sighting was stored under the identity, and differs in these fields: the
+    /// new one was set apart whole (ADR-43, ADR-71).
+    Differs(NonEmpty<SightingField>),
+    /// The call named no short hash, added no entry and left nothing that could
+    /// hide a commit untold: no sighting is kept (ADR-75).
+    NothingSeen,
+    /// The directory is in no repository: no sighting is kept (ADR-75).
+    NotInRepository,
+    /// The repository names its objects otherwise than by 40 hexadecimal
+    /// characters: it is not read and no sighting is kept.
+    OtherObjectNames,
+}
+
+/// What could not be asked of the repository at the hook after a call, shown to
+/// the user by the command; none is kept.
+#[derive(Debug)]
+pub enum AfterProblem {
+    /// The repository could not be opened. No short hash was asked about and no
+    /// journal was read.
+    RepositoryNotOpened(RepositoryError),
+    /// The worktrees could not be listed, so no journal was read, though a mark
+    /// was found for the call.
+    WorktreesUnread(RepositoryError),
+    /// The objects a short hash names could not be listed: it is unanswered.
+    LookupFailed {
+        /// The short hash that was asked about.
+        short: ShortHash,
+        /// Why the repository could not be asked.
+        error: RepositoryError,
+    },
+}
+
+/// Why taking a hook in failed.
+#[derive(Debug, thiserror::Error)]
+pub enum HookError {
+    /// The repository could not be asked before the call: no mark was taken.
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    /// A store or the unreadable log failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The clock could not be read.
+    #[error(transparent)]
+    Clock(#[from] ClockError),
+}
+
+/// Why the sightings could not be read back.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadSightingsError {
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A sighting put apart for a first one has another identity.
+    #[error(transparent)]
+    Kept(#[from] KeptSightingError),
+    /// Two sightings have one identity.
+    #[error(transparent)]
+    Twins(#[from] KeptSightingsError),
+}
+
+/// Takes one hook input in: keeps the mark before a call, keeps the sighting
+/// after it when it is worth keeping, records an input that could not be read,
+/// and does nothing for an input that is not taken.
+pub fn take_hook(read: HookRead, ports: &HookPorts<'_>) -> Result<HookOutcome, HookError> {
+    match read {
+        HookRead::Before(input) => Ok(HookOutcome::Before(before(&input, ports)?)),
+        HookRead::After(input) => after(&input, ports),
+        HookRead::NotTaken => Ok(HookOutcome::NotTaken),
+        HookRead::Unreadable(input) => {
+            let envelope = Envelope::new(ports.clock.now()?, ports.adapter.clone());
+            ports.unreadable.record(&input, &envelope)?;
+            Ok(HookOutcome::Unreadable)
+        }
+    }
+}
+
+/// Reads every sighting back, each first one with the later ones of its
+/// identity, as [`KeptSightings`] takes them.
+pub fn read_sightings(store: &dyn SightingStore) -> Result<KeptSightings, ReadSightingsError> {
+    let mut kept = Vec::new();
+    for record in store.sightings()? {
+        let (first, later) = record.into_parts();
+        kept.push(KeptSighting::new(first, later)?);
+    }
+    Ok(KeptSightings::new(kept)?)
+}
+
+/// The hook before a call: the mark of every journal of HEAD, kept under the key
+/// of the call.
+fn before(input: &BeforeInput, ports: &HookPorts<'_>) -> Result<MarkOutcome, HookError> {
+    let Some(call) = input.call() else {
+        return Ok(MarkOutcome::NoCallId);
+    };
+    let repository = match ports.repositories.open(input.dir())? {
+        Opened::Repository(repository) => repository,
+        Opened::NotARepository => return Ok(MarkOutcome::NotInRepository),
+        Opened::OtherObjectNames => return Ok(MarkOutcome::OtherObjectNames),
+    };
+    let key = CallKey::new(input.session().clone(), call.clone());
+    let mark = HeadMark::new(key, repository.marks()?);
+    match ports.marks.put_mark(&mark, ports.adapter)? {
+        PutOutcome::Created => Ok(MarkOutcome::Stored),
+        PutOutcome::Exists(first) => match first.compare(&mark) {
+            MarkComparison::Same => Ok(MarkOutcome::Same),
+            MarkComparison::Differs(fields) => {
+                ports.marks.set_mark_apart(&mark, ports.adapter, &fields)?;
+                Ok(MarkOutcome::Differs(fields))
+            }
+        },
+    }
+}
+
+/// The hook after a call: what the call named, what its journals said, and the
+/// sighting that follows when it is worth keeping.
+fn after(input: &AfterInput, ports: &HookPorts<'_>) -> Result<HookOutcome, HookError> {
+    let mut problems = Vec::new();
+    let repository = match ports.repositories.open(input.dir()) {
+        Ok(Opened::Repository(repository)) => Some(repository),
+        Ok(Opened::NotARepository) => return Ok(kept_nothing(SightingOutcome::NotInRepository)),
+        Ok(Opened::OtherObjectNames) => return Ok(kept_nothing(SightingOutcome::OtherObjectNames)),
+        Err(error) => {
+            problems.push(AfterProblem::RepositoryNotOpened(error));
+            None
+        }
+    };
+    let repository = repository.as_deref();
+
+    let end = end_of(input.end(), repository, &mut problems);
+    let call = match input.call() {
+        None => SightedCall::Unidentified { end },
+        Some(id) => {
+            let span = span_of(input.session(), id, repository, ports, &mut problems)?;
+            SightedCall::Identified {
+                id: id.clone(),
+                end,
+                span,
+            }
+        }
+    };
+    let place = SeenPlace::from_agent(input.agent().cloned());
+    let content = SightingContent::new(SeenRun::new(input.session().clone(), place), call);
+    let sighting = keep(content, ports)?;
+    Ok(HookOutcome::After { sighting, problems })
+}
+
+/// What the hook after a call reports when it kept nothing and asked nothing.
+fn kept_nothing(sighting: SightingOutcome) -> HookOutcome {
+    HookOutcome::After {
+        sighting,
+        problems: Vec::new(),
+    }
+}
+
+/// How the call ended, with what the repository answered for each short hash
+/// printed, in the order printed. A call that failed has no output read, so no
+/// repository is asked.
+fn end_of(
+    end: &AfterEnd,
+    repository: Option<&dyn Repository>,
+    problems: &mut Vec<AfterProblem>,
+) -> CallEnd {
+    match end {
+        AfterEnd::Failed => CallEnd::Failed,
+        AfterEnd::Succeeded(shorts) => {
+            let answers = shorts
+                .iter()
+                .map(|short| printed(short, repository, problems))
+                .collect();
+            CallEnd::Succeeded(answers)
+        }
+    }
+}
+
+/// One short hash printed, with the repository's answer: unanswered when there is
+/// no repository, when it could not be asked, and when what it listed is not an
+/// answer to the short hash ([`HashLookup::new`]).
+fn printed(
+    short: &ShortHash,
+    repository: Option<&dyn Repository>,
+    problems: &mut Vec<AfterProblem>,
+) -> Printed {
+    let Some(repository) = repository else {
+        return Printed::Unanswered(short.clone());
+    };
+    match repository.candidates(short) {
+        Ok(candidates) => match HashLookup::new(short.clone(), candidates) {
+            Ok(lookup) => Printed::Answered(lookup),
+            Err(HashLookupError::NotAPrefix) => Printed::Unanswered(short.clone()),
+        },
+        Err(error) => {
+            problems.push(AfterProblem::LookupFailed {
+                short: short.clone(),
+                error,
+            });
+            Printed::Unanswered(short.clone())
+        }
+    }
+}
+
+/// What was read from the journals for the call `id` of `session`: no mark, a mark
+/// of another repository, a repository that could not be read, or what each
+/// journal said.
+fn span_of(
+    session: &SessionId,
+    id: &ToolCallId,
+    repository: Option<&dyn Repository>,
+    ports: &HookPorts<'_>,
+    problems: &mut Vec<AfterProblem>,
+) -> Result<CallSpan, HookError> {
+    let key = CallKey::new(session.clone(), id.clone());
+    let Some(mark) = ports.marks.mark(&key)? else {
+        return Ok(CallSpan::NoMark);
+    };
+    let listed = match repository {
+        None => None,
+        Some(repository) => match repository.now() {
+            Ok(now) => Some((repository, now)),
+            Err(error) => {
+                problems.push(AfterProblem::WorktreesUnread(error));
+                None
+            }
+        },
+    };
+    // The one place a repository that could not be asked becomes a value of the
+    // sighting: no `Tail` and no `JournalSpans` is made for it (ADR-75).
+    let Some((repository, now)) = listed else {
+        return Ok(CallSpan::RepositoryUnread);
+    };
+    match mark.marks().taken_in(now.lasting()) {
+        MarkOrigin::Elsewhere => Ok(CallSpan::MarkElsewhere),
+        MarkOrigin::Here => {
+            let spans = mark
+                .marks()
+                .since(now.journals(), |question| repository.tail(question));
+            Ok(CallSpan::Journals(spans))
+        }
+    }
+}
+
+/// Keeps the sighting of `content` when it is worth keeping (ADR-75), once per
+/// identity: the same one again writes nothing, and a differing one is set apart
+/// whole.
+fn keep(content: SightingContent, ports: &HookPorts<'_>) -> Result<SightingOutcome, HookError> {
+    match content.keeping() {
+        Keeping::Empty => Ok(SightingOutcome::NothingSeen),
+        Keeping::Keep => {
+            let sighting = CommitSighting::new(ports.clock.now()?, content);
+            match ports.sightings.put_sighting(&sighting, ports.adapter)? {
+                PutOutcome::Created => Ok(SightingOutcome::Stored),
+                PutOutcome::Exists(first) => match first.content().compare(sighting.content()) {
+                    SightingComparison::Same => Ok(SightingOutcome::Same),
+                    SightingComparison::Differs(fields) => {
+                        ports
+                            .sightings
+                            .set_sighting_apart(&sighting, ports.adapter, &fields)?;
+                        Ok(SightingOutcome::Differs(fields))
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::app::fakes::{
+        Asked, FakeMarkStore, FakeRepositories, FakeRepository, FakeSightingStore, FakeUnreadable,
+        FixedClock,
+    };
+    use crate::app::ports::hook::{RepositoryNow, RepositoryStep, SightingRecord, WorkingDir};
+    use crate::app::ports::{InputDigest, UnreadableInput};
+    use crate::domain::commit::Candidate;
+    use crate::domain::commit::fixtures::{commit, made, object, short_of};
+    use crate::domain::journal::fixtures::placed;
+    use crate::domain::journal::{
+        HeadMarks, JournalMark, JournalReading, JournalsNow, Lost, NoPositionAtMark, NotRead,
+        NowState, Tail, Unread,
+    };
+    use crate::domain::link::links::fixtures::{
+        gained, identified, journal, kept_at_three, place, seen, session, sighting_at, succeeded,
+        tool, unidentified,
+    };
+    use crate::domain::link::links::{Differing, KeptSightingError, KeptSightingsError};
+    use crate::domain::link::sighting::SightingName;
+    use crate::domain::observation::fixtures::agent;
+    use crate::domain::time::Timestamp;
+
+    fn adapter() -> AdapterId {
+        AdapterId::new("hook-adapter", "1").expect("valid")
+    }
+
+    fn at(nanos: i64) -> Timestamp {
+        Timestamp::from_unix_nanos(nanos)
+    }
+
+    /// The short hash of the object whose bytes are all `byte`.
+    fn short(byte: u8) -> ShortHash {
+        short_of(&object(byte), 7)
+    }
+
+    fn dir() -> WorkingDir {
+        WorkingDir::new(PathBuf::from("work"))
+    }
+
+    fn key(call: &str) -> CallKey {
+        CallKey::new(session("s1"), tool(call))
+    }
+
+    fn marks_of(list: Vec<(u8, JournalMark)>) -> HeadMarks {
+        let list = list
+            .into_iter()
+            .map(|(id, mark)| (journal(id), mark))
+            .collect();
+        HeadMarks::new(NonEmpty::new(list).expect("a journal")).expect("each once")
+    }
+
+    fn now_of(lasting: u8, listed: Vec<(u8, NowState)>) -> RepositoryNow {
+        let listed = listed
+            .into_iter()
+            .map(|(id, state)| (journal(id), state))
+            .collect();
+        let journals = JournalsNow::new(listed).expect("each once");
+        RepositoryNow::new(journal(lasting), journals)
+    }
+
+    /// A repository whose journal 1 lasts, was marked at place 3, and holds
+    /// nothing added since.
+    fn repository() -> FakeRepository {
+        let marks = marks_of(vec![(1, kept_at_three())]);
+        let now = now_of(1, vec![(1, NowState::On)]);
+        FakeRepository::new(marks, now).reading(journal(1), gained(vec![]))
+    }
+
+    /// The mark `repository()` gives for the call `call`.
+    fn mark_here(call: &str) -> HeadMark {
+        HeadMark::new(key(call), marks_of(vec![(1, kept_at_three())]))
+    }
+
+    /// The ports of a hook over doubles, with the clock at 100.
+    struct Rig {
+        repositories: FakeRepositories,
+        marks: FakeMarkStore,
+        sightings: FakeSightingStore,
+        unreadable: FakeUnreadable,
+        clock: FixedClock,
+        adapter: AdapterId,
+    }
+
+    impl Rig {
+        fn over(repositories: FakeRepositories) -> Self {
+            Self {
+                repositories,
+                marks: FakeMarkStore::default(),
+                sightings: FakeSightingStore::default(),
+                unreadable: FakeUnreadable::default(),
+                clock: FixedClock(Ok(at(100))),
+                adapter: adapter(),
+            }
+        }
+
+        fn in_repository(repository: &FakeRepository) -> Self {
+            Self::over(FakeRepositories::holding(repository.clone()))
+        }
+
+        fn with_marks(mut self, marks: FakeMarkStore) -> Self {
+            self.marks = marks;
+            self
+        }
+
+        fn with_clock(mut self, clock: FixedClock) -> Self {
+            self.clock = clock;
+            self
+        }
+
+        fn ports(&self) -> HookPorts<'_> {
+            HookPorts {
+                repositories: &self.repositories,
+                marks: &self.marks,
+                sightings: &self.sightings,
+                unreadable: &self.unreadable,
+                clock: &self.clock,
+                adapter: &self.adapter,
+            }
+        }
+
+        fn take(&self, read: HookRead) -> Result<HookOutcome, HookError> {
+            take_hook(read, &self.ports())
+        }
+
+        /// Takes `read` in with the clock at `nanos`.
+        fn take_at(&self, nanos: i64, read: HookRead) -> Result<HookOutcome, HookError> {
+            let clock = FixedClock(Ok(at(nanos)));
+            let ports = HookPorts {
+                clock: &clock,
+                ..self.ports()
+            };
+            take_hook(read, &ports)
+        }
+
+        /// The only first sighting stored, if there is one.
+        fn the_sighting(&self) -> Option<CommitSighting> {
+            let mut kept = self.sightings.kept().into_iter();
+            kept.next().map(|(first, _)| first)
+        }
+    }
+
+    fn hook_before(call: Option<&str>) -> HookRead {
+        HookRead::Before(BeforeInput::new(session("s1"), call.map(tool), dir()))
+    }
+
+    fn hook_after(agent_id: Option<&str>, call: Option<&str>, end: AfterEnd) -> HookRead {
+        HookRead::After(AfterInput::new(
+            session("s1"),
+            agent_id.map(agent),
+            call.map(tool),
+            dir(),
+            end,
+        ))
+    }
+
+    fn marked(result: Result<HookOutcome, HookError>) -> MarkOutcome {
+        match result.expect("taken in") {
+            HookOutcome::Before(outcome) => outcome,
+            other => panic!("not the outcome of a hook before a call: {other:?}"),
+        }
+    }
+
+    fn sighted(result: Result<HookOutcome, HookError>) -> (SightingOutcome, Vec<AfterProblem>) {
+        match result.expect("taken in") {
+            HookOutcome::After { sighting, problems } => (sighting, problems),
+            other => panic!("not the outcome of a hook after a call: {other:?}"),
+        }
+    }
+
+    /// The content of the sighting of call `t1` of session `s1`, by the main run.
+    fn content(span: CallSpan, end: CallEnd) -> SightingContent {
+        identified(&seen("s1"), "t1", end, span)
+    }
+
+    /// The repository's answer for the short hash of object `byte`.
+    fn answer(byte: u8, candidates: Vec<Candidate>) -> Printed {
+        Printed::Answered(HashLookup::new(short(byte), candidates).expect("a prefix"))
+    }
+
+    fn names_commit_three() -> Vec<Candidate> {
+        vec![Candidate::Commit(commit(3))]
+    }
+
+    fn seen_at(nanos: i64, content: SightingContent) -> CommitSighting {
+        CommitSighting::new(at(nanos), content)
+    }
+
+    fn one_field<T>(field: T) -> NonEmpty<T> {
+        NonEmpty::with_head(field, Vec::new())
+    }
+
+    // ---- before ------------------------------------------------------------
+
+    #[test]
+    fn the_hook_before_a_call_takes_no_mark_where_there_is_nothing_to_mark() {
+        let cases = [
+            (
+                "no id of the call",
+                None,
+                FakeRepositories::holding(repository()),
+                MarkOutcome::NoCallId,
+                0,
+            ),
+            (
+                "a directory in no repository",
+                Some("t1"),
+                FakeRepositories::not_a_repository(),
+                MarkOutcome::NotInRepository,
+                1,
+            ),
+            (
+                "a repository with other object names",
+                Some("t1"),
+                FakeRepositories::other_object_names(),
+                MarkOutcome::OtherObjectNames,
+                1,
+            ),
+        ];
+        assert_eq!(cases.len(), 3);
+        for (name, call, repositories, expected, opened) in cases {
+            let rig = Rig::over(repositories);
+            assert_eq!(marked(rig.take(hook_before(call))), expected, "{name}");
+            assert_eq!(rig.repositories.opened().len(), opened, "{name}");
+            assert_eq!(rig.marks.calls(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_mark_of_every_journal_is_kept_under_the_key_of_the_call_by_the_adapter() {
+        let repository = repository();
+        let rig = Rig::in_repository(&repository);
+        let outcome = marked(rig.take(hook_before(Some("t1"))));
+        assert_eq!(outcome, MarkOutcome::Stored);
+        assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
+        assert_eq!(rig.marks.adapters(), vec![adapter()]);
+        assert_eq!(rig.repositories.opened(), vec![PathBuf::from("work")]);
+        assert_eq!(repository.asked().marks, 1);
+        assert_eq!(rig.sightings.calls(), 0);
+    }
+
+    #[test]
+    fn the_same_mark_again_is_the_same_and_writes_nothing() {
+        let rig = Rig::in_repository(&repository());
+        let first = marked(rig.take(hook_before(Some("t1"))));
+        let again = marked(rig.take(hook_before(Some("t1"))));
+        assert_eq!((first, again), (MarkOutcome::Stored, MarkOutcome::Same));
+        assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
+        assert!(rig.marks.apart().is_empty());
+    }
+
+    #[test]
+    fn a_differing_mark_is_set_apart_whole_with_the_journals_that_differ() {
+        let off = JournalMark::NoPosition(NoPositionAtMark::Off);
+        let other = marks_of(vec![(1, kept_at_three()), (2, off)]);
+        let now = now_of(1, vec![(1, NowState::On)]);
+        let repository = FakeRepository::new(other.clone(), now);
+        let rig =
+            Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(mark_here("t1")));
+
+        let outcome = marked(rig.take(hook_before(Some("t1"))));
+
+        let differing = MarkField::Journal(journal(2));
+        assert_eq!(outcome, MarkOutcome::Differs(one_field(differing)));
+        assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
+        let set_apart = HeadMark::new(key("t1"), other);
+        assert_eq!(rig.marks.apart(), vec![(set_apart, vec![differing])]);
+    }
+
+    #[test]
+    fn a_repository_that_cannot_be_asked_before_a_call_is_an_error_and_keeps_no_mark() {
+        let cases = [
+            (
+                "it cannot be opened",
+                FakeRepositories::failing(),
+                RepositoryStep::Open,
+            ),
+            (
+                "its marks cannot be listed",
+                FakeRepositories::holding(repository().failing_marks()),
+                RepositoryStep::Worktrees,
+            ),
+        ];
+        assert_eq!(cases.len(), 2);
+        for (name, repositories, expected) in cases {
+            let rig = Rig::over(repositories);
+            let result = rig.take(hook_before(Some("t1")));
+            assert!(
+                matches!(
+                    result,
+                    Err(HookError::Repository(RepositoryError::Refused { step, .. }))
+                        if step == expected
+                ),
+                "{name}"
+            );
+            assert_eq!(rig.marks.calls(), 0, "{name}");
+        }
+    }
+
+    // ---- after: what is not read ---------------------------------------------
+
+    #[test]
+    fn the_hook_after_a_call_keeps_nothing_where_the_repository_is_not_read() {
+        let cases = [
+            (
+                "a directory in no repository",
+                FakeRepositories::not_a_repository(),
+                SightingOutcome::NotInRepository,
+            ),
+            (
+                "a repository with other object names",
+                FakeRepositories::other_object_names(),
+                SightingOutcome::OtherObjectNames,
+            ),
+        ];
+        assert_eq!(cases.len(), 2);
+        for (name, repositories, expected) in cases {
+            let rig = Rig::over(repositories);
+            let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![short(3)]));
+            let (sighting, problems) = sighted(rig.take(read));
+            assert_eq!(sighting, expected, "{name}");
+            assert!(problems.is_empty(), "{name}");
+            assert_eq!(rig.sightings.calls(), 0, "{name}");
+            assert_eq!(rig.marks.calls(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_named_nothing_added_nothing_and_left_nothing_untold_leaves_no_sighting() {
+        let repository = repository();
+        let rig = Rig::in_repository(&repository)
+            .with_marks(FakeMarkStore::holding(mark_here("t1")))
+            .with_clock(FixedClock(Err(ClockError::BeforeEpoch)));
+        let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
+        let (sighting, problems) = sighted(rig.take(read));
+        assert_eq!(sighting, SightingOutcome::NothingSeen);
+        assert!(problems.is_empty());
+        assert_eq!(rig.sightings.calls(), 0);
+        let asked = Asked {
+            now: 1,
+            tails: vec![journal(1)],
+            ..Asked::default()
+        };
+        assert_eq!(repository.asked(), asked);
+    }
+
+    // ---- after: the short hashes ---------------------------------------------
+
+    #[test]
+    fn short_hashes_are_asked_in_the_order_printed_and_answered() {
+        let repository = repository()
+            .naming(short(3), names_commit_three())
+            .naming(short(4), vec![]);
+        let rig = Rig::in_repository(&repository);
+        let end = AfterEnd::Succeeded(vec![short(4), short(3)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        assert_eq!(repository.asked().candidates, vec![short(4), short(3)]);
+        let answers = vec![answer(4, vec![]), answer(3, names_commit_three())];
+        let expected = content(CallSpan::NoMark, CallEnd::Succeeded(answers));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+    }
+
+    #[test]
+    fn a_lookup_that_fails_is_unanswered_and_a_problem() {
+        let repository = repository()
+            .naming(short(3), names_commit_three())
+            .failing_on(short(4));
+        let rig = Rig::in_repository(&repository);
+        let end = AfterEnd::Succeeded(vec![short(3), short(4)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(
+            matches!(
+                problems.as_slice(),
+                [AfterProblem::LookupFailed {
+                    short: asked,
+                    error: RepositoryError::Refused {
+                        step: RepositoryStep::Candidates,
+                        ..
+                    },
+                }] if asked == &short(4)
+            ),
+            "{problems:?}"
+        );
+        let answers = vec![
+            answer(3, names_commit_three()),
+            Printed::Unanswered(short(4)),
+        ];
+        let expected = content(CallSpan::NoMark, CallEnd::Succeeded(answers));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+    }
+
+    #[test]
+    fn candidates_that_do_not_begin_with_the_short_hash_leave_it_unanswered_without_a_problem() {
+        let other_commit = vec![Candidate::Commit(commit(4))];
+        let repository = repository().naming(short(3), other_commit);
+        let rig = Rig::in_repository(&repository);
+        let end = AfterEnd::Succeeded(vec![short(3)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        let answers = vec![Printed::Unanswered(short(3))];
+        let expected = content(CallSpan::NoMark, CallEnd::Succeeded(answers));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+    }
+
+    #[test]
+    fn a_call_that_failed_asks_the_repository_for_no_candidates() {
+        let entry = made(Some(2), 3);
+        let repository = repository()
+            .naming(short(3), names_commit_three())
+            .reading(journal(1), gained(vec![entry.clone()]));
+        let rig =
+            Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(mark_here("t1")));
+        let read = hook_after(None, Some("t1"), AfterEnd::Failed);
+        let (sighting, problems) = sighted(rig.take(read));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        assert!(repository.asked().candidates.is_empty());
+
+        let kept = rig.the_sighting().expect("a sighting is kept");
+        let SightedCall::Identified {
+            end,
+            span: CallSpan::Journals(spans),
+            ..
+        } = kept.content().call()
+        else {
+            panic!("a call that failed was not read from its journals: {kept:?}");
+        };
+        assert_eq!(end, &CallEnd::Failed);
+        assert_eq!(spans.added(), vec![placed(journal(1), place(4), entry)]);
+    }
+
+    #[test]
+    fn a_short_hash_printed_twice_is_asked_twice() {
+        let repository = repository().naming(short(3), names_commit_three());
+        let rig = Rig::in_repository(&repository);
+        let end = AfterEnd::Succeeded(vec![short(3), short(3)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        assert_eq!(repository.asked().candidates, vec![short(3), short(3)]);
+    }
+
+    // ---- after: the journals -------------------------------------------------
+
+    #[test]
+    fn a_journal_that_could_not_be_read_leaves_a_sighting_and_one_read_does_not() {
+        let cases = [
+            (
+                "the worktree is gone",
+                Tail::WorktreeGone,
+                Some(NotRead::WorktreeGone),
+            ),
+            ("the journal is off now", Tail::Off, Some(NotRead::OffNow)),
+            (
+                "the journal cannot be read",
+                Tail::Unreadable,
+                Some(NotRead::Unreadable),
+            ),
+            (
+                "the journal ends before the position",
+                Tail::Entries(vec![]),
+                Some(NotRead::Lost(Lost::TooShort)),
+            ),
+            ("the position held, nothing added", gained(vec![]), None),
+        ];
+        assert_eq!(cases.len(), 5);
+        for (name, tail, why) in cases {
+            let repository = repository().reading(journal(1), tail);
+            let rig = Rig::in_repository(&repository);
+            let rig = rig.with_marks(FakeMarkStore::holding(mark_here("t1")));
+            let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
+            let (sighting, problems) = sighted(rig.take(read));
+            assert!(problems.is_empty(), "{name}");
+            let Some(why) = why else {
+                assert_eq!(sighting, SightingOutcome::NothingSeen, "{name}");
+                assert!(rig.the_sighting().is_none(), "{name}");
+                continue;
+            };
+            assert_eq!(sighting, SightingOutcome::Stored, "{name}");
+            let kept = rig.the_sighting().expect("a sighting is kept");
+            let SightedCall::Identified {
+                end,
+                span: CallSpan::Journals(spans),
+                ..
+            } = kept.content().call()
+            else {
+                panic!("{name}: the call was not read from its journals: {kept:?}");
+            };
+            assert_eq!(end, &CallEnd::Succeeded(vec![]), "{name}");
+            assert!(spans.added().is_empty(), "{name}");
+            let unread = JournalReading::Unread(Unread::Kept(why));
+            assert_eq!(spans.readings(), vec![(journal(1), unread)], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_found_no_mark_is_kept_as_such_and_no_journal_is_asked() {
+        let repository = repository();
+        let rig = Rig::in_repository(&repository);
+        let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
+        let (sighting, problems) = sighted(rig.take(read));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        let expected = content(CallSpan::NoMark, CallEnd::Succeeded(vec![]));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+        assert_eq!(repository.asked(), Asked::default());
+    }
+
+    #[test]
+    fn a_mark_of_another_repository_is_kept_as_such_and_no_journal_is_read() {
+        let elsewhere = HeadMark::new(key("t1"), marks_of(vec![(9, kept_at_three())]));
+        let repository = repository();
+        let rig = Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(elsewhere));
+        let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
+        let (sighting, problems) = sighted(rig.take(read));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(problems.is_empty());
+        let expected = content(CallSpan::MarkElsewhere, CallEnd::Succeeded(vec![]));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+        let asked = Asked {
+            now: 1,
+            ..Asked::default()
+        };
+        assert_eq!(repository.asked(), asked);
+    }
+
+    #[test]
+    fn a_repository_that_cannot_be_opened_still_leaves_what_could_not_be_told() {
+        let unanswered = || CallEnd::Succeeded(vec![Printed::Unanswered(short(3))]);
+        let no_id = |end: CallEnd| {
+            let run = SeenRun::new(session("s1"), SeenPlace::Main);
+            SightingContent::new(run, SightedCall::Unidentified { end })
+        };
+        let cases = [
+            (
+                "a mark was found",
+                Some("t1"),
+                true,
+                vec![short(3)],
+                SightingOutcome::Stored,
+                Some(content(CallSpan::RepositoryUnread, unanswered())),
+            ),
+            (
+                "no mark was found",
+                Some("t1"),
+                false,
+                vec![],
+                SightingOutcome::Stored,
+                Some(content(CallSpan::NoMark, CallEnd::Succeeded(vec![]))),
+            ),
+            (
+                "no id of the call, a short hash printed",
+                None,
+                false,
+                vec![short(3)],
+                SightingOutcome::Stored,
+                Some(no_id(unanswered())),
+            ),
+            (
+                "no id of the call, nothing printed",
+                None,
+                false,
+                vec![],
+                SightingOutcome::NothingSeen,
+                None,
+            ),
+        ];
+        assert_eq!(cases.len(), 4);
+        for (name, call, has_mark, printed, outcome, kept) in cases {
+            let marks = if has_mark {
+                FakeMarkStore::holding(mark_here("t1"))
+            } else {
+                FakeMarkStore::default()
+            };
+            let rig = Rig::over(FakeRepositories::failing()).with_marks(marks);
+            let read = hook_after(None, call, AfterEnd::Succeeded(printed));
+            let (sighting, problems) = sighted(rig.take(read));
+            assert_eq!(sighting, outcome, "{name}");
+            assert!(
+                matches!(
+                    problems.as_slice(),
+                    [AfterProblem::RepositoryNotOpened(
+                        RepositoryError::Refused {
+                            step: RepositoryStep::Open,
+                            ..
+                        }
+                    )]
+                ),
+                "{name}: {problems:?}"
+            );
+            let expected = kept.map(|content| seen_at(100, content));
+            assert_eq!(rig.the_sighting(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_listing_that_fails_after_a_call_leaves_the_repository_unread_and_no_journal_asked() {
+        let repository = repository()
+            .failing_now()
+            .naming(short(3), names_commit_three());
+        let rig =
+            Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(mark_here("t1")));
+        let end = AfterEnd::Succeeded(vec![short(3)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert!(
+            matches!(
+                problems.as_slice(),
+                [AfterProblem::WorktreesUnread(RepositoryError::Refused {
+                    step: RepositoryStep::Worktrees,
+                    ..
+                })]
+            ),
+            "{problems:?}"
+        );
+        let answers = vec![answer(3, names_commit_three())];
+        let expected = content(CallSpan::RepositoryUnread, CallEnd::Succeeded(answers));
+        assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
+        let asked = Asked {
+            now: 1,
+            candidates: vec![short(3)],
+            ..Asked::default()
+        };
+        assert_eq!(repository.asked(), asked);
+    }
+
+    #[test]
+    fn a_call_without_an_id_does_not_ask_the_store_of_marks_for_a_mark() {
+        let marks = FakeMarkStore::holding(mark_here("t1"));
+        let rig = Rig::over(FakeRepositories::failing()).with_marks(marks);
+        let end = AfterEnd::Succeeded(vec![short(3)]);
+        let (sighting, problems) = sighted(rig.take(hook_after(None, None, end)));
+        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(rig.marks.calls(), 0);
+    }
+
+    // ---- after: what is kept ---------------------------------------------------
+
+    #[test]
+    fn the_same_sighting_again_writes_nothing_and_a_different_one_is_set_apart() {
+        let repository = repository()
+            .naming(short(3), names_commit_three())
+            .naming(short(4), vec![]);
+        let rig = Rig::in_repository(&repository);
+        let once = || hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![short(3)]));
+        let more = || {
+            let shorts = vec![short(3), short(4)];
+            hook_after(None, Some("t1"), AfterEnd::Succeeded(shorts))
+        };
+
+        let outcomes = [
+            sighted(rig.take_at(100, once())).0,
+            sighted(rig.take_at(200, once())).0,
+            sighted(rig.take_at(300, more())).0,
+        ];
+
+        let differs = SightingOutcome::Differs(one_field(SightingField::End));
+        let expected = [SightingOutcome::Stored, SightingOutcome::Same, differs];
+        assert_eq!(outcomes, expected);
+        let first_end = CallEnd::Succeeded(vec![answer(3, names_commit_three())]);
+        let later_end =
+            CallEnd::Succeeded(vec![answer(3, names_commit_three()), answer(4, vec![])]);
+        let first = seen_at(100, content(CallSpan::NoMark, first_end));
+        let later = seen_at(300, content(CallSpan::NoMark, later_end));
+        assert_eq!(rig.sightings.kept(), vec![(first, vec![later.clone()])]);
+        let apart = vec![(later, vec![SightingField::End])];
+        assert_eq!(rig.sightings.apart(), apart);
+        assert_eq!(rig.sightings.adapters(), vec![adapter(); 4]);
+    }
+
+    #[test]
+    fn a_sighting_without_the_id_of_its_call_is_never_set_apart() {
+        let repository = repository().naming(short(3), names_commit_three());
+        let rig = Rig::in_repository(&repository);
+        let read = || hook_after(None, None, AfterEnd::Succeeded(vec![short(3)]));
+        let first = sighted(rig.take_at(100, read())).0;
+        let again = sighted(rig.take_at(200, read())).0;
+        assert_eq!(first, SightingOutcome::Stored);
+        assert_eq!(again, SightingOutcome::Same);
+        let end = CallEnd::Succeeded(vec![answer(3, names_commit_three())]);
+        let run = SeenRun::new(session("s1"), SeenPlace::Main);
+        let call = SightedCall::Unidentified { end };
+        let kept = seen_at(100, SightingContent::new(run, call));
+        assert_eq!(rig.sightings.kept(), vec![(kept, vec![])]);
+        assert!(rig.sightings.apart().is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_cannot_be_read_when_a_sighting_is_kept_is_an_error() {
+        let rig =
+            Rig::in_repository(&repository()).with_clock(FixedClock(Err(ClockError::BeforeEpoch)));
+        let end = AfterEnd::Succeeded(vec![short(3)]);
+        let result = rig.take(hook_after(None, Some("t1"), end));
+        assert!(matches!(
+            result,
+            Err(HookError::Clock(ClockError::BeforeEpoch))
+        ));
+        assert_eq!(rig.sightings.calls(), 0);
+    }
+
+    #[test]
+    fn the_run_of_a_sighting_is_the_one_the_agent_id_tells() {
+        let cases = [
+            ("no agent id", None, SeenPlace::Main),
+            ("an agent id", Some("a1"), SeenPlace::Agent(agent("a1"))),
+        ];
+        assert_eq!(cases.len(), 2);
+        for (name, agent_id, place) in cases {
+            let rig = Rig::in_repository(&repository());
+            let read = hook_after(agent_id, Some("t1"), AfterEnd::Succeeded(vec![]));
+            let (sighting, _) = sighted(rig.take(read));
+            assert_eq!(sighting, SightingOutcome::Stored, "{name}");
+            let kept = rig.the_sighting().expect("a sighting is kept");
+            let expected = SeenRun::new(session("s1"), place);
+            assert_eq!(kept.content().run(), &expected, "{name}");
+        }
+    }
+
+    // ---- an input that is not a call ---------------------------------------------
+
+    #[test]
+    fn an_input_that_could_not_be_read_is_recorded_once_as_the_hook_and_nothing_else_is_asked() {
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        let input = UnreadableInput::new(digest, 12, "why".to_owned());
+        let rig = Rig::in_repository(&repository());
+        let result = rig.take(HookRead::Unreadable(input.clone()));
+        assert!(matches!(result, Ok(HookOutcome::Unreadable)));
+        let envelope = Envelope::new(at(100), adapter());
+        assert_eq!(rig.unreadable.records(), vec![(input, envelope)]);
+        assert!(rig.repositories.opened().is_empty());
+        assert_eq!(rig.marks.calls(), 0);
+        assert_eq!(rig.sightings.calls(), 0);
+    }
+
+    #[test]
+    fn an_input_that_is_not_taken_records_nothing_and_reads_no_clock() {
+        let rig =
+            Rig::in_repository(&repository()).with_clock(FixedClock(Err(ClockError::OutOfRange)));
+        let result = rig.take(HookRead::NotTaken);
+        assert!(matches!(result, Ok(HookOutcome::NotTaken)));
+        assert!(rig.unreadable.records().is_empty());
+        assert!(rig.repositories.opened().is_empty());
+        assert_eq!(rig.marks.calls() + rig.sightings.calls(), 0);
+    }
+
+    // ---- read_sightings --------------------------------------------------------------
+
+    #[test]
+    fn the_sightings_are_read_back_each_first_with_what_its_later_ones_differed_in() {
+        let s1 = seen("s1");
+        let first = sighting_at(1, identified(&s1, "t1", succeeded(&[3]), CallSpan::NoMark));
+        let later = sighting_at(2, identified(&s1, "t1", succeeded(&[4]), CallSpan::NoMark));
+        let other = sighting_at(3, identified(&s1, "t2", succeeded(&[3]), CallSpan::NoMark));
+        let store = FakeSightingStore::holding(vec![
+            SightingRecord::new(first, vec![later]),
+            SightingRecord::new(other, vec![]),
+        ]);
+
+        let kept = read_sightings(&store).expect("read back");
+
+        let read: Vec<_> = kept
+            .iter()
+            .map(|claimed| {
+                let kept = claimed.kept();
+                (kept.sighting().name(), kept.differing().clone())
+            })
+            .collect();
+        let expected = vec![
+            (
+                SightingName::Identified(key("t1")),
+                Differing::Received(one_field(SightingField::End)),
+            ),
+            (SightingName::Identified(key("t2")), Differing::NoneReceived),
+        ];
+        assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn a_later_sighting_of_another_identity_is_refused() {
+        let s1 = seen("s1");
+        let first = sighting_at(1, identified(&s1, "t1", succeeded(&[3]), CallSpan::NoMark));
+        let other = sighting_at(2, identified(&s1, "t2", succeeded(&[3]), CallSpan::NoMark));
+        let store = FakeSightingStore::holding(vec![SightingRecord::new(first, vec![other])]);
+        let error = read_sightings(&store).expect_err("refused");
+        let ReadSightingsError::Kept(refused) = error else {
+            panic!("not the error of a later sighting of another identity: {error:?}");
+        };
+        assert_eq!(refused, KeptSightingError::OtherIdentity(0));
+    }
+
+    #[test]
+    fn two_records_of_one_identity_are_refused() {
+        let s1 = seen("s1");
+        let first = sighting_at(1, unidentified(&s1, succeeded(&[3])));
+        let twin = sighting_at(2, unidentified(&s1, succeeded(&[3])));
+        let store = FakeSightingStore::holding(vec![
+            SightingRecord::new(first, vec![]),
+            SightingRecord::new(twin, vec![]),
+        ]);
+        let error = read_sightings(&store).expect_err("refused");
+        let ReadSightingsError::Twins(refused) = error else {
+            panic!("not the error of two sightings of one identity: {error:?}");
+        };
+        assert!(matches!(refused, KeptSightingsError::SameIdentity(_)));
+    }
+}

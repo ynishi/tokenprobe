@@ -1,9 +1,11 @@
 //! The ports of the ledger: what the use cases need from the outside world.
 //!
-//! The use cases in [`super::ingest`], [`super::import`] and [`super::calls`]
-//! decide with the domain and reach the world only through the traits declared
-//! here, so that the same code runs over files, over a test double or over a
-//! database later (ADR-38). The implementations live in [`crate::infra`].
+//! The use cases in [`super::ingest`], [`super::import`], [`super::calls`] and
+//! [`super::hook`] decide with the domain and reach the world only through the
+//! traits declared here, so that the same code runs over files, over a test
+//! double or over a database later (ADR-38). The implementations live in
+//! [`crate::infra`]. The ports of the hooks before and after a tool call, and
+//! the values their reader hands over, are in [`hook`].
 //!
 //! ```text
 //!   import ──read────────> TranscriptSource  facts, unreadable inputs, ignored lines
@@ -21,6 +23,12 @@
 //!          ──received────> DifferingLog    every observation set apart, whole
 //!          ──kind_of─────> KindReader      the kind the event of a fact says
 //!          ──source──────> KindReader      what the kinds were read with
+//!
+//!   hook   ──open────────> Repositories    the repository a hook ran in (module hook)
+//!          ──marks, now, candidates, tail──> Repository
+//!          ──put_mark────> MarkStore       keeps the mark before a tool call
+//!          ──put_sighting> SightingStore   keeps the sighting after it
+//!          ──record──────> UnreadableLog   keeps a hook input that cannot be read
 //! ```
 //!
 //! Invariants:
@@ -71,6 +79,8 @@
 //! - [`SourceError::NotATranscript`]: the path given is not something the
 //!   adapter reads; the reason says what it is, and the adapter's own
 //!   documentation says what it takes.
+
+pub mod hook;
 
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::kind::EventKind;
@@ -233,18 +243,15 @@ impl Envelope {
     }
 }
 
-/// What [`FactStore::put`] found at the key of the observation.
+/// What a put found under the key of the value: [`FactStore::put`] of an
+/// observation, and the puts of a mark and of a sighting in [`hook`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one value per received fact, consumed at once; boxing would only add an allocation"
-)]
-pub enum PutOutcome {
-    /// The key was free and the observation is stored.
+pub enum PutOutcome<T = Observation> {
+    /// The key was free and the value is stored.
     Created,
-    /// The key was taken; this is the observation stored under it, and the
-    /// given one was not stored.
-    Exists(Observation),
+    /// The key was taken; this is the value stored under it, and the given one
+    /// was not stored.
+    Exists(T),
 }
 
 /// Why a store or a log could not do what it was asked.

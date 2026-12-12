@@ -17,6 +17,10 @@
 //!   [`ports::PutOutcome`], [`ports::TranscriptBatch`], [`ports::EventBatch`],
 //!   [`ports::IgnoredLines`], [`ports::IgnoredEvents`],
 //!   [`ports::UnreadableInput`]) with their errors.
+//! - [`ports::hook`]: the ports of the hooks before and after a tool call
+//!   ([`ports::hook::Repositories`], [`ports::hook::Repository`],
+//!   [`ports::hook::MarkStore`], [`ports::hook::SightingStore`]) and the value a
+//!   hook's reader hands over ([`ports::hook::HookRead`]).
 //! - [`ingest`]: receive facts and keep them once each, setting a fact that
 //!   differs from the stored one apart.
 //! - [`import`]: read a source of past calls, record what it could not read,
@@ -27,11 +31,16 @@
 //! - [`calls`]: read the ledger and build [`crate::domain::call::Calls`], the
 //!   one way in for every figure, with the kind of each call's event as a
 //!   [`ports::KindReader`] reads it and the list the kinds were read with.
+//! - [`hook`]: take in a hook before a tool call (keep the mark of each journal
+//!   of HEAD) and a hook after it (keep the commit sighting, when it is worth
+//!   keeping), record an input that cannot be read, and read the sightings back
+//!   as the links take them.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
+pub mod hook;
 pub mod import;
 pub mod ingest;
 mod intake;

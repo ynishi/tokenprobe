@@ -1,14 +1,15 @@
 //! What a commit sighting claims and the evidence it rests on, and the links,
 //! the share linked and the replacements worked out from the sightings and the
 //! calls of the ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-66, ADR-70,
-//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-11; REQ-10, REQ-11).
+//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-11; REQ-10, REQ-11).
 //!
 //! ```text
 //! hook before a call:  HeadMark { key: CallKey { session, call }, marks: HeadMarks }
 //! hook after it:       CommitSighting { seen_at, content: SightingContent { run, call } }
 //!                        call: Identified { id, end, span } | Unidentified { end }
 //!                        end:  Succeeded(Printed*) | Failed
-//!                        span: NoMark | Journals(JournalSpans)
+//!                        span: NoMark | MarkElsewhere | RepositoryUnread
+//!                              | Journals(JournalSpans)
 //!
 //! SightingContent::claims --> SightingClaims
 //!   entries read as added, with places: JournalSpans::added        (ADR-61, ADR-68)
@@ -23,7 +24,9 @@
 //! Evidence::strength:  NamedAndAdded -> Record; the others -> Estimate
 //! SightingContent::compare: Same | Differs(fields)
 //! SightingContent::identity: ByCall(key) | ByContent(content)         (ADR-60)
-//! SightingContent::journals: NoCallId | NoMark | Read(spans)          (ADR-61)
+//! SightingContent::journals: NoCallId | NoMark | MarkElsewhere
+//!                            | RepositoryUnread | Read(spans)     (ADR-61, ADR-75)
+//! SightingContent::keeping:  Keep | Empty                         (ADR-75)
 //! HeadMark::compare:        Same | Differs(Key?, Journal(id)*)
 //! ```
 //!
@@ -45,8 +48,10 @@
 //!
 //! LinkShare::of(links): record | estimate | unlinked, over commits; ratio None over none
 //! Readings::of(sightings): by SightingContent::journals, sightings that read no
-//!                          journal; journals by what they said (JournalSpans::readings);
-//!                          the one place the counts are worked out
+//!                          journal, by why (no id, no mark, a mark of another
+//!                          repository, a repository not read); journals by what
+//!                          they said (JournalSpans::readings); the one place the
+//!                          counts are worked out
 //! ShortCounts::of(links): short hashes that name no commit, by reason, each
 //!                         sighting's once                                 (ADR-73)
 //! Replacements::of(sightings): amend entries held -> before, after, strength by standing
@@ -71,7 +76,12 @@
 //! - A sighting without the id of its call reads no journal, and a call that
 //!   failed has no output read: their types hold no such field. Whether a
 //!   sighting read the journals is [`sighting::SightingContent::journals`]
-//!   alone.
+//!   alone. A call whose mark was taken in another repository, or whose
+//!   repository could not be read, read none, and is told apart from a call that
+//!   found no mark (ADR-75).
+//! - Whether a sighting is worth keeping is [`sighting::SightingContent::keeping`]
+//!   alone, and the counts in [`links::Readings`] are over the sightings kept
+//!   (ADR-75).
 //! - A short hash whose answer could not be read is kept, apart from one that
 //!   resolved to no commit.
 //! - A call's span is decided by the module of journals

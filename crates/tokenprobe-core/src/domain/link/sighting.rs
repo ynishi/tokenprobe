@@ -1,6 +1,6 @@
 //! What the hooks of one tool call saw, as values: the mark kept before the call
 //! and the sighting made after it, and the rules that work on them (ADR-60,
-//! ADR-61, ADR-66, ADR-70, ADR-71).
+//! ADR-61, ADR-66, ADR-70, ADR-71, ADR-75).
 //!
 //! The module does not read a journal, resolve a short hash or tell a clock: the
 //! outcomes of the journals ([`JournalSpans`]) and the repository's answers
@@ -18,7 +18,9 @@
 //!     claims()   --> SightingClaims
 //!     compare()  --> Same | Differs(Run | Call | End | Span)*
 //!     identity() --> ByCall(CallKey) | ByContent(&SightingContent)
-//!     journals() --> NoCallId | NoMark | Read(&JournalSpans)
+//!     journals() --> NoCallId | NoMark | MarkElsewhere | RepositoryUnread
+//!                    | Read(&JournalSpans)
+//!     keeping()  --> Keep | Empty                              (ADR-75)
 //!   name()       --> Identified(CallKey) | Unidentified { run, seen_at }
 //! ```
 //!
@@ -26,6 +28,8 @@
 //!
 //! - Two sightings are compared by their content alone, so no function lists a
 //!   field it does not compare.
+//! - Whether a sighting is worth keeping is [`SightingContent::keeping`] alone
+//!   (ADR-75).
 //! - A [`HeadMark`] holds the marks of every journal, as [`HeadMarks`] does: its
 //!   comparison is of the key and of each journal.
 //!
@@ -37,7 +41,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::commit::{CommitHash, EntryKind, HashLookup, Resolved, ShortHash};
 use crate::domain::ids::{SessionId, ToolCallId};
-use crate::domain::journal::{HeadMarks, JournalId, JournalSpans, PlacedEntry};
+use crate::domain::journal::{
+    HeadMarks, JournalId, JournalReading, JournalSpans, Lost, NoPositionAtMark, NotRead, NowState,
+    PlacedEntry, Unread,
+};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::SeenRun;
 use crate::domain::time::Timestamp;
@@ -287,25 +294,101 @@ impl SightingContent {
 
     /// Whether the sighting read the journals, and what they said (ADR-61): the
     /// one match on [`SightedCall`] and [`CallSpan`] for it. The entries a
-    /// sighting holds and the counts of what was not read are made from it.
+    /// sighting holds, whether it is kept and the counts of what was not read are
+    /// made from it.
     pub fn journals(&self) -> JournalsRead<'_> {
         match &self.call {
             SightedCall::Unidentified { .. } => JournalsRead::NoCallId,
             SightedCall::Identified { span, .. } => match span {
                 CallSpan::NoMark => JournalsRead::NoMark,
+                CallSpan::MarkElsewhere => JournalsRead::MarkElsewhere,
+                CallSpan::RepositoryUnread => JournalsRead::RepositoryUnread,
                 CallSpan::Journals(spans) => JournalsRead::Read(spans),
             },
+        }
+    }
+
+    /// Whether the sighting is worth keeping (ADR-75): the one place this is
+    /// decided.
+    ///
+    /// It is [`Keeping::Keep`] when any of these holds, and [`Keeping::Empty`]
+    /// when none does:
+    ///
+    /// 1. The output of a call that succeeded named a short hash, answered or
+    ///    not.
+    /// 2. [`JournalSpans::added`] reads an entry of any kind, a move of HEAD
+    ///    included, in a call that succeeded or failed.
+    /// 3. Something that could hide a commit could not be told, by
+    ///    [`SightingContent::journals`]:
+    ///
+    ///    | journals | could not be told |
+    ///    |---|---|
+    ///    | `NoCallId` | never: the call is kept for 1 alone |
+    ///    | `NoMark`, `MarkElsewhere`, `RepositoryUnread` | always |
+    ///    | `Read` | when a journal gave the call no span for a reason in the next table |
+    ///
+    ///    | a journal gave no span, [`Unread`] | could not be told |
+    ///    |---|---|
+    ///    | `Kept(Lost(TooShort))`, `Kept(Lost(EntryDiffers))`, `Kept(WorktreeGone)`, `Kept(OffNow)`, `Kept(Unreadable)` | yes |
+    ///    | `NoPosition(Unreadable)`, `Unmarked(Unreadable)` | yes |
+    ///    | `NoPosition(Off)`, `NoPosition(NoEntries)`, `Unmarked(On)` | no |
+    ///
+    /// From a journal in one of the last three states nothing added during the
+    /// call is read (ADR-61), so a commit made there is drawn from the output
+    /// only and the state is no count worth keeping (ADR-75).
+    pub fn keeping(&self) -> Keeping {
+        if self.names_a_short_hash() || self.adds_an_entry() || self.leaves_untold() {
+            Keeping::Keep
+        } else {
+            Keeping::Empty
+        }
+    }
+
+    /// Whether the output of a call that succeeded named a short hash.
+    fn names_a_short_hash(&self) -> bool {
+        match self.call.end() {
+            CallEnd::Succeeded(printed) => !printed.is_empty(),
+            CallEnd::Failed => false,
+        }
+    }
+
+    /// Whether an entry of any kind was read as added.
+    fn adds_an_entry(&self) -> bool {
+        match self.journals() {
+            JournalsRead::NoCallId
+            | JournalsRead::NoMark
+            | JournalsRead::MarkElsewhere
+            | JournalsRead::RepositoryUnread => false,
+            JournalsRead::Read(spans) => !spans.added().is_empty(),
+        }
+    }
+
+    /// Whether something that could hide a commit could not be told.
+    fn leaves_untold(&self) -> bool {
+        match self.journals() {
+            JournalsRead::NoCallId => false,
+            JournalsRead::NoMark | JournalsRead::MarkElsewhere | JournalsRead::RepositoryUnread => {
+                true
+            }
+            JournalsRead::Read(spans) => spans
+                .readings()
+                .into_iter()
+                .any(|(_, reading)| journal_left_untold(reading)),
         }
     }
 
     /// The entries read as added that add a commit: the one match on the kind of
     /// an entry (ADR-70).
     ///
-    /// Empty for a sighting without the id of its call, or whose call found no
-    /// mark: no journal was read.
+    /// Empty for a sighting without the id of its call, whose call found no mark,
+    /// found one taken in another repository or could not read the repository: no
+    /// journal was read.
     fn held_entries(&self) -> Vec<PlacedEntry> {
         let spans = match self.journals() {
-            JournalsRead::NoCallId | JournalsRead::NoMark => return Vec::new(),
+            JournalsRead::NoCallId
+            | JournalsRead::NoMark
+            | JournalsRead::MarkElsewhere
+            | JournalsRead::RepositoryUnread => return Vec::new(),
             JournalsRead::Read(spans) => spans,
         };
         spans
@@ -366,6 +449,32 @@ fn evidence_of(
         (CallEnd::Succeeded(_), false, None) => None,
         (CallEnd::Failed, _, Some(held)) => Some(Evidence::AddedInFailedCall(held)),
         (CallEnd::Failed, _, None) => None,
+    }
+}
+
+/// Whether a journal that was read for the call, or gave it no span, left
+/// something that could hide a commit untold: the one match on [`Unread`] and the
+/// reasons in it for [`SightingContent::keeping`]. No arm is a catch-all, so a
+/// new state of a journal fails to compile here.
+fn journal_left_untold(reading: JournalReading) -> bool {
+    match reading {
+        JournalReading::Read => false,
+        JournalReading::Unread(why) => match why {
+            Unread::Kept(not_read) => match not_read {
+                NotRead::Lost(Lost::TooShort | Lost::EntryDiffers)
+                | NotRead::WorktreeGone
+                | NotRead::OffNow
+                | NotRead::Unreadable => true,
+            },
+            Unread::NoPosition(at_mark) => match at_mark {
+                NoPositionAtMark::Off | NoPositionAtMark::NoEntries => false,
+                NoPositionAtMark::Unreadable => true,
+            },
+            Unread::Unmarked(state) => match state {
+                NowState::On => false,
+                NowState::Unreadable => true,
+            },
+        },
     }
 }
 
@@ -433,6 +542,14 @@ impl SightedCall {
 pub enum CallSpan {
     /// No mark was found for the call: the journals were not read (ADR-61).
     NoMark,
+    /// A mark was found for the call, and it was taken in another repository
+    /// ([`MarkOrigin::Elsewhere`](crate::domain::journal::MarkOrigin::Elsewhere)):
+    /// this repository's journals were not read (ADR-75).
+    MarkElsewhere,
+    /// A mark was found for the call, and the repository could not be read at the
+    /// hook after it: neither where the mark was taken nor what any journal says
+    /// could be told, so no journal is said to have been read or not (ADR-75).
+    RepositoryUnread,
     /// What each journal said after the call (ADR-68).
     Journals(JournalSpans),
 }
@@ -445,8 +562,26 @@ pub enum JournalsRead<'a> {
     NoCallId,
     /// The call found no mark.
     NoMark,
+    /// The call found a mark taken in another repository: no journal was read
+    /// (ADR-75).
+    MarkElsewhere,
+    /// The call found a mark and the repository could not be read: no journal was
+    /// read (ADR-75).
+    RepositoryUnread,
     /// What each journal said after the call.
     Read(&'a JournalSpans),
+}
+
+/// Whether a sighting is worth keeping (ADR-75): made by
+/// [`SightingContent::keeping`] alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeping {
+    /// It names a short hash, adds an entry, or leaves something that could hide
+    /// a commit untold.
+    Keep,
+    /// It has none of these: it would claim nothing and say nothing that is
+    /// counted.
+    Empty,
 }
 
 /// How the call ended, as the hook after it was named (ADR-61).
@@ -465,7 +600,8 @@ pub enum Printed {
     /// The repository's answer (ADR-60); it holds the short hash asked.
     Answered(HashLookup),
     /// The repository's answer could not be read as an answer to this short hash
-    /// (`HashLookupError`); the short hash is kept, not dropped.
+    /// (`HashLookupError`), or the repository could not be asked; the short hash
+    /// is kept, not dropped.
     Unanswered(ShortHash),
 }
 
@@ -495,7 +631,9 @@ pub enum SightingField {
     Call,
     /// How the call ended, with the short hashes and the answers.
     End,
-    /// What the journals said after the call, or that nothing was read for it.
+    /// What the journals said after the call, or that nothing was read for it: no
+    /// mark, a mark of another repository, or a repository that could not be
+    /// read.
     Span,
 }
 
@@ -518,6 +656,7 @@ mod tests {
         JournalMark, JournalPlace, JournalsNow, NoPositionAtMark, Position, Tail,
     };
     use crate::domain::link::evidence::Strength;
+    use crate::domain::link::links::fixtures::{gained, spans_from};
     use crate::domain::observation::SeenPlace;
     use std::num::NonZeroU64;
 
@@ -642,8 +781,16 @@ mod tests {
         let cases = [
             ("no id of the call", unidentified(end())),
             ("no mark", identified(end(), CallSpan::NoMark)),
+            (
+                "a mark of another repository",
+                identified(end(), CallSpan::MarkElsewhere),
+            ),
+            (
+                "a repository that was not read",
+                identified(end(), CallSpan::RepositoryUnread),
+            ),
         ];
-        assert_eq!(cases.len(), 2);
+        assert_eq!(cases.len(), 4);
         for (name, content) in cases {
             assert!(content.held_entries().is_empty(), "{name}");
         }
@@ -905,15 +1052,178 @@ mod tests {
         let spans = spans_of(vec![(1, vec![made(Some(2), 3)])]);
         let with_journals = identified(succeeded(vec![]), CallSpan::Journals(spans.clone()));
         let no_mark = identified(succeeded(vec![]), CallSpan::NoMark);
+        let elsewhere = identified(succeeded(vec![]), CallSpan::MarkElsewhere);
+        let unread = identified(succeeded(vec![]), CallSpan::RepositoryUnread);
         let no_id = unidentified(succeeded(vec![]));
         let cases = [
             (no_id, JournalsRead::NoCallId),
             (no_mark, JournalsRead::NoMark),
+            (elsewhere, JournalsRead::MarkElsewhere),
+            (unread, JournalsRead::RepositoryUnread),
             (with_journals, JournalsRead::Read(&spans)),
         ];
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 5);
         for (index, (content, expected)) in cases.iter().enumerate() {
             assert_eq!(&content.journals(), expected, "case {index}");
+        }
+    }
+
+    /// A call that succeeded and named nothing, with this span.
+    fn quiet(span: CallSpan) -> SightingContent {
+        identified(succeeded(vec![]), span)
+    }
+
+    /// The span of a call whose only journal, journal 1, had `mark` and was
+    /// answered `answer` when it was asked.
+    fn journal_that(mark: JournalMark, answer: Tail) -> CallSpan {
+        CallSpan::Journals(spans_from(vec![(1, mark)], vec![], vec![(1, answer)]))
+    }
+
+    /// The span of a call whose journal 1 was read and added nothing, beside
+    /// journal 2, which had no mark and is found in `state`.
+    fn beside_unmarked(state: NowState) -> CallSpan {
+        CallSpan::Journals(spans_from(
+            vec![(1, kept_at_three())],
+            vec![(2, state)],
+            vec![(1, gained(vec![]))],
+        ))
+    }
+
+    #[test]
+    fn a_call_is_kept_for_what_its_output_named_or_what_was_added() {
+        let nothing = || one_journal(vec![]);
+        let unanswered = Printed::Unanswered(short_of(&object(5), 7));
+        let cases = [
+            (
+                "nothing named, added or untold",
+                quiet(nothing()),
+                Keeping::Empty,
+            ),
+            (
+                "an answered short hash",
+                identified(succeeded(vec![answered(3)]), nothing()),
+                Keeping::Keep,
+            ),
+            (
+                "an unanswered short hash",
+                identified(succeeded(vec![unanswered.clone()]), nothing()),
+                Keeping::Keep,
+            ),
+            (
+                "failed, an entry added",
+                identified(CallEnd::Failed, one_journal(vec![made(Some(2), 3)])),
+                Keeping::Keep,
+            ),
+            (
+                "failed, nothing added",
+                identified(CallEnd::Failed, nothing()),
+                Keeping::Empty,
+            ),
+            (
+                "succeeded, an entry added",
+                quiet(one_journal(vec![made(Some(2), 3)])),
+                Keeping::Keep,
+            ),
+            (
+                "succeeded, only a move of HEAD added",
+                quiet(one_journal(vec![checked_out(Some(2), 3)])),
+                Keeping::Keep,
+            ),
+            (
+                "no id of the call, a short hash printed",
+                unidentified(succeeded(vec![unanswered])),
+                Keeping::Keep,
+            ),
+            (
+                "no id of the call, nothing printed",
+                unidentified(succeeded(vec![])),
+                Keeping::Empty,
+            ),
+            (
+                "no id of the call, failed",
+                unidentified(CallEnd::Failed),
+                Keeping::Empty,
+            ),
+        ];
+        assert_eq!(cases.len(), 10);
+        for (name, content, expected) in cases {
+            assert_eq!(content.keeping(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_leaves_something_that_could_hide_a_commit_untold_is_kept() {
+        let kept = kept_at_three;
+        let unreadable_mark = JournalMark::NoPosition(NoPositionAtMark::Unreadable);
+        let among_read = CallSpan::Journals(spans_from(
+            vec![(1, kept()), (2, kept())],
+            vec![],
+            vec![(1, gained(vec![])), (2, Tail::Unreadable)],
+        ));
+        let cases = [
+            ("no mark", CallSpan::NoMark),
+            ("a mark of another repository", CallSpan::MarkElsewhere),
+            ("a repository not read", CallSpan::RepositoryUnread),
+            (
+                "a position lost: the journal ends before it",
+                journal_that(kept(), Tail::Entries(vec![])),
+            ),
+            (
+                "a position lost: the entry there differs",
+                journal_that(kept(), Tail::Entries(vec![made(Some(5), 6)])),
+            ),
+            ("a worktree gone", journal_that(kept(), Tail::WorktreeGone)),
+            ("a journal now off", journal_that(kept(), Tail::Off)),
+            (
+                "a journal unreadable now",
+                journal_that(kept(), Tail::Unreadable),
+            ),
+            (
+                "a journal whose mark could not be read",
+                journal_that(unreadable_mark, Tail::Unreadable),
+            ),
+            (
+                "a journal with no mark, whose state could not be told",
+                beside_unmarked(NowState::Unreadable),
+            ),
+            ("one journal among others that were read", among_read),
+        ];
+        assert_eq!(cases.len(), 11);
+        for (name, span) in cases {
+            assert_eq!(quiet(span).keeping(), Keeping::Keep, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_whose_journals_gave_no_span_in_a_state_with_nothing_to_count_is_empty() {
+        let mark = JournalMark::NoPosition;
+        let all = CallSpan::Journals(spans_from(
+            vec![
+                (1, mark(NoPositionAtMark::Off)),
+                (2, mark(NoPositionAtMark::NoEntries)),
+                (3, kept_at_three()),
+            ],
+            vec![(4, NowState::On)],
+            vec![(3, gained(vec![]))],
+        ));
+        let cases = [
+            (
+                "a journal turned off at the mark",
+                journal_that(mark(NoPositionAtMark::Off), Tail::Off),
+            ),
+            (
+                "a journal with no entry at the mark",
+                journal_that(mark(NoPositionAtMark::NoEntries), Tail::Off),
+            ),
+            (
+                "a journal with no mark, found on",
+                beside_unmarked(NowState::On),
+            ),
+            ("all of them, and a journal read", all),
+        ];
+        assert_eq!(cases.len(), 4);
+        for (name, span) in cases {
+            assert_eq!(quiet(span).keeping(), Keeping::Empty, "{name}");
         }
     }
 
