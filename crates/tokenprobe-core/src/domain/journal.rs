@@ -7,7 +7,10 @@
 //! which entry makes a commit a call made, which run made it, or whether a call
 //! has a span in a journal that had a position and is found gone, turned off or
 //! unreadable after the call. It hands those outcomes on, apart from one
-//! another and with the position, to the rule that works out links.
+//! another and with the position, to the rule that works out links. Which entry
+//! adds a commit is decided in [`crate::domain::link`]; which run made it, and
+//! whether a call has a span in a journal that is gone, off or unreadable, are
+//! for the rule over all sightings, which is not in this module.
 //!
 //! ```text
 //! before the call                          after the call
@@ -27,6 +30,8 @@
 //!                                                          | WorktreeGone | OffNow | Unreadable }
 //!                                               NoPosition(Off | NoEntries | Unreadable)  the mark's value
 //!                                             unmarked: On | Unreadable
+//!                                           added() -> PlacedEntry*   the entries read as
+//!                                             added, each with its place
 //! ```
 //!
 //! Invariants:
@@ -53,6 +58,11 @@
 //!   call no span (ADR-61).
 //! - The reasons a mark kept no position are listed once, in
 //!   [`NoPositionAtMark`]; the mark and the outcome hold the same value.
+//! - The place of the entry added at index `i` is [`JournalPlace::after`]`(i)` of
+//!   the position, and [`JournalSpans::added`] gives each entry that place. An
+//!   outcome holds entries added only when the place of the last one fits a
+//!   [`JournalPlace`], which one private function states (`last_place`): a
+//!   reading past it is `Unreadable` (ADR-70), and `restore` refuses one.
 //!
 //! What the types do not close, and the edge keeps: a reading that starts from
 //! another place than the one asked, a [`Tail`] of the wrong variant, a state of
@@ -76,6 +86,8 @@
 //!   entries added for the call, so it is drawn from the call's output only.
 //! - Places are counted from the oldest entry and move when older entries
 //!   expire; a place names an entry only within one journal and one span.
+//! - A reading whose entries added would be at places past the largest a place
+//!   holds is taken as unreadable. No journal reaches it.
 //! - A worktree that is removed and made again at one path has one
 //!   [`JournalId`]; the comparison of the position usually finds it lost, and
 //!   does not always.
@@ -87,6 +99,9 @@
 //!   paths one id. Find where the id is made.
 //! - [`JournalSpansError::Duplicate`]: a store holds one journal twice, or in
 //!   both parts. [`HeadMarks::since`] makes no such value, so the file is
+//!   damaged or the code that puts the outcomes back is wrong.
+//! - [`JournalSpansError::PlaceOverflow`]: a store holds entries added past the
+//!   largest place. [`HeadMarks::since`] makes no such value, so the file is
 //!   damaged or the code that puts the outcomes back is wrong.
 //!
 //! No marks, and no marked journal among the outcomes, are not errors: the
@@ -393,7 +408,8 @@ pub enum MarkedOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeptOutcome {
     /// The position held. The entries added since, oldest first, none included;
-    /// the entry at index `i` is at `at.after(i)`.
+    /// the entry at index `i` is at `at.after(i)`, which is never `None` for an
+    /// outcome made or restored here.
     Added(Vec<JournalEntry>),
     /// The position was lost: nothing is read as added, and the call has no span
     /// in the journal (ADR-61).
@@ -402,8 +418,11 @@ pub enum KeptOutcome {
     WorktreeGone,
     /// The worktree is there and its journal is turned off now.
     OffNow,
-    /// The journal could not be read. The other journals are kept as they are
-    /// (ADR-64: the hook takes in what it can).
+    /// The journal could not be read: the edge failed to read it, and why is the
+    /// edge's to report, not kept; or it was read and its entries added would
+    /// lie at places past the largest a place holds, which is taken as not read
+    /// (ADR-70). The other journals are kept as they are (ADR-64: the hook takes
+    /// in what it can).
     Unreadable,
 }
 
@@ -434,6 +453,32 @@ pub struct JournalSpans {
     unmarked: BTreeMap<JournalId, NowState>,
 }
 
+/// One entry read as added, with the journal and the place it is at: the three
+/// that name one entry (ADR-68). Made only by [`JournalSpans::added`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedEntry {
+    journal: JournalId,
+    place: JournalPlace,
+    entry: JournalEntry,
+}
+
+impl PlacedEntry {
+    /// The journal the entry was added to.
+    pub fn journal(&self) -> &JournalId {
+        &self.journal
+    }
+
+    /// The place of the entry in its journal.
+    pub fn place(&self) -> JournalPlace {
+        self.place
+    }
+
+    /// The entry.
+    pub fn entry(&self) -> &JournalEntry {
+        &self.entry
+    }
+}
+
 impl JournalSpans {
     /// The outcomes as a store kept them. Only the mapper that restores a kept
     /// fact calls it; a new outcome is made by [`HeadMarks::since`] alone.
@@ -441,8 +486,11 @@ impl JournalSpans {
     ///
     /// # Errors
     ///
-    /// [`JournalSpansError::Duplicate`]: one journal given twice, in one part or
-    /// in both.
+    /// - [`JournalSpansError::Duplicate`]: one journal given twice, in one part or
+    ///   in both.
+    /// - [`JournalSpansError::PlaceOverflow`]: a journal's entries added would lie
+    ///   past the largest place a place holds, which [`HeadMarks::since`] never
+    ///   makes.
     pub fn restore(
         marked: NonEmpty<(JournalId, MarkedOutcome)>,
         unmarked: Vec<(JournalId, NowState)>,
@@ -460,6 +508,16 @@ impl JournalSpans {
                 return Err(JournalSpansError::Duplicate(*journal));
             }
         }
+        for (journal, outcome) in &marked {
+            if let MarkedOutcome::Kept {
+                at,
+                outcome: KeptOutcome::Added(entries),
+            } = outcome
+                && last_place(*at, entries.len()).is_none()
+            {
+                return Err(JournalSpansError::PlaceOverflow(*journal));
+            }
+        }
         Ok(JournalSpans { marked, unmarked })
     }
 
@@ -472,6 +530,48 @@ impl JournalSpans {
     pub fn unmarked(&self) -> &BTreeMap<JournalId, NowState> {
         &self.unmarked
     }
+
+    /// The entries read as added, each with its place, journal by journal in the
+    /// order of the identifiers and, within one, oldest first. Only a journal
+    /// whose position held has any (ADR-61, ADR-68). The place of the entry at
+    /// index `i` is `at.after(i)`.
+    ///
+    /// It relies on `last_place` having given `Some` for every `Added` outcome,
+    /// which [`HeadMarks::since`] and [`JournalSpans::restore`] make sure of, so
+    /// every entry gets its place.
+    pub fn added(&self) -> Vec<PlacedEntry> {
+        let mut placed = Vec::new();
+        for (journal, marked) in &self.marked {
+            let (at, entries) = match marked {
+                MarkedOutcome::Kept {
+                    at,
+                    outcome: KeptOutcome::Added(entries),
+                } => (*at, entries),
+                MarkedOutcome::Kept {
+                    outcome:
+                        KeptOutcome::Lost(Lost::TooShort | Lost::EntryDiffers)
+                        | KeptOutcome::WorktreeGone
+                        | KeptOutcome::OffNow
+                        | KeptOutcome::Unreadable,
+                    ..
+                }
+                | MarkedOutcome::NoPosition(
+                    NoPositionAtMark::Off
+                    | NoPositionAtMark::NoEntries
+                    | NoPositionAtMark::Unreadable,
+                ) => continue,
+            };
+            let places = std::iter::successors(at.after(0), |place| place.after(0));
+            for (place, entry) in places.zip(entries) {
+                placed.push(PlacedEntry {
+                    journal: *journal,
+                    place,
+                    entry: entry.clone(),
+                });
+            }
+        }
+        placed
+    }
 }
 
 /// Why a set of outcomes cannot be put back.
@@ -480,6 +580,10 @@ pub enum JournalSpansError {
     /// One journal has two outcomes: given twice in one part, or in both.
     #[error("a journal has two outcomes")]
     Duplicate(JournalId),
+    /// A journal's entries added would be at places past the largest a place
+    /// holds; [`HeadMarks::since`] makes no such value.
+    #[error("a journal's entries added are past the largest place")]
+    PlaceOverflow(JournalId),
 }
 
 /// The items by journal, or the first journal that comes twice.
@@ -506,8 +610,24 @@ fn judge(position: &Position, tail: Tail) -> KeptOutcome {
     }
 }
 
+/// The place of the newest entry read from a position at `at` with `added`
+/// entries after it: `at` when none was added, else `at.after(added - 1)`.
+/// `None` when that place would be past the largest a place holds.
+///
+/// The one statement of when the entries added fit the journal's count; the place
+/// itself is [`JournalPlace::after`]'s.
+fn last_place(at: JournalPlace, added: usize) -> Option<JournalPlace> {
+    if added == 0 {
+        return Some(at);
+    }
+    u64::try_from(added - 1)
+        .ok()
+        .and_then(|index| at.after(index))
+}
+
 /// The entries read from the position kept: lost when there is none or the
-/// first is not the entry kept, else the entries after the first.
+/// first is not the entry kept, unreadable when the entries after the first lie
+/// past the largest place a place holds, else the entries after the first.
 fn judge_entries(position: &Position, entries: Vec<JournalEntry>) -> KeptOutcome {
     let mut entries = entries.into_iter();
     let Some(first) = entries.next() else {
@@ -516,13 +636,39 @@ fn judge_entries(position: &Position, entries: Vec<JournalEntry>) -> KeptOutcome
     if first != position.newest {
         return KeptOutcome::Lost(Lost::EntryDiffers);
     }
-    KeptOutcome::Added(entries.collect())
+    let added: Vec<JournalEntry> = entries.collect();
+    if last_place(position.newest_at, added.len()).is_none() {
+        return KeptOutcome::Unreadable;
+    }
+    KeptOutcome::Added(added)
+}
+
+/// Builders of placed entries for tests in this crate: a [`PlacedEntry`] is made
+/// by [`JournalSpans::added`] alone, and a test of a rule that takes one needs
+/// one without a journal to read it from.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    /// The entry `entry` of `journal`, at `place`.
+    pub(crate) fn placed(
+        journal: JournalId,
+        place: JournalPlace,
+        entry: JournalEntry,
+    ) -> PlacedEntry {
+        PlacedEntry {
+            journal,
+            place,
+            entry,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::placed as placed_entry;
     use super::*;
-    use crate::domain::commit::fixtures::{amended, moved};
+    use crate::domain::commit::fixtures::{amended, checked_out, made};
 
     fn journal(byte: u8) -> JournalId {
         JournalId::from_sha256(&[byte; 32])
@@ -643,8 +789,8 @@ mod tests {
     /// `JournalsNow` lists the journal, except a journal with no mark that is not
     /// listed at all (it appears nowhere).
     fn rule_cases() -> Vec<Case> {
-        let newest = moved(Some(1), 2);
-        let rest = vec![moved(Some(2), 3), moved(Some(3), 4)];
+        let newest = made(Some(1), 2);
+        let rest = vec![made(Some(2), 3), made(Some(3), 4)];
         let mut with_rest = vec![newest.clone()];
         with_rest.extend(rest.clone());
         let too_short = KeptOutcome::Lost(Lost::TooShort);
@@ -745,8 +891,8 @@ mod tests {
 
     #[test]
     fn every_journal_is_said_in_its_own_part() {
-        let newest = moved(Some(1), 2);
-        let added = moved(Some(2), 3);
+        let newest = made(Some(1), 2);
+        let added = made(Some(2), 3);
         let head = marks(vec![
             (journal(1), kept(2, &newest)),
             (journal(2), off()),
@@ -799,7 +945,7 @@ mod tests {
 
     #[test]
     fn a_journal_with_a_position_is_read_when_nothing_is_listed_now() {
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let head = marks(vec![
             (journal(1), kept(2, &newest)),
             (journal(2), kept(5, &newest)),
@@ -813,7 +959,7 @@ mod tests {
 
     #[test]
     fn journals_are_read_in_order_each_from_its_own_position() {
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let head = marks(vec![
             (journal(2), kept(5, &newest)),
             (journal(1), kept(3, &newest)),
@@ -825,7 +971,7 @@ mod tests {
 
     #[test]
     fn a_journal_that_cannot_be_read_does_not_stop_the_others() {
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let head = marks(vec![
             (journal(1), kept(2, &newest)),
             (journal(2), kept(3, &newest)),
@@ -854,7 +1000,7 @@ mod tests {
 
     #[test]
     fn a_marked_journal_listed_now_is_not_in_the_unmarked_part() {
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let marks_given = [off(), empty(), blind(), kept(2, &newest)];
         for (index, mark) in marks_given.into_iter().enumerate() {
             for state in [NowState::On, NowState::Unreadable] {
@@ -906,7 +1052,7 @@ mod tests {
         let blind_outcome = MarkedOutcome::NoPosition(NoPositionAtMark::Unreadable);
 
         // What the rule made for a small set of journals, taken apart.
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let head = marks(vec![(journal(1), kept(2, &newest)), (journal(2), off())]);
         let mut answers = BTreeMap::new();
         answers.insert(journal(1), Tail::Entries(vec![newest.clone()]));
@@ -977,36 +1123,45 @@ mod tests {
     #[test]
     fn a_reading_one_entry_off_is_a_lost_position_except_where_nothing_can_tell() {
         let lost = |n: u64| kept_outcome(n, KeptOutcome::Lost(Lost::EntryDiffers));
-        let two_kept = KeptOutcome::Added(vec![moved(Some(2), 2), moved(Some(2), 3)]);
-        let one_kept = KeptOutcome::Added(vec![moved(Some(2), 3)]);
-        let after_expiry = KeptOutcome::Added(vec![moved(Some(1), 2)]);
+        let two_kept = KeptOutcome::Added(vec![made(Some(2), 2), made(Some(2), 3)]);
+        let one_kept = KeptOutcome::Added(vec![made(Some(2), 3)]);
+        let after_expiry = KeptOutcome::Added(vec![made(Some(1), 2)]);
         let rows = vec![
             OffByOne {
                 name: "early: the first entry differs",
                 at: 3,
-                newest: moved(Some(1), 2),
-                read: vec![moved(Some(0), 1), moved(Some(1), 2), moved(Some(2), 3)],
+                newest: made(Some(1), 2),
+                read: vec![made(Some(0), 1), made(Some(1), 2), made(Some(2), 3)],
                 expected: lost(3),
             },
             OffByOne {
                 name: "late, after an entry that moved HEAD to where it was",
                 at: 2,
-                newest: moved(Some(1), 2),
-                read: vec![moved(Some(2), 2), moved(Some(2), 3)],
+                newest: made(Some(1), 2),
+                read: vec![made(Some(2), 2), made(Some(2), 3)],
                 expected: lost(2),
             },
             OffByOne {
                 name: "early, the entry kept is one that moved HEAD to where it was",
                 at: 3,
-                newest: moved(Some(2), 2),
-                read: vec![moved(Some(1), 2), moved(Some(2), 2), moved(Some(2), 3)],
+                newest: made(Some(2), 2),
+                read: vec![made(Some(1), 2), made(Some(2), 2), made(Some(2), 3)],
                 expected: lost(3),
             },
             OffByOne {
                 name: "the same place, an amend or not",
                 at: 2,
-                newest: moved(Some(1), 2),
+                newest: made(Some(1), 2),
                 read: vec![amended(1, 2)],
+                expected: lost(2),
+            },
+            // The comparison of a position looks at whether the entry only moved
+            // HEAD too (ADR-70).
+            OffByOne {
+                name: "the same place, moved or not",
+                at: 2,
+                newest: made(Some(2), 2),
+                read: vec![checked_out(Some(2), 2)],
                 expected: lost(2),
             },
             // The limit of the module doc: two equal entries next to each other,
@@ -1015,8 +1170,8 @@ mod tests {
             OffByOne {
                 name: "limit: equal entries next to each other, early",
                 at: 4,
-                newest: moved(Some(2), 2),
-                read: vec![moved(Some(2), 2), moved(Some(2), 2), moved(Some(2), 3)],
+                newest: made(Some(2), 2),
+                read: vec![made(Some(2), 2), made(Some(2), 2), made(Some(2), 3)],
                 expected: kept_outcome(4, two_kept),
             },
             // The limit of the module doc: the same, read one entry late. One
@@ -1025,8 +1180,8 @@ mod tests {
             OffByOne {
                 name: "limit: equal entries next to each other, late",
                 at: 3,
-                newest: moved(Some(2), 2),
-                read: vec![moved(Some(2), 2), moved(Some(2), 3)],
+                newest: made(Some(2), 2),
+                read: vec![made(Some(2), 2), made(Some(2), 3)],
                 expected: kept_outcome(3, one_kept),
             },
             // The limit of the module doc: older entries expired during the call
@@ -1037,12 +1192,12 @@ mod tests {
             OffByOne {
                 name: "limit: older entries expired, an equal entry at the place",
                 at: 2,
-                newest: moved(Some(1), 1),
-                read: vec![moved(Some(1), 1), moved(Some(1), 2)],
+                newest: made(Some(1), 1),
+                read: vec![made(Some(1), 1), made(Some(1), 2)],
                 expected: kept_outcome(2, after_expiry),
             },
         ];
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 8);
         for row in rows {
             let name = row.name;
             let head = marks(vec![(journal(1), kept(row.at, &row.newest))]);
@@ -1071,9 +1226,230 @@ mod tests {
         }
     }
 
+    /// One row of the table of what `added` returns: the mark of the journal
+    /// (none: a journal with no mark, beside another that has one), how
+    /// `JournalsNow` lists it, what the reader answers, and the entries read as
+    /// added.
+    struct AddedRow {
+        name: &'static str,
+        mark: Option<JournalMark>,
+        listed: Option<NowState>,
+        tail: Option<Tail>,
+        expected: Vec<PlacedEntry>,
+    }
+
+    fn placed(journal: JournalId, at: u64, entry: &JournalEntry) -> PlacedEntry {
+        placed_entry(journal, place(at), entry.clone())
+    }
+
+    #[test]
+    fn only_a_journal_whose_position_held_has_entries_read_as_added() {
+        let target = journal(1);
+        let newest = made(Some(1), 2);
+        let added = made(Some(2), 3);
+        let rows = vec![
+            AddedRow {
+                name: "kept, the position held, one entry added",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![newest.clone(), added.clone()])),
+                expected: vec![placed(target, 4, &added)],
+            },
+            AddedRow {
+                name: "kept, lost: too short",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![])),
+                expected: vec![],
+            },
+            AddedRow {
+                name: "kept, lost: the entry differs",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Entries(vec![amended(1, 2), added.clone()])),
+                expected: vec![],
+            },
+            AddedRow {
+                name: "kept, the worktree is gone",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::WorktreeGone),
+                expected: vec![],
+            },
+            AddedRow {
+                name: "kept, off now",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Off),
+                expected: vec![],
+            },
+            AddedRow {
+                name: "kept, unreadable",
+                mark: Some(kept(3, &newest)),
+                listed: None,
+                tail: Some(Tail::Unreadable),
+                expected: vec![],
+            },
+            AddedRow {
+                name: "no position: off",
+                mark: Some(off()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: vec![],
+            },
+            AddedRow {
+                name: "no position: no entries",
+                mark: Some(empty()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: vec![],
+            },
+            AddedRow {
+                name: "no position: unreadable",
+                mark: Some(blind()),
+                listed: Some(NowState::On),
+                tail: None,
+                expected: vec![],
+            },
+            AddedRow {
+                name: "no mark, on now",
+                mark: None,
+                listed: Some(NowState::On),
+                tail: None,
+                expected: vec![],
+            },
+            AddedRow {
+                name: "no mark, unreadable now",
+                mark: None,
+                listed: Some(NowState::Unreadable),
+                tail: None,
+                expected: vec![],
+            },
+        ];
+        assert_eq!(rows.len(), 11);
+        for row in rows {
+            let (marked_id, mark) = match row.mark {
+                Some(mark) => (target, mark),
+                None => (journal(2), off()),
+            };
+            let head = marks(vec![(marked_id, mark)]);
+            let listed = match row.listed {
+                Some(state) => vec![(target, state)],
+                None => vec![],
+            };
+            let mut answers = BTreeMap::new();
+            if let Some(tail) = row.tail {
+                answers.insert(target, tail);
+            }
+            let (spans, _) = run(&head, &now(listed), &answers);
+            assert_eq!(spans.added(), row.expected, "{}", row.name);
+        }
+    }
+
+    #[test]
+    fn entries_read_as_added_come_journal_by_journal_each_at_its_place() {
+        let newest = made(Some(1), 2);
+        let (a, b) = (made(Some(2), 3), made(Some(3), 4));
+        let (c, d) = (made(Some(2), 5), made(Some(5), 6));
+        let head = marks(vec![
+            (journal(2), kept(7, &newest)),
+            (journal(1), kept(3, &newest)),
+        ]);
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            journal(1),
+            Tail::Entries(vec![newest.clone(), a.clone(), b.clone()]),
+        );
+        answers.insert(
+            journal(2),
+            Tail::Entries(vec![newest.clone(), c.clone(), d.clone()]),
+        );
+        let (spans, _) = run(&head, &now(vec![]), &answers);
+        let expected = vec![
+            placed(journal(1), 4, &a),
+            placed(journal(1), 5, &b),
+            placed(journal(2), 8, &c),
+            placed(journal(2), 9, &d),
+        ];
+        assert_eq!(spans.added(), expected);
+        let first = spans.added().remove(0);
+        assert_eq!(first.journal(), &journal(1));
+        assert_eq!(first.place(), place(4));
+        assert_eq!(first.entry(), &a);
+    }
+
+    #[test]
+    fn a_reading_whose_entries_lie_past_the_largest_place_is_unreadable() {
+        let newest = made(Some(1), 2);
+        let head = marks(vec![(journal(1), kept(u64::MAX, &newest))]);
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            journal(1),
+            Tail::Entries(vec![newest.clone(), made(Some(2), 3)]),
+        );
+        let (spans, _) = run(&head, &now(vec![]), &answers);
+        let expected = kept_outcome(u64::MAX, KeptOutcome::Unreadable);
+        assert_eq!(spans.marked().get(&journal(1)), Some(&expected));
+        assert!(spans.added().is_empty());
+    }
+
+    #[test]
+    fn a_reading_with_no_entry_added_at_the_largest_place_is_still_read() {
+        let newest = made(Some(1), 2);
+        let head = marks(vec![(journal(1), kept(u64::MAX, &newest))]);
+        let mut answers = BTreeMap::new();
+        answers.insert(journal(1), Tail::Entries(vec![newest.clone()]));
+        let (spans, _) = run(&head, &now(vec![]), &answers);
+        let expected = kept_outcome(u64::MAX, KeptOutcome::Added(vec![]));
+        assert_eq!(spans.marked().get(&journal(1)), Some(&expected));
+    }
+
+    #[test]
+    fn restore_refuses_entries_added_past_the_largest_place() {
+        let outcome = kept_outcome(u64::MAX, KeptOutcome::Added(vec![made(Some(2), 3)]));
+        let marked = NonEmpty::new(vec![(journal(1), outcome)]).expect("a marked journal");
+        let got = JournalSpans::restore(marked, vec![]);
+        assert_eq!(got, Err(JournalSpansError::PlaceOverflow(journal(1))));
+    }
+
+    #[test]
+    fn the_last_place_is_where_the_newest_entry_added_is() {
+        // (the place of the position, the entries added, the place of the last)
+        let cases = [
+            (3, 0, Some(3)),
+            (3, 2, Some(5)),
+            (u64::MAX, 0, Some(u64::MAX)),
+            (u64::MAX - 1, 1, Some(u64::MAX)),
+            (u64::MAX, 1, None),
+        ];
+        assert_eq!(cases.len(), 5);
+        for (from, added, expected) in cases {
+            let got = last_place(place(from), added).map(|last| last.get().get());
+            assert_eq!(got, expected, "{added} added after {from}");
+        }
+    }
+
+    #[test]
+    fn entries_added_up_to_the_largest_place_are_all_given_their_places() {
+        let newest = made(Some(1), 2);
+        let (e1, e2) = (made(Some(2), 3), made(Some(3), 4));
+        let head = marks(vec![(journal(1), kept(u64::MAX - 2, &newest))]);
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            journal(1),
+            Tail::Entries(vec![newest.clone(), e1.clone(), e2.clone()]),
+        );
+        let (spans, _) = run(&head, &now(vec![]), &answers);
+        let expected = vec![
+            placed(journal(1), u64::MAX - 1, &e1),
+            placed(journal(1), u64::MAX, &e2),
+        ];
+        assert_eq!(spans.added(), expected);
+    }
+
     #[test]
     fn a_position_reads_back_its_place_and_its_entry() {
-        let newest = moved(Some(1), 2);
+        let newest = made(Some(1), 2);
         let position = at(5, newest.clone());
         assert_eq!(position.newest_at(), place(5));
         assert_eq!(position.newest(), &newest);

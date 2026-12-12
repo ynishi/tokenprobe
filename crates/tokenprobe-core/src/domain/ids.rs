@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! &str --TryFrom--> RequestId | MessageId | SessionId | PromptId
-//!                   | AgentId | ModelId
+//!                   | AgentId | ModelId | ToolCallId
 //!        \--------> IdError
 //!
 //! uuid::Uuid --ObservationId::from_uuid--> ObservationId
@@ -120,6 +120,11 @@ id_newtype!(
     /// The name of the model a call used, as the provider reports it.
     ModelId
 );
+id_newtype!(
+    /// The provider's id of one tool call: the hook after the call finds the
+    /// mark of the hook before it by this id and the session (ADR-61).
+    ToolCallId
+);
 
 /// The id a received observation is given, and the only thing that tells two
 /// observations of one key apart.
@@ -193,6 +198,17 @@ mod tests {
         let a = RequestId::try_from("a").expect("valid");
         let b = RequestId::try_from("b").expect("valid");
         assert!(a < b);
+    }
+
+    #[test]
+    fn a_tool_call_id_reads_back_unchanged() {
+        let id = ToolCallId::try_from("toolu_01").expect("valid");
+        assert_eq!(id.as_str(), "toolu_01");
+    }
+
+    #[test]
+    fn an_empty_tool_call_id_is_refused() {
+        assert_eq!(ToolCallId::try_from(""), Err(IdError::Empty));
     }
 
     #[test]
