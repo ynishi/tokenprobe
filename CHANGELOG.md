@@ -78,6 +78,20 @@ and this project adheres to
   journals by why they gave a call no span, and printed short hashes that name
   no commit, by reason. A journal that had a position and is found gone, turned
   off or unreadable gives the call no span. No command changes.
+- The hooks before and after a tool call in `tokenprobe-core`, as ports and use
+  cases: a repository, a store of marks and a store of commit sightings, the
+  value a hook's reader hands over, the hook before a call that keeps the mark
+  of each journal of HEAD, the hook after it that keeps a commit sighting, an
+  input that cannot be read recorded without its bytes, and the sightings read
+  back as the links take them. A sighting is kept when the call's output named
+  a short hash, when an entry was added to a journal, or, for a call with the
+  id of its tool call, when something that could hide a commit could not be
+  told: no mark found, a mark taken in another repository, a repository that
+  could not be read, a journal that had a position kept and gave the call no
+  span, or a journal whose state could not be told. A call in no repository
+  keeps none. A mark of another repository and a repository that could not be
+  read are counted once per sighting, apart from the journals. No command
+  changes.
 
 ### Changed
 
