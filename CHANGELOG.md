@@ -65,6 +65,11 @@ and this project adheres to
   each worktree's journal held before a tool call, and the one rule that says,
   for each journal after it, the entries added since, that the position was
   lost, or why nothing was read. No command changes.
+- Links in the domain of `tokenprobe-core`: what a commit sighting claims and
+  the evidence each claim rests on, the one rule that says a record from an
+  estimate, the entries added to a journal with their places, the comparison of
+  two sightings and of two marks, and the entry that only moved HEAD, which
+  adds no commit. No command changes.
 
 ### Changed
 
