@@ -4,7 +4,8 @@
 //!
 //! The module does not know git's words (`commit (amend):`, `rev-parse`): an
 //! edge translates them into these types. Which run a commit belongs to is not
-//! decided here.
+//! decided here. The position in a journal and what was added since it are in
+//! the `journal` module.
 //!
 //! ```text
 //! &str --TryFrom--> ObjectHash | ShortHash

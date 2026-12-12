@@ -61,6 +61,10 @@ and this project adheres to
   what a repository answered for a short hash and the one rule that resolves
   it, an entry of a journal of HEAD, and the run a hook names with the rule
   that matches it to a run of the ledger. No command changes.
+- The position in a journal of HEAD in the domain of `tokenprobe-core`: what
+  each worktree's journal held before a tool call, and the one rule that says,
+  for each journal after it, the entries added since, that the position was
+  lost, or why nothing was read. No command changes.
 
 ### Changed
 
