@@ -5,6 +5,8 @@
 //! transcript) said about one call. An [`Observation`] is a received fact with
 //! the id it was given on receipt: the unit a ledger keeps (ADR-40, TERM-18).
 //! A call is not a fact; it is built from observations in the `call` module.
+//! The module also holds the place an agent id tells ([`SeenPlace`]) and the run
+//! a hook names ([`SeenRun`]).
 //!
 //! ```text
 //! received Fact + ObservationId --Observation::new--> Observation
@@ -24,6 +26,14 @@
 //!
 //! Run::new(session, place)         a run: the session and the RunRef in it
 //!   Main of session A  !=  Main of session B
+//!
+//! SeenPlace::from_agent(agent): None    -> Main         the one place ADR-21's
+//!                               Some a  -> Agent a      "no agent id" is decided
+//! RunRef::from_ids(agent, parent) = from_agent(agent), then the parent
+//!
+//! SeenRun::new(session, place)          a hook's run: no parent (ADR-65)
+//! SeenRun::match_in(runs): same session, same place whatever the parent, each run once
+//!    none -> NoCalls   one -> One(Run)   two or more -> Several { first, rest }
 //! ```
 //!
 //! Invariants:
@@ -37,6 +47,13 @@
 //! - A run's parent is only named when the run itself is named: a parent
 //!   without an agent cannot be built (ADR-21).
 //! - [`RunRef`] is only the place of a run; the run is a [`Run`].
+//! - Whether an agent id makes a run the main run or an agent's run is decided
+//!   by [`SeenPlace::from_agent`] alone, so the path of events and transcripts
+//!   ([`RunRef::from_ids`]) and the path of a hook follow the same rule.
+//! - A [`SeenRun`] says no parent, and it meets the ledger's runs only through
+//!   [`SeenRun::match_in`]. A [`Run`] never holds an unknown parent.
+//! - A [`RunMatch::Several`] holds two or more runs, and the main place never
+//!   makes one: a session has one main run.
 //!
 //! # Errors
 //!
@@ -44,6 +61,8 @@
 //! agent id but no agent id for the run. The record is inconsistent; the
 //! adapter should report the run as `Main` only when it has no agent id at all,
 //! and otherwise give both ids or only the agent id.
+
+use std::collections::BTreeSet;
 
 use super::attributes::Attributes;
 use super::cost::ReportedCost;
@@ -123,6 +142,30 @@ pub enum RunRefError {
     ParentWithoutAgent,
 }
 
+/// Where a run sits in its session as far as an agent id tells it: the main run
+/// when there is none, that agent's run when there is one.
+///
+/// The parent is left unsaid. [`RunRef::from_ids`] adds it when a record carries
+/// it, and a hook input carries none (ADR-21, ADR-65).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SeenPlace {
+    /// No agent id: the main run.
+    Main,
+    /// This agent's run, whoever started it.
+    Agent(AgentId),
+}
+
+impl SeenPlace {
+    /// The place an optional agent id tells: the one place ADR-21's "no agent id
+    /// is the main run" is decided.
+    pub fn from_agent(agent: Option<AgentId>) -> SeenPlace {
+        match agent {
+            None => Self::Main,
+            Some(id) => Self::Agent(id),
+        }
+    }
+}
+
 /// Where a run sits in its session: the main run, or an agent and who started
 /// it (ADR-21, TERM-3).
 ///
@@ -149,22 +192,24 @@ impl RunRef {
     /// Places a run from the ids a record carries.
     ///
     /// This is the one place the pair of ids becomes a run, so an impossible
-    /// pair (a parent with no agent) is refused rather than guessed at.
+    /// pair (a parent with no agent) is refused rather than guessed at. Whether
+    /// the agent id makes the main run or an agent's is [`SeenPlace::from_agent`]'s
+    /// to decide.
     pub fn from_ids(
         agent: Option<AgentId>,
         parent: Option<AgentId>,
     ) -> Result<RunRef, RunRefError> {
-        match (agent, parent) {
-            (None, None) => Ok(Self::Main),
-            (Some(id), None) => Ok(Self::Agent {
+        match (SeenPlace::from_agent(agent), parent) {
+            (SeenPlace::Main, None) => Ok(Self::Main),
+            (SeenPlace::Main, Some(_)) => Err(RunRefError::ParentWithoutAgent),
+            (SeenPlace::Agent(id), None) => Ok(Self::Agent {
                 id,
                 parent: Parent::Main,
             }),
-            (Some(id), Some(parent)) => Ok(Self::Agent {
+            (SeenPlace::Agent(id), Some(parent)) => Ok(Self::Agent {
                 id,
                 parent: Parent::Agent(parent),
             }),
-            (None, Some(_)) => Err(RunRefError::ParentWithoutAgent),
         }
     }
 }
@@ -197,6 +242,82 @@ impl Run {
     pub fn place(&self) -> &RunRef {
         &self.place
     }
+}
+
+/// The run a hook names: its session and its place, without a parent (ADR-65).
+///
+/// It is not a [`Run`]: a run's parent is always known (ADR-21), and a hook's
+/// input does not carry one. It meets the runs of a ledger only through
+/// [`SeenRun::match_in`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SeenRun {
+    session: SessionId,
+    place: SeenPlace,
+}
+
+impl SeenRun {
+    /// The run at `place` in `session`, as a hook names it.
+    pub fn new(session: SessionId, place: SeenPlace) -> Self {
+        Self { session, place }
+    }
+
+    /// The session the hook names.
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// The place the hook's agent id tells.
+    pub fn place(&self) -> &SeenPlace {
+        &self.place
+    }
+
+    /// Which run of the ledger this is (ADR-65): the ledger's run of the same
+    /// session and the same agent id, whatever its parent, or the session's main
+    /// run for the main place.
+    ///
+    /// `runs` may name a run more than once, in any order: each run counts once,
+    /// and several are given in the order of [`Run`].
+    pub fn match_in<'a>(&self, runs: impl IntoIterator<Item = &'a Run>) -> RunMatch {
+        let matched: BTreeSet<&Run> = runs
+            .into_iter()
+            .filter(|run| run.session() == &self.session && seen_place(run.place()) == self.place)
+            .collect();
+        let mut matched = matched.into_iter().cloned();
+        match (matched.next(), matched.next()) {
+            (None, _) => RunMatch::NoCalls,
+            (Some(run), None) => RunMatch::One(run),
+            (Some(first), Some(second)) => RunMatch::Several {
+                first,
+                rest: NonEmpty::with_head(second, matched.collect()),
+            },
+        }
+    }
+}
+
+/// The place a ledger's run is seen as when its parent is not looked at.
+fn seen_place(place: &RunRef) -> SeenPlace {
+    match place {
+        RunRef::Main => SeenPlace::Main,
+        RunRef::Agent { id, .. } => SeenPlace::Agent(id.clone()),
+    }
+}
+
+/// Which run of the ledger a hook's run is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunMatch {
+    /// Exactly one run of the ledger.
+    One(Run),
+    /// No run of the ledger: the run has no calls there. ADR-65 keeps a link to
+    /// it and counts it as such.
+    NoCalls,
+    /// Two or more runs of the ledger: one agent id placed under different
+    /// parents.
+    Several {
+        /// The first run, in the order of [`Run`].
+        first: Run,
+        /// The others, in that order; there is at least one.
+        rest: NonEmpty<Run>,
+    },
 }
 
 /// One field of a [`Fact`], the unit of comparison between two facts.
@@ -770,6 +891,136 @@ mod tests {
                 Run::new(session("s1"), agent_place),
                 Run::new(session("s2"), RunRef::Main),
             ]
+        );
+    }
+
+    #[test]
+    fn no_agent_id_is_the_main_place() {
+        assert_eq!(SeenPlace::from_agent(None), SeenPlace::Main);
+    }
+
+    #[test]
+    fn an_agent_id_is_that_agents_place() {
+        assert_eq!(
+            SeenPlace::from_agent(Some(agent("a"))),
+            SeenPlace::Agent(agent("a"))
+        );
+    }
+
+    #[test]
+    fn from_ids_and_from_agent_name_the_same_place_without_a_parent() {
+        for id in [None, Some(agent("a"))] {
+            let place = RunRef::from_ids(id.clone(), None).expect("no parent is valid");
+            let run = Run::new(session("s1"), place);
+            let seen = SeenRun::new(session("s1"), SeenPlace::from_agent(id));
+            assert_eq!(seen.match_in([&run]), RunMatch::One(run.clone()));
+        }
+    }
+
+    fn main_run(in_session: &str) -> Run {
+        Run::new(session(in_session), RunRef::Main)
+    }
+
+    fn agent_run(in_session: &str, id: &str, parent: Option<&str>) -> Run {
+        let place = RunRef::from_ids(Some(agent(id)), parent.map(agent)).expect("valid");
+        Run::new(session(in_session), place)
+    }
+
+    fn seen_main(in_session: &str) -> SeenRun {
+        SeenRun::new(session(in_session), SeenPlace::Main)
+    }
+
+    fn seen_agent(in_session: &str, id: &str) -> SeenRun {
+        SeenRun::new(session(in_session), SeenPlace::Agent(agent(id)))
+    }
+
+    #[test]
+    fn a_seen_run_reads_back_its_session_and_place() {
+        let seen = seen_agent("s1", "a");
+        assert_eq!(seen.session(), &session("s1"));
+        assert_eq!(seen.place(), &SeenPlace::Agent(agent("a")));
+    }
+
+    #[test]
+    fn no_runs_is_no_calls() {
+        let none: [&Run; 0] = [];
+        assert_eq!(seen_main("s1").match_in(none), RunMatch::NoCalls);
+    }
+
+    #[test]
+    fn the_main_run_of_the_same_session_is_one() {
+        let main = main_run("s1");
+        assert_eq!(
+            seen_main("s1").match_in([&main]),
+            RunMatch::One(main.clone())
+        );
+    }
+
+    #[test]
+    fn the_main_run_of_another_session_is_no_calls() {
+        let main = main_run("s2");
+        assert_eq!(seen_main("s1").match_in([&main]), RunMatch::NoCalls);
+    }
+
+    #[test]
+    fn the_main_place_does_not_match_an_agent_run() {
+        let agent_only = agent_run("s1", "a", None);
+        assert_eq!(seen_main("s1").match_in([&agent_only]), RunMatch::NoCalls);
+    }
+
+    #[test]
+    fn an_agent_started_by_the_main_run_is_one() {
+        let run = agent_run("s1", "a", None);
+        assert_eq!(
+            seen_agent("s1", "a").match_in([&run]),
+            RunMatch::One(run.clone())
+        );
+    }
+
+    #[test]
+    fn an_agent_started_by_another_agent_is_one_whatever_its_parent() {
+        let run = agent_run("s1", "a", Some("p"));
+        assert_eq!(
+            seen_agent("s1", "a").match_in([&run]),
+            RunMatch::One(run.clone())
+        );
+    }
+
+    #[test]
+    fn one_agent_under_two_parents_is_several_in_run_order() {
+        let under_main = agent_run("s1", "a", None);
+        let under_agent = agent_run("s1", "a", Some("p"));
+        let seen = seen_agent("s1", "a");
+        let expected = RunMatch::Several {
+            first: under_main.clone(),
+            rest: NonEmpty::with_head(under_agent.clone(), vec![]),
+        };
+        assert_eq!(seen.match_in([&under_main, &under_agent]), expected);
+        assert_eq!(seen.match_in([&under_agent, &under_main]), expected);
+    }
+
+    #[test]
+    fn another_agent_and_the_main_run_do_not_match_an_agent() {
+        let other = agent_run("s1", "b", None);
+        let main = main_run("s1");
+        assert_eq!(
+            seen_agent("s1", "a").match_in([&other, &main]),
+            RunMatch::NoCalls
+        );
+    }
+
+    #[test]
+    fn the_same_agent_in_another_session_only_is_no_calls() {
+        let run = agent_run("s2", "a", None);
+        assert_eq!(seen_agent("s1", "a").match_in([&run]), RunMatch::NoCalls);
+    }
+
+    #[test]
+    fn the_same_run_given_twice_is_one() {
+        let run = agent_run("s1", "a", None);
+        assert_eq!(
+            seen_agent("s1", "a").match_in([&run, &run]),
+            RunMatch::One(run.clone())
         );
     }
 }
