@@ -30,7 +30,17 @@
 //! - A claim is written once, under `claims`, with the evidence it rests on
 //!   whatever the judgement, the claim that only names the commit included. In a
 //!   link, `claims` are the claims of the one run the commit is linked to; in a
-//!   commit that is not linked they are the claims of every run, run by run.
+//!   commit that is not linked they are the claims of every run, run by run. A
+//!   link a correction made rests on no claim, a correction being none, so its
+//!   `claims` are `[]`; the claims of the rule are in `replaced`.
+//! - What decided a commit has one form for each kind of decision (`Decided`):
+//!   the rule alone, a correction that checked the rule's link, or corrections
+//!   that decided otherwise. `correction` and `replaced` are written in every
+//!   item, `null` where the form has none, and the text of an item is written
+//!   from the same form.
+//! - The `run` of `removed_by_correction` is the run of the link that was
+//!   removed, and the text says so (`removed link to`), where it says `would be
+//!   linked to` for the run of the other reasons that have one.
 //! - The two runs of `estimate_not_counted` are told apart by what they are:
 //!   its `run` is the run the commit would be linked to, as a `run` of a link
 //!   is written (with `in_ledger`, and the parent of an agent that is in the
@@ -48,7 +58,10 @@ use serde::{Serialize, Serializer};
 use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
-use tokenprobe::domain::link::evidence::Evidence;
+use tokenprobe::domain::link::correction::{
+    Corrected, CorrectionKey, Decision, KeptCorrection, Says, Settled, Unlinks,
+};
+use tokenprobe::domain::link::evidence::{Evidence, Strength};
 use tokenprobe::domain::link::links::{
     Differing, Drawn, EvidencePolicy, Judgement, Link, LinkedRun, Readings, RunClaims, SharedEntry,
     ShortCounts, ShortReason, UnlinkedReason,
@@ -61,6 +74,7 @@ use tokenprobe::domain::nonempty::NonEmpty;
 use tokenprobe::domain::observation::{Run, RunRef, SeenPlace, SeenRun};
 use tokenprobe::domain::reconcile::Ratio;
 use tokenprobe::domain::totals::{ScopeView, TotalsError};
+use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::{
@@ -79,6 +93,7 @@ pub(crate) struct LinksOutput {
     links: Vec<LinkOutput>,
     unlinked: Vec<UnlinkedOutput>,
     linked_without_calls: u64,
+    corrections_of_unclaimed_commits: u64,
     short_hashes: ShortHashesOutput,
     readings: ReadingsOutput,
     totals: ScopeOutput,
@@ -103,11 +118,12 @@ struct ShareOutput {
 }
 
 /// One part of the share: how many commits, and as a ratio of those judged,
-/// `null` when none was judged.
+/// `null` when none was judged, and how many of them a correction decided.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SharePartOutput {
     count: u64,
     ratio: Option<RatioOutput>,
+    by_correction: u64,
 }
 
 impl SharePartOutput {
@@ -115,15 +131,21 @@ impl SharePartOutput {
         Self {
             count: share.count(part),
             ratio: share.ratio(part).map(ratio_output),
+            by_correction: share.by_correction(part),
         }
     }
 
-    /// `linked by record: 1 of 5`, or `linked by record: 0 (no commit)`.
+    /// `linked by record: 1 of 5`, or `linked by record: 0 (no commit)`, and
+    /// `(1 by a correction)` after it when a correction decided any.
     fn line(&self, label: &str) -> String {
-        match &self.ratio {
+        let mut line = match &self.ratio {
             Some(ratio) => format!("{label}: {} of {}", ratio.numerator, ratio.denominator),
             None => format!("{label}: {} (no commit)", self.count),
+        };
+        if self.by_correction > 0 {
+            line.push_str(&format!(" ({} by a correction)", self.by_correction));
         }
+        line
     }
 }
 
@@ -151,7 +173,7 @@ impl ShareOutput {
 /// agent, its `id`. The place of a run the hook named, or of a run of the ledger
 /// without its parent: `kind` is the one name for either.
 #[derive(Debug, PartialEq, Eq)]
-enum PlaceName {
+pub(super) enum PlaceName {
     Seen(SeenPlace),
     Ledger(RunRef),
 }
@@ -179,7 +201,7 @@ impl Serialize for PlaceName {
 
 impl PlaceName {
     /// `main`, `agent a1`.
-    fn words(&self) -> String {
+    pub(super) fn words(&self) -> String {
         match self {
             Self::Seen(SeenPlace::Main) | Self::Ledger(RunRef::Main) => "main".to_owned(),
             Self::Seen(SeenPlace::Agent(id)) | Self::Ledger(RunRef::Agent { id, .. }) => {
@@ -441,6 +463,100 @@ impl RunClaimsOutput {
     }
 }
 
+// ---- corrections ---------------------------------------------------------------
+
+/// What the text says of what a correction says of a run. The match is
+/// exhaustive, so a thing a correction can say that the core adds does not
+/// compile until it has a phrase here.
+const fn says_phrase(says: Says) -> &'static str {
+    match says {
+        Says::Made => "made",
+        Says::NotMade => "did not make",
+    }
+}
+
+/// `the main run of session s1`, `agent a1 of session s1`: how the command says
+/// a run, as the core's refusals do.
+fn run_in_session(run: &SeenRun) -> String {
+    match run.place() {
+        SeenPlace::Main => format!("the main run of session {}", run.session().as_str()),
+        SeenPlace::Agent(id) => {
+            format!(
+                "agent {} of session {}",
+                id.as_str(),
+                run.session().as_str()
+            )
+        }
+    }
+}
+
+/// One correction: the run it speaks of and what it says, the correction it
+/// follows, and when it was made. Written the same in `correct` and in `links`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct CorrectionOutput {
+    key: String,
+    after: Option<String>,
+    commit: String,
+    session: String,
+    run: PlaceName,
+    says: &'static str,
+    made_at: String,
+    /// `2023-11-14T22:13:20Z`.
+    #[serde(skip)]
+    time: String,
+    /// `a correction at 2023-11-14T22:13:20Z`.
+    #[serde(skip)]
+    at: String,
+    /// `a correction at ... says agent a1 (session s1) made it`.
+    #[serde(skip)]
+    words: String,
+    /// `agent a1 of session s1 made 0123...`: what `correct` says it kept.
+    #[serde(skip)]
+    sentence: String,
+}
+
+impl CorrectionOutput {
+    pub(super) fn of(kept: &KeptCorrection) -> Self {
+        let correction = kept.correction();
+        let run = correction.run();
+        let place = PlaceName::Seen(run.place().clone());
+        let time = time_text(correction.made_at());
+        let at = format!("a correction at {time}");
+        let said = says_phrase(correction.says());
+        Self {
+            key: kept.key().to_hex(),
+            after: correction.after().map(CorrectionKey::to_hex),
+            commit: correction.commit().as_str().to_owned(),
+            session: run.session().as_str().to_owned(),
+            words: format!(
+                "{at} says {} (session {}) {said} it",
+                place.words(),
+                run.session().as_str()
+            ),
+            sentence: format!(
+                "{} {said} {}",
+                run_in_session(run),
+                correction.commit().as_str()
+            ),
+            run: place,
+            says: wire_names::says(correction.says()),
+            made_at: correction.made_at().as_unix_nanos().to_string(),
+            time,
+            at,
+        }
+    }
+
+    /// `agent agent_01 of session sess_01 did not make 0123...`.
+    pub(super) fn sentence(&self) -> &str {
+        &self.sentence
+    }
+
+    /// When the correction was made, as `2023-11-14T22:13:20Z`.
+    pub(super) fn time(&self) -> &str {
+        &self.time
+    }
+}
+
 // ---- where replacements lead ---------------------------------------------------
 
 /// One replacement followed: the commit replaced, the one that took its place and
@@ -530,45 +646,262 @@ impl FollowedOutput {
 
 // ---- links and commits that are not linked -------------------------------------
 
-/// A commit linked to a run: the run, the evidence the link rests on and every
-/// claim of the run on it.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct LinkOutput {
-    commit: String,
+/// What a link is: what made it, the run, the evidence it rests on and the
+/// claims it rests on. A link of the rule and the link that a correction replaced
+/// are written as one form.
+///
+/// The claims are those of the evidence the link rests on: for a link a
+/// correction made there are none, a correction being no claim; the claims of the
+/// rule are in what it replaced.
+#[derive(Debug, PartialEq, Eq)]
+struct LinkBody {
     made_by: &'static str,
     run: LinkedRunOutput,
     evidence: &'static str,
     strength: &'static str,
     claims: Vec<ClaimOutput>,
-    now: FollowedOutput,
-    #[serde(skip)]
-    evidence_words: &'static str,
+    /// What the text says of what the link rests on, from the same values.
+    words: String,
 }
 
-impl LinkOutput {
-    fn of(commit: &CommitHash, link: &Link, followed: &Followed) -> Self {
+impl LinkBody {
+    /// Writes the members in their order: what made the link, the run, the
+    /// evidence, its strength and the claims.
+    fn write<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        map.serialize_entry("made_by", self.made_by)?;
+        map.serialize_entry("run", &self.run)?;
+        map.serialize_entry("evidence", self.evidence)?;
+        map.serialize_entry("strength", self.strength)?;
+        map.serialize_entry("claims", &self.claims)
+    }
+
+    /// The link the rule made, resting on the claims of one run.
+    fn of_rule(link: &Link) -> Self {
         let evidence = link.evidence();
+        let strength = evidence.strength();
         Self {
-            commit: commit.as_str().to_owned(),
             made_by: wire_names::MADE_BY_SIGHTINGS,
             run: LinkedRunOutput::of(link.run()),
             evidence: wire_names::evidence(evidence),
-            strength: wire_names::strength(evidence.strength()),
+            strength: wire_names::strength(strength),
             claims: claims_of(link.drawn()),
+            words: format!(
+                "{}, {}",
+                wire_names::strength(strength),
+                evidence_label(evidence)
+            ),
+        }
+    }
+
+    /// The link a correction made: it rests on that correction, and on no claim.
+    fn of_correction(run: &LinkedRun, by: &KeptCorrection) -> Self {
+        let strength = by.correction().strength();
+        Self {
+            made_by: wire_names::MADE_BY_CORRECTION,
+            run: LinkedRunOutput::of(run),
+            evidence: wire_names::EVIDENCE_CORRECTION,
+            strength: wire_names::strength(strength),
+            claims: Vec::new(),
+            words: format!(
+                "made by a correction at {}, {}",
+                time_text(by.correction().made_at()),
+                strength_phrase(strength)
+            ),
+        }
+    }
+}
+
+impl Serialize for LinkBody {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        self.write(&mut map)?;
+        map.end()
+    }
+}
+
+/// What the text says of a strength. The match is exhaustive, so a strength the
+/// core adds does not compile until it has a phrase here.
+const fn strength_phrase(strength: Strength) -> &'static str {
+    match strength {
+        Strength::Record => "a record",
+        Strength::Estimate => "an estimate",
+    }
+}
+
+/// What the rule judged of a commit and a correction replaced, written as the
+/// item of `links` or of `unlinked` it would be, without the commit, the
+/// corrections and what following the replacements came to. A
+/// claim is written in it once.
+#[derive(Debug, PartialEq, Eq)]
+enum ReplacedOutput {
+    Linked(LinkBody),
+    Unlinked(UnlinkedBody),
+}
+
+impl Serialize for ReplacedOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Linked(body) => body.serialize(serializer),
+            Self::Unlinked(body) => body.serialize(serializer),
+        }
+    }
+}
+
+impl ReplacedOutput {
+    fn of(judgement: &Judgement) -> Self {
+        match judgement {
+            Judgement::Linked(link) => Self::Linked(LinkBody::of_rule(link)),
+            Judgement::Unlinked(reason) => Self::Unlinked(UnlinkedBody::of_rule(reason)),
+        }
+    }
+
+    /// `linked to main (session s1) by record, named in the output and added to
+    /// a journal`, `not linked: two or more runs claim it`.
+    fn words(&self) -> String {
+        match self {
+            Self::Linked(body) => format!("linked to {} by {}", body.run.words(), body.words),
+            Self::Unlinked(body) => format!("not linked: {}", body.words),
+        }
+    }
+}
+
+/// What decided a commit, as the item writes it: one form for each kind of
+/// decision, so that what a member means is told by the form and not by which
+/// members are `null`.
+///
+/// `correction` and `replaced` are written in every item: `null` both when no
+/// correction decided the commit, `replaced` alone `null` when a correction only
+/// checked what the rule said, and neither `null` when the corrections decided
+/// otherwise than the rule.
+#[derive(Debug, PartialEq, Eq)]
+enum Decided {
+    /// No correction decides the commit: the rule's judgement stands.
+    ByRule,
+    /// A correction says what the rule says: the rule's judgement stands, checked
+    /// by a person.
+    Checked {
+        /// The correction that says it.
+        by: CorrectionOutput,
+    },
+    /// The corrections decide otherwise than the rule.
+    Corrected {
+        /// The correction that decides it.
+        by: CorrectionOutput,
+        /// What the rule judged, which it replaced.
+        replaced: ReplacedOutput,
+    },
+}
+
+impl Decided {
+    fn of(settled: &Settled) -> Self {
+        match settled.decision() {
+            Decision::Rule(_) => Self::ByRule,
+            Decision::Confirmed { by, .. } => Self::Checked {
+                by: CorrectionOutput::of(by),
+            },
+            Decision::Corrected { by, outcome } => Self::Corrected {
+                by: CorrectionOutput::of(by),
+                replaced: ReplacedOutput::of(&outcome.replaced()),
+            },
+        }
+    }
+
+    /// Writes `correction` and then `replaced`, `null` where the form has none.
+    fn write<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        match self {
+            Self::ByRule => {
+                map.serialize_entry("correction", &None::<&CorrectionOutput>)?;
+                map.serialize_entry("replaced", &None::<&ReplacedOutput>)
+            }
+            Self::Checked { by } => {
+                map.serialize_entry("correction", by)?;
+                map.serialize_entry("replaced", &None::<&ReplacedOutput>)
+            }
+            Self::Corrected { by, replaced } => {
+                map.serialize_entry("correction", by)?;
+                map.serialize_entry("replaced", replaced)
+            }
+        }
+    }
+
+    /// `; checked by a correction at ...` for a link a correction checked.
+    fn checked_words(&self) -> String {
+        match self {
+            Self::Checked { by } => format!("; checked by {}", by.at),
+            Self::ByRule | Self::Corrected { .. } => String::new(),
+        }
+    }
+
+    /// `  correction: a correction at ... says ...` for each correction of the
+    /// chain, and `  replaced: ...` when a correction replaced a judgement.
+    fn lines(&self, chain: &[CorrectionOutput], lines: &mut Vec<String>) {
+        lines.extend(
+            chain
+                .iter()
+                .map(|correction| format!("  correction: {}", correction.words)),
+        );
+        match self {
+            Self::Corrected { replaced, .. } => {
+                lines.push(format!("  replaced: {}", replaced.words()));
+            }
+            Self::ByRule | Self::Checked { .. } => {}
+        }
+    }
+}
+
+/// The corrections of a commit, in the order of their chain.
+fn chain_of(settled: &Settled) -> Vec<CorrectionOutput> {
+    settled
+        .corrections()
+        .iter()
+        .map(CorrectionOutput::of)
+        .collect()
+}
+
+/// A commit linked to a run: the run, the evidence the link rests on and every
+/// claim of the run on it, and the corrections of the commit.
+#[derive(Debug, PartialEq, Eq)]
+struct LinkOutput {
+    commit: String,
+    body: LinkBody,
+    corrections: Vec<CorrectionOutput>,
+    decided: Decided,
+    now: FollowedOutput,
+}
+
+impl Serialize for LinkOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("commit", &self.commit)?;
+        self.body.write(&mut map)?;
+        map.serialize_entry("corrections", &self.corrections)?;
+        self.decided.write(&mut map)?;
+        map.serialize_entry("now", &self.now)?;
+        map.end()
+    }
+}
+
+impl LinkOutput {
+    fn new(commit: &CommitHash, body: LinkBody, settled: &Settled, followed: &Followed) -> Self {
+        Self {
+            commit: commit.as_str().to_owned(),
+            body,
+            corrections: chain_of(settled),
+            decided: Decided::of(settled),
             now: FollowedOutput(followed.clone()),
-            evidence_words: evidence_label(evidence),
         }
     }
 
     fn lines(&self, lines: &mut Vec<String>) {
         lines.push(format!(
-            "link: {} to {}: {}, {}",
+            "link: {} to {}: {}{}",
             self.commit,
-            self.run.words(),
-            self.strength,
-            self.evidence_words
+            self.body.run.words(),
+            self.body.words,
+            self.decided.checked_words()
         ));
-        lines.extend(self.claims.iter().map(|claim| claim.line("  ")));
+        lines.extend(self.body.claims.iter().map(|claim| claim.line("  ")));
+        self.decided.lines(&self.corrections, lines);
         lines.push(format!("  now: {}", self.now.words()));
     }
 }
@@ -607,31 +940,67 @@ enum ReasonMembers {
     LedgerRuns(Vec<RunName>),
     /// The run the commit would be linked to.
     Run(LinkedRunOutput),
+    /// The run of the link that was removed: the commit was linked to it, and no
+    /// longer is. It is written as `run`, as `Run` is, and the text says it was
+    /// removed and not that it would be linked to.
+    RemovedRun(LinkedRunOutput),
 }
 
-/// A commit that is not linked, with the reason and what the reason rests on.
+/// Why a commit is not linked, with what the reason rests on and the claims of
+/// every run on the commit: what an item of `unlinked` says of the judgement, and
+/// the form of the judgement that a correction replaced.
 #[derive(Debug, PartialEq, Eq)]
-struct UnlinkedOutput {
-    commit: String,
+struct UnlinkedBody {
     reason: &'static str,
     members: ReasonMembers,
     claims: Vec<RunClaimsOutput>,
+    /// What the text says of the reason, from the same values.
+    words: String,
+}
+
+impl UnlinkedBody {
+    /// Writes the members in their order: the reason, what it rests on, the
+    /// claims.
+    fn write<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        map.serialize_entry("reason", self.reason)?;
+        match &self.members {
+            ReasonMembers::None => {}
+            ReasonMembers::Entries(entries) => map.serialize_entry("entries", entries)?,
+            ReasonMembers::LedgerRuns(runs) => map.serialize_entry("ledger_runs", runs)?,
+            ReasonMembers::Run(run) | ReasonMembers::RemovedRun(run) => {
+                map.serialize_entry("run", run)?;
+            }
+        }
+        map.serialize_entry("claims", &self.claims)
+    }
+}
+
+impl Serialize for UnlinkedBody {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        self.write(&mut map)?;
+        map.end()
+    }
+}
+
+/// A commit that is not linked, with the reason and what the reason rests on,
+/// and the corrections of the commit.
+#[derive(Debug, PartialEq, Eq)]
+struct UnlinkedOutput {
+    commit: String,
+    body: UnlinkedBody,
+    corrections: Vec<CorrectionOutput>,
+    decided: Decided,
     now: FollowedOutput,
-    reason_words: &'static str,
 }
 
 impl Serialize for UnlinkedOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("commit", &self.commit)?;
-        map.serialize_entry("reason", self.reason)?;
-        match &self.members {
-            ReasonMembers::None => {}
-            ReasonMembers::Entries(entries) => map.serialize_entry("entries", entries)?,
-            ReasonMembers::LedgerRuns(runs) => map.serialize_entry("ledger_runs", runs)?,
-            ReasonMembers::Run(run) => map.serialize_entry("run", run)?,
-        }
-        map.serialize_entry("claims", &self.claims)?;
+        self.body.write(&mut map)?;
+        map.serialize_entry("corrections", &self.corrections)?;
+        self.decided.write(&mut map)?;
         map.serialize_entry("now", &self.now)?;
         map.end()
     }
@@ -655,65 +1024,134 @@ const fn reason_label(reason: &UnlinkedReason) -> &'static str {
     }
 }
 
-impl UnlinkedOutput {
-    fn of(commit: &CommitHash, reason: &UnlinkedReason, followed: &Followed) -> Self {
-        let (members, claims) = match reason {
-            UnlinkedReason::SpansOverlap { entries, claims } => (
-                ReasonMembers::Entries(
-                    entries
-                        .as_slice()
-                        .iter()
-                        .map(SharedEntryOutput::of)
-                        .collect(),
-                ),
-                claims
+/// The members of a reason the rule gave, and the claims of every run on the
+/// commit.
+fn rule_parts(reason: &UnlinkedReason) -> (ReasonMembers, Vec<RunClaimsOutput>) {
+    match reason {
+        UnlinkedReason::SpansOverlap { entries, claims } => (
+            ReasonMembers::Entries(
+                entries
                     .as_slice()
                     .iter()
-                    .map(RunClaimsOutput::of_claims)
+                    .map(SharedEntryOutput::of)
                     .collect(),
             ),
-            UnlinkedReason::SeveralRuns { first, rest } => (
-                ReasonMembers::None,
-                std::iter::once(first)
-                    .chain(rest.as_slice())
-                    .map(RunClaimsOutput::of_claims)
-                    .collect(),
-            ),
-            UnlinkedReason::RunAmbiguous {
-                seen,
-                first,
-                rest,
-                drawn,
-            } => (
-                ReasonMembers::LedgerRuns(
-                    std::iter::once(first)
-                        .chain(rest.as_slice())
-                        .map(|run| RunName::of(run.place()))
-                        .collect(),
-                ),
-                vec![RunClaimsOutput::of_seen(seen, drawn)],
-            ),
-            UnlinkedReason::EstimateNotCounted { run, drawn } => (
-                ReasonMembers::Run(LinkedRunOutput::of(run)),
-                vec![RunClaimsOutput::of_linked(run, drawn)],
-            ),
-        };
+            claims
+                .as_slice()
+                .iter()
+                .map(RunClaimsOutput::of_claims)
+                .collect(),
+        ),
+        UnlinkedReason::SeveralRuns { first, rest } => (
+            ReasonMembers::None,
+            std::iter::once(first)
+                .chain(rest.as_slice())
+                .map(RunClaimsOutput::of_claims)
+                .collect(),
+        ),
+        UnlinkedReason::RunAmbiguous {
+            seen,
+            first,
+            rest,
+            drawn,
+        } => (
+            ReasonMembers::LedgerRuns(ledger_runs_of(first, rest)),
+            vec![RunClaimsOutput::of_seen(seen, drawn)],
+        ),
+        UnlinkedReason::EstimateNotCounted { run, drawn } => (
+            ReasonMembers::Run(LinkedRunOutput::of(run)),
+            vec![RunClaimsOutput::of_linked(run, drawn)],
+        ),
+    }
+}
+
+/// The runs of the ledger a hook's run matches, by their place.
+fn ledger_runs_of(first: &Run, rest: &NonEmpty<Run>) -> Vec<RunName> {
+    std::iter::once(first)
+        .chain(rest.as_slice())
+        .map(|run| RunName::of(run.place()))
+        .collect()
+}
+
+/// The claims of every run on a commit that the rule judged, as they are
+/// written for a judgement a correction replaced.
+fn claims_of_judgement(judgement: &Judgement) -> Vec<RunClaimsOutput> {
+    match judgement {
+        Judgement::Linked(link) => vec![RunClaimsOutput::of_linked(link.run(), link.drawn())],
+        Judgement::Unlinked(reason) => rule_parts(reason).1,
+    }
+}
+
+impl UnlinkedBody {
+    /// The reason the rule gave.
+    fn of_rule(reason: &UnlinkedReason) -> Self {
+        let (members, claims) = rule_parts(reason);
         Self {
-            commit: commit.as_str().to_owned(),
             reason: wire_names::unlinked_reason(reason),
             members,
             claims,
+            words: reason_label(reason).to_owned(),
+        }
+    }
+
+    /// The corrections leave the commit unlinked, for the reason `unlinks` says
+    /// (named by `wire_names::corrected_reason`, the one place a reason of the
+    /// corrections is named), the correction `by` being the one that decided it.
+    fn of_correction(by: &KeptCorrection, unlinks: Unlinks<'_>, policy: EvidencePolicy) -> Self {
+        let said = CorrectionOutput::of(by).words;
+        let reason = wire_names::corrected_reason(unlinks.why());
+        match unlinks {
+            // The corrections say a run made the commit, and an estimate does
+            // not count under `policy`.
+            Unlinks::NotCounted { run, replaced } => Self {
+                reason,
+                members: ReasonMembers::Run(LinkedRunOutput::of(run)),
+                claims: claims_of_judgement(replaced),
+                words: format!("{said}, an estimate not counted ({})", policy_label(policy)),
+            },
+            // The corrections say a run made the commit, and it is two or more
+            // runs of the ledger.
+            Unlinks::RunAmbiguous {
+                first,
+                rest,
+                replaced,
+            } => Self {
+                reason,
+                members: ReasonMembers::LedgerRuns(ledger_runs_of(first, rest)),
+                claims: claims_of_judgement(replaced),
+                words: format!("{said}, and that run matches two or more runs of the ledger"),
+            },
+            // The corrections say the run the rule linked the commit to did not
+            // make it: that run is the one whose link was removed.
+            Unlinks::Removed { removed } => Self {
+                reason,
+                members: ReasonMembers::RemovedRun(LinkedRunOutput::of(removed.run())),
+                claims: vec![RunClaimsOutput::of_linked(removed.run(), removed.drawn())],
+                words: format!("{said}; the link to it is removed"),
+            },
+        }
+    }
+}
+
+impl UnlinkedOutput {
+    fn new(
+        commit: &CommitHash,
+        body: UnlinkedBody,
+        settled: &Settled,
+        followed: &Followed,
+    ) -> Self {
+        Self {
+            commit: commit.as_str().to_owned(),
+            body,
+            corrections: chain_of(settled),
+            decided: Decided::of(settled),
             now: FollowedOutput(followed.clone()),
-            reason_words: reason_label(reason),
         }
     }
 
     fn lines(&self, lines: &mut Vec<String>) {
-        lines.push(format!(
-            "not linked: {}: {}",
-            self.commit, self.reason_words
-        ));
-        match &self.members {
+        lines.push(format!("not linked: {}: {}", self.commit, self.body.words));
+        match &self.body.members {
             ReasonMembers::None => {}
             ReasonMembers::Entries(entries) => {
                 for entry in entries {
@@ -740,11 +1178,72 @@ impl UnlinkedOutput {
             ReasonMembers::Run(run) => {
                 lines.push(format!("  would be linked to: {}", run.words()));
             }
+            ReasonMembers::RemovedRun(run) => {
+                lines.push(format!("  removed link to: {}", run.words()));
+            }
         }
-        for claims in &self.claims {
+        for claims in &self.body.claims {
             claims.lines(lines);
         }
+        self.decided.lines(&self.corrections, lines);
         lines.push(format!("  now: {}", self.now.words()));
+    }
+}
+
+/// One commit of the range, as the item of `links` or of `unlinked` that says
+/// what was decided of it.
+#[derive(Debug, PartialEq, Eq)]
+enum Item {
+    Link(LinkOutput),
+    Unlinked(UnlinkedOutput),
+}
+
+impl Item {
+    /// What the core decided of `commit`, written as it is: the rule's judgement,
+    /// the rule's judgement checked by a correction, or what the corrections
+    /// decided in its place.
+    fn of(
+        commit: &CommitHash,
+        settled: &Settled,
+        followed: &Followed,
+        policy: EvidencePolicy,
+    ) -> Item {
+        match settled.decision() {
+            Decision::Rule(Judgement::Linked(link))
+            | Decision::Confirmed {
+                judgement: Judgement::Linked(link),
+                ..
+            } => Item::Link(LinkOutput::new(
+                commit,
+                LinkBody::of_rule(link),
+                settled,
+                followed,
+            )),
+            Decision::Rule(Judgement::Unlinked(reason))
+            | Decision::Confirmed {
+                judgement: Judgement::Unlinked(reason),
+                ..
+            } => Item::Unlinked(UnlinkedOutput::new(
+                commit,
+                UnlinkedBody::of_rule(reason),
+                settled,
+                followed,
+            )),
+            Decision::Corrected { by, outcome } => match outcome.split() {
+                Corrected::Links(run) => Item::Link(LinkOutput::new(
+                    commit,
+                    LinkBody::of_correction(run, by),
+                    settled,
+                    followed,
+                )),
+                Corrected::Unlinks(unlinks) => Item::Unlinked(UnlinkedOutput::new(
+                    commit,
+                    UnlinkedBody::of_correction(by, unlinks, policy),
+                    settled,
+                    followed,
+                )),
+            },
+        }
     }
 }
 
@@ -987,18 +1486,11 @@ impl LinksOutput {
     ) -> Result<Self, TotalsError> {
         let mut links = Vec::new();
         let mut unlinked = Vec::new();
+        let policy = account.policy();
         for judged in account.commits() {
-            match judged.judgement() {
-                Judgement::Linked(link) => {
-                    links.push(LinkOutput::of(judged.commit(), link, judged.followed()));
-                }
-                Judgement::Unlinked(reason) => {
-                    unlinked.push(UnlinkedOutput::of(
-                        judged.commit(),
-                        reason,
-                        judged.followed(),
-                    ));
-                }
+            match Item::of(judged.commit(), judged.settled(), judged.followed(), policy) {
+                Item::Link(item) => links.push(item),
+                Item::Unlinked(item) => unlinked.push(item),
             }
         }
         let split = account.runs();
@@ -1013,7 +1505,6 @@ impl LinksOutput {
             });
         }
         let all = split.all();
-        let policy = account.policy();
         Ok(Self {
             v: VERSION,
             ledger: location,
@@ -1023,6 +1514,7 @@ impl LinksOutput {
             links,
             unlinked,
             linked_without_calls: account.linked_without_calls(),
+            corrections_of_unclaimed_commits: account.unclaimed_corrections(),
             short_hashes: ShortHashesOutput::of(account.short_counts()),
             readings: ReadingsOutput::of(account.readings()),
             totals: ScopeOutput::of(all)?,
@@ -1072,6 +1564,10 @@ impl LinksOutput {
         lines.push(format!(
             "links to runs with no calls: {}",
             self.linked_without_calls
+        ));
+        lines.push(format!(
+            "corrections of commits no sighting claims: {}",
+            self.corrections_of_unclaimed_commits
         ));
         lines.push(self.short_hashes.line());
         self.readings.lines(&mut lines);

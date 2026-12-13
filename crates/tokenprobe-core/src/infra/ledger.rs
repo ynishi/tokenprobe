@@ -2,7 +2,8 @@
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
 //! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
-//! [`Ledger::hook`], [`Ledger::calls`] and [`Ledger::links`]; it never builds the
+//! [`Ledger::hook`], [`Ledger::calls`], [`Ledger::links`] and
+//! [`Ledger::correct`]; it never builds the
 //! parts or passes
 //! ports itself, so the wiring is written in one place.
 //!
@@ -25,8 +26,11 @@
 //!                                         clock, the hook adapter's id)
 //! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
-//!              Ledger::links      ──> app::links::links(files, files, kinds, files, scope,
-//!                                                       policy, pricing)
+//!              Ledger::links      ──> app::links::links(files, files, kinds, files, files,
+//!                                                       scope, policy, pricing)
+//! correction   Ledger::correct(proposal)
+//!                ──> app::correction::correct(proposal, files, files, kinds, files, files,
+//!                                             clock, the correction adapter's id)
 //!              Ledger::unreadable_count ──> files.count()
 //! ```
 //!
@@ -43,11 +47,12 @@
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
 //! a [`ReceiveError`], [`Ledger::hook`] a [`HookError`], [`Ledger::calls`] a
-//! [`ReadError`], [`Ledger::links`] a [`ReadLinksError`] and
-//! [`Ledger::unreadable_count`] a [`StoreError`]; the module
+//! [`ReadError`], [`Ledger::links`] a [`ReadLinksError`], [`Ledger::correct`] a
+//! [`CorrectError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
 //! docs of [`crate::app::ingest`], [`crate::app::import`],
 //! [`crate::app::receive`], [`crate::app::hook`], [`crate::app::calls`],
-//! [`crate::app::links`], [`crate::app::ports`] and [`crate::infra::claude_code`]
+//! [`crate::app::links`], [`crate::app::correction`], [`crate::app::ports`] and
+//! [`crate::infra::claude_code`]
 //! say what each means and how to fix it. [`Ledger::hook`] never fails for the
 //! input it is given: an input that cannot be read is recorded as such and is no
 //! error.
@@ -56,6 +61,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
+use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
@@ -63,6 +69,7 @@ use crate::app::links::{ReadLinksError, links};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
+use crate::domain::link::correction::Proposal;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::observation::Fact;
@@ -85,6 +92,7 @@ pub struct Ledger {
     transcript_adapter: AdapterId,
     events_adapter: AdapterId,
     hook_adapter: AdapterId,
+    correction_adapter: AdapterId,
     kinds: ClaudeCodeKinds,
     git: GitRepositories,
 }
@@ -114,6 +122,7 @@ pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
         transcript_adapter: adapter_id()?,
         events_adapter: events_adapter_id()?,
         hook_adapter: hook_adapter_id()?,
+        correction_adapter: correction_adapter_id()?,
         kinds: kind_reader()?,
         git: GitRepositories::new(),
     })
@@ -214,9 +223,10 @@ impl Ledger {
     }
 
     /// What `links` reports for `scope`: the links of every call and every
-    /// sighting of the ledger, worked out under `policy`, kept to the session of
-    /// `scope` when it is one, with the calls of the range split by whether
-    /// their run has a link and priced as `pricing` says.
+    /// sighting of the ledger, after every correction, worked out under
+    /// `policy`, kept to the session of `scope` when it is one, with the calls
+    /// of the range split by whether their run has a link and priced as
+    /// `pricing` says.
     pub fn links(
         &self,
         scope: &Scope,
@@ -228,9 +238,50 @@ impl Ledger {
             &self.files,
             &self.kinds,
             &self.files,
+            &self.files,
             scope,
             policy,
             pricing,
         )
+    }
+
+    /// Records the correction `proposal` makes: that a run made a commit, or did
+    /// not, as a fact that follows the last correction of the commit. Nothing is
+    /// changed or removed; a correction the ledger does not accept writes
+    /// nothing.
+    pub fn correct(&self, proposal: Proposal) -> Result<CorrectOutcome, CorrectError> {
+        correct(
+            proposal,
+            &CorrectPorts {
+                store: &self.files,
+                differing: &self.files,
+                kinds: &self.kinds,
+                sightings: &self.files,
+                corrections: &self.files,
+                clock: &self.clock,
+                adapter: &self.correction_adapter,
+            },
+        )
+    }
+}
+
+/// The name of the command that makes a correction, which the ledger keeps with
+/// each (ADR-38); its version is the core's.
+const CORRECTION_ADAPTER_NAME: &str = "tokenprobe-correct";
+
+/// The adapter a correction is kept as, from the package.
+fn correction_adapter_id() -> Result<AdapterId, AdapterIdError> {
+    AdapterId::new(CORRECTION_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_adapter_of_a_correction_is_named_and_versioned_from_the_package() {
+        let adapter = correction_adapter_id().expect("valid");
+        assert_eq!(adapter.name(), "tokenprobe-correct");
+        assert_eq!(adapter.version(), env!("CARGO_PKG_VERSION"));
     }
 }

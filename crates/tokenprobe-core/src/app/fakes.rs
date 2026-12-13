@@ -12,14 +12,15 @@ use crate::app::ports::hook::{
     SightingRecord, SightingStore, WorkingDir,
 };
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, KindReader,
-    KindSource, PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource,
+    AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, IdSource,
+    KindReader, KindSource, PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource,
     UnreadableInput, UnreadableLog,
 };
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{ObservationId, RequestId};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
+use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
@@ -678,5 +679,130 @@ impl SightingStore for FakeSightingStore {
             .iter()
             .map(|(first, later)| SightingRecord::new(first.clone(), later.clone()))
             .collect())
+    }
+}
+
+/// A store of corrections over a list, one under each name (a commit and the
+/// correction it follows), which counts the puts and keeps the adapters it was
+/// given. It can be told to hide what it holds from the first read, as a store
+/// does for a command that read before another wrote, and to fail.
+#[derive(Default)]
+pub(crate) struct FakeCorrectionStore {
+    kept: Mutex<Vec<KeptCorrection>>,
+    adapters: Mutex<Vec<AdapterId>>,
+    puts: AtomicU64,
+    reads: AtomicU64,
+    /// What the first read does not see.
+    hidden_from_first_read: Vec<KeptCorrection>,
+    /// The read, counted from 0, from which every read fails.
+    failing_from_read: Option<u64>,
+    /// The read, counted from 0, from which every read finds none.
+    forgetting_from_read: Option<u64>,
+}
+
+impl FakeCorrectionStore {
+    /// A store that holds `kept` already.
+    pub(crate) fn holding(kept: Vec<KeptCorrection>) -> Self {
+        Self {
+            kept: Mutex::new(kept),
+            ..Self::default()
+        }
+    }
+
+    /// A store that holds `kept`, and that the first read does not see: another
+    /// command wrote it after that read.
+    pub(crate) fn racing(kept: KeptCorrection) -> Self {
+        Self::racing_after(Vec::new(), kept)
+    }
+
+    /// A store that holds `held`, which every read sees, and `ahead`, which the
+    /// first read does not: another command wrote it after that read.
+    pub(crate) fn racing_after(held: Vec<KeptCorrection>, ahead: KeptCorrection) -> Self {
+        let mut all = held;
+        all.push(ahead.clone());
+        Self {
+            kept: Mutex::new(all),
+            hidden_from_first_read: vec![ahead],
+            ..Self::default()
+        }
+    }
+
+    /// A store whose reads fail.
+    pub(crate) fn failing() -> Self {
+        Self::failing_from_read(0)
+    }
+
+    /// A store whose reads fail from the `n`-th, counted from 0.
+    pub(crate) fn failing_from_read(n: u64) -> Self {
+        Self {
+            failing_from_read: Some(n),
+            ..Self::default()
+        }
+    }
+
+    /// A store that finds none from the `n`-th read, counted from 0, whatever it
+    /// holds.
+    pub(crate) fn forgetting_from_read(n: u64) -> Self {
+        Self {
+            forgetting_from_read: Some(n),
+            ..Self::default()
+        }
+    }
+
+    /// The corrections kept, in the order they were first kept.
+    pub(crate) fn kept(&self) -> Vec<KeptCorrection> {
+        locked(&self.kept).clone()
+    }
+
+    /// The adapter of each put, in order.
+    pub(crate) fn adapters(&self) -> Vec<AdapterId> {
+        locked(&self.adapters).clone()
+    }
+
+    /// How many times a correction was put.
+    pub(crate) fn puts(&self) -> u64 {
+        self.puts.load(Ordering::SeqCst)
+    }
+}
+
+impl CorrectionStore for FakeCorrectionStore {
+    fn put_correction(
+        &self,
+        correction: &AdmittedCorrection,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptCorrection>, StoreError> {
+        self.puts.fetch_add(1, Ordering::SeqCst);
+        locked(&self.adapters).push(adapter.clone());
+        let wanted = correction.correction();
+        let mut kept = locked(&self.kept);
+        let found = kept.iter().find(|held| {
+            held.correction().commit() == wanted.commit()
+                && held.correction().after() == wanted.after()
+        });
+        if let Some(held) = found {
+            return Ok(PutOutcome::Exists(held.clone()));
+        }
+        // A double holds a few corrections; past 255 the keys would repeat.
+        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
+        kept.push(KeptCorrection::new(
+            CorrectionKey::from_sha256(&[number; 32]),
+            wanted.clone(),
+        ));
+        Ok(PutOutcome::Created)
+    }
+
+    fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError> {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.failing_from_read.is_some_and(|from| read >= from) {
+            return Err(failure());
+        }
+        if self.forgetting_from_read.is_some_and(|from| read >= from) {
+            return Ok(Vec::new());
+        }
+        let mut seen = locked(&self.kept).clone();
+        if read == 0 {
+            seen.retain(|held| !self.hidden_from_first_read.contains(held));
+        }
+        Ok(seen)
     }
 }

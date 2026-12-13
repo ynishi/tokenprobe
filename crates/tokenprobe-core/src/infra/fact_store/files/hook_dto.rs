@@ -260,7 +260,7 @@ struct ContentDto {
 /// tells it (ADR-65).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SeenRunDto {
+pub(super) struct SeenRunDto {
     /// The session.
     session_id: String,
     /// The main run, or an agent's.
@@ -628,17 +628,22 @@ fn mark_field_to_dto(field: &MarkField) -> MarkFieldDto {
     }
 }
 
-fn content_to_dto(content: &SightingContent) -> ContentDto {
-    ContentDto {
-        run: SeenRunDto {
-            session_id: content.run().session().as_str().to_owned(),
-            place: match content.run().place() {
-                SeenPlace::Main => PlaceDto::Main {},
-                SeenPlace::Agent(agent) => PlaceDto::Agent {
-                    id: agent.as_str().to_owned(),
-                },
+/// The run a hook named, in the form a sighting and a correction both write it.
+pub(super) fn seen_run_to_dto(run: &SeenRun) -> SeenRunDto {
+    SeenRunDto {
+        session_id: run.session().as_str().to_owned(),
+        place: match run.place() {
+            SeenPlace::Main => PlaceDto::Main {},
+            SeenPlace::Agent(agent) => PlaceDto::Agent {
+                id: agent.as_str().to_owned(),
             },
         },
+    }
+}
+
+fn content_to_dto(content: &SightingContent) -> ContentDto {
+    ContentDto {
+        run: seen_run_to_dto(content.run()),
         call: match content.call() {
             SightedCall::Identified { id, end, span } => CallDto::Identified {
                 tool_call_id: id.as_str().to_owned(),
@@ -887,12 +892,19 @@ fn sighting_from_dto(
     Ok(CommitSighting::new(seen_at, content_from_dto(content)?))
 }
 
-fn content_from_dto(dto: ContentDto) -> Result<SightingContent, String> {
-    let session = text_id::<SessionId>(&dto.run.session_id, "the session id")?;
-    let place = match dto.run.place {
+/// The run a hook named, from the form a sighting and a correction both write
+/// it, every id checked.
+pub(super) fn seen_run_from_dto(dto: SeenRunDto) -> Result<SeenRun, String> {
+    let session = text_id::<SessionId>(&dto.session_id, "the session id")?;
+    let place = match dto.place {
         PlaceDto::Main {} => SeenPlace::Main,
         PlaceDto::Agent { id } => SeenPlace::Agent(text_id::<AgentId>(&id, "the agent id")?),
     };
+    Ok(SeenRun::new(session, place))
+}
+
+fn content_from_dto(dto: ContentDto) -> Result<SightingContent, String> {
+    let run = seen_run_from_dto(dto.run)?;
     let call = match dto.call {
         CallDto::Identified {
             tool_call_id,
@@ -907,7 +919,7 @@ fn content_from_dto(dto: ContentDto) -> Result<SightingContent, String> {
             end: end_from_dto(end)?,
         },
     };
-    Ok(SightingContent::new(SeenRun::new(session, place), call))
+    Ok(SightingContent::new(run, call))
 }
 
 fn end_from_dto(dto: EndDto) -> Result<CallEnd, String> {

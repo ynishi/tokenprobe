@@ -23,6 +23,7 @@
 //! short_reason       ShortReason     unread             Unread
 //! run_part           RunPart         followed           Followed
 //! sighting_field     SightingField   seen_place         SeenPlace
+//! says               Says            corrected_reason   Unlinking
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -45,6 +46,7 @@ use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standi
 use crate::domain::cost::Currency;
 use crate::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use crate::domain::kind::{CallKind, EventKind};
+use crate::domain::link::correction::{Says, Unlinking};
 use crate::domain::link::evidence::{Evidence, Strength};
 use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
 use crate::domain::link::replacement::Followed;
@@ -287,6 +289,36 @@ pub const fn sighting_field(field: SightingField) -> &'static str {
 /// origin has another value, so a reader that does not know the value reads the
 /// link as not drawn from a sighting.
 pub const MADE_BY_SIGHTINGS: &str = "sightings";
+
+/// What a link says it was made by when a correction made it: a person's
+/// correction, not a sighting (ADR-79).
+pub const MADE_BY_CORRECTION: &str = "correction";
+
+/// The name of the kind of evidence a link a correction made rests on. It is not
+/// in [`evidence`], which names the evidence of a sighting.
+pub const EVIDENCE_CORRECTION: &str = "correction";
+
+/// The name of what a correction says of a run and a commit.
+pub const fn says(says: Says) -> &'static str {
+    match says {
+        Says::Made => "made",
+        Says::NotMade => "not_made",
+    }
+}
+
+/// The name of the reason a commit is not linked after the corrections decided
+/// it: the one place a reason of the corrections is named. The outcome that
+/// links the commit has none, and is told from the others by
+/// [`CorrectedOutcome::split`](crate::domain::link::correction::CorrectedOutcome::split),
+/// so no reason is asked for it. Not in
+/// [`unlinked_reason`], which names the rule's reasons.
+pub const fn corrected_reason(why: Unlinking) -> &'static str {
+    match why {
+        Unlinking::NotCounted => "correction_not_counted",
+        Unlinking::RunAmbiguous => "correction_run_ambiguous",
+        Unlinking::Removed => "removed_by_correction",
+    }
+}
 
 /// The states of a cost, of a call or of a scope: the one place their names
 /// are written, so that a state has one name whichever value it is read from.
@@ -727,6 +759,47 @@ mod tests {
         ];
         assert_eq!(ended, ["stands", "forked", "returns"]);
         assert!(all_distinct(&ended));
+    }
+
+    #[test]
+    fn what_a_correction_says_and_what_made_a_link_are_named_apart_from_a_sightings() {
+        let said = [says(Says::Made), says(Says::NotMade)];
+        assert_eq!(said, ["made", "not_made"]);
+        assert!(all_distinct(&said));
+        assert_eq!(MADE_BY_CORRECTION, "correction");
+        assert_ne!(MADE_BY_CORRECTION, MADE_BY_SIGHTINGS);
+        // The name of a link a correction made is not the name of a kind of
+        // evidence of a sighting.
+        let evidence_names = [
+            evidence(&Evidence::NamedOnly),
+            evidence(&Evidence::NamedAndAdded(one_placed_entry())),
+            evidence(&Evidence::AddedOnly(one_placed_entry())),
+            evidence(&Evidence::AddedInFailedCall(one_placed_entry())),
+        ];
+        assert!(!evidence_names.contains(&EVIDENCE_CORRECTION));
+    }
+
+    #[test]
+    fn the_reasons_of_the_corrections_are_named_in_the_order_the_crate_documents_and_differ_from_the_rules()
+     {
+        // The crate doc's list of `reason`, in the order the reasons are tried.
+        let documented = [
+            "correction_run_ambiguous",
+            "correction_not_counted",
+            "removed_by_correction",
+        ];
+        let named: Vec<&str> = Unlinking::ALL.into_iter().map(corrected_reason).collect();
+        assert_eq!(named, documented);
+        // The rule's reasons are values the domain alone can make, so they are
+        // written here as the crate doc lists them, after the three.
+        let rules = [
+            "spans_overlap",
+            "several_runs",
+            "run_ambiguous",
+            "estimate_not_counted",
+        ];
+        let all: Vec<&str> = documented.into_iter().chain(rules).collect();
+        assert!(all_distinct(&all));
     }
 
     #[test]

@@ -7,11 +7,14 @@
 //!                                                                  │
 //!           sightings ────────────────read_sightings────────> every sighting
 //!                                                                  │
+//!           corrections ──────────────read_corrections──────> every correction,
+//!                                                              one chain a commit
+//!                                                                  │
 //! scope ──> Scope::All          ──> None     ┐                     v
 //!           Scope::Session(id)  ──> Some(id) ┴─> LinkAccount::of(calls, &sightings,
-//!                                                               policy, session, pricing)
+//!                                                  &corrections, policy, session, pricing)
 //!                                                                  │
-//!                                       ReadError | ReadSightingsError | TotalsError
+//!                         ReadError | ReadSightingsError | ReadCorrectionsError | TotalsError
 //!                                                                  v
 //!                                                             LinkAccount
 //! ```
@@ -22,7 +25,8 @@
 //!   links are judged by what other runs claim and what other calls' spans hold
 //!   (ADR-61), so a range of one session is chosen by
 //!   [`LinkAccount::of`] after the links are worked out (ADR-77), and not by
-//!   the calls this function reads.
+//!   the calls this function reads. The same holds for the sightings and the
+//!   corrections (ADR-79).
 //! - Nothing is judged, chosen or counted here: that is the domain's, through
 //!   one call of [`LinkAccount::of`]. Nothing is written.
 //!
@@ -34,13 +38,16 @@
 //!   together into calls; see [`crate::app::calls`].
 //! - `Sightings`: the commit sightings cannot be read back, or are not a
 //!   consistent set; see [`crate::app::hook::ReadSightingsError`].
+//! - `Corrections`: a correction cannot be read back, or the corrections of a
+//!   commit are not one chain; see [`crate::app::correction::ReadCorrectionsError`].
 //! - `Totals`: a sum of the calls does not fit its type; see
 //!   [`crate::domain::totals`].
 
 use crate::app::calls::{ReadError, calls};
+use crate::app::correction::{ReadCorrectionsError, read_corrections};
 use crate::app::hook::{ReadSightingsError, read_sightings};
 use crate::app::ports::hook::SightingStore;
-use crate::app::ports::{DifferingLog, FactStore, KindReader, Scope};
+use crate::app::ports::{CorrectionStore, DifferingLog, FactStore, KindReader, Scope};
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::price::Pricing;
@@ -55,26 +62,36 @@ pub enum ReadLinksError {
     /// The commit sightings could not be read back.
     #[error(transparent)]
     Sightings(#[from] ReadSightingsError),
+    /// The corrections could not be read back, or are not one chain for each
+    /// commit.
+    #[error(transparent)]
+    Corrections(#[from] ReadCorrectionsError),
     /// The calls of the range could not be summed.
     #[error(transparent)]
     Totals(#[from] TotalsError),
 }
 
-/// The links of `scope`: every call and every sighting of the ledger read, the
-/// links worked out over all of them under `policy`, and the range of the
-/// session kept when `scope` is one; the calls of the range split by whether
-/// their run has a link, priced as `pricing` says.
+/// The links of `scope`: every call, every sighting and every correction of the
+/// ledger read, the links worked out over all of them under `policy`, and the
+/// range of the session kept when `scope` is one; the calls of the range split
+/// by whether their run has a link, priced as `pricing` says.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a port or a value the one entrance of the domain takes; grouping them would only move the list"
+)]
 pub fn links(
     store: &dyn FactStore,
     differing: &dyn DifferingLog,
     kinds: &dyn KindReader,
     sightings: &dyn SightingStore,
+    corrections: &dyn CorrectionStore,
     scope: &Scope,
     policy: EvidencePolicy,
     pricing: &Pricing<'_>,
 ) -> Result<LinkAccount, ReadLinksError> {
     let every_call = calls(store, differing, kinds, &Scope::All)?.into_calls();
     let every_sighting = read_sightings(sightings)?;
+    let every_correction = read_corrections(corrections)?;
     let session = match scope {
         Scope::All => None,
         Scope::Session(session) => Some(session),
@@ -82,6 +99,7 @@ pub fn links(
     Ok(LinkAccount::of(
         every_call,
         &every_sighting,
+        &every_correction,
         policy,
         session,
         pricing,
@@ -91,17 +109,24 @@ pub fn links(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::fakes::{FakeDiffering, FakeKinds, FakeSightingStore, FakeStore};
+    use crate::app::fakes::{
+        FakeCorrectionStore, FakeDiffering, FakeKinds, FakeSightingStore, FakeStore,
+    };
     use crate::app::ports::hook::SightingRecord;
     use crate::app::ports::{AdapterId, Envelope, KindSource, ProviderVersion};
-    use crate::domain::commit::fixtures::made;
+    use crate::domain::commit::fixtures::{commit, made};
     use crate::domain::ids::SessionId;
+    use crate::domain::link::correction::{
+        CorrectedOutcome, Correction, CorrectionKey, Decision, KeptCorrection, Says,
+    };
     use crate::domain::link::links::Judgement;
     use crate::domain::link::links::fixtures::{
         adding, agent_run, identified, seen, seen_agent, sighting_at, succeeded,
     };
     use crate::domain::link::links::{LinkedRun, UnlinkedReason};
+    use crate::domain::link::share::SharePart;
     use crate::domain::link::sighting::SightingContent;
+    use crate::domain::link_account::JudgedCommit;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::time::Timestamp;
@@ -163,11 +188,20 @@ mod tests {
             &FakeDiffering::default(),
             &fake_kinds(),
             sightings,
+            &FakeCorrectionStore::default(),
             scope,
             policy,
             &Pricing::NoTable,
         )
         .expect("read")
+    }
+
+    /// What the rule judged of the commit an entry of the account holds.
+    fn rule_of<'a>(commit: &JudgedCommit<'a>) -> &'a Judgement {
+        match commit.settled().decision() {
+            Decision::Rule(judgement) => judgement,
+            other => panic!("the rule was not the decision: {other:?}"),
+        }
     }
 
     #[test]
@@ -178,7 +212,7 @@ mod tests {
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         assert!(matches!(
-            commits[0].judgement(),
+            rule_of(&commits[0]),
             Judgement::Linked(link) if matches!(link.run(), LinkedRun::Ledger(_))
         ));
         assert_eq!(account.runs().all().totals().calls(), 2);
@@ -203,7 +237,7 @@ mod tests {
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         assert!(matches!(
-            commits[0].judgement(),
+            rule_of(&commits[0]),
             Judgement::Unlinked(UnlinkedReason::SpansOverlap { .. })
         ));
         assert_eq!(account.runs().all().totals().calls(), 1);
@@ -221,9 +255,9 @@ mod tests {
         let account = read(&store, &sightings, &Scope::All, EvidencePolicy::RecordsOnly);
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
-        let Judgement::Unlinked(UnlinkedReason::RunAmbiguous { rest, .. }) = commits[0].judgement()
+        let Judgement::Unlinked(UnlinkedReason::RunAmbiguous { rest, .. }) = rule_of(&commits[0])
         else {
-            panic!("not ambiguous: {:?}", commits[0].judgement());
+            panic!("not ambiguous: {:?}", rule_of(&commits[0]));
         };
         assert_eq!(rest.as_slice().len(), 1);
     }
@@ -236,6 +270,7 @@ mod tests {
             &FakeDiffering::default(),
             &fake_kinds(),
             &sightings,
+            &FakeCorrectionStore::default(),
             &Scope::All,
             EvidencePolicy::RecordsOnly,
             &Pricing::NoTable,
@@ -256,10 +291,85 @@ mod tests {
             &FakeDiffering::default(),
             &fake_kinds(),
             &twice,
+            &FakeCorrectionStore::default(),
             &Scope::All,
             EvidencePolicy::RecordsOnly,
             &Pricing::NoTable,
         );
         assert!(matches!(result, Err(ReadLinksError::Sightings(_))));
+    }
+
+    #[test]
+    fn corrections_are_read_with_the_calls_and_the_sightings_and_decide_after_the_rule() {
+        let store = store_of(&[("s1", RunRef::Main), ("s2", RunRef::Main)]);
+        let sightings = held(vec![record(3, &seen("s1"), "t1")]);
+        // A correction that says run s1 did not make commit 3.
+        let removal = KeptCorrection::new(
+            CorrectionKey::from_sha256(&[1; 32]),
+            Correction::new(
+                commit(3),
+                None,
+                seen("s1"),
+                Says::NotMade,
+                Timestamp::from_unix_nanos(5),
+            ),
+        );
+        let account = links(
+            &store,
+            &FakeDiffering::default(),
+            &fake_kinds(),
+            &sightings,
+            &FakeCorrectionStore::holding(vec![removal.clone()]),
+            &Scope::All,
+            EvidencePolicy::RecordsOnly,
+            &Pricing::NoTable,
+        )
+        .expect("read");
+        let commits: Vec<_> = account.commits().collect();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(
+            commits[0].settled().corrections(),
+            std::slice::from_ref(&removal)
+        );
+        assert!(matches!(
+            commits[0].settled().decision(),
+            Decision::Corrected {
+                outcome: CorrectedOutcome::Removed { .. },
+                ..
+            }
+        ));
+        assert_eq!(account.share().count(SharePart::Unlinked), 1);
+        assert_eq!(account.share().by_correction(SharePart::Unlinked), 1);
+    }
+
+    #[test]
+    fn corrections_that_cannot_be_read_are_an_error_of_the_corrections() {
+        let store = store_of(&[("s1", RunRef::Main)]);
+        let orphan = KeptCorrection::new(
+            CorrectionKey::from_sha256(&[2; 32]),
+            Correction::new(
+                commit(3),
+                Some(CorrectionKey::from_sha256(&[1; 32])),
+                seen("s1"),
+                Says::Made,
+                Timestamp::from_unix_nanos(5),
+            ),
+        );
+        for corrections in [
+            FakeCorrectionStore::failing(),
+            FakeCorrectionStore::holding(vec![orphan]),
+        ] {
+            let result = links(
+                &store,
+                &FakeDiffering::default(),
+                &fake_kinds(),
+                &held(vec![]),
+                &corrections,
+                &Scope::All,
+                EvidencePolicy::RecordsOnly,
+                &Pricing::NoTable,
+            );
+            assert!(matches!(result, Err(ReadLinksError::Corrections(_))));
+        }
     }
 }

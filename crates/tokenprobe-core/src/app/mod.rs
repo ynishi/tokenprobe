@@ -8,7 +8,8 @@
 //! What this layer holds:
 //!
 //! - [`ports`]: the traits of the ledger ([`ports::FactStore`],
-//!   [`ports::DifferingLog`], [`ports::UnreadableLog`], [`ports::IdSource`],
+//!   [`ports::DifferingLog`], [`ports::UnreadableLog`],
+//!   [`ports::CorrectionStore`], [`ports::IdSource`],
 //!   [`ports::Clock`]), the trait of a reader of past calls
 //!   ([`ports::TranscriptSource`]), the trait of a reader of the kind of a call
 //!   ([`ports::KindReader`]) and the values that cross them
@@ -35,15 +36,20 @@
 //!   of HEAD) and a hook after it (keep the commit sighting, when it is worth
 //!   keeping), record an input that cannot be read, and read the sightings back
 //!   as the links take them.
-//! - [`links`]: read every call and every sighting of the ledger and hand them
-//!   to [`crate::domain::link_account::LinkAccount::of`], which works out the
-//!   links, where each commit's replacements lead and the calls split by
-//!   whether their run has a link.
+//! - [`links`]: read every call, every sighting and every correction of the
+//!   ledger and hand them to [`crate::domain::link_account::LinkAccount::of`],
+//!   which works out the links, where each commit's replacements lead and the
+//!   calls split by whether their run has a link.
+//! - [`correction`]: record that a run made a commit, or did not, as a
+//!   correction that follows the last correction of the commit, and read the
+//!   corrections back as one chain for each commit
+//!   ([`ports::CorrectionStore`]).
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
+pub mod correction;
 pub mod hook;
 pub mod import;
 pub mod ingest;

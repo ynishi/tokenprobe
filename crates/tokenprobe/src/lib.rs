@@ -90,7 +90,7 @@
 //! path.
 //!
 //! `import`, `listen` and `hook` create the directory when it does not exist.
-//! `report`, `reconcile`, `links` and `export` do not: a directory that does not exist is an error
+//! `report`, `reconcile`, `links`, `correct` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -547,12 +547,25 @@
 //! opened, where `report` reads it after: a table that is wrong is refused with
 //! no ledger touched.
 //!
-//! The links are worked out over every call and every sighting of the ledger,
-//! and `--session` keeps the commits that a sighting of that session claims,
-//! with the judgement the whole ledger gave them (ADR-77): a commit that another
-//! session also claims, or whose entry another session's span holds, is not
-//! linked in the range of the session either. The calls split into the runs with
-//! and without a link are the calls of the session (ADR-57). A commit that two
+//! The links are worked out over every call, every sighting and every correction
+//! of the ledger. The rule works each commit out first, from the sightings alone,
+//! and the corrections of the commit (see `correct`) decide after it (ADR-79):
+//! when they say a run made the commit and the rule links it to that run, the
+//! rule's link stands, marked as checked; when they say a run made it and the
+//! rule links it elsewhere or not at all, the commit is linked to that run as an
+//! estimate, which counts only with `--estimates` and is not made when the run
+//! matches two or more runs of the ledger; when they say the run the rule linked
+//! it to did not make it, and none says another did, it is not linked, under
+//! every policy. What the rule had judged is kept in `replaced`, which changes
+//! with the policy and with the sightings the ledger receives later, as the rule
+//! does.
+//!
+//! `--session` keeps the commits that a sighting of that session claims, and
+//! those that a correction naming a run of that session decides, with what the
+//! whole ledger decided of them (ADR-77, ADR-79): a commit that another session
+//! also claims, or whose entry another session's span holds, is not linked in
+//! the range of the session either. The calls split into the runs with and
+//! without a link are the calls of the session (ADR-57). A commit that two
 //! sessions claim is in the range of both, so the shares of the sessions do not
 //! add up to the share of the whole ledger (see Limitations).
 //!
@@ -610,6 +623,24 @@
 //! could not be counted at all is not among them. A ratio is its two numbers (`1
 //! of 2`), and over no commit the text says `0 (no commit)`.
 //!
+//! A commit that has corrections has, after its claims, a line for each of them
+//! and, when a correction replaced the rule's judgement, a line for what it
+//! replaced; a part of the share says how many of its commits a correction
+//! decided. The times are written in UTC:
+//!
+//! ```text
+//! linked by estimate: 1 of 5 (1 by a correction)
+//! link: <40 hex digits> to agent a1 (session s1): made by a correction at 2023-11-14T22:13:20Z, an estimate
+//!   correction: a correction at 2023-11-14T22:13:20Z says agent a1 (session s1) made it
+//!   replaced: linked to main (session s1) by record, named in the output and added to a journal
+//!   now: stands
+//! link: <40 hex digits> to main (session s1): record, named in the output and added to a journal; checked by a correction at 2023-11-14T22:13:21Z
+//!   …
+//! not linked: <40 hex digits>: a correction at 2023-11-14T22:13:22Z says agent a1 (session s1) made it, an estimate not counted (records only)
+//! not linked: <40 hex digits>: a correction at 2023-11-14T22:13:23Z says main (session s1) did not make it; the link to it is removed
+//! corrections of commits no sighting claims: 0
+//! ```
+//!
 //! With `--json` the output is one document, `LinksOutput` in
 //! `src/cli/output/links.rs`; `<figures>` and `<findings>` are those of
 //! `report`, and the other forms are below:
@@ -618,15 +649,18 @@
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
 //!  "evidence":"records_only",
 //!  "share":{"commits":2,
-//!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2}},
-//!           "estimate":{"count":0,"ratio":{"numerator":0,"denominator":2}},
-//!           "unlinked":{"count":1,"ratio":{"numerator":1,"denominator":2}}},
+//!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2},"by_correction":0},
+//!           "estimate":{"count":0,"ratio":{"numerator":0,"denominator":2},"by_correction":0},
+//!           "unlinked":{"count":1,"ratio":{"numerator":1,"denominator":2},"by_correction":0}},
 //!  "links":[{"commit":"<40 hex digits>","made_by":"sightings",
 //!            "run":<run>,"evidence":"named_and_added","strength":"record",
-//!            "claims":[<claim>],"now":<now>}],
+//!            "claims":[<claim>],"corrections":[],"correction":null,"replaced":null,
+//!            "now":<now>}],
 //!  "unlinked":[{"commit":"<40 hex digits>","reason":"estimate_not_counted",
-//!               "run":<run>,"claims":[<run claims>],"now":<now>}],
+//!               "run":<run>,"claims":[<run claims>],"corrections":[],"correction":null,
+//!               "replaced":null,"now":<now>}],
 //!  "linked_without_calls":0,
+//!  "corrections_of_unclaimed_commits":0,
 //!  "short_hashes":{"not_found":0,"several":0,"not_a_commit":0,"unanswered":0},
 //!  "readings":{"no_call_id":0,"no_mark":1,"mark_elsewhere":0,"repository_unread":0,
 //!              "journals_read":1,
@@ -657,6 +691,15 @@
 //!              | {"state":"uncounted","at":"…","next":<replacement>,"through":[…]}
 //!              | {"state":"returns","at":"…","through":[…]}
 //! <replacement> = {"before":"…","after":"…","strength":"record"}
+//! <correction> = {"key":"<64 hex digits>","after":"<64 hex digits>" | null,
+//!                 "commit":"<40 hex digits>","session":"…",
+//!                 "run":{"kind":"main"} | {"kind":"agent","id":"…"},
+//!                 "says":"made" | "not_made","made_at":"1767225600000000000"}
+//! <rule item>  = what the rule judged, as the item of `links` or of `unlinked` it
+//!                would be, without `commit`, `corrections`, `correction`,
+//!                `replaced` and `now`: for a link `made_by`, `run`, `evidence`,
+//!                `strength` and `claims`; for a commit not linked `reason`, the
+//!                members of the reason and `claims`
 //! ```
 //!
 //! The members are written in the order shown, and `unlinked` has, after
@@ -668,15 +711,19 @@
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
 //! | `evidence` | what the links, the share, where replacements lead and the parts all counted: `records_only`, or `with_estimates` when `--estimates` was given. It is the one place that says it |
-//! | `share` | over the commits that sightings claim, each commit once (ADR-73): `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count` and a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0. Under `records_only` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes` |
-//! | `links` | each commit linked to a run, in the order of the commits: its `commit` (40 hexadecimal digits), `made_by`, the `run`, the `evidence` and `strength` the link rests on, the `claims` of that run on it and `now` |
-//! | `made_by` | what the link was drawn from: `sightings` for every link of this version. Its values may grow (a link of another origin has another value), and a reader that does not know a value reads the link as not drawn from a sighting (see Compatibility) |
+//! | `share` | over the commits that sightings claim, each commit once (ADR-73), each counted by what decides it after the corrections: `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count`, a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0, and `by_correction`, how many of the part's commits a correction decided (a commit a correction left the rule's link of, checked, is not among them). Where the rule's link is an estimate, a `made` that names the same run counts by the policy: with `--estimates` it checks the rule's link (not counted here), by default the rule's estimate does not count and the correction decides the commit (`correction_not_counted`, counted here). Under `records_only` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes`, and a correction of a commit no sighting claims is in no part and is in `corrections_of_unclaimed_commits` |
+//! | `links` | each commit linked to a run, in the order of the commits: its `commit` (40 hexadecimal digits), `made_by`, the `run`, the `evidence` and `strength` the link rests on, the `claims` of that run on it, the `corrections` of the commit, the `correction` that decided or checked it, what it `replaced`, and `now` |
+//! | `made_by` | what the link was drawn from: `sightings` for a link the rule made, whether or not a correction checked it, and `correction` for a link a correction made. Its values may grow (a link of another origin has another value), and a reader that does not know a value reads the link as not drawn from a sighting (see Compatibility) |
 //! | `run` | the run: whether the ledger has calls of it (`in_ledger`), its `session` and its place: `kind` (`main` or `agent`) and, for an agent, its `id` and, when `in_ledger`, its `parent`. A run the ledger has no calls of is a link kept and told apart (ADR-65), and counted in `linked_without_calls`; it has no `parent`, which the hook does not carry |
-//! | `evidence` (of a link or a claim) | `named_and_added` (named in the output and added to a journal), `named_only`, `added_only` (added, not named) or `added_in_failed_call`; its `strength` is `record` for `named_and_added` and `estimate` for the others. A link rests on the strongest of its claims |
-//! | `claims` of a link | every claim of the run on the commit, in the order of the sightings: the `sighting` that made it (by its call, or, when the hook gave no id of the call, by the run and the time it was seen), its `evidence` and `strength`, the `entries` it rests on (the journal by the digest of its worktree's path, never the path, and the place of the entry), and `differing`: the fields (`run`, `call`, `end`, `span`) in which a later sighting of the same call differed from the first, `[]` when none did (ADR-43) |
-//! | `unlinked` | each commit that is not linked, with its `reason` and, in `claims`, the claims of each run on it, run by run (`run claims`: the `session` and `run` the hook named, `kind` and, for an agent, `id`, and its `claims`, as above). A claim that only names the commit is among them, with its evidence |
-//! | `reason` | `spans_overlap`: an entry that makes the commit is in the spans of two or more calls (ADR-61), and `entries` lists each such entry (its `journal` and `place`) with the `sightings` that hold it, by name; they are the holders of the entry, and not every claimant, which `claims` lists. `several_runs`: two or more runs claim it, whatever the evidence; no more members. `run_ambiguous`: one run claims it and it matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `estimate_not_counted`: it rests on an estimate and estimates do not count; `run` is the run it would be linked to, written as the `run` of a link is. The reasons are tried in this order, and each means that the ones before it did not hold |
-//! | `run` of `estimate_not_counted` and of an entry of its `claims` | two runs that are not the same value: the `run` of the reason is the run the commit would be linked to, written as the `run` of a link (`in_ledger`, `session`, `kind`, `id`, and `parent` of a run the ledger has), and the `run` of each entry of `claims` is the run the hook named, a `kind` and, for an agent, an `id`, as in `run claims` |
+//! | `evidence` (of a link or a claim) | `named_and_added` (named in the output and added to a journal), `named_only`, `added_only` (added, not named) or `added_in_failed_call`; its `strength` is `record` for `named_and_added` and `estimate` for the others. A link rests on the strongest of its claims. A link a correction made has the `evidence` `correction`, and its `strength` is `estimate`: a correction is made after the work (REQ-11) |
+//! | `claims` of a link | every claim of the run on the commit, in the order of the sightings: the `sighting` that made it (by its call, or, when the hook gave no id of the call, by the run and the time it was seen), its `evidence` and `strength`, the `entries` it rests on (the journal by the digest of its worktree's path, never the path, and the place of the entry), and `differing`: the fields (`run`, `call`, `end`, `span`) in which a later sighting of the same call differed from the first, `[]` when none did (ADR-43). A link a correction made has `[]`, a correction being no claim; the claims of the rule are in `replaced` |
+//! | `unlinked` | each commit that is not linked, with its `reason` and, in `claims`, the claims of each run on it, run by run (`run claims`: the `session` and `run` the hook named, `kind` and, for an agent, `id`, and its `claims`, as above). A claim that only names the commit is among them, with its evidence. When a correction decided the commit, `claims` are those of the rule's judgement it replaced, and `replaced.claims` says the same |
+//! | `reason` | `correction_run_ambiguous`: the corrections say a run made the commit, and that run matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `correction_not_counted`: they say a run made it, the link would be an estimate and estimates do not count; `run` is the run it would be linked to. When the rule's own link is an estimate to the same run, a `made` of that run is this reason by default and a check of the rule's link with `--estimates`: the policy changes who decides the commit. `removed_by_correction`: they say the run the rule linked it to did not make it, and none says another did; `run` is the run of the link that was removed, and this holds under every policy. `spans_overlap`: an entry that makes the commit is in the spans of two or more calls (ADR-61), and `entries` lists each such entry (its `journal` and `place`) with the `sightings` that hold it, by name; they are the holders of the entry, and not every claimant, which `claims` lists. `several_runs`: two or more runs claim it, whatever the evidence; no more members. `run_ambiguous`: one run claims it and it matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `estimate_not_counted`: it rests on an estimate and estimates do not count; `run` is the run it would be linked to, written as the `run` of a link is. The reasons are tried in this order, and each means that the ones before it did not hold; the last four mean also that no correction decided the commit |
+//! | `run` of `estimate_not_counted`, `correction_not_counted` and `removed_by_correction`, and of an entry of their `claims` | two runs that are not the same value: the `run` of the reason is the run the commit would be linked to (or was, for `removed_by_correction`), written as the `run` of a link (`in_ledger`, `session`, `kind`, `id`, and `parent` of a run the ledger has), and the `run` of each entry of `claims` is the run the hook named, a `kind` and, for an agent, an `id`, as in `run claims` |
+//! | `corrections` | the corrections of the commit, in the order of their chain, each a `<correction>`: its `key`, the key of the correction it follows (`after`, `null` for the first), the `commit`, the `session` and `run` it speaks of (as a hook names a run), what it `says` (`made` or `not_made`) and `made_at`, in nanoseconds since the Unix epoch, as a text. `[]` when the commit has none. The time is data: it is not the order of the corrections, which is their chain |
+//! | `correction` | the correction that decided the commit, or checked what the rule said of it, as a `<correction>`; `null` when none did. A correction that says a run made the commit, where the rule links it to that run, checks the rule's link: `made_by` stays `sightings` and the evidence stays what the sightings gave; `correction` says it was checked |
+//! | `replaced` | what the rule had judged and a correction replaced, as the item of `links` or of `unlinked` it was, a `<rule item>`; `null` when no correction replaced a judgement. It is worked out when the ledger is read, so it changes with `--estimates` and with the sightings the ledger receives later |
+//! | `corrections_of_unclaimed_commits` | how many corrections there are of commits no sighting claims. They are in no share (ADR-73). With `--session`, those that name a run of that session |
 //! | `now` | where following the replacements from the commit ends (ADR-62, ADR-16): `stands` at `commit`, which is the commit itself when nothing replaced it, with the `through` replacements followed; `forked` at a commit with two or more afters, listed in `afters`, whatever their strength; `uncounted`, when the one after is an estimate and estimates do not count, with that replacement as `next`; `returns` when the chain came back to a commit already passed. Each replacement is a `before`, an `after` and the `strength` of the evidence of the after. Under `records_only` only a record is followed |
 //! | `linked_without_calls` | commits linked to a run that the ledger has no calls of (ADR-65); they are in no part, since there is no call to put in one |
 //! | `short_hashes` | the printed short hashes that name no commit, by why: `not_found`, `several` (two or more objects), `not_a_commit` (a tree, a blob or a tag), `unanswered` (the repository could not be asked or its answer could not be read); each sighting's short hash counts once, so one printed by two calls counts twice (ADR-73) |
@@ -687,9 +734,86 @@
 //! | `unreadable_records`, `cost` | as in `report` |
 //!
 //! `--session` of an id the ledger holds no sighting of gives no link and no
-//! commit, and the calls of the session in `without_link`. A ledger with no
+//! commit, but for the commits that a correction naming a run of that session
+//! decides, and the calls of the session in `without_link`. A ledger with no
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
 //! `without_link`.
+//!
+//! ## `correct made|not-made <HASH> --session <ID> [--agent <ID>]`
+//!
+//! Records that a run made a commit (`made`), or that it did not (`not-made`),
+//! as a correction of what `links` says (REQ-14). A correction is a new fact: it
+//! follows the last correction of the commit, and nothing the ledger holds is
+//! changed or removed, so a correction is never undone but by another one. The
+//! commit is named by its full hash (40 lowercase hexadecimal digits) and the run
+//! by the session and, for an agent's, the agent id; without `--agent` it is the
+//! main run of the session. The ledger must exist, as for `report`, and the hash
+//! and the ids are checked before it is opened.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger correct made <40 hex digits> --session sess_01 --agent agent_01
+//! ledger: ledger (from argument)
+//! correction kept: agent agent_01 of session sess_01 made <40 hex digits>
+//! made at: 2023-11-14T22:13:20Z
+//! ```
+//!
+//! With `--json` it prints one document, `CorrectOutput` in
+//! `src/cli/output/correct.rs`, in the form of `links` for a correction:
+//!
+//! ```text
+//! {"v":1,"ledger":{"path":"ledger","from":"argument"},"kept":"new" | "already",
+//!  "correction":<correction>}
+//! ```
+//!
+//! `kept` is `new` for a correction that was written, and `already` when another
+//! command wrote the same correction after the same one first (see below); the
+//! `correction` is then the one that was kept, with its own `key` and `made_at`.
+//!
+//! What the ledger accepts, by the first reason that holds, and what it says
+//! when it does not (exit code 2, nothing written):
+//!
+//! 1. no sighting of the ledger claims a commit of this name: it has no link to
+//!    correct (the hash may be a commit no hook saw made, or not a commit);
+//! 2. neither a call nor a sighting of the ledger names the run;
+//! 3. `not-made`, when no sighting of the run claims the commit and the
+//!    corrections of the commit, as they stand now, do not say that the run made
+//!    it: there is no link to remove.
+//!
+//! Whether the commit is linked to the run is not asked when the correction is
+//! made: it is decided when the ledger is read, by the one rule for an agent id
+//! that matches two runs (REQ-12), so a run that is two runs of the ledger is
+//! accepted and left unlinked by `links` (`correction_run_ambiguous`).
+//!
+//! What a correction does to `links` is told above, by `reason`, `correction` and
+//! `replaced`: `made` links the commit to the run as an estimate, which counts
+//! only with `--estimates`, unless the rule already links it to that run, which
+//! it then leaves as it is, checked. `not-made` removes the link the rule made to
+//! that run, under every policy, and adds none. Under the default, which counts a
+//! record only, a correction corrects by removing what is wrong; the right run
+//! counts where estimates count. A commit's corrections are taken in their
+//! order: a later `made` takes the place of an earlier one, so the run of the
+//! last `made` is the one that made the commit; a `not-made` of that run takes
+//! it back, which leaves the rule's judgement (but for the rule's own link to
+//! that run, if it has one, which is removed), and the `made` it took the place
+//! of does not come back; and a `not-made` of another run leaves the one that
+//! made it standing, and says only that the rule's link to that other run, if
+//! there is one, is not to stand.
+//!
+//! The corrections of a commit are one chain, which is their order, and the time
+//! is not: a correction is named by its commit and the correction it follows, so
+//! only one correction can follow another (see
+//! `tokenprobe_core::infra::fact_store::files` for the file, the name and an
+//! example of each form). When two commands correct the same commit at once, the
+//! file system lets one write the correction; the other, when it says the same,
+//! is told `already`, and when it says otherwise is refused, with what the first
+//! says in the message, and is to be run again, which then follows the first. The
+//! same words twice in a row are two corrections, which decide as one does.
+//!
+//! A correction file that cannot be read, or corrections that follow one that is
+//! not kept, stop `links` and `correct` with exit code 2 until they are mended:
+//! the message names the files to move out of the ledger (or the correction they
+//! follow, to restore from a backup), after which the corrections are recorded
+//! again (see Limitations).
 //!
 //! ## `export --format <FORMAT> [--session <ID>] [--prices <FILE>]`
 //!
@@ -1155,9 +1279,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included), the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `correct` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1209,12 +1333,28 @@
 //! raised.
 //!
 //! In `links`, `made_by` of a link is a member whose values may grow: `sightings`
-//! says the link was drawn from a commit sighting, and a link of another origin
-//! has another value. A reader that does not know a value reads the link as not
-//! drawn from a sighting, and stays correct, so a value added later does not
-//! raise `v`. That a later change of the evidence moves a commit from one
-//! judgement to another, or a run from one part to the other, is a change in
-//! what was found, and not in what a member means.
+//! says the link was drawn from a commit sighting, `correction` that a
+//! correction made it, and a link of another origin has another value. A reader
+//! that does not know a value reads the link as not drawn from a sighting, and
+//! stays correct, so a value added later does not raise `v`. That a later
+//! change of the evidence moves a commit from one judgement to another, or a run
+//! from one part to the other, is a change in what was found, and not in what a
+//! member means.
+//!
+//! `links` gained, with `correct`, members that a reader that ignores them stays
+//! correct without: `by_correction` of each part of `share`,
+//! `corrections_of_unclaimed_commits`, and `corrections`, `correction` and
+//! `replaced` of each item of `links` and of `unlinked`. It gained three values
+//! of `reason`, `correction_run_ambiguous`, `correction_not_counted` and
+//! `removed_by_correction`, which the list of reasons names before the others,
+//! in the order they are tried. `reason` is a chain of which each reason means
+//! that the ones before it did not hold, so a value is not added to it as
+//! `made_by` has one; the three are added because the first release is not out,
+//! and the meaning of a member may change until then without `v` raised (see
+//! above). Each of the reasons the rule gave now also means that no correction
+//! decided the commit, which holds of every ledger that has no correction. What
+//! `share` counts, the range of `--session` and `linked_without_calls` are after
+//! the corrections, and in a ledger with none they are what they were.
 //!
 //! `export --format otel-genai` has no `v`: its lines are not a document of
 //! tokenprobe's, but the form of the OpenTelemetry file exporter for OTLP's JSON,
@@ -1359,7 +1499,33 @@
 //!   is a change of its own.
 //! - The before of an amend that is known only from a transcript is not
 //!   followed, so `now` follows only the replacements the journals of HEAD show
-//!   (ADR-22, ADR-62). A link cannot be corrected yet.
+//!   (ADR-22, ADR-62).
+//! - A link a person makes with `correct made` is an estimate (REQ-11, ADR-79),
+//!   so under the default, which counts a record only, it is not counted: the
+//!   correction that counts there is `not-made`, which removes a wrong link under
+//!   every policy. `--estimates` counts the right run too.
+//! - What a correction replaced is worked out when `links` reads the ledger, and
+//!   changes with the policy and with the sightings received later: it is not
+//!   kept in the correction.
+//! - Only a commit that a sighting of the ledger claims can be corrected, and
+//!   only to a run the ledger knows. A commit no hook saw made cannot be linked
+//!   by a correction, and neither can a replacement (an amend) be corrected.
+//! - Two commands that correct one commit at once: the second, when it says
+//!   otherwise than the first, is refused, and is to be run again, which follows
+//!   the first (it may then be refused for another reason, such as there being
+//!   no link left to remove). One that says the same is told `already`.
+//! - A correction that is written and then cannot be read back (the corrections
+//!   cannot be read again to show it) is told as recorded, with exit code 2; the
+//!   same command run again would add the same correction to the chain once
+//!   more, so `links` is to be looked at first.
+//! - A correction is never removed or changed. To take one back is another
+//!   correction. A correction file that cannot be read, or corrections that
+//!   follow one that is not kept, stop `links` and `correct` for the whole
+//!   ledger, with exit code 2: move the files the message names out of the
+//!   ledger, or restore the correction they follow from a backup, and record the
+//!   corrections again.
+//! - A correction keeps the name and version of the command that made it and no
+//!   name of a person, and no sentence of why (ADR-64, ADR-78).
 //! - Only the session transcripts and the events of one provider, Claude Code,
 //!   are read.
 //! - The list of kinds the record does not carry (see "Calls the record does not

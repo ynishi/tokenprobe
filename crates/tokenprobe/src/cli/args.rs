@@ -99,6 +99,15 @@ pub(crate) enum Command {
         #[arg(long, value_name = "FILE")]
         prices: Option<PathBuf>,
     },
+    /// Record that a run made a commit, or that it did not, as a correction of
+    /// what `links` says: a new fact that follows the last correction of the
+    /// commit, so that nothing is removed. The commit must be one a commit
+    /// sighting of the ledger claims, and the run one the ledger knows. A link a
+    /// correction makes is an estimate. The ledger must exist; import creates it.
+    Correct {
+        #[command(subcommand)]
+        says: CorrectSays,
+    },
     /// Write the calls of the ledger for another tool to read, as JSON lines.
     /// With the format json, one line for each call between a line that says
     /// what the lines are and a line that counts them; with otel-genai, one
@@ -158,6 +167,45 @@ pub(crate) enum Command {
         )]
         port: u16,
     },
+}
+
+/// What a correction says of the run and the commit. The names are the
+/// subcommands of `correct`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum CorrectSays {
+    /// The run made the commit: it is linked to the run, as an estimate, which
+    /// counts only with --estimates in `links`.
+    Made(CorrectArgs),
+    /// The run did not make the commit: a link of the commit to the run is
+    /// removed, whichever evidence `links` counts. Refused when nothing says the
+    /// run made it.
+    NotMade(CorrectArgs),
+}
+
+impl CorrectSays {
+    /// The commit and the run the correction speaks of.
+    pub(crate) fn args(&self) -> &CorrectArgs {
+        match self {
+            Self::Made(args) | Self::NotMade(args) => args,
+        }
+    }
+}
+
+/// The commit and the run a correction speaks of.
+#[derive(Debug, clap::Args)]
+pub(crate) struct CorrectArgs {
+    /// The commit, by its full hash: 40 lowercase hexadecimal characters.
+    #[arg(value_name = "HASH")]
+    pub(crate) hash: String,
+
+    /// The session of the run, by its id.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: String,
+
+    /// The agent id of the run. Without it the run is the main run of the
+    /// session.
+    #[arg(long, value_name = "ID")]
+    pub(crate) agent: Option<String>,
 }
 
 /// Whether `argv` is a usage error of the command `hook`: the arguments are
@@ -296,6 +344,80 @@ mod tests {
         let error =
             Args::try_parse_from(["tokenprobe", "links", "--estimates=yes"]).expect_err("refused");
         assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn correct_says_made_or_not_made_of_a_commit_and_a_run() {
+        let hash = "0".repeat(40);
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "correct",
+            "made",
+            hash.as_str(),
+            "--session",
+            "s1",
+            "--agent",
+            "a1",
+            "--json",
+            "--ledger",
+            "d",
+        ])
+        .expect("parsed");
+        assert!(args.json);
+        assert_eq!(args.ledger, Some(PathBuf::from("d")));
+        match args.command {
+            Command::Correct {
+                says: CorrectSays::Made(parsed),
+            } => {
+                assert_eq!(parsed.hash, hash);
+                assert_eq!(parsed.session, "s1");
+                assert_eq!(parsed.agent.as_deref(), Some("a1"));
+            }
+            other => panic!("expected correct made, got {other:?}"),
+        }
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "--ledger",
+            "d",
+            "correct",
+            "not-made",
+            hash.as_str(),
+            "--session",
+            "s1",
+        ])
+        .expect("parsed");
+        match args.command {
+            Command::Correct {
+                says: CorrectSays::NotMade(parsed),
+            } => {
+                assert_eq!(parsed.agent, None);
+                assert_eq!(parsed.hash, hash);
+            }
+            other => panic!("expected correct not-made, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn correct_needs_what_it_says_a_hash_and_a_session() {
+        let hash = "0".repeat(40);
+        for argv in [
+            vec!["tokenprobe", "correct"],
+            vec!["tokenprobe", "correct", "made"],
+            vec!["tokenprobe", "correct", "made", hash.as_str()],
+            vec!["tokenprobe", "correct", "made", "--session", "s1"],
+            vec![
+                "tokenprobe",
+                "correct",
+                "sure",
+                hash.as_str(),
+                "--session",
+                "s1",
+            ],
+            vec!["tokenprobe", "correct", "made", hash.as_str(), "--session"],
+        ] {
+            let error = Args::try_parse_from(argv.clone()).expect_err("refused");
+            assert!(error.use_stderr(), "{argv:?}");
+        }
     }
 
     #[test]
