@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797168479072,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "7ccd685a9398a21e40364535192245eafc51b888",
+      "hash": "sha256:8174d132a1e4e18463a35f436e4c4ee0dd878c59c21dd2227739d51d8f37d9ea",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "21"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab464083ffc"
+    }
+  ],
+  "id": "01a26f96-bb9c-76da-8b1f-1b3ba8028a78",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "#65: maintainer decided 2026-12-13 that a trailer is a record only in a message the user's own git wrote; any other message is an estimate (ADR-28). Reviewed by an independent agent, 2 rounds.",
+  "revision": "fa0cc39fbbc964019447a42cd684f4765bf5edfc",
+  "seen": "sha256:3303fe6bc8fa3354cb33f776165520361d3c8bf3a07fc42e94dc9ee82a7270d5",
+  "seen_address": "8650e3924e3cd7effb5c9b2dd9675b4dce2392a6",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec49bf8d4d8f",
+  "v": 1,
+  "verb": "approve"
+}

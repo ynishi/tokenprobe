@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797168479382,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8650e3924e3cd7effb5c9b2dd9675b4dce2392a6",
+      "hash": "sha256:3303fe6bc8fa3354cb33f776165520361d3c8bf3a07fc42e94dc9ee82a7270d5",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec49bf8d4d8f"
+    },
+    {
+      "address": "8205f2ebdbfeba1ff341ad91e5b37c6f72922e32",
+      "hash": "sha256:494f6fdb1a80b166b98b7ce069ebafd43522a83fa550e4b3ee205ae030ca91fd",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4a07b664be"
+    }
+  ],
+  "id": "01a26f96-bcd7-7290-b572-c5353171d705",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "#65: estimate reads by how and from which message, after ADR-10 was amended.",
+  "revision": "fa0cc39fbbc964019447a42cd684f4765bf5edfc",
+  "seen": "sha256:0dc4955350cacc741b0ad4d8586470e961701216a37ef458e792eeefffef9ca8",
+  "seen_address": "2b8f421dee8da2ef5fcb6699f06d309a80ce7d19",
+  "subject": "01a2318a-3cbe-74a5-9c0b-4626ff212821",
+  "v": 1,
+  "verb": "approve"
+}

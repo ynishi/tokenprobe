@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797168479273,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "7f91ec84cfd32a8cdd1f92a532e5f30bcf8f278c",
+      "hash": "sha256:d9f5b6a2fc6c2bbb15d5387817bed6bf3341b99b8559eb8c7f9769ecaf7254d2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac542fb6a98"
+    }
+  ],
+  "id": "01a26f96-bc68-70d8-8eb2-3d9fa7de859f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "#65: Grounds limited to a local squash; hosting squash trailer is estimate (ADR-28); materials add the measured counts. Choice unchanged.",
+  "revision": "fa0cc39fbbc964019447a42cd684f4765bf5edfc",
+  "seen": "sha256:090e5a9f67d1527a0507fc5fe50bcd3f83fa5245640227d10cd7c2166c6abca2",
+  "seen_address": "335abfe68aa486e173858748875c1faa090983da",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec4bfff1b39e",
+  "v": 1,
+  "verb": "approve"
+}
