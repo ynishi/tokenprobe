@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797148682085,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "5f3828b5dd51b2d94968863b50b9774008249696",
+      "hash": "sha256:c5028dcf421f2ffe83cd5dfa539306b1b865690fbf7b8936d7dce485ee11e844",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aabcf792a22"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a26e68-a7aa-7156-9c82-9da6702a4695",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Delegated by the maintainer's policy (MGR AI): measured counts of #61 added to the materials and reviewed; ADR-80 enters bounds the code already chose",
+  "revision": "6fe376ffccbbb2dcb7de785f7beb305f742e1136",
+  "seen": "sha256:d14bd76845613bc78707a4e8f805d304fe35d9ddffa04cfd5da8f7d2f46fd78c",
+  "seen_address": "d12870bd7748a19c97b51f7ed8678f58e776a6b8",
+  "subject": "01a26b37-87eb-76ca-9662-14bccaceffcb",
+  "v": 1,
+  "verb": "approve"
+}
