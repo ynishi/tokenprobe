@@ -122,6 +122,11 @@ and this project adheres to
   what is left unlinked and why; reports the share linked by record, by
   estimate and not linked, and the cost of runs with and without a link, which
   add up to `report`'s. Records only unless `--estimates`.
+- `tokenprobe correct`: records that a run made a commit, or that it did not, as
+  a new fact that follows the last correction of the commit; nothing is
+  removed. `tokenprobe links` counts after the corrections, marks a link a
+  correction made or checked, and shows each commit's corrections and the
+  judgement they replaced.
 
 ### Changed
 
