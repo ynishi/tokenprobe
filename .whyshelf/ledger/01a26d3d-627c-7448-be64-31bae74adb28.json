@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797129069116,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    }
+  ],
+  "id": "01a26d3d-627c-7448-be64-31bae74adb28",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Delegated by the maintainer's policy (MGR AI): the reading claims less, not more, and was reviewed with the design and the implementation of #57",
+  "revision": "1caca26a9df4a242d6e3771f71f78c7e4b32b756",
+  "seen": "sha256:17b1cff80a95225d81810e4997150f4c4a2480dbd1d77697deaeb5b988b1ea57",
+  "seen_address": "60d1bb76ff07ab248d91e616c257c10b1156ead4",
+  "subject": "01a26d18-b8a1-71a3-bc46-3d1aadf8bebb",
+  "v": 1,
+  "verb": "approve"
+}
