@@ -94,7 +94,9 @@
 //! - `Format`: not JSON, not an object, a member missing, unknown or written
 //!   twice, a member of another type, another `v`, an unknown kind of evidence,
 //!   state or switch, or a condition that names a member its kind does not list
-//!   or lacks one it needs.
+//!   or lacks one it needs. A member of a condition written as `null` is
+//!   written: one the kind does not list is refused as such, and one it lists
+//!   is refused as not a string.
 //! - `Id`: `id` or `version` is not an id.
 //! - `Time`: `date` is not a day the calendar has.
 //! - `Ref`: a `ref` or `ref_prefix` is not a ref under `refs/`.
@@ -103,15 +105,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 use crate::domain::ids::IdError;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::outcome::{
     Condition, Definition, DefinitionDigest, DefinitionError, DefinitionId, DefinitionRef,
-    DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError, RefPrefix,
-    RefTarget, Rule,
+    DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError, RefPrefix, RefTarget,
+    Rule,
 };
 use crate::infra::object::Obj;
 use crate::infra::rfc3339::{TimeTextError, parse_date};
@@ -321,8 +323,8 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
         path: path.to_path_buf(),
         reason: format!("`rules[{index}]`: {reason}"),
     };
-    let state =
-        state_named(&row.state).ok_or_else(|| refused(format!("`state` is not a state; {STATES}")))?;
+    let state = state_named(&row.state)
+        .ok_or_else(|| refused(format!("`state` is not a state; {STATES}")))?;
     let Obj(condition) = &row.condition;
     let reference = |field: &'static str, text: &str| {
         RefName::try_from(text).map_err(|source| DefinitionFileError::Ref {
@@ -332,34 +334,48 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
             source,
         })
     };
+    // A member is present when it is written, `null` included: a member the
+    // kind does not list is refused even as `null`, and a member it lists that
+    // is written as `null` is refused as not a string.
     let only = |allowed: &[&str]| -> Result<(), DefinitionFileError> {
-        let present = [
-            ("ref", condition.reference.is_some()),
-            ("ref_prefix", condition.ref_prefix.is_some()),
-            ("state", condition.state.is_some()),
-        ];
-        match present
+        let members = condition.members();
+        if let Some((name, _)) = members
             .iter()
-            .find(|(name, there)| *there && !allowed.contains(name))
+            .find(|(name, member)| member.is_some() && !allowed.contains(name))
         {
-            Some((name, _)) => Err(refused(format!(
+            return Err(refused(format!(
                 "`condition.{name}` is not a member of the evidence `{}`",
                 row.evidence
+            )));
+        }
+        match members
+            .iter()
+            .find(|(_, member)| matches!(member, Some(None)))
+        {
+            Some((name, _)) => Err(refused(format!(
+                "`condition.{name}` is null, and it is a string"
             ))),
             None => Ok(()),
         }
     };
+    let reference_text = condition.reference.clone().flatten();
+    let ref_prefix_text = condition.ref_prefix.clone().flatten();
+    let state_text = condition.state.clone().flatten();
     let condition = match row.evidence.as_str() {
         "reachable" => {
             only(&["ref", "ref_prefix"])?;
-            match (&condition.reference, &condition.ref_prefix) {
-                (Some(text), None) => Condition::Reachable(RefTarget::Exact(reference("ref", text)?)),
+            match (&reference_text, &ref_prefix_text) {
+                (Some(text), None) => {
+                    Condition::Reachable(RefTarget::Exact(reference("ref", text)?))
+                }
                 (None, Some(text)) => Condition::Reachable(RefTarget::Prefix(
-                    RefPrefix::try_from(text.as_str()).map_err(|source| DefinitionFileError::Ref {
-                        path: path.to_path_buf(),
-                        index,
-                        field: "ref_prefix",
-                        source,
+                    RefPrefix::try_from(text.as_str()).map_err(|source| {
+                        DefinitionFileError::Ref {
+                            path: path.to_path_buf(),
+                            index,
+                            field: "ref_prefix",
+                            source,
+                        }
                     })?,
                 )),
                 _ => {
@@ -371,7 +387,7 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
         }
         "reverted" => {
             only(&["ref"])?;
-            match &condition.reference {
+            match &reference_text {
                 Some(text) => Condition::Reverted(reference("ref", text)?),
                 None => return Err(refused("`reverted` names `ref`".to_owned())),
             }
@@ -384,8 +400,7 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
                 PullRequestState::Open,
             ]
             .into_iter()
-            .find(|state| condition.state.as_deref() == Some(wire_names::pull_request_state(*state)))
-            else {
+            .find(|state| state_text.as_deref() == Some(wire_names::pull_request_state(*state))) else {
                 return Err(refused(
                     "`pull_request` names `state`: \"merged\", \"closed\" or \"open\"".to_owned(),
                 ));
@@ -429,15 +444,38 @@ struct RuleDto {
     state: String,
 }
 
+/// A condition's members, each `None` when it is not written and `Some(None)`
+/// when it is written as `null`, so that a member written is present whatever
+/// its value.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConditionDto {
-    #[serde(rename = "ref", default)]
-    reference: Option<String>,
-    #[serde(default)]
-    ref_prefix: Option<String>,
-    #[serde(default)]
-    state: Option<String>,
+    #[serde(rename = "ref", default, deserialize_with = "written")]
+    reference: Option<Option<String>>,
+    #[serde(default, deserialize_with = "written")]
+    ref_prefix: Option<Option<String>>,
+    #[serde(default, deserialize_with = "written")]
+    state: Option<Option<String>>,
+}
+
+impl ConditionDto {
+    /// The members by their names in the file.
+    fn members(&self) -> [(&'static str, &Option<Option<String>>); 3] {
+        [
+            ("ref", &self.reference),
+            ("ref_prefix", &self.ref_prefix),
+            ("state", &self.state),
+        ]
+    }
+}
+
+/// A member that is written: `Some`, holding `None` when its value is `null`.
+/// A member not written never reaches this and is `None` by `default`.
+fn written<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]
@@ -467,6 +505,32 @@ mod tests {
         assert!(template("other").is_none());
     }
 
+    /// A definition whose one row is `row`, or none when `row` is empty.
+    fn with_row(row: &str) -> String {
+        format!(
+            r#"{{"v": 1, "id": "t", "version": "1", "date": "2026-12-13", "estimates": "excluded", "rules": [{row}], "otherwise": "pending"}}"#
+        )
+    }
+
+    /// The reason the definition whose one row is `row` is refused.
+    fn row_reason(row: &str) -> String {
+        reason(&with_row(row))
+    }
+
+    #[test]
+    fn the_digest_is_the_sha256_of_the_bytes_of_the_file() {
+        for name in TEMPLATE_NAMES {
+            let text = template(name).expect("named");
+            let definition = of(text).expect("read");
+            let expected: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+            assert_eq!(
+                definition.reference().digest(),
+                &DefinitionDigest::from_sha256(&expected),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn the_digest_is_that_of_the_bytes_read() {
         let a = of(DEFAULT_BRANCH).expect("read");
@@ -494,9 +558,12 @@ mod tests {
     #[test]
     fn what_the_format_does_not_list_is_refused() {
         assert!(reason(&DEFAULT_BRANCH.replace("\"v\": 1", "\"v\": 2")).contains("reads only 1"));
-        assert!(reason(&DEFAULT_BRANCH.replace("\"otherwise\"", "\"other\"")).contains("unknown field"));
         assert!(
-            reason(&DEFAULT_BRANCH.replace("\"estimates\": \"excluded\",", "")).contains("estimates")
+            reason(&DEFAULT_BRANCH.replace("\"otherwise\"", "\"other\"")).contains("unknown field")
+        );
+        assert!(
+            reason(&DEFAULT_BRANCH.replace("\"estimates\": \"excluded\",", ""))
+                .contains("estimates")
         );
         assert!(reason(&DEFAULT_BRANCH.replace("excluded", "some")).contains("excluded"));
         assert!(reason(&DEFAULT_BRANCH.replace("\"reachable\"", "\"merged\"")).contains("kind"));
@@ -515,30 +582,161 @@ mod tests {
             .contains("exactly one")
         );
         assert!(reason(&DEFAULT_BRANCH.replace("\"yield\"", "\"won\"")).contains("state"));
-        assert!(reason(&DEFAULT_BRANCH.replace("\"id\": \"default-branch\",", "\"id\": \"a\", \"id\": \"b\",")).contains("duplicate"));
+        assert!(
+            reason(&DEFAULT_BRANCH.replace(
+                "\"id\": \"default-branch\",",
+                "\"id\": \"a\", \"id\": \"b\","
+            ))
+            .contains("duplicate")
+        );
         assert!(reason("[1]").contains("JSON object"));
+    }
+
+    #[test]
+    fn a_member_of_a_condition_written_as_null_is_written() {
+        // One the kind does not list is refused as not its member, as when it
+        // holds a text.
+        for (row, member, kind) in [
+            (
+                r#"{"evidence": "pull_request", "condition": {"state": "merged", "ref": null}, "state": "yield"}"#,
+                "ref",
+                "pull_request",
+            ),
+            (
+                r#"{"evidence": "reverted", "condition": {"ref": "refs/heads/main", "ref_prefix": null}, "state": "loss"}"#,
+                "ref_prefix",
+                "reverted",
+            ),
+            (
+                r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main", "state": null}, "state": "yield"}"#,
+                "state",
+                "reachable",
+            ),
+        ] {
+            let reason = row_reason(row);
+            assert!(
+                reason.contains(&format!(
+                    "`condition.{member}` is not a member of the evidence `{kind}`"
+                )),
+                "{reason}"
+            );
+        }
+        // One the kind lists is refused as not a string.
+        for (row, member) in [
+            (
+                r#"{"evidence": "pull_request", "condition": {"state": null}, "state": "yield"}"#,
+                "state",
+            ),
+            (
+                r#"{"evidence": "reverted", "condition": {"ref": null}, "state": "loss"}"#,
+                "ref",
+            ),
+            (
+                r#"{"evidence": "reachable", "condition": {"ref": null}, "state": "yield"}"#,
+                "ref",
+            ),
+            (
+                r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main", "ref_prefix": null}, "state": "yield"}"#,
+                "ref_prefix",
+            ),
+        ] {
+            let reason = row_reason(row);
+            assert!(
+                reason.contains(&format!("`condition.{member}` is null, and it is a string")),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_condition_its_kind_does_not_list_or_lacks_is_refused() {
+        for (row, words) in [
+            (
+                r#"{"evidence": "reverted", "condition": {}, "state": "loss"}"#,
+                "`reverted` names `ref`",
+            ),
+            (
+                r#"{"evidence": "reverted", "condition": {"ref_prefix": "refs/tags/"}, "state": "loss"}"#,
+                "`condition.ref_prefix` is not a member of the evidence `reverted`",
+            ),
+            (
+                r#"{"evidence": "pull_request", "condition": {}, "state": "yield"}"#,
+                "`pull_request` names `state`",
+            ),
+            (
+                r#"{"evidence": "pull_request", "condition": {"state": "draft"}, "state": "yield"}"#,
+                "`pull_request` names `state`",
+            ),
+            (
+                r#"{"evidence": "pull_request", "condition": {"state": "merged", "ref": "refs/heads/main"}, "state": "yield"}"#,
+                "`condition.ref` is not a member of the evidence `pull_request`",
+            ),
+            (
+                r#"{"evidence": "reachable", "condition": {}, "state": "yield"}"#,
+                "exactly one of `ref` and `ref_prefix`",
+            ),
+        ] {
+            let reason = row_reason(row);
+            assert!(reason.starts_with("`rules[0]`: "), "{reason}");
+            assert!(reason.contains(words), "{reason}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_repeated_member_of_a_row_or_a_condition_is_refused() {
+        let unknown_in_row = row_reason(
+            r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main"}, "state": "yield", "note": "x"}"#,
+        );
+        assert!(
+            unknown_in_row.contains("unknown field `note`"),
+            "{unknown_in_row}"
+        );
+        let unknown_in_condition = row_reason(
+            r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main", "branch": "x"}, "state": "yield"}"#,
+        );
+        assert!(
+            unknown_in_condition.contains("unknown field `branch`"),
+            "{unknown_in_condition}"
+        );
+        let twice = row_reason(
+            r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main", "ref": "refs/heads/dev"}, "state": "yield"}"#,
+        );
+        assert!(twice.contains("duplicate field `ref`"), "{twice}");
+    }
+
+    #[test]
+    fn a_definition_with_no_row_is_refused() {
+        let reason = row_reason("");
+        assert!(reason.contains("`rules` has no row"), "{reason}");
     }
 
     #[test]
     fn a_ref_not_in_full_an_id_and_a_date_are_refused_with_their_member() {
         assert!(matches!(
-            of(&DEFAULT_BRANCH.replace("\"ref\": \"refs/heads/main\" }, \"state\": \"yield\"", "\"ref\": \"main\" }, \"state\": \"yield\"")),
-            Err(DefinitionFileError::Ref { index: 1, field: "ref", .. })
+            of(&DEFAULT_BRANCH.replace(
+                "\"ref\": \"refs/heads/main\" }, \"state\": \"yield\"",
+                "\"ref\": \"main\" }, \"state\": \"yield\""
+            )),
+            Err(DefinitionFileError::Ref {
+                index: 1,
+                field: "ref",
+                ..
+            })
         ));
         assert!(matches!(
             of(&DEFAULT_BRANCH.replace("\"version\": \"1\"", "\"version\": \"\"")),
-            Err(DefinitionFileError::Id { field: "version", .. })
+            Err(DefinitionFileError::Id {
+                field: "version",
+                ..
+            })
         ));
         assert!(matches!(
             of(&DEFAULT_BRANCH.replace("2026-12-13", "2026-02-30")),
             Err(DefinitionFileError::Time { .. })
         ));
         assert!(
-            reason(&DEFAULT_BRANCH.replace(
-                "\"rules\": [",
-                "\"rules\": [], \"x\": ["
-            ))
-            .contains("unknown field")
+            reason(&DEFAULT_BRANCH.replace("\"rules\": [", "\"rules\": [], \"x\": ["))
+                .contains("unknown field")
         );
     }
 }

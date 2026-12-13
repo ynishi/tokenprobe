@@ -20,7 +20,8 @@
 //!   |               DoesNotHold                   -> the next row
 //!   |               Unreadable | Off              -> unknown, end
 //!   |             no row held                     -> otherwise
-//!   `-- Totals::split(calls of the range, pricing, part_of)
+//!   `-- LinkAccount::split(pricing, part_of)     the calls of the range the
+//!                                                links chose, split by part
 //!         part_of(run) = State(s)  when every judged commit of the run is in s
 //!                        Mixed     when they are in two or more states
 //!                        NoLink    when no commit is linked to the run
@@ -40,12 +41,15 @@
 //!   could not be asked about never ends as a loss (REQ-20).
 //! - Under records only, a row that only an estimate would make hold gives
 //!   unknown, not the next row: an estimate left out does not turn into its
-//!   opposite.
+//!   opposite. Whether it is left out is decided by [`EvidencePolicy::admit`],
+//!   the one place for every kind of evidence (ADR-11).
 //! - A judgement is worked out when it is asked for and never kept (REQ-17): the
 //!   same facts and the same definition give the same states, and a changed
 //!   definition gives changed ones.
 //! - The parts of the calls add up to the whole range's calls, because one loop
-//!   ([`Totals::split`]) puts each call in the whole and in its part (REQ-13).
+//!   ([`crate::domain::totals::Totals::split`]) puts each call in the whole and
+//!   in its part (REQ-13). The range is the one [`LinkAccount::of`] chose for the
+//!   links, split through [`LinkAccount::split`]: it is not chosen twice.
 //!   A run's cost is never split among its commits: no fact says which commit a
 //!   call's tokens went to.
 //! - This module reads and writes nothing: what a commit's evidence is comes in
@@ -65,13 +69,13 @@ use crate::domain::commit::CommitHash;
 use crate::domain::ids::{SessionId, id_newtype};
 use crate::domain::link::correction::Corrections;
 use crate::domain::link::evidence::Strength;
-use crate::domain::link::links::{EvidencePolicy, KeptSightings, LinkedRun};
+use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, LinkedRun};
 use crate::domain::link::replacement::Followed;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::price::{Pricing, TableDate};
 use crate::domain::time::Timestamp;
-use crate::domain::totals::{Split, Totals, TotalsError};
+use crate::domain::totals::{Split, TotalsError};
 
 // ---- the states ---------------------------------------------------------------
 
@@ -183,11 +187,18 @@ pub enum RefNameError {
     /// It has a space, a control character or a character git refuses in a ref.
     #[error("a ref name has no space, control character, `~`, `^`, `:`, `?`, `*`, `[` or `\\`")]
     Character,
-    /// It has `..`, or ends in `/`, `.` or `.lock` where a whole name is meant.
-    #[error("a ref name has no `..` and does not end in `.` or `.lock`")]
+    /// It has `..`, `//` or `@{`, a part between slashes that is `@`, starts
+    /// with `.` or ends in `.lock`, or ends in `/` or `.` where a whole name is
+    /// meant: what git's ref-format rules refuse.
+    #[error(
+        "a ref name has no `..`, `//` or `@{{`, no part between slashes that is `@`, starts with `.` or ends in `.lock`, and does not end in `/` or `.`"
+    )]
     Form,
 }
 
+/// The checks a ref name and a beginning of ref names share: git's ref-format
+/// rules, except those on how a whole name ends. The last part of a beginning
+/// may be empty (`refs/tags/`); every other part is checked.
 fn check_ref_text(text: &str) -> Result<(), RefNameError> {
     if !text.starts_with("refs/") {
         return Err(RefNameError::NotFull);
@@ -197,7 +208,11 @@ fn check_ref_text(text: &str) -> Result<(), RefNameError> {
     }) {
         return Err(RefNameError::Character);
     }
-    if text.contains("..") || text.contains("//") {
+    if text.contains("..") || text.contains("//") || text.contains("@{") {
+        return Err(RefNameError::Form);
+    }
+    let refused = |part: &str| part == "@" || part.starts_with('.') || part.ends_with(".lock");
+    if text.split('/').any(refused) {
         return Err(RefNameError::Form);
     }
     Ok(())
@@ -481,11 +496,13 @@ impl Definition {
             });
             let ended = match answer {
                 Answer::DoesNotHold => continue,
-                Answer::Holds(Strength::Estimate) if self.estimates == EvidencePolicy::RecordsOnly => {
-                    (OutcomeState::Unknown, Basis::EstimateExcluded { row })
+                Answer::Holds(strength) => match self.estimates.admit(strength) {
+                    Admission::Admitted => (rule.state, Basis::Row { row, strength }),
+                    Admission::Excluded => (OutcomeState::Unknown, Basis::EstimateExcluded { row }),
+                },
+                Answer::Unreadable(reason) => {
+                    (OutcomeState::Unknown, Basis::Unreadable { row, reason })
                 }
-                Answer::Holds(strength) => (rule.state, Basis::Row { row, strength }),
-                Answer::Unreadable(reason) => (OutcomeState::Unknown, Basis::Unreadable { row, reason }),
                 Answer::Off => (OutcomeState::Unknown, Basis::Off { row }),
             };
             return Verdict {
@@ -764,10 +781,6 @@ impl OutcomeAccount {
         mut presence: impl FnMut(&CommitHash) -> Presence,
         mut ask: impl FnMut(&CommitHash, &Condition) -> Answer,
     ) -> Result<OutcomeAccount, TotalsError> {
-        let range_calls = match session {
-            None => calls.clone(),
-            Some(session) => calls.clone().of_session(session),
-        };
         let account = LinkAccount::of(
             calls,
             sightings,
@@ -805,7 +818,7 @@ impl OutcomeAccount {
                     .insert(unit.verdict.state);
             }
         }
-        let runs = Totals::split(&range_calls, pricing, |run| match of_run.get(run) {
+        let runs = account.split(pricing, |run| match of_run.get(run) {
             None => OutcomePart::NoLink,
             Some(set) if set.len() == 1 => {
                 OutcomePart::State(*set.iter().next().unwrap_or(&OutcomeState::Unknown))
@@ -870,12 +883,13 @@ impl OutcomeAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::commit::fixtures::{commit, made};
+    use crate::domain::commit::fixtures::{amended, commit, made};
     use crate::domain::link::links::fixtures::{
-        adding, identified, kept_sightings, ledger, seen, succeeded,
+        adding, agent_run, identified, kept_sightings, ledger, seen, seen_agent, succeeded,
     };
     use crate::domain::link::sighting::{CallSpan, SightingContent};
     use crate::domain::observation::{RunRef, SeenRun};
+    use crate::domain::totals::Totals;
 
     fn reference(version: &str) -> DefinitionRef {
         DefinitionRef::new(
@@ -943,9 +957,18 @@ mod tests {
         let closed = Condition::PullRequest(PullRequestState::Closed);
         let open = Condition::PullRequest(PullRequestState::Open);
         for (answers, state) in [
-            (vec![(merged.clone(), Answer::Holds(Strength::Record))], OutcomeState::Yield),
-            (vec![(closed, Answer::Holds(Strength::Record))], OutcomeState::Loss),
-            (vec![(open, Answer::Holds(Strength::Record))], OutcomeState::Pending),
+            (
+                vec![(merged.clone(), Answer::Holds(Strength::Record))],
+                OutcomeState::Yield,
+            ),
+            (
+                vec![(closed, Answer::Holds(Strength::Record))],
+                OutcomeState::Loss,
+            ),
+            (
+                vec![(open, Answer::Holds(Strength::Record))],
+                OutcomeState::Pending,
+            ),
             (vec![], OutcomeState::Pending),
         ] {
             let verdict = definition.judge(&stands(3), present, asking(answers));
@@ -956,7 +979,10 @@ mod tests {
             &stands(3),
             present,
             asking(vec![
-                (Condition::Reverted(main_ref()), Answer::Holds(Strength::Record)),
+                (
+                    Condition::Reverted(main_ref()),
+                    Answer::Holds(Strength::Record),
+                ),
                 (merged, Answer::Holds(Strength::Record)),
             ]),
         );
@@ -998,16 +1024,36 @@ mod tests {
     fn evidence_that_could_not_be_read_or_is_off_ends_the_reading_as_unknown() {
         let definition = merged_pull_request(EvidencePolicy::RecordsOnly);
         let merged = Condition::PullRequest(PullRequestState::Merged);
+        let closed = Condition::PullRequest(PullRequestState::Closed);
+        // A later row would hold, and give a loss, if the reading went past.
+        let answers = |at_merged: Answer| {
+            vec![
+                (merged.clone(), at_merged),
+                (closed.clone(), Answer::Holds(Strength::Record)),
+            ]
+        };
         let unread = definition.judge(
             &stands(3),
             present,
-            asking(vec![(merged.clone(), Answer::Unreadable("no answer".to_owned()))]),
+            asking(answers(Answer::Unreadable("no answer".to_owned()))),
         );
         assert_eq!(unread.state(), OutcomeState::Unknown);
+        assert_ne!(unread.state(), OutcomeState::Loss);
         assert_eq!(unread.unknown_reason(), Some(UnknownReason::Unreadable));
-        let off = definition.judge(&stands(3), present, asking(vec![(merged, Answer::Off)]));
+        assert_eq!(
+            unread.basis(),
+            &Basis::Unreadable {
+                row: 1,
+                reason: "no answer".to_owned()
+            }
+        );
+        assert_eq!(unread.read().len(), 2);
+        let off = definition.judge(&stands(3), present, asking(answers(Answer::Off)));
         assert_eq!(off.state(), OutcomeState::Unknown);
+        assert_ne!(off.state(), OutcomeState::Loss);
+        assert_eq!(off.unknown_reason(), Some(UnknownReason::Off));
         assert_eq!(off.basis(), &Basis::Off { row: 1 });
+        assert_eq!(off.read().len(), 2);
     }
 
     #[test]
@@ -1023,12 +1069,118 @@ mod tests {
             Answer::Holds(Strength::Record)
         });
         assert_eq!(verdict.unknown_reason(), Some(UnknownReason::Returns));
-        let missing = definition.judge(&stands(3), |_| Presence::Missing, |_, _| {
+        let missing = definition.judge(
+            &stands(3),
+            |_| Presence::Missing,
+            |_, _| {
+                asked += 1;
+                Answer::Holds(Strength::Record)
+            },
+        );
+        assert_eq!(missing.basis(), &Basis::Missing(commit(3)));
+        assert_eq!(missing.unknown_reason(), Some(UnknownReason::Missing));
+        let forked = Followed::Forked {
+            at: commit(4),
+            first: commit(5),
+            rest: NonEmpty::with_head(commit(6), vec![]),
+            through: vec![],
+        };
+        let verdict = definition.judge(&forked, present, |_, _| {
             asked += 1;
             Answer::Holds(Strength::Record)
         });
-        assert_eq!(missing.basis(), &Basis::Missing(commit(3)));
+        assert_eq!(verdict.state(), OutcomeState::Unknown);
+        assert_eq!(
+            verdict.basis(),
+            &Basis::NotFollowed(NotFollowed::Forked(commit(4)))
+        );
+        assert_eq!(verdict.unknown_reason(), Some(UnknownReason::Forked));
+        let unreadable = definition.judge(
+            &stands(3),
+            |_| Presence::Unreadable("no repository".to_owned()),
+            |_, _| {
+                asked += 1;
+                Answer::Holds(Strength::Record)
+            },
+        );
+        assert_eq!(unreadable.state(), OutcomeState::Unknown);
+        assert_eq!(
+            unreadable.basis(),
+            &Basis::PresenceUnreadable {
+                now: commit(3),
+                reason: "no repository".to_owned()
+            }
+        );
+        assert_eq!(unreadable.unknown_reason(), Some(UnknownReason::Unreadable));
+        assert!(unreadable.read().is_empty());
         assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn a_replacement_not_counted_is_unknown_before_any_row_and_the_reasons_add_up_to_unknown() {
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s2", RunRef::Main),
+            ("s3", RunRef::Main),
+            ("s4", RunRef::Main),
+        ]);
+        let (s1, s2, s3, s4) = (seen("s1"), seen("s2"), seen("s3"), seen("s4"));
+        // Commit 1 is a record; commit 2 amends it and is only added, so under
+        // records only the replacement is not counted and 1 is not followed.
+        let sightings = kept_sightings(vec![
+            record(1, &s1, "t1"),
+            identified(&s1, "t2", succeeded(&[]), adding(vec![amended(1, 2)])),
+            record(3, &s2, "t3"),
+            record(4, &s3, "t4"),
+            record(5, &s4, "t5"),
+            record(6, &s4, "t6"),
+        ]);
+        let mut asked: Vec<CommitHash> = Vec::new();
+        let account = OutcomeAccount::of(
+            calls,
+            &sightings,
+            &Corrections::default(),
+            &reachable_main(),
+            None,
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(2),
+            |hash| {
+                if *hash == commit(5) {
+                    Presence::Unreadable("no repository".to_owned())
+                } else if *hash == commit(6) {
+                    Presence::Missing
+                } else {
+                    Presence::Present
+                }
+            },
+            |hash, _| {
+                asked.push(hash.clone());
+                if *hash == commit(3) {
+                    Answer::Holds(Strength::Record)
+                } else {
+                    Answer::Off
+                }
+            },
+        )
+        .expect("fits");
+        let reason_of = |byte: u8| {
+            account
+                .units()
+                .iter()
+                .find(|unit| unit.commit() == &commit(byte))
+                .map(|unit| unit.verdict().unknown_reason())
+        };
+        assert_eq!(reason_of(1), Some(Some(UnknownReason::Uncounted)));
+        assert_eq!(reason_of(3), Some(None));
+        assert_eq!(reason_of(4), Some(Some(UnknownReason::Off)));
+        assert_eq!(reason_of(5), Some(Some(UnknownReason::Unreadable)));
+        assert_eq!(reason_of(6), Some(Some(UnknownReason::Missing)));
+        assert!(!asked.contains(&commit(1)));
+        assert!(!asked.contains(&commit(5)));
+        assert!(!asked.contains(&commit(6)));
+        let reasons: u64 = account.unknown_reasons().map(|(_, count)| count).sum();
+        assert_eq!(reasons, account.count(OutcomeState::Unknown));
+        assert!(account.count(OutcomeState::Unknown) >= 4);
     }
 
     #[test]
@@ -1048,7 +1200,9 @@ mod tests {
             OutcomeState::Pending
         );
         assert_eq!(
-            changed.judge(&stands(3), present, asking(answers())).state(),
+            changed
+                .judge(&stands(3), present, asking(answers()))
+                .state(),
             OutcomeState::Loss
         );
     }
@@ -1061,8 +1215,14 @@ mod tests {
             reference("1"),
             EvidencePolicy::RecordsOnly,
             vec![
-                Rule::new(Condition::Reachable(RefTarget::Prefix(tags)), OutcomeState::Yield),
-                Rule::new(Condition::Reachable(RefTarget::Exact(release)), OutcomeState::Loss),
+                Rule::new(
+                    Condition::Reachable(RefTarget::Prefix(tags)),
+                    OutcomeState::Yield,
+                ),
+                Rule::new(
+                    Condition::Reachable(RefTarget::Exact(release)),
+                    OutcomeState::Loss,
+                ),
                 Rule::new(Condition::Reverted(main_ref()), OutcomeState::Loss),
                 Rule::new(Condition::Reverted(main_ref()), OutcomeState::Pending),
             ],
@@ -1073,7 +1233,11 @@ mod tests {
             definition.shadowed(),
             vec![Shadowed { row: 1, by: 0 }, Shadowed { row: 3, by: 2 }]
         );
-        assert!(merged_pull_request(EvidencePolicy::RecordsOnly).shadowed().is_empty());
+        assert!(
+            merged_pull_request(EvidencePolicy::RecordsOnly)
+                .shadowed()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1088,13 +1252,60 @@ mod tests {
             Err(DefinitionError::NoRule)
         );
         assert_eq!(RefName::try_from("main"), Err(RefNameError::NotFull));
-        assert_eq!(RefName::try_from("refs/heads/a b"), Err(RefNameError::Character));
+        assert_eq!(
+            RefName::try_from("refs/heads/a b"),
+            Err(RefNameError::Character)
+        );
         assert_eq!(RefName::try_from("refs/heads/"), Err(RefNameError::Form));
         assert!(RefPrefix::try_from("refs/heads/").is_ok());
     }
 
+    #[test]
+    fn what_gits_ref_format_refuses_is_refused() {
+        for text in [
+            "refs/heads/a..b",
+            "refs/heads//a",
+            "refs/heads/a@{1}",
+            "refs/heads/@",
+            "refs/@/main",
+            "refs/heads/.hidden",
+            "refs/.git/main",
+            "refs/heads/main.lock",
+            "refs/heads/a.lock/b",
+            "refs/heads/a.",
+        ] {
+            assert_eq!(RefName::try_from(text), Err(RefNameError::Form), "{text}");
+        }
+        for text in [
+            "refs/heads/a..b",
+            "refs/heads//",
+            "refs/heads/a@{",
+            "refs/@/",
+            "refs/.hidden/",
+            "refs/heads/a.lock/",
+        ] {
+            assert_eq!(RefPrefix::try_from(text), Err(RefNameError::Form), "{text}");
+        }
+        for text in [
+            "refs/heads/main",
+            "refs/heads/a.b",
+            "refs/heads/a@b",
+            "refs/tags/v1.0",
+            "refs/heads/locked",
+        ] {
+            assert!(RefName::try_from(text).is_ok(), "{text}");
+        }
+        assert!(RefPrefix::try_from("refs/tags/v").is_ok());
+        assert!(RefPrefix::try_from("refs/heads/feature/").is_ok());
+    }
+
     fn record(byte: u8, run: &SeenRun, id: &str) -> SightingContent {
-        identified(run, id, succeeded(&[byte]), adding(vec![made(Some(2), byte)]))
+        identified(
+            run,
+            id,
+            succeeded(&[byte]),
+            adding(vec![made(Some(2), byte)]),
+        )
     }
 
     fn estimate(byte: u8, run: &SeenRun, id: &str) -> SightingContent {
@@ -1170,6 +1381,63 @@ mod tests {
         let sum: u64 = OutcomePart::ALL.into_iter().map(calls_of).sum();
         assert_eq!(sum, account.runs().all().totals().calls());
         assert_eq!(account.judged_at(), Timestamp::from_unix_nanos(9));
+    }
+
+    #[test]
+    fn the_parts_of_a_session_add_up_to_the_calls_of_that_session() {
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s1", agent_run("a1", None)),
+            ("s2", RunRef::Main),
+            ("s2", RunRef::Main),
+        ]);
+        let sightings = kept_sightings(vec![
+            record(3, &seen("s1"), "t1"),
+            // The agent a9 of s1 has no call in the ledger.
+            record(4, &seen_agent("s1", "a9"), "t2"),
+            record(5, &seen("s2"), "t3"),
+        ]);
+        let s1 = SessionId::try_from("s1").expect("valid");
+        let account = OutcomeAccount::of(
+            calls.clone(),
+            &sightings,
+            &Corrections::default(),
+            &reachable_main(),
+            Some(&s1),
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(3),
+            present,
+            |_, _| Answer::Holds(Strength::Record),
+        )
+        .expect("fits");
+        let of_session = Totals::of(&calls.of_session(&s1), &Pricing::NoTable).expect("fits");
+        let calls_of = |part| account.runs().part(part).totals().calls();
+        let sum: u64 = OutcomePart::ALL.into_iter().map(calls_of).sum();
+        assert_eq!(sum, of_session.all().totals().calls());
+        assert_eq!(account.runs().all().totals().calls(), 2);
+        // The commits of the session, the one linked to a run with no calls
+        // among them.
+        assert_eq!(account.units().len(), 2);
+        assert!(
+            account
+                .units()
+                .iter()
+                .any(|unit| matches!(unit.run(), LinkedRun::NoCalls(_)))
+        );
+        // That run is in no part: the parts hold the two runs of s1 that have
+        // calls, and no run of s2.
+        let mut parts: Vec<OutcomePart> = account.runs().runs().map(|(_, part, _)| part).collect();
+        parts.sort();
+        assert_eq!(
+            parts,
+            vec![OutcomePart::State(OutcomeState::Yield), OutcomePart::NoLink]
+        );
+        assert!(
+            account
+                .runs()
+                .runs()
+                .all(|(run, _, _)| run.session() == &s1)
+        );
     }
 
     #[test]

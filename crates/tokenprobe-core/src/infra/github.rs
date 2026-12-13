@@ -6,16 +6,31 @@
 //! pull_request(commit, state)
 //!   once:        GET repos/OWNER/NAME                      -> default_branch
 //!   per commit:  GET repos/OWNER/NAME/commits/HASH/pulls   -> the pull requests
+//!                   one of them into another repository         -> unknown
 //!                   exactly one merged into the default branch  -> merged
 //!                   two or more merged into it                  -> unknown (REQ-12)
-//!                   none merged, one or more open               -> open
-//!                   none merged or open, exactly one closed
-//!                     without merging, into the default branch  -> closed
+//!                   none merged, every one open                 -> open
+//!                   exactly one, closed without merging, into
+//!                     the default branch                        -> closed
 //!                   none                                        -> unknown
 //!                   any other answer                            -> unknown
 //!                state named == state found -> Holds(record), else DoesNotHold
 //!   no answer, or an answer that is not the API's form          -> unknown, with the reason
 //! ```
+//!
+//! A pull request is into the default branch when its base is the default
+//! branch of `OWNER/NAME` itself: the name of the branch and the repository
+//! (`base.repo.full_name`, compared without regard to case) both. The API can
+//! name a pull request of another repository of the same network, such as a
+//! fork; one of those among the answer makes it unknown, since which of them
+//! speaks for the work is not known. Open is read only when every pull request
+//! named is open: an open one beside one closed, or merged into another branch,
+//! is unknown, never pending (ADR-28, REQ-20).
+//!
+//! `gh` is given [`GhCli::DEFAULT_BUDGET`], or what [`GhCli::with_budget`] sets,
+//! for each request; one that has not answered by then is ended, and the answer
+//! is unknown, with the reason `gh api did not answer within <budget>`. It is
+//! waited for as every `git` is (`crate::infra::git`'s one runner of processes).
 //!
 //! # What is sent
 //!
@@ -36,6 +51,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -43,6 +59,7 @@ use crate::app::ports::outcome::PullRequestEvidence;
 use crate::domain::commit::CommitHash;
 use crate::domain::link::evidence::Strength;
 use crate::domain::outcome::{Answer, PullRequestState};
+use crate::infra::git::{Finished, Stopped, run_within};
 
 /// Why a text is not `OWNER/NAME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -99,9 +116,13 @@ pub trait GitHubTransport {
 #[derive(Debug, Clone)]
 pub struct GhCli {
     program: PathBuf,
+    budget: Duration,
 }
 
 impl GhCli {
+    /// How long each request is given to answer when nothing else is set.
+    pub const DEFAULT_BUDGET: Duration = Duration::from_secs(30);
+
     /// The transport that runs `gh` found on the `PATH`.
     pub fn new() -> Self {
         Self::with_program("gh")
@@ -111,7 +132,15 @@ impl GhCli {
     pub fn with_program(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            budget: Self::DEFAULT_BUDGET,
         }
+    }
+
+    /// The same transport, giving each request `budget` to answer.
+    #[must_use]
+    pub fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = budget;
+        self
     }
 }
 
@@ -123,17 +152,33 @@ impl Default for GhCli {
 
 impl GitHubTransport for GhCli {
     fn get(&self, path: &str) -> Result<String, String> {
-        let output = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(["api", "--method", "GET", path])
-            .env("LC_ALL", "C")
-            .output()
-            .map_err(|error| format!("gh could not be started: {error}"))?;
-        if output.status.success() {
-            String::from_utf8(output.stdout).map_err(|_| "gh printed text that is not UTF-8".to_owned())
+            .env("LC_ALL", "C");
+        let output = match run_within(command, Instant::now().checked_add(self.budget), None) {
+            Ok(output) => output,
+            Err(Stopped::NotStarted(error)) => {
+                return Err(format!("gh could not be started: {error}"));
+            }
+            Err(Stopped::Failed(error)) => {
+                return Err(format!("gh api could not be read: {error}"));
+            }
+            Err(Stopped::TimedOut) => {
+                return Err(format!("gh api did not answer within {:?}", self.budget));
+            }
+        };
+        let Finished {
+            status,
+            stdout,
+            stderr,
+        } = output;
+        if status.success() {
+            String::from_utf8(stdout).map_err(|_| "gh printed text that is not UTF-8".to_owned())
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = String::from_utf8_lossy(&stderr);
             let first = stderr.lines().next().unwrap_or("").trim().to_owned();
-            Err(match output.status.code() {
+            Err(match status.code() {
                 Some(code) if first.is_empty() => format!("gh api ended with {code}"),
                 Some(code) => format!("gh api ended with {code}: {first}"),
                 None => "gh api was ended by a signal".to_owned(),
@@ -208,14 +253,27 @@ impl<T: GitHubTransport> GitHubEvidence<T> {
         let pulls: Vec<PullDto> = serde_json::from_str(&text).map_err(|error| {
             format!("the answer about the commit's pull requests is not the API's form: {error}")
         })?;
-        Ok(resolve(&pulls, &default))
+        Ok(resolve(&pulls, self.repository.as_str(), &default))
     }
 }
 
 /// The state of the one pull request `pulls` come to, or why there is none.
-fn resolve(pulls: &[PullDto], default: &str) -> Found {
+/// `repository` is `OWNER/NAME` of the repository asked, and `default` its
+/// default branch.
+fn resolve(pulls: &[PullDto], repository: &str, default: &str) -> Found {
     if pulls.is_empty() {
         return Found::Unknown("the API names no pull request for the commit".to_owned());
+    }
+    let of_repository = |pull: &PullDto| {
+        pull.base
+            .repo
+            .as_ref()
+            .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(repository))
+    };
+    if !pulls.iter().all(of_repository) {
+        return Found::Unknown(format!(
+            "a pull request of the commit is into a repository other than {repository}"
+        ));
     }
     let into_default = |pull: &&PullDto| pull.base.reference == default;
     let merged = pulls
@@ -231,7 +289,10 @@ fn resolve(pulls: &[PullDto], default: &str) -> Found {
             "{merged} pull requests of the commit were merged into the default branch, and nothing says which"
         ));
     }
-    if pulls.iter().any(|pull| pull.state == "open") {
+    if pulls
+        .iter()
+        .all(|pull| pull.state == "open" && pull.merged_at.is_none())
+    {
         return Found::State(PullRequestState::Open);
     }
     let closed: Vec<_> = pulls
@@ -273,6 +334,14 @@ struct PullDto {
 struct BaseDto {
     #[serde(rename = "ref")]
     reference: String,
+    /// The repository the pull request is into; the API gives none when that
+    /// repository is gone.
+    repo: Option<BaseRepoDto>,
+}
+
+#[derive(Deserialize)]
+struct BaseRepoDto {
+    full_name: String,
 }
 
 #[cfg(test)]
@@ -311,13 +380,21 @@ mod tests {
         )
     }
 
+    /// A pull request into `base` of the repository asked, `owner/name`.
     fn pull(state: &str, merged: bool, base: &str) -> String {
+        pull_into(state, merged, base, r#"{"full_name":"owner/name"}"#)
+    }
+
+    /// A pull request into `base` of the repository `repo` writes (its JSON).
+    fn pull_into(state: &str, merged: bool, base: &str, repo: &str) -> String {
         let merged_at = if merged {
             "\"2026-12-01T00:00:00Z\""
         } else {
             "null"
         };
-        format!(r#"{{"number":1,"state":"{state}","merged_at":{merged_at},"base":{{"ref":"{base}"}}}}"#)
+        format!(
+            r#"{{"number":1,"state":"{state}","merged_at":{merged_at},"base":{{"ref":"{base}","repo":{repo}}}}}"#
+        )
     }
 
     fn answers(reader: &GitHubEvidence<Recorded>) -> Vec<Answer> {
@@ -350,20 +427,107 @@ mod tests {
             pull("closed", true, "release")
         ));
         assert_eq!(answers(&several), vec![HOLDS, NOT, NOT]);
+        // Open ones only, into any branch, are open.
+        let two_open = reader(&format!(
+            "[{},{}]",
+            pull("open", false, "main"),
+            pull("open", false, "release")
+        ));
+        assert_eq!(answers(&two_open), vec![NOT, NOT, HOLDS]);
+        // The repository is compared without regard to case.
+        let cased = reader(&format!(
+            "[{}]",
+            pull_into("closed", true, "main", r#"{"full_name":"Owner/Name"}"#)
+        ));
+        assert_eq!(answers(&cased), vec![HOLDS, NOT, NOT]);
+    }
+
+    #[test]
+    fn an_open_pull_request_beside_another_that_is_not_open_is_unknown_never_pending() {
+        for pulls in [
+            format!(
+                "[{},{}]",
+                pull("open", false, "main"),
+                pull("closed", false, "main")
+            ),
+            format!(
+                "[{},{}]",
+                pull("open", false, "main"),
+                pull("closed", true, "release")
+            ),
+        ] {
+            let reader = reader(&pulls);
+            for answer in answers(&reader) {
+                assert!(
+                    matches!(answer, Answer::Unreadable(_)),
+                    "{pulls}: {answer:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pull_request_of_another_repository_makes_the_answer_unknown() {
+        for pulls in [
+            // Merged into a fork's branch of the same name.
+            format!(
+                "[{}]",
+                pull_into("closed", true, "main", r#"{"full_name":"fork/name"}"#)
+            ),
+            // One of the repository merged, one of another open.
+            format!(
+                "[{},{}]",
+                pull("closed", true, "main"),
+                pull_into("open", false, "main", r#"{"full_name":"owner/other"}"#)
+            ),
+            format!(
+                "[{}]",
+                pull_into("open", false, "main", r#"{"full_name":"fork/name"}"#)
+            ),
+            // The repository it was into is gone.
+            format!("[{}]", pull_into("closed", false, "main", "null")),
+        ] {
+            let reader = reader(&pulls);
+            for answer in answers(&reader) {
+                assert!(
+                    matches!(answer, Answer::Unreadable(_)),
+                    "{pulls}: {answer:?}"
+                );
+            }
+        }
+        let fork = reader(&format!(
+            "[{}]",
+            pull_into("closed", true, "main", r#"{"full_name":"fork/name"}"#)
+        ));
+        assert!(matches!(
+            fork.pull_request(&commit(3), PullRequestState::Merged),
+            Answer::Unreadable(reason) if reason.contains("owner/name")
+        ));
     }
 
     #[test]
     fn answers_that_are_not_one_pull_request_are_unknown_never_a_loss() {
         for pulls in [
             "[]".to_owned(),
-            format!("[{},{}]", pull("closed", true, "main"), pull("closed", true, "main")),
-            format!("[{},{}]", pull("closed", false, "main"), pull("closed", false, "main")),
+            format!(
+                "[{},{}]",
+                pull("closed", true, "main"),
+                pull("closed", true, "main")
+            ),
+            format!(
+                "[{},{}]",
+                pull("closed", false, "main"),
+                pull("closed", false, "main")
+            ),
             format!("[{}]", pull("closed", true, "release")),
             format!("[{}]", pull("closed", false, "release")),
         ] {
             let reader = reader(&pulls);
             for answer in answers(&reader) {
-                assert!(matches!(answer, Answer::Unreadable(_)), "{pulls}: {answer:?}");
+                assert!(
+                    matches!(answer, Answer::Unreadable(_)),
+                    "{pulls}: {answer:?}"
+                );
             }
         }
     }
@@ -400,7 +564,13 @@ mod tests {
     #[test]
     fn a_repository_is_named_owner_slash_name() {
         assert!(GitHubRepository::try_from("example-owner/tool.rs").is_ok());
-        for bad in ["owner", "owner/name/extra", "/name", "owner/..", "own er/name"] {
+        for bad in [
+            "owner",
+            "owner/name/extra",
+            "/name",
+            "owner/..",
+            "own er/name",
+        ] {
             assert!(GitHubRepository::try_from(bad).is_err(), "{bad}");
         }
     }

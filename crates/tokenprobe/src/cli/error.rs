@@ -16,9 +16,9 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report`, `reconcile`, `links` or `export` was pointed at a
-//!   directory that does not exist. Run `import`, which creates the ledger, or
-//!   check the path.
+//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `correct` or
+//!   `export` was pointed at a directory that does not exist. Run `import`,
+//!   which creates the ledger, or check the path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
 //! - `Open`: the directory or a directory of its tree cannot be created. Check
@@ -103,13 +103,13 @@ use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::links::ReadLinksError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
-use tokenprobe::infra::definition::DefinitionFileError;
-use tokenprobe::infra::github::RepositoryNameError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::infra::definition::DefinitionFileError;
+use tokenprobe::infra::github::RepositoryNameError;
 use tokenprobe::infra::ledger::OpenError;
 use tokenprobe::infra::otel_genai::OtelError;
 use tokenprobe::infra::prices::PriceFileError;

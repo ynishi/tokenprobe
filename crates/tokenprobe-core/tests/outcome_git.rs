@@ -81,7 +81,42 @@ fn a_tagged_commit_is_reachable_from_the_beginning_of_the_tags() {
         evidence.reachable(&hash(&released), &tags),
         Answer::Holds(Strength::Record)
     );
-    assert_eq!(evidence.reachable(&hash(&after), &tags), Answer::DoesNotHold);
+    assert_eq!(
+        evidence.reachable(&hash(&after), &tags),
+        Answer::DoesNotHold
+    );
+    // A tag that is an object of its own is followed to its commit.
+    sandbox.git(&repo, &["tag", "-a", "v2.0.0", "-m", "annotated"]);
+    assert_eq!(
+        evidence.reachable(&hash(&after), &exact("refs/tags/v2.0.0")),
+        Answer::Holds(Strength::Record)
+    );
+}
+
+#[test]
+fn a_ref_is_the_ref_of_that_full_name_and_no_other_git_would_guess() {
+    let Some(sandbox) = Sandbox::new("outcome_exact_ref") else {
+        return;
+    };
+    let repo = sandbox.repo("repo");
+    sandbox.commit(&repo, "base");
+    let base = sandbox.head(&repo);
+    // `rev-parse refs/x` would take `refs/heads/refs/x`; the ref `refs/x` is not
+    // there.
+    sandbox.git(&repo, &["update-ref", "refs/heads/refs/x", "HEAD"]);
+    let evidence = GitEvidence::with_env("git", sandbox.env(), &repo);
+    assert!(matches!(
+        evidence.reachable(&hash(&base), &exact("refs/x")),
+        Answer::Unreadable(reason) if reason.contains("no ref refs/x")
+    ));
+    assert!(matches!(
+        evidence.reverted(&hash(&base), &RefName::try_from("refs/x").expect("a ref")),
+        Answer::Unreadable(_)
+    ));
+    assert_eq!(
+        evidence.reachable(&hash(&base), &exact("refs/heads/refs/x")),
+        Answer::Holds(Strength::Record)
+    );
 }
 
 #[test]
@@ -103,7 +138,61 @@ fn a_revert_reachable_from_the_ref_is_an_estimate() {
         evidence.reverted(&hash(&reverted), &main_ref()),
         Answer::Holds(Strength::Estimate)
     );
-    assert_eq!(evidence.reverted(&hash(&kept), &main_ref()), Answer::DoesNotHold);
+    assert_eq!(
+        evidence.reverted(&hash(&kept), &main_ref()),
+        Answer::DoesNotHold
+    );
+}
+
+#[test]
+fn a_revert_made_only_on_another_branch_is_not_a_revert_on_the_ref() {
+    let Some(sandbox) = Sandbox::new("outcome_revert_elsewhere") else {
+        return;
+    };
+    let repo = sandbox.repo("repo");
+    sandbox.commit(&repo, "base");
+    std::fs::write(repo.join("file"), "content\n").expect("written");
+    sandbox.git(&repo, &["add", "file"]);
+    sandbox.git(&repo, &["commit", "-m", "to be reverted elsewhere"]);
+    let reverted = sandbox.head(&repo);
+    sandbox.git(&repo, &["switch", "-c", "elsewhere"]);
+    sandbox.git(&repo, &["revert", "--no-edit", &reverted]);
+    sandbox.git(&repo, &["switch", "main"]);
+    let evidence = GitEvidence::with_env("git", sandbox.env(), &repo);
+    assert_eq!(
+        evidence.reverted(&hash(&reverted), &main_ref()),
+        Answer::DoesNotHold
+    );
+    assert_eq!(
+        evidence.reverted(
+            &hash(&reverted),
+            &RefName::try_from("refs/heads/elsewhere").expect("a ref")
+        ),
+        Answer::Holds(Strength::Estimate)
+    );
+}
+
+#[test]
+fn variables_that_point_git_elsewhere_do_not_move_the_reader_from_its_directory() {
+    let Some(sandbox) = Sandbox::new("outcome_scrubbed") else {
+        return;
+    };
+    let repo = sandbox.repo("repo");
+    sandbox.commit(&repo, "in the repository read");
+    let here = sandbox.head(&repo);
+    let other = sandbox.repo("other");
+    sandbox.commit(&other, "in another repository");
+    let there = sandbox.head(&other);
+    let mut env = sandbox.env_with("GIT_DIR", other.join(".git"));
+    env.push(("GIT_INDEX_FILE".into(), other.join(".git/index").into()));
+    env.push(("GIT_WORK_TREE".into(), other.clone().into()));
+    let evidence = GitEvidence::with_env("git", env, &repo);
+    assert_eq!(evidence.presence(&hash(&here)), Presence::Present);
+    assert_eq!(evidence.presence(&hash(&there)), Presence::Missing);
+    assert_eq!(
+        evidence.reachable(&hash(&here), &exact("refs/heads/main")),
+        Answer::Holds(Strength::Record)
+    );
 }
 
 #[test]
@@ -121,8 +210,17 @@ fn a_ref_that_is_not_there_and_a_commit_that_does_not_exist_are_not_answers_of_a
         evidence.reachable(&hash(&base), &exact("refs/heads/trunk")),
         Answer::Unreadable(reason) if reason.contains("refs/heads/trunk")
     ));
+    // A commit that is not there is contained in no ref, and that is not known.
+    let tags = RefTarget::Prefix(RefPrefix::try_from("refs/tags/").expect("a beginning"));
     assert!(matches!(
-        evidence.reverted(&hash(&base), &RefName::try_from("refs/heads/trunk").expect("a ref")),
+        evidence.reachable(&hash(absent), &tags),
+        Answer::Unreadable(_)
+    ));
+    assert!(matches!(
+        evidence.reverted(
+            &hash(&base),
+            &RefName::try_from("refs/heads/trunk").expect("a ref")
+        ),
         Answer::Unreadable(_)
     ));
 }
@@ -140,4 +238,60 @@ fn a_directory_that_is_not_a_repository_cannot_say() {
         evidence.presence(&hash(absent)),
         Presence::Unreadable(_)
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_that_does_not_answer_in_time_is_ended_and_cannot_say() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let Some(sandbox) = Sandbox::new("outcome_slow") else {
+        return;
+    };
+    let repo = sandbox.repo("repo");
+    sandbox.commit(&repo, "base");
+    let base = sandbox.head(&repo);
+    // A stand-in for git that waits. A file just written cannot be run while
+    // another thread's fork still holds it open ("Text file busy"), so it is run
+    // once, to no effect, until that is over.
+    let slow = sandbox.path("slow");
+    std::fs::write(
+        &slow,
+        "#!/bin/sh\ncase \"$1\" in --stand-in-ready) exit 0 ;; esac\nexec sleep 30\n",
+    )
+    .expect("the script is written");
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755))
+        .expect("the script can be run");
+    let mut ready = false;
+    for _ in 0..100 {
+        match std::process::Command::new(&slow)
+            .arg("--stand-in-ready")
+            .status()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(status) => {
+                assert!(status.success(), "the script is run");
+                ready = true;
+                break;
+            }
+            Err(error) => panic!("the script is not run: {error}"),
+        }
+    }
+    assert!(ready, "the script stayed busy");
+
+    let evidence =
+        GitEvidence::with_env(&slow, sandbox.env(), &repo).with_budget(Duration::from_millis(200));
+    let started = Instant::now();
+    assert!(matches!(
+        evidence.presence(&hash(&base)),
+        Presence::Unreadable(reason) if reason.contains("did not answer within")
+    ));
+    assert!(matches!(
+        evidence.reachable(&hash(&base), &exact("refs/heads/main")),
+        Answer::Unreadable(reason) if reason.contains("did not answer within")
+    ));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }

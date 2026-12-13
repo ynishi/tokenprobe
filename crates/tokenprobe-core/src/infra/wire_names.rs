@@ -478,6 +478,7 @@ mod tests {
     use crate::domain::kind::KindLabel;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::outcome::{NotFollowed, RefName, RefPrefix, RefTarget};
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
         TableVersion,
@@ -890,6 +891,140 @@ mod tests {
         ];
         let all: Vec<&str> = documented.into_iter().chain(rules).collect();
         assert!(all_distinct(&all));
+    }
+
+    #[test]
+    fn the_names_an_outcome_definition_file_writes_are_pinned_and_differ() {
+        // These are the file format of an outcome definition (`infra::definition`):
+        // a file written today is read by the same names tomorrow.
+        let states: Vec<&str> = OutcomeState::ALL.into_iter().map(outcome_state).collect();
+        assert_eq!(states, ["yield", "loss", "pending", "unknown"]);
+        assert!(all_distinct(&states));
+
+        let switches = [
+            estimates_switch(EvidencePolicy::RecordsOnly),
+            estimates_switch(EvidencePolicy::WithEstimates),
+        ];
+        assert_eq!(switches, ["excluded", "counted"]);
+        assert!(all_distinct(&switches));
+
+        let pull_requests = [
+            pull_request_state(PullRequestState::Merged),
+            pull_request_state(PullRequestState::Closed),
+            pull_request_state(PullRequestState::Open),
+        ];
+        assert_eq!(pull_requests, ["merged", "closed", "open"]);
+        assert!(all_distinct(&pull_requests));
+
+        let main = RefName::try_from("refs/heads/main").expect("valid");
+        let kinds = [
+            condition_kind(&Condition::Reachable(RefTarget::Exact(main.clone()))),
+            condition_kind(&Condition::Reachable(RefTarget::Prefix(
+                RefPrefix::try_from("refs/tags/").expect("valid"),
+            ))),
+            condition_kind(&Condition::Reverted(main)),
+            condition_kind(&Condition::PullRequest(PullRequestState::Merged)),
+        ];
+        assert_eq!(
+            kinds,
+            ["reachable", "reachable", "reverted", "pull_request"]
+        );
+        assert!(all_distinct(&kinds[1..]));
+    }
+
+    #[test]
+    fn the_parts_of_an_outcome_account_are_named_and_a_states_part_has_the_states_name() {
+        let parts: Vec<&str> = OutcomePart::ALL.into_iter().map(outcome_part).collect();
+        assert_eq!(
+            parts,
+            ["yield", "loss", "pending", "unknown", "mixed", "no_link"]
+        );
+        assert!(all_distinct(&parts));
+        for state in OutcomeState::ALL {
+            assert_eq!(
+                outcome_part(OutcomePart::State(state)),
+                outcome_state(state)
+            );
+        }
+    }
+
+    #[test]
+    fn why_a_commit_is_unknown_what_decided_it_and_what_a_row_answered_are_named() {
+        let reasons = [
+            unknown_reason(UnknownReason::Forked),
+            unknown_reason(UnknownReason::Uncounted),
+            unknown_reason(UnknownReason::Returns),
+            unknown_reason(UnknownReason::Missing),
+            unknown_reason(UnknownReason::Unreadable),
+            unknown_reason(UnknownReason::Off),
+            unknown_reason(UnknownReason::EstimateExcluded),
+            unknown_reason(UnknownReason::Defined),
+        ];
+        assert_eq!(
+            reasons,
+            [
+                "forked",
+                "uncounted",
+                "returns",
+                "not_in_repository",
+                "evidence_unreadable",
+                "adapter_off",
+                "estimate_excluded",
+                "defined",
+            ]
+        );
+        assert!(all_distinct(&reasons));
+
+        let at = CommitHash::from_object(
+            ObjectHash::try_from("4".repeat(40).as_str()).expect("40 hex digits"),
+        );
+        let bases = [
+            basis(&Basis::NotFollowed(NotFollowed::Forked(at.clone()))),
+            basis(&Basis::Missing(at.clone())),
+            basis(&Basis::PresenceUnreadable {
+                now: at,
+                reason: "why".to_owned(),
+            }),
+            basis(&Basis::Row {
+                row: 0,
+                strength: Strength::Record,
+            }),
+            basis(&Basis::Unreadable {
+                row: 0,
+                reason: "why".to_owned(),
+            }),
+            basis(&Basis::Off { row: 0 }),
+            basis(&Basis::EstimateExcluded { row: 0 }),
+            basis(&Basis::Otherwise),
+        ];
+        assert_eq!(
+            bases,
+            [
+                "not_followed",
+                "not_in_repository",
+                "presence_unreadable",
+                "row",
+                "evidence_unreadable",
+                "adapter_off",
+                "estimate_excluded",
+                "otherwise",
+            ]
+        );
+        assert!(all_distinct(&bases));
+        // A basis that makes a commit unknown has the name of its reason.
+        assert_eq!(bases[1], reasons[3]);
+        assert_eq!(bases[4], reasons[4]);
+        assert_eq!(bases[5], reasons[5]);
+        assert_eq!(bases[6], reasons[6]);
+
+        let answers = [
+            answer(&Answer::Holds(Strength::Record)),
+            answer(&Answer::DoesNotHold),
+            answer(&Answer::Unreadable("why".to_owned())),
+            answer(&Answer::Off),
+        ];
+        assert_eq!(answers, ["holds", "does_not_hold", "unreadable", "off"]);
+        assert!(all_distinct(&answers));
     }
 
     #[test]

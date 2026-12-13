@@ -68,7 +68,6 @@ use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::links::{ReadLinksError, links};
 use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, outcomes};
 use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
-use crate::domain::outcome::{Definition, OutcomeAccount};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
@@ -76,6 +75,7 @@ use crate::domain::link::correction::Proposal;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::observation::Fact;
+use crate::domain::outcome::{Definition, OutcomeAccount};
 use crate::domain::price::Pricing;
 use crate::infra::claude_code::{
     ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, hook_adapter_id,

@@ -22,6 +22,9 @@
 //!     `-- Totals::split(range's calls, pricing, part_of)
 //!           part_of(run) = WithLink    when the run has a counted link
 //!                          WithoutLink otherwise
+//!
+//! LinkAccount::split(pricing, part_of)   the same range's calls, split by the
+//!                                        caller's parts (outcomes)
 //! ```
 //!
 //! This module puts together what [`crate::domain::link`] decides about links
@@ -39,7 +42,9 @@
 //!   (`Links::within`) that chooses it, and the calls of the range by
 //!   [`Calls::of_session`] (ADR-57) with the same session. There is no way to
 //!   make a [`LinkAccount`] from links worked out elsewhere, or from the calls
-//!   of a range.
+//!   of a range. The calls of the range are kept, and a caller that puts runs
+//!   in parts of its own splits them with [`LinkAccount::split`], so the range
+//!   is chosen here and nowhere else.
 //! - One policy decides everything: the links, where the replacements are
 //!   followed to and which runs have a link are all worked out under the
 //!   `policy` given to [`LinkAccount::of`], and [`LinkAccount::policy`] is the
@@ -69,6 +74,7 @@ use crate::domain::link::correction::{Corrections, Settled};
 use crate::domain::link::links::{EvidencePolicy, KeptSightings, Links, Readings, ShortCounts};
 use crate::domain::link::replacement::{Followed, Replacements};
 use crate::domain::link::share::LinkShare;
+use crate::domain::observation::Run;
 use crate::domain::price::Pricing;
 use crate::domain::totals::{Split, Totals, TotalsError};
 
@@ -98,6 +104,9 @@ pub struct LinkAccount {
     share: LinkShare,
     short_counts: ShortCounts,
     runs: Split<RunPart>,
+    /// The calls of the range, chosen once in [`LinkAccount::of`] and split
+    /// from here alone, by [`LinkAccount::split`].
+    range_calls: Calls,
 }
 
 /// What is held of one commit of the range.
@@ -168,7 +177,24 @@ impl LinkAccount {
             share,
             short_counts,
             runs,
+            range_calls: calls,
         })
+    }
+
+    /// The calls of the range split by `part_of`, as [`Totals::split`] splits
+    /// them: the same calls [`LinkAccount::runs`] is split from, so that a use
+    /// case that puts runs in parts of its own never chooses the range again
+    /// (ADR-77).
+    ///
+    /// # Errors
+    ///
+    /// [`TotalsError`]: the calls of the range cannot be summed.
+    pub fn split<P: Ord + Copy>(
+        &self,
+        pricing: &Pricing<'_>,
+        part_of: impl Fn(&Run) -> P,
+    ) -> Result<Split<P>, TotalsError> {
+        Totals::split(&self.range_calls, pricing, part_of)
     }
 
     /// The policy the links, the following of replacements and the parts of the
