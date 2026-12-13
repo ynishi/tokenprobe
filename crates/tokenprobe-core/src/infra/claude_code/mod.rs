@@ -128,11 +128,10 @@
 //!
 //! # What a hook reads and keeps
 //!
-//! The names of the members of a hook's input below are those of a summary of the
-//! provider's documentation of hooks, read 2026-12-13; no input a hook receives was
-//! seen. If a member the reader needs is named otherwise, every input is an
-//! unreadable input, and the tests on hand-written inputs still pass. The names
-//! are checked against real inputs in #61, before the reader is relied on.
+//! The names of the members of a hook's input below are those the inputs of
+//! Claude Code v2.1.346 carried, as measured (ADR-64). If a later version names a
+//! member the reader needs otherwise, every input is an unreadable input, and the
+//! tests on hand-written inputs still pass.
 //!
 //! [`read_hook`] reads a hook's input through a private structure that names only
 //! the members used, and every other member is ignored, because the provider adds
@@ -167,8 +166,9 @@
 //! - A PostToolUseFailure ends the call as failed, and its output is not read
 //!   (ADR-61).
 //! - A PostToolUse whose `tool_response` is a text ends the call as failed too,
-//!   and the text is not read (ADR-76). Which of the two a Bash call that exits
-//!   other than 0 reaches has not been measured.
+//!   and the text is not read (ADR-76). A Bash call that exits other than 0
+//!   reached PostToolUseFailure, whose input has no `tool_response`, as measured
+//!   with Claude Code v2.1.346.
 //! - A PostToolUse whose `tool_response` is an object without `stdout` and
 //!   `stderr` as texts, or is neither an object nor a text, is an unreadable
 //!   input, never a call that printed nothing (REQ-31).
@@ -188,7 +188,7 @@
 //!   ``"`<member>` is not an id: …"`` and ``"`cwd` is empty"``: the member is named
 //!   (`tool_response.stdout` for one inside `tool_response`) and what is wrong with
 //!   it. If the reasons of every input say that one member is missing, the
-//!   provider's name for it is not the one the reader uses (#61).
+//!   provider's name for it is not the one the reader uses.
 //! - ``"`tool_response` is neither an object nor a text"``: it is a number, a list,
 //!   or an object that has a member twice.
 //! - "the input is not valid UTF-8 (it stops being so at byte N)": the place where

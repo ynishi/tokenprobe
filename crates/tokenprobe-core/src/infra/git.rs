@@ -69,10 +69,10 @@
 //! waits for git is the deadline, with the time to kill a process, a grace of 50
 //! milliseconds for a process that ended at the deadline to hand over what it
 //! printed, and the time to read a file; it does not grow with the number of
-//! short hashes. The value is a first
-//! estimate, to be measured through the command (3 s is long next to the few
-//! milliseconds each process takes, and short next to the time a hook may hold an
-//! agent). [`GitRepositories::with_budget`] sets it.
+//! short hashes. 3 s is long next to what a whole hook takes, measured through
+//! the command at about 120 ms at most on a machine that is not busy (ADR-64), and
+//! short next to the time a hook may hold an agent (ADR-80).
+//! [`GitRepositories::with_budget`] sets it.
 //!
 //! Every process runs in the hook's working directory with `LC_ALL=C` and
 //! `GIT_OPTIONAL_LOCKS=0`. The variables a hook inherits that would send git to
@@ -208,7 +208,7 @@ impl GitRepositories {
     /// How long a hook may wait for git, from its open to its last answer: the
     /// deadline of an opener that was not given another by
     /// [`GitRepositories::with_budget`]. A caller that must not run longer than
-    /// git may, as a hook's timeout must not, reads it from here.
+    /// git may, as a hook's timeout must not, reads it from here (ADR-80).
     pub const DEFAULT_BUDGET: Duration = Duration::from_secs(3);
 
     /// The opener that runs `git` found on the `PATH`, with the environment of

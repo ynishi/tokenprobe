@@ -23,11 +23,10 @@
 //!
 //! What is read, what is taken and what is kept, and what the reason of an
 //! unreadable input says, are the section "What a hook reads and keeps" of the
-//! documentation of [`super`]. The names of the members are those of a summary of
-//! the provider's documentation of hooks (read 2026-12-13), not of an input a hook
-//! was seen to receive: if one the reader needs is named otherwise, every input is
-//! an unreadable input, and the tests on hand-written inputs still pass. They are
-//! checked against real inputs in #61, before the reader is relied on.
+//! documentation of [`super`]. The names of the members are those the inputs of
+//! Claude Code v2.1.346 carried, as measured (ADR-64): if a later version names
+//! one the reader needs otherwise, every input is an unreadable input, and the
+//! tests on hand-written inputs still pass.
 //!
 //! Invariants:
 //!
@@ -82,7 +81,7 @@ pub(crate) fn hook_adapter_id() -> Result<AdapterId, AdapterIdError> {
     AdapterId::new(ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
 }
 
-/// The most of an input that is held: 16 MiB.
+/// The most of an input that is held: 16 MiB (ADR-80).
 const MAX_HOOK_INPUT: usize = 16 * 1024 * 1024;
 
 // ---- the events and the tool ------------------------------------------------

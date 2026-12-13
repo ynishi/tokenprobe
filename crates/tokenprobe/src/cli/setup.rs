@@ -44,7 +44,7 @@ use super::listen::endpoint;
 use super::output::SetupOutput;
 
 /// How long Claude Code lets a hook run, in seconds. Left to its default, a hook
-/// that stops would hold the agent for ten minutes (ADR-64).
+/// that stops would hold the agent for ten minutes (ADR-80).
 const HOOK_TIMEOUT_SECONDS: u32 = 10;
 
 /// The variables to set, in the order they are shown, for a `listen` on `port`.
