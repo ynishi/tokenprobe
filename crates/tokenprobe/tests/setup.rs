@@ -1,12 +1,12 @@
-//! `tokenprobe setup --print`, run as a program: it shows what to set, how to
-//! undo it, and that it changes nothing.
+//! `tokenprobe setup --print`, run as a program: it shows what to set, the
+//! settings of the hooks, how to undo it, and that it changes nothing.
 #![cfg(feature = "cli")]
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const NAMES: [&str; 4] = [
     "CLAUDE_CODE_ENABLE_TELEMETRY",
@@ -92,6 +92,59 @@ fn the_text_has_the_four_variables_the_undo_and_that_it_changes_nothing() {
     );
 }
 
+/// The three events of a Bash call, each with the one entry that runs the command.
+fn expected_settings() -> Value {
+    let entry = json!([{
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
+    }]);
+    json!({
+        "hooks": {
+            "PreToolUse": entry,
+            "PostToolUse": entry,
+            "PostToolUseFailure": entry
+        }
+    })
+}
+
+#[test]
+fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
+    let (run, left_something) = tokenprobe("hooks_text", &["setup", "--print"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    assert!(!left_something, "the command wrote a file");
+
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| {
+            line.starts_with("# To let `tokenprobe hook` see the commits of Bash calls")
+        })
+        .expect("the explanation of the settings");
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with("# To remove them"))
+        .expect("the explanation of the removal");
+    // The settings are the lines between the two explanations, as JSON.
+    let settings: Value =
+        serde_json::from_str(&lines[start + 1..end].join("\n")).expect("the settings are JSON");
+    assert_eq!(settings, expected_settings());
+
+    assert_eq!(
+        lines[end],
+        "# To remove them, delete from each of the lists of the events \
+         (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+         command is `tokenprobe hook`, and keep the others."
+    );
+    // The ledger is given after `hook`, and an absolute path.
+    assert!(
+        lines.iter().any(|line| line.starts_with('#')
+            && line.contains("`tokenprobe hook --ledger <absolute path>`")),
+        "{}",
+        run.stdout
+    );
+}
+
 #[test]
 fn the_port_given_is_the_one_in_the_endpoint() {
     let (run, _) = tokenprobe("port", &["setup", "--print", "--port", "4400"]);
@@ -148,6 +201,27 @@ fn the_json_is_one_document_with_the_same_content() {
             .expect("a text")
             .contains("changes nothing")
     );
+
+    // The settings of the hooks are the value to merge, whole, and how to remove
+    // them is the sentence of the text.
+    assert_eq!(document["hook_settings"], expected_settings());
+    assert_eq!(
+        document["remove_hooks"],
+        "To remove them, delete from each of the lists of the events \
+         (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+         command is `tokenprobe hook`, and keep the others."
+    );
+}
+
+#[test]
+fn the_port_does_not_change_the_settings_of_the_hooks() {
+    let (run, _) = tokenprobe(
+        "hooks_port",
+        &["--json", "setup", "--print", "--port", "4400"],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let document: Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(document["hook_settings"], expected_settings());
 }
 
 #[test]

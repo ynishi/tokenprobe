@@ -57,8 +57,9 @@
 //! four, and for each short hash printed one more (none listed) or two (the
 //! listing, then the types).
 //!
-//! A hook has one deadline, 3 seconds from the moment [`Repositories::open`] is
-//! called, and every process waits for what is left of it and no longer. A process
+//! A hook has one deadline, [`GitRepositories::DEFAULT_BUDGET`] from the moment
+//! [`Repositories::open`] is called, and every process waits for what is left of
+//! it and no longer. A process
 //! still running at the deadline is killed and collected, and the answer is
 //! [`RepositoryError::Unreachable`] with the kind [`std::io::ErrorKind::TimedOut`]
 //! at the step it was waited for. After that no process is started: `marks`, `now`
@@ -192,9 +193,6 @@ mod run;
 pub(crate) mod summary;
 mod worktrees;
 
-/// How long a hook may wait for git, from its open to its last answer.
-const BUDGET: Duration = Duration::from_secs(3);
-
 /// The opener of a repository by `git`.
 ///
 /// It holds how to start git and how long a hook may wait for it; it holds no
@@ -207,8 +205,15 @@ pub struct GitRepositories {
 }
 
 impl GitRepositories {
+    /// How long a hook may wait for git, from its open to its last answer: the
+    /// deadline of an opener that was not given another by
+    /// [`GitRepositories::with_budget`]. A caller that must not run longer than
+    /// git may, as a hook's timeout must not, reads it from here.
+    pub const DEFAULT_BUDGET: Duration = Duration::from_secs(3);
+
     /// The opener that runs `git` found on the `PATH`, with the environment of
-    /// the process as it is, and a deadline of 3 seconds for a hook.
+    /// the process as it is, and a deadline of [`GitRepositories::DEFAULT_BUDGET`]
+    /// for a hook.
     pub fn new() -> Self {
         Self::with_env("git", Vec::<(OsString, OsString)>::new())
     }
@@ -229,7 +234,7 @@ impl GitRepositories {
                 .into_iter()
                 .map(|(name, value)| (name.into(), value.into()))
                 .collect(),
-            budget: BUDGET,
+            budget: Self::DEFAULT_BUDGET,
         }
     }
 

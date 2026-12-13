@@ -27,6 +27,10 @@ use tokenprobe_core::domain::journal::{
 };
 use tokenprobe_core::infra::git::GitRepositories;
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
 mod common;
 use common::{Sandbox, has_git, open_with, text};
 

@@ -1,13 +1,13 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`]
-//! and [`Ledger::calls`]; it never builds the parts or passes ports itself, so
-//! the wiring is written in one place.
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
+//! [`Ledger::hook`] and [`Ledger::calls`]; it never builds the parts or passes
+//! ports itself, so the wiring is written in one place.
 //!
 //! ```text
 //! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
-//!                        the reader of kinds }
+//!                        the reader of kinds, GitRepositories }
 //!
 //! write path   Ledger::ingest
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
@@ -18,6 +18,10 @@
 //!                ──> claude_code::decode(body) ──> EventBatch
 //!                ──> app::receive::receive(batch, files, files, files,
 //!                                          ids, clock, the events adapter's id)
+//!              Ledger::hook(input)
+//!                ──> claude_code::read_hook_from(input) ──> HookRead
+//!                ──> app::hook::take_hook(read, git, files, files, files,
+//!                                         clock, the hook adapter's id)
 //! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
 //!              Ledger::unreadable_count ──> files.count()
@@ -32,18 +36,22 @@
 //!
 //! [`open`] returns an [`OpenError`]: [`OpenError::Store`] when the directory
 //! cannot be created, and [`OpenError::Adapter`] when the name or
-//! version of either adapter is refused, which is a defect of the build
+//! version of an adapter is refused, which is a defect of the build
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
-//! a [`ReceiveError`], [`Ledger::calls`] a
+//! a [`ReceiveError`], [`Ledger::hook`] a [`HookError`], [`Ledger::calls`] a
 //! [`ReadError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
 //! docs of [`crate::app::ingest`], [`crate::app::import`],
-//! [`crate::app::receive`], [`crate::app::calls`], [`crate::app::ports`] and
-//! [`crate::infra::claude_code`] say what each means and how to fix it.
+//! [`crate::app::receive`], [`crate::app::hook`], [`crate::app::calls`],
+//! [`crate::app::ports`] and [`crate::infra::claude_code`] say what each means
+//! and how to fix it. [`Ledger::hook`] never fails for the input it is given: an
+//! input that cannot be read is recorded as such and is no error.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
+use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
@@ -51,10 +59,12 @@ use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
 use crate::domain::observation::Fact;
 use crate::infra::claude_code::{
-    ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, kind_reader,
+    ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, hook_adapter_id,
+    kind_reader, read_hook_from,
 };
 use crate::infra::clock::SystemClock;
 use crate::infra::fact_store::files::FileLedger;
+use crate::infra::git::GitRepositories;
 use crate::infra::ids::UuidV7Ids;
 
 /// A ledger kept in one directory, with the ids and the clock it needs.
@@ -65,7 +75,9 @@ pub struct Ledger {
     clock: SystemClock,
     transcript_adapter: AdapterId,
     events_adapter: AdapterId,
+    hook_adapter: AdapterId,
     kinds: ClaudeCodeKinds,
+    git: GitRepositories,
 }
 
 /// Why a ledger could not be opened.
@@ -92,11 +104,22 @@ pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
         clock: SystemClock,
         transcript_adapter: adapter_id()?,
         events_adapter: events_adapter_id()?,
+        hook_adapter: hook_adapter_id()?,
         kinds: kind_reader()?,
+        git: GitRepositories::new(),
     })
 }
 
 impl Ledger {
+    /// The same ledger, taking the repository of a hook through `git` instead of
+    /// the opener it was given by [`open`]: another environment or another
+    /// deadline.
+    #[must_use]
+    pub fn with_git(mut self, git: GitRepositories) -> Ledger {
+        self.git = git;
+        self
+    }
+
     /// Receives `facts`, read by `adapter`, and reports how many were new, the
     /// same as stored, or different from what is stored.
     pub fn ingest(
@@ -141,6 +164,26 @@ impl Ledger {
             &self.ids,
             &self.clock,
             &self.events_adapter,
+        )
+    }
+
+    /// Reads one input of a hook (see [`crate::infra::claude_code::read_hook_from`])
+    /// from `input`, to its end, and takes it in: keeps the mark before a call,
+    /// keeps the sighting after it when it is worth keeping, and records an input
+    /// that cannot be read. The repository the hook ran in is read with
+    /// [`GitRepositories`], and the outcome says what was done and what could not
+    /// be asked of the repository.
+    pub fn hook(&self, input: &mut dyn Read) -> Result<HookOutcome, HookError> {
+        take_hook(
+            read_hook_from(input),
+            &HookPorts {
+                repositories: &self.git,
+                marks: &self.files,
+                sightings: &self.files,
+                unreadable: &self.files,
+                clock: &self.clock,
+                adapter: &self.hook_adapter,
+            },
         )
     }
 
