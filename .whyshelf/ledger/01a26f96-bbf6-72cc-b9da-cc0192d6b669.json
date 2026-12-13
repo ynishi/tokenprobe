@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797168479149,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e6127e32b2433ad2cfdca9bee16909bba7cf01dc",
+      "hash": "sha256:adafcf6860338cdc50d1d9a8cad289e86037ca9e366ce734b6abefd458c43ec4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "18"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab15a15a1f7"
+    },
+    {
+      "address": "9c84bb0669f8cf0fb6f5c14cc8afcbb9f3f92eac",
+      "hash": "sha256:dd7f683e269948fc98ccef020e4b1efc552221fa75e82d0fc8d11a7f764a24df",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "20"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab3adfc8f09"
+    },
+    {
+      "address": "7ccd685a9398a21e40364535192245eafc51b888",
+      "hash": "sha256:8174d132a1e4e18463a35f436e4c4ee0dd878c59c21dd2227739d51d8f37d9ea",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "21"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab464083ffc"
+    }
+  ],
+  "id": "01a26f96-bbf6-72cc-b9da-cc0192d6b669",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "#65: open to decision. Maintainer decided (a) follow from the branch side only, (b) hosting-composed trailer is estimate, (c) exactly one merged / two or more / open only / none. Other answers unknown by REQ-20 (MGR reading). Reviewed, 2 rounds.",
+  "revision": "fa0cc39fbbc964019447a42cd684f4765bf5edfc",
+  "seen": "sha256:7a76b3600ae3f269a28e3a83b05cb525d76a3d999fa15892f25707f1a8cb8c91",
+  "seen_address": "4ea3feda3eaa6a211faea314e5814ec4cbf03cb6",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec5b62ec8b8a",
+  "v": 1,
+  "verb": "approve"
+}

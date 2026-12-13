@@ -24,6 +24,6 @@ When this was decided the project had one maintainer, so there was no second per
 
 An automated review service was looked at and not made a condition: its review is one more automated check, not a second person, and the one looked at asks for write access to the repository. One can be added as advice without changing this decision.
 
-Squash cuts the evidence each commit of a branch carried (ADR-28). That costs nothing here, by the reading of ADR-3 below.
+Squash cuts the evidence each commit of a branch carried; ADR-28 decides how a link is followed through it. That costs nothing here, by the reading of ADR-3 below.
 
 This reads ADR-3 narrowly: the authors' own development that the figures are first checked against is their work under the cvr workflow, which need not be the development of this repository. Whether this repository moves under cvr is looked at again when tokenprobe's adapter for cvr's records is built.
