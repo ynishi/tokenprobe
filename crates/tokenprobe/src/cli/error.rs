@@ -31,10 +31,31 @@
 //!   back (damaged, from a newer version, or not the ledger's own), or an
 //!   entry the layout does not allow, such as a stray file. The source names
 //!   it: restore it from a backup or move it out of the ledger.
-//! - `Links`: the same of what `links` reads, which is the calls and the commit
+//! - `Links`: the same of what `links` reads, which is the calls, the commit
 //!   sightings (a sighting file that cannot be read back, or two that are of
-//!   one identity), or a sum of the calls that does not fit. The source says
-//!   which, as the module doc of `tokenprobe::app::links` does.
+//!   one identity) and the corrections (a file that cannot be read back, or
+//!   corrections that are not one chain), or a sum of the calls that does not
+//!   fit. The source says which, as the module doc of `tokenprobe::app::links`
+//!   does.
+//! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
+//!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
+//!   accepts. They are found before the ledger is opened. An id given to
+//!   `--session` is `Session`.
+//! - `Correct`: the correction is not recorded. The source says why: the ledger
+//!   does not accept it (no sighting claims the commit, nothing knows the run,
+//!   there is no link to remove, another correction was recorded at the same time
+//!   and the command is to be run again), or a correction file cannot be read
+//!   back or the corrections of a commit are not one chain (the message names
+//!   what to move out of the ledger), or a store or the clock failed. Nothing is
+//!   written when the ledger does not accept the correction, or when it fails
+//!   before it writes it; a store that fails in the write itself may have
+//!   written it, and says so.
+//! - `Recorded`: the correction was written, and the corrections could not be
+//!   read again to show it (a file that cannot be read, corrections that are not
+//!   one chain, or the correction gone). It is told from `Correct` because it
+//!   is recorded: the exit code is 2 as for every error of a command, and the
+//!   message says to look at `links` before running the command again, which
+//!   adds the same correction to the chain once more.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it
@@ -69,11 +90,13 @@ use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::correction::CorrectError;
 use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::links::ReadLinksError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
+use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::OpenError;
@@ -134,6 +157,27 @@ pub(crate) enum CliError {
     /// The links cannot be read from the ledger.
     #[error("the ledger's links cannot be read")]
     Links(#[source] ReadLinksError),
+    /// The commit given to `correct` is not a full hash.
+    #[error("the commit given is not a full hash")]
+    Commit(#[source] ObjectHashError),
+    /// The agent id given to `--agent` is not valid.
+    #[error("the agent id given to --agent is not valid")]
+    Agent(#[source] IdError),
+    /// The correction is not recorded: the ledger does not accept it, or it
+    /// cannot be read or written before the correction is. Nothing was written,
+    /// but by a store that failed in the write itself, which says so.
+    #[error("the correction is not recorded")]
+    Correct(#[source] CorrectError),
+    /// The correction is recorded, and the corrections cannot be read again to
+    /// show it (`CorrectError::was_written`). It is told apart from `Correct`,
+    /// which says that nothing is recorded: running the same command again would
+    /// add the same correction to the chain once more.
+    #[error(
+        "the correction is recorded, but what was recorded cannot be read back; look at what \
+         `links` says before running the command again, which adds the same correction once \
+         more"
+    )]
+    Recorded(#[source] CorrectError),
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
@@ -309,6 +353,36 @@ a token sum does not fit in 64 bits"
         assert_eq!(
             error.line(),
             "the hook input could not be taken in: writing x: denied"
+        );
+    }
+
+    #[test]
+    fn a_correction_that_is_not_recorded_says_so_then_why() {
+        use tokenprobe::domain::ids::SessionId;
+        use tokenprobe::domain::link::correction::CorrectionRefused;
+        use tokenprobe::domain::observation::{SeenPlace, SeenRun};
+
+        let session = SessionId::try_from("s1").expect("a valid session id");
+        let run = SeenRun::new(session, SeenPlace::Main);
+        let error = CliError::Correct(CorrectError::Refused(CorrectionRefused::UnknownRun(run)));
+        assert_eq!(
+            error.line(),
+            "the correction is not recorded: the ledger has no call and no sighting of the main run of session s1"
+        );
+        let error = CliError::Recorded(CorrectError::Lost);
+        assert_eq!(
+            error.line(),
+            "the correction is recorded, but what was recorded cannot be read back; look at what `links` says before running the command again, which adds the same correction once more: the correction written is not among the corrections read again"
+        );
+        let error = CliError::Commit(ObjectHashError::WrongLength);
+        assert_eq!(
+            error.line(),
+            "the commit given is not a full hash: an object hash is exactly 40 characters"
+        );
+        let error = CliError::Agent(IdError::Empty);
+        assert_eq!(
+            error.line(),
+            "the agent id given to --agent is not valid: an id cannot be empty"
         );
     }
 

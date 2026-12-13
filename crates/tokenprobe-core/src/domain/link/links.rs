@@ -8,22 +8,32 @@
 //! KeptSightings::new(kept*)        --> KeptSightings   each identity once, by name,
 //!                                                      the claims worked out once
 //!
-//! Links::of(calls, sightings, policy)      worked out by the one rule, over the whole
+//! ClaimIndex::of(sightings)                which commits are claimed, and by which runs
+//!
+//! Links::of(calls, sightings, corrections, policy)
+//!                                          worked out by the one rule, over the whole
 //!                                          ledger, and made only by `LinkAccount::of`
-//!   commits: CommitHash -> Judgement
-//!              Linked(Link { run, drawn, evidence })
-//!              Unlinked(SpansOverlap | SeveralRuns | RunAmbiguous | EstimateNotCounted)
+//!   commits: CommitHash -> Settled         the rule's judgement, and what the corrections
+//!              the rule: Linked(Link { run, drawn, evidence })
+//!                        Unlinked(SpansOverlap | SeveralRuns | RunAmbiguous | EstimateNotCounted)
 //!   shorts:  (SightingName, ShortClaim)*   printed short hashes that name no commit
 //!   readings: Readings                     what was not read
-//!   claimed, readings by session           what a range of one session is chosen by
+//!   claims, readings by session            what a range of one session is chosen by
+//!   unclaimed                              corrections of commits no sighting claims
+//!
+//! resolve(seen, ledger runs)   --> the run of the ledger a hook's run is
+//! bind(seen, strength, ..)     --> that run, counted or not under the policy
 //!
 //! Links::within(session)                   the commits a sighting of the session claims,
-//!                                          with the judgement of the whole ledger
+//!                                          and those a correction naming a run of the
+//!                                          session decides, as the whole ledger judged them
 //! ShortCounts::of(links)           --> short hashes that name no commit, by reason
 //! ```
 //!
 //! The rule is the one in [`crate::domain::link`]; this module holds its values
-//! and its entry points. Which table a commit is judged by is [`Links`]'s doc.
+//! and its entry points. Which table a commit is judged by is [`Links`]'s doc;
+//! what the corrections of a commit decide after it is
+//! [`settle`](super::correction::Settled)'s.
 //! The links are made through [`LinkAccount::of`](crate::domain::link_account::LinkAccount::of),
 //! which also chooses the range of a session.
 //!
@@ -41,8 +51,16 @@
 //!   `call::increment`.
 //! - A range of one session is chosen from the links of the whole ledger, never
 //!   worked out from the session's sightings and calls alone (ADR-77): a commit
-//!   is in the range when a sighting of the session claims it, and its judgement
-//!   is the whole ledger's.
+//!   is in the range when a sighting of the session claims it, or when a
+//!   correction naming a run of the session decides it (ADR-79), and its
+//!   judgement is the whole ledger's.
+//! - Which commits are claimed, by which runs, and whether a sighting names a
+//!   run, is decided by [`ClaimIndex`] alone; the commits [`Links`] judges are
+//!   the keys of the one [`ClaimIndex`] it holds. In a claim's judgement this is
+//!   the one place a sighting's claims are read.
+//! - Whether a hook's run is a run of the ledger, and whether what it rests on
+//!   counts under the policy, is `resolve` and `bind` alone, for the rule and
+//!   for a correction.
 //!
 //! # Errors
 //!
@@ -57,12 +75,13 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Calls, increment};
-use crate::domain::commit::{CommitHash, UnresolvedReason};
+use crate::domain::commit::{CommitHash, ObjectHash, UnresolvedReason};
 use crate::domain::ids::SessionId;
 use crate::domain::journal::{JournalReading, PlacedEntry, Unread};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Run, RunMatch, SeenRun};
 
+use super::correction::{Corrections, Decision, Settled, settle};
 use super::evidence::{Evidence, ShortClaim, SightingClaims, Strength};
 use super::sighting::{
     CallKey, CommitSighting, JournalsRead, SightingComparison, SightingContent, SightingField,
@@ -301,96 +320,107 @@ impl EvidencePolicy {
 /// [`KeptSightings`] is in an order that does not depend on how the sightings
 /// were given, so neither does the result, but for the order of
 /// [`Links::shorts`] noted there.
+///
+/// What each commit's [`Settled`] says is that judgement, and what the
+/// corrections of the commit decide after it (ADR-79). Which commits are
+/// judged is the keys of the one [`ClaimIndex`] the links hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Links {
-    commits: BTreeMap<CommitHash, Judgement>,
+    commits: BTreeMap<CommitHash, Settled>,
     shorts: Vec<(SightingName, ShortClaim)>,
     policy: EvidencePolicy,
     readings: Readings,
-    /// The commits each session's sightings claim: what a range is chosen by.
-    claimed: BTreeMap<SessionId, BTreeSet<CommitHash>>,
+    /// Which commits are claimed and by whom, for the whole ledger: what a range
+    /// is chosen by.
+    claims: ClaimIndex,
+    /// How many corrections of a commit no sighting claims there are, by the
+    /// session of the run each names.
+    unclaimed: BTreeMap<SessionId, u64>,
     /// What each session's sightings could not read.
     readings_by_session: BTreeMap<SessionId, Readings>,
 }
 
 impl Links {
-    /// Works out the links of the whole ledger by the table of [`Links`]; the
-    /// one function that does.
+    /// Works out the links of the whole ledger by the table of [`Links`], and
+    /// what the corrections decide after it; the one function that does.
     ///
-    /// `calls` is every call of the ledger and `sightings` is every sighting.
+    /// `calls` is every call of the ledger, `sightings` is every sighting and
+    /// `corrections` every correction.
     pub(in crate::domain) fn of(
         calls: &Calls,
         sightings: &KeptSightings,
+        corrections: &Corrections,
         policy: EvidencePolicy,
     ) -> Links {
         let index = SpanIndex::of(sightings);
-        let ledger: BTreeSet<Run> = calls.iter().map(|call| call.in_run()).collect();
-        let mut claimants: BTreeMap<CommitHash, Claimants> = BTreeMap::new();
-        let mut claimed_by_session: BTreeMap<SessionId, BTreeSet<CommitHash>> = BTreeMap::new();
+        let ledger = ledger_runs(calls);
+        let claims = ClaimIndex::of(sightings);
         let mut readings = Readings::default();
         let mut readings_by_session: BTreeMap<SessionId, Readings> = BTreeMap::new();
         let mut shorts = Vec::new();
         for claimed in sightings.iter() {
             let sighting = claimed.kept().sighting();
             let from = sighting.name();
-            let run = sighting.content().run();
-            let session = from.session();
             readings.add(sighting.content());
             readings_by_session
-                .entry(session.clone())
+                .entry(from.session().clone())
                 .or_default()
                 .add(sighting.content());
-            for (commit, evidence) in claimed.claims().commits() {
-                claimed_by_session
-                    .entry(session.clone())
-                    .or_default()
-                    .insert(commit.clone());
-                let drawn = Drawn {
-                    from: from.clone(),
-                    evidence: evidence.clone(),
-                    differing: claimed.kept().differing().clone(),
-                };
-                match claimants.entry(commit.clone()) {
-                    Entry::Vacant(slot) => {
-                        slot.insert(Claimants::new(run, drawn));
-                    }
-                    Entry::Occupied(mut slot) => slot.get_mut().add(run, drawn),
-                }
-            }
             for claim in claimed.claims().shorts() {
                 shorts.push((from.clone(), claim.clone()));
             }
         }
         let mut commits = BTreeMap::new();
-        for (commit, claimants) in claimants {
-            commits.insert(commit, judge_commit(claimants, &index, &ledger, policy));
+        for (commit, claimants) in claims.claimants() {
+            let rule = judge_commit(claimants, &index, &ledger, policy);
+            let chain = corrections.chain(commit).to_vec();
+            commits.insert(commit.clone(), settle(rule, chain, &ledger, policy));
+        }
+        let mut unclaimed: BTreeMap<SessionId, u64> = BTreeMap::new();
+        for (commit, chain) in corrections.iter() {
+            for kept in chain {
+                let run = kept.correction().run();
+                if claims.claim(commit.as_object(), run) == Claim::NoCommit {
+                    increment(unclaimed.entry(run.session().clone()).or_default());
+                }
+            }
         }
         Links {
             commits,
             shorts,
             policy,
             readings,
-            claimed: claimed_by_session,
+            claims,
+            unclaimed,
             readings_by_session,
         }
     }
 
-    /// The links of the whole ledger kept to one session (ADR-77): the commits a
-    /// sighting of `session` claims, whatever the strength of the claim and
-    /// whatever the judgement, each with the judgement the whole ledger gave it;
-    /// the short hashes of that session's sightings; and what that session's
+    /// The links of the whole ledger kept to one session (ADR-77, ADR-79): the
+    /// commits a sighting of `session` claims, whatever the strength of the
+    /// claim and whatever the judgement, and the commits a correction naming a
+    /// run of `session` decides, each as the whole ledger judged it; the short
+    /// hashes of that session's sightings; the corrections of commits no
+    /// sighting claims that name a run of the session; and what that session's
     /// sightings could not read.
     ///
     /// It takes nothing but the links of the whole ledger, so a range cannot be
     /// worked out from other calls or sightings. Kept to the same session again
     /// it gives the same links.
     pub(in crate::domain) fn within(&self, session: &SessionId) -> Links {
-        let claimed = self.claimed.get(session);
+        let claimed = self.claims.of_session(session);
         let commits = self
             .commits
             .iter()
-            .filter(|(commit, _)| claimed.is_some_and(|held| held.contains(*commit)))
-            .map(|(commit, judgement)| (commit.clone(), judgement.clone()))
+            .filter(|(commit, settled)| {
+                claimed.contains(*commit)
+                    || matches!(
+                        settled.decision(),
+                        Decision::Corrected { by, .. }
+                            if by.correction().run().session() == session
+                    )
+            })
+            .map(|(commit, settled)| (commit.clone(), settled.clone()))
             .collect();
         let shorts = self
             .shorts
@@ -404,8 +434,11 @@ impl Links {
             shorts,
             policy: self.policy,
             readings: readings.cloned().unwrap_or_default(),
-            claimed: claimed
-                .map(|held| BTreeMap::from([(session.clone(), held.clone())]))
+            claims: self.claims.clone(),
+            unclaimed: self
+                .unclaimed
+                .get(session)
+                .map(|held| BTreeMap::from([(session.clone(), *held)]))
                 .unwrap_or_default(),
             readings_by_session: readings
                 .map(|held| BTreeMap::from([(session.clone(), held.clone())]))
@@ -413,9 +446,19 @@ impl Links {
         }
     }
 
-    /// Every commit claimed, each once, with its judgement.
-    pub fn commits(&self) -> &BTreeMap<CommitHash, Judgement> {
+    /// Every commit claimed, each once, with what the rule and the corrections
+    /// decided of it.
+    pub fn commits(&self) -> &BTreeMap<CommitHash, Settled> {
         &self.commits
+    }
+
+    /// How many corrections there are of commits no sighting claims: they are in
+    /// no share (ADR-73), and are counted here so that they are not dropped
+    /// unseen.
+    pub fn unclaimed(&self) -> u64 {
+        self.unclaimed
+            .values()
+            .fold(0_u64, |sum, held| sum.saturating_add(*held))
     }
 
     /// The short hashes that name no commit (ADR-73), one for each sighting and
@@ -431,28 +474,24 @@ impl Links {
         self.policy
     }
 
-    /// The ledger's runs that have a link.
+    /// The ledger's runs that have a link, after the corrections.
     pub fn linked_runs(&self) -> BTreeSet<&Run> {
         self.commits
             .values()
-            .filter_map(|judgement| match judgement {
-                Judgement::Linked(link) => match link.run() {
-                    LinkedRun::Ledger(run) => Some(run),
-                    LinkedRun::NoCalls(_) => None,
-                },
-                Judgement::Unlinked(_) => None,
+            .filter_map(|settled| match settled.linked() {
+                Some((LinkedRun::Ledger(run), _)) => Some(run),
+                Some((LinkedRun::NoCalls(_), _)) | None => None,
             })
             .collect()
     }
 
     /// How many commits are linked to a run that has no calls in the ledger
-    /// (ADR-65): links that [`Links::linked_runs`] does not hold.
+    /// (ADR-65), after the corrections: links that [`Links::linked_runs`] does
+    /// not hold.
     pub fn linked_without_calls(&self) -> u64 {
         let mut linked = 0;
-        for judgement in self.commits.values() {
-            if let Judgement::Linked(link) = judgement
-                && let LinkedRun::NoCalls(_) = link.run()
-            {
+        for settled in self.commits.values() {
+            if let Some((LinkedRun::NoCalls(_), _)) = settled.linked() {
                 increment(&mut linked);
             }
         }
@@ -653,6 +692,7 @@ impl RunClaims {
 
 /// The claims of one run on one commit, the first apart from the others so that
 /// there is always a first.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RunDrawn {
     run: SeenRun,
     first: Drawn,
@@ -686,6 +726,7 @@ impl RunDrawn {
 
 /// The runs that claim one commit, the first apart from the others so that
 /// there is always a first, in the order of the sightings.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Claimants {
     first: RunDrawn,
     rest: Vec<RunDrawn>,
@@ -712,17 +753,198 @@ impl Claimants {
     }
 }
 
+impl Claimants {
+    /// Every run that claims the commit, each with its claims, in the order of
+    /// the sightings.
+    fn runs(&self) -> impl Iterator<Item = &RunDrawn> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+}
+
+/// Which commits the sightings of a ledger claim and which runs claim each, and
+/// which runs a sighting names: the one place these are decided, so that the
+/// links and the acceptance of a correction answer from one value. In the
+/// judgement of a claim it is the one place a sighting's claims are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimIndex {
+    commits: BTreeMap<CommitHash, Claimants>,
+    runs: BTreeSet<SeenRun>,
+}
+
+/// What the claims of a ledger say of a commit named by a hash and a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// No sighting claims a commit of this name.
+    NoCommit,
+    /// The commit is claimed, and the run is not among the runs that claim it.
+    OtherRuns(CommitHash),
+    /// The commit is claimed by the run, among others perhaps.
+    ByRun(CommitHash),
+}
+
+/// Whether a sighting of the ledger names a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SightingRun {
+    /// A sighting of the ledger names the run, whatever it claims.
+    Named,
+    /// No sighting names it.
+    NotNamed,
+}
+
+impl ClaimIndex {
+    /// The claims of every sighting: each commit with the runs that claim it and
+    /// their claims, in the order of the sightings, and every run a sighting
+    /// names.
+    pub fn of(sightings: &KeptSightings) -> ClaimIndex {
+        let mut commits: BTreeMap<CommitHash, Claimants> = BTreeMap::new();
+        let mut runs = BTreeSet::new();
+        for claimed in sightings.iter() {
+            let sighting = claimed.kept().sighting();
+            let from = sighting.name();
+            let run = sighting.content().run();
+            runs.insert(run.clone());
+            for (commit, evidence) in claimed.claims().commits() {
+                let drawn = Drawn {
+                    from: from.clone(),
+                    evidence: evidence.clone(),
+                    differing: claimed.kept().differing().clone(),
+                };
+                match commits.entry(commit.clone()) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Claimants::new(run, drawn));
+                    }
+                    Entry::Occupied(mut slot) => slot.get_mut().add(run, drawn),
+                }
+            }
+        }
+        ClaimIndex { commits, runs }
+    }
+
+    /// What the claims say of the commit named `object` and of `run`.
+    ///
+    /// The commit is found by comparing names with the commits claimed, and
+    /// is returned as it was claimed: `CommitHash::from_object` states that the
+    /// repository said an object is a commit, which nothing here knows.
+    pub fn claim(&self, object: &ObjectHash, run: &SeenRun) -> Claim {
+        let Some((commit, claimants)) = self
+            .commits
+            .iter()
+            .find(|(commit, _)| commit.as_object() == object)
+        else {
+            return Claim::NoCommit;
+        };
+        if claimants.runs().any(|claims| &claims.run == run) {
+            Claim::ByRun(commit.clone())
+        } else {
+            Claim::OtherRuns(commit.clone())
+        }
+    }
+
+    /// Whether a sighting of the ledger names `run`.
+    pub fn run(&self, run: &SeenRun) -> SightingRun {
+        if self.runs.contains(run) {
+            SightingRun::Named
+        } else {
+            SightingRun::NotNamed
+        }
+    }
+
+    /// Every commit claimed, each with the runs that claim it: what [`Links::of`]
+    /// judges.
+    fn claimants(&self) -> impl Iterator<Item = (&CommitHash, &Claimants)> {
+        self.commits.iter()
+    }
+
+    /// The commits a claim of `session` is on: the one way the session of a
+    /// claim is told, from the name of the sighting it came from.
+    fn of_session(&self, session: &SessionId) -> BTreeSet<&CommitHash> {
+        self.commits
+            .iter()
+            .filter(|(_, claimants)| {
+                claimants
+                    .runs()
+                    .any(|claims| claims.all().any(|drawn| drawn.from.session() == session))
+            })
+            .map(|(commit, _)| commit)
+            .collect()
+    }
+}
+
+/// The runs of the ledger: every run a call of it is in.
+pub(super) fn ledger_runs(calls: &Calls) -> BTreeSet<Run> {
+    calls.iter().map(|call| call.in_run()).collect()
+}
+
+/// Which run of the ledger a hook's run is (ADR-65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Resolved {
+    /// One run of the ledger, or none: the run is kept as such.
+    Run(LinkedRun),
+    /// Two or more runs of the ledger.
+    Ambiguous {
+        /// The first, in the order of [`Run`].
+        first: Run,
+        /// The others, in that order.
+        rest: NonEmpty<Run>,
+    },
+}
+
+/// Which run of `ledger` the hook's run `seen` is: the one place a hook's run is
+/// put to the runs of a ledger.
+pub(super) fn resolve<'a>(seen: &SeenRun, ledger: impl IntoIterator<Item = &'a Run>) -> Resolved {
+    match seen.match_in(ledger) {
+        RunMatch::Several { first, rest } => Resolved::Ambiguous { first, rest },
+        RunMatch::One(run) => Resolved::Run(LinkedRun::Ledger(run)),
+        RunMatch::NoCalls => Resolved::Run(LinkedRun::NoCalls(seen.clone())),
+    }
+}
+
+/// A hook's run put to the runs of the ledger and to the policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Bound {
+    /// The run, and evidence of this strength counts.
+    Counted(LinkedRun),
+    /// The run, and evidence of this strength does not count.
+    NotCounted(LinkedRun),
+    /// The hook's run is two or more runs of the ledger.
+    Ambiguous {
+        /// The first, in the order of [`Run`].
+        first: Run,
+        /// The others, in that order.
+        rest: NonEmpty<Run>,
+    },
+}
+
+/// A hook's run `seen`, resolved against `ledger`, and whether evidence of
+/// `strength` counts under `policy`: the one place both are decided, for the
+/// rule and for a correction.
+pub(super) fn bind(
+    seen: &SeenRun,
+    strength: Strength,
+    ledger: &BTreeSet<Run>,
+    policy: EvidencePolicy,
+) -> Bound {
+    match resolve(seen, ledger) {
+        Resolved::Ambiguous { first, rest } => Bound::Ambiguous { first, rest },
+        Resolved::Run(run) => match policy.admit(strength) {
+            Admission::Admitted => Bound::Counted(run),
+            Admission::Excluded => Bound::NotCounted(run),
+        },
+    }
+}
+
 /// What the rule says of one commit: the first of the rows of [`Links`] that
 /// holds. It is called by [`Links::of`] alone.
 fn judge_commit(
-    claimants: Claimants,
+    claimants: &Claimants,
     index: &SpanIndex,
     ledger: &BTreeSet<Run>,
     policy: EvidencePolicy,
 ) -> Judgement {
-    let Claimants { first, rest } = claimants;
+    let first = &claimants.first;
+    let rest = &claimants.rest;
     let mut shared: Vec<SharedEntry> = Vec::new();
-    for claims in std::iter::once(&first).chain(&rest) {
+    for claims in claimants.runs() {
         for drawn in claims.all() {
             match index.standing(&drawn.evidence) {
                 Standing::Alone(_) => {}
@@ -738,15 +960,15 @@ fn judge_commit(
     }
     if let Some(entries) = NonEmpty::new(shared) {
         let claims = NonEmpty::with_head(
-            first.into_claims(),
-            rest.into_iter().map(RunDrawn::into_claims).collect(),
+            first.clone().into_claims(),
+            rest.iter().cloned().map(RunDrawn::into_claims).collect(),
         );
         return Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims });
     }
-    let others: Vec<RunClaims> = rest.into_iter().map(RunDrawn::into_claims).collect();
+    let others: Vec<RunClaims> = rest.iter().cloned().map(RunDrawn::into_claims).collect();
     match NonEmpty::new(others) {
         Some(rest) => Judgement::Unlinked(UnlinkedReason::SeveralRuns {
-            first: first.into_claims(),
+            first: first.clone().into_claims(),
             rest,
         }),
         None => judge_run(first, ledger, policy),
@@ -754,30 +976,23 @@ fn judge_commit(
 }
 
 /// What the rule says of a commit that one run claims, with the run matched to
-/// the ledger and the strongest evidence put to the policy.
-fn judge_run(claims: RunDrawn, ledger: &BTreeSet<Run>, policy: EvidencePolicy) -> Judgement {
+/// the ledger and the strongest evidence put to the policy, by `bind`.
+fn judge_run(claims: &RunDrawn, ledger: &BTreeSet<Run>, policy: EvidencePolicy) -> Judgement {
     let evidence = strongest(&claims.first, &claims.rest).evidence.clone();
-    let seen = claims.run.clone();
-    let run = match seen.match_in(ledger) {
-        RunMatch::Several { first, rest } => {
-            return Judgement::Unlinked(UnlinkedReason::RunAmbiguous {
-                seen,
-                first,
-                rest,
-                drawn: claims.into_drawn(),
-            });
-        }
-        RunMatch::One(run) => LinkedRun::Ledger(run),
-        RunMatch::NoCalls => LinkedRun::NoCalls(seen),
-    };
-    let drawn = claims.into_drawn();
-    match policy.admit(evidence.strength()) {
-        Admission::Admitted => Judgement::Linked(Link {
+    let drawn = claims.clone().into_drawn();
+    match bind(&claims.run, evidence.strength(), ledger, policy) {
+        Bound::Ambiguous { first, rest } => Judgement::Unlinked(UnlinkedReason::RunAmbiguous {
+            seen: claims.run.clone(),
+            first,
+            rest,
+            drawn,
+        }),
+        Bound::Counted(run) => Judgement::Linked(Link {
             run,
             drawn,
             evidence,
         }),
-        Admission::Excluded => {
+        Bound::NotCounted(run) => {
             Judgement::Unlinked(UnlinkedReason::EstimateNotCounted { run, drawn })
         }
     }
@@ -1141,7 +1356,12 @@ mod tests {
     }
 
     fn links_of(contents: Vec<SightingContent>, calls: &Calls, policy: EvidencePolicy) -> Links {
-        Links::of(calls, &kept_sightings(contents), policy)
+        Links::of(
+            calls,
+            &kept_sightings(contents),
+            &Corrections::default(),
+            policy,
+        )
     }
 
     // ---- KeptSighting -----------------------------------------------------
@@ -1314,8 +1534,9 @@ mod tests {
         };
         let calls = ledger(&[("s1", RunRef::Main)]);
         let policy = EvidencePolicy::WithEstimates;
-        let forward = Links::of(&calls, &given(vec![a.clone(), b.clone()]), policy);
-        let backward = Links::of(&calls, &given(vec![b, a]), policy);
+        let none = Corrections::default();
+        let forward = Links::of(&calls, &given(vec![a.clone(), b.clone()]), &none, policy);
+        let backward = Links::of(&calls, &given(vec![b, a]), &none, policy);
 
         assert_eq!(forward.commits(), backward.commits());
         assert_ne!(forward.shorts(), backward.shorts());
@@ -1377,11 +1598,17 @@ mod tests {
         }
     }
 
+    /// What the rule said of the commit: with no correction, the decision is the
+    /// rule's.
     fn judged(links: &Links, byte: u8) -> &Judgement {
-        links
+        let settled = links
             .commits()
             .get(&commit(byte))
-            .expect("the commit is claimed")
+            .expect("the commit is claimed");
+        match settled.decision() {
+            Decision::Rule(judgement) => judgement,
+            other => panic!("the rule was not the decision: {other:?}"),
+        }
     }
 
     #[test]
@@ -1556,7 +1783,12 @@ mod tests {
         );
         let kept_one = KeptSighting::new(first, vec![later]).expect("one identity");
         let sightings = KeptSightings::new(vec![kept_one]).expect("each identity once");
-        let links = Links::of(&calls, &sightings, EvidencePolicy::WithEstimates);
+        let links = Links::of(
+            &calls,
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::WithEstimates,
+        );
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked");
         };
@@ -2283,5 +2515,98 @@ mod tests {
             EvidencePolicy::RecordsOnly,
         );
         assert!(ShortCounts::of(&links).by_reason().is_empty());
+    }
+
+    // ---- ClaimIndex -----------------------------------------------------------
+
+    #[test]
+    fn the_claim_index_says_which_commits_are_claimed_and_by_whom() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let sightings = kept_sightings(vec![record(&s1, "t1"), unidentified(&s2, succeeded(&[]))]);
+        let index = ClaimIndex::of(&sightings);
+        let three = object(3);
+        assert_eq!(index.claim(&three, &s1), Claim::ByRun(commit(3)));
+        assert_eq!(index.claim(&three, &s2), Claim::OtherRuns(commit(3)));
+        assert_eq!(index.claim(&object(9), &s1), Claim::NoCommit);
+        // A sighting that claims nothing still names its run.
+        assert_eq!(index.run(&s2), SightingRun::Named);
+        assert_eq!(index.run(&seen("s9")), SightingRun::NotNamed);
+    }
+
+    #[test]
+    fn the_claim_index_tells_the_session_of_a_claim_from_the_sighting_it_came_from() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let sightings = kept_sightings(vec![record(&s1, "t1"), estimate(&s2, "t2")]);
+        let index = ClaimIndex::of(&sightings);
+        let of = |text: &str| -> Vec<CommitHash> {
+            index
+                .of_session(&session(text))
+                .into_iter()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(of("s1"), vec![commit(3)]);
+        assert_eq!(of("s2"), vec![commit(3)]);
+        assert!(of("s9").is_empty());
+    }
+
+    #[test]
+    fn the_commits_judged_are_the_commits_claimed() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let sightings = kept_sightings(vec![
+            record(&s1, "t1"),
+            estimate_of(4, &s2, "t2"),
+            estimate_of(5, &s2, "t3"),
+        ]);
+        let index = ClaimIndex::of(&sightings);
+        let links = Links::of(
+            &two_runs(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::WithEstimates,
+        );
+        let claimed: Vec<&CommitHash> = index.claimants().map(|(commit, _)| commit).collect();
+        let judged: Vec<&CommitHash> = links.commits().keys().collect();
+        assert_eq!(claimed, judged);
+    }
+
+    // ---- bind ---------------------------------------------------------------------
+
+    #[test]
+    fn a_hook_run_is_resolved_and_then_counted_by_the_policy() {
+        let one = ledger_runs(&ledger(&[("s1", RunRef::Main)]));
+        let several = ledger_runs(&ledger(&[
+            ("s1", agent_run("a1", None)),
+            ("s1", agent_run("a1", Some("p"))),
+        ]));
+        let main = seen("s1");
+        let main_run = Run::new(session("s1"), RunRef::Main);
+        let agent = seen_agent("s1", "a1");
+        use EvidencePolicy::{RecordsOnly, WithEstimates};
+        use Strength::{Estimate, Record};
+        assert_eq!(
+            bind(&main, Record, &one, RecordsOnly),
+            Bound::Counted(LinkedRun::Ledger(main_run.clone()))
+        );
+        assert_eq!(
+            bind(&main, Estimate, &one, RecordsOnly),
+            Bound::NotCounted(LinkedRun::Ledger(main_run.clone()))
+        );
+        assert_eq!(
+            bind(&main, Estimate, &one, WithEstimates),
+            Bound::Counted(LinkedRun::Ledger(main_run))
+        );
+        assert_eq!(
+            bind(&seen("s9"), Record, &one, RecordsOnly),
+            Bound::Counted(LinkedRun::NoCalls(seen("s9")))
+        );
+        assert!(matches!(
+            bind(&agent, Record, &several, RecordsOnly),
+            Bound::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            resolve(&agent, &several),
+            Resolved::Ambiguous { .. }
+        ));
     }
 }

@@ -10,6 +10,8 @@
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ links: --estimates ─> EvidencePolicy ─┐
 //!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
+//!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
+//!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
 //!                             │                                    └─ otel-genai: otel_genai::export
 //!                             │                                         ─> one line per span ─> out
@@ -24,7 +26,7 @@
 //! ```
 //!
 //! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile`, `links` and `export` do not, and fail when the
+//! missing; `report`, `reconcile`, `links`, `correct` and `export` do not, and fail when the
 //! directory does not exist. A directory that exists is a ledger, empty when it
 //! holds nothing; opening it lays out the ledger's own directories in it. `setup`
 //! does not touch a ledger.
@@ -61,6 +63,7 @@
 //!   never added up from the core's figures.
 
 mod args;
+mod correct;
 mod error;
 mod export;
 mod hook;
@@ -197,6 +200,13 @@ pub(crate) fn run(
                 policy_of(*estimates),
                 &pricing_of(table.as_ref()),
             )
+        }
+        Command::Correct { says } => {
+            // The words are checked before the ledger is opened, so that a hash
+            // or an id that is wrong touches no ledger.
+            let proposal = correct::proposal_of(says)?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
+            correct::run(args.json, &ledger, location, proposal)
         }
         Command::Export {
             format,

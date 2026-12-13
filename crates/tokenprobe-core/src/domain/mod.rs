@@ -73,7 +73,12 @@
 //! ([`link::links::Readings::of`]), how many short hashes name no commit, by
 //! reason ([`link::links::ShortCounts::of`]), which commits are linked (the
 //! entrance from outside the domain is [`link_account::LinkAccount::of`]),
-//! whether evidence counts
+//! whether a correction is accepted
+//! ([`link::correction::AdmittedCorrection::of`]), whether the corrections of a
+//! commit are one chain ([`link::correction::Corrections::new`]), which commits
+//! are claimed and by which runs ([`link::links::ClaimIndex::of`]), what a
+//! commit is decided to be after its corrections
+//! ([`link::correction::Settled`]), whether evidence counts
 //! ([`link::links::EvidencePolicy::admit`]), the share linked
 //! ([`link::share::LinkShare::of`]) and where replacements lead
 //! ([`link::replacement::Replacements::follow`]), the sums of calls put in parts

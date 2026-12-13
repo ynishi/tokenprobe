@@ -1,7 +1,9 @@
 //! What the commands print: the output values, as JSON and as text.
 //!
 //! [`ImportOutput`], [`ReportOutput`], [`ReconcileOutput`], [`LinksOutput`] (in
-//! `output/links.rs`, which uses the types here), [`ListeningOutput`],
+//! `output/links.rs`, which uses the types here), [`CorrectOutput`] (in
+//! `output/correct.rs`, which writes a correction as `links` does),
+//! [`ListeningOutput`],
 //! [`StoppedOutput`] and [`SetupOutput`] are the shape of the output. With
 //! `--json` a value is written as one JSON document with serde, so the types
 //! here are the only description of the document besides the tables in the
@@ -77,6 +79,7 @@
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
 
+mod correct;
 mod links;
 
 use serde::ser::SerializeMap;
@@ -106,6 +109,7 @@ use super::error::CliError;
 use super::listen::Tally;
 use super::location::{Location, Source};
 
+pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
 
 /// The version of every document.

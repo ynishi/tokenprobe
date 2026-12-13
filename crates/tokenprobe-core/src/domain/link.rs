@@ -1,7 +1,8 @@
 //! What a commit sighting claims and the evidence it rests on, and the links,
 //! the share linked and the replacements worked out from the sightings and the
 //! calls of the ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-66, ADR-70,
-//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-77, ADR-11; REQ-10, REQ-11).
+//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-77, ADR-78, ADR-79, ADR-11;
+//! REQ-10, REQ-11, REQ-14).
 //!
 //! ```text
 //! hook before a call:  HeadMark { key: CallKey { session, call }, marks: HeadMarks }
@@ -39,16 +40,24 @@
 //!                                 span is what JournalSpans::added read (ADR-72)
 //! SpanIndex::standing(evidence)   Alone(strength) | Shared(entries)        (ADR-61)
 //!
-//! LinkAccount::of(calls, sightings, policy, session, pricing) is the one way in:
-//!   it works out the links of the whole ledger, and then keeps a session's.
-//! Links::of(calls, sightings, policy), per commit, in this order:
+//! LinkAccount::of(calls, sightings, corrections, policy, session, pricing) is the
+//!   one way in: it works out the links of the whole ledger, and then keeps a
+//!   session's.
+//! Links::of(calls, sightings, corrections, policy), per commit, in this order:
 //!   standing Shared for a claim           -> Unlinked(SpansOverlap { entries, claims })
 //!   two or more runs claim it             -> Unlinked(SeveralRuns)
-//!   SeenRun::match_in  Several            -> Unlinked(RunAmbiguous)
+//!   resolve + bind  Ambiguous             -> Unlinked(RunAmbiguous)
 //!   strongest(claims) not admitted        -> Unlinked(EstimateNotCounted)
 //!   else                                  -> Linked(Ledger(run) | NoCalls(seen))
-//! Links::within(session)                  -> the commits a sighting of the session claims,
-//!                                            with the judgement of the whole ledger  (ADR-77)
+//!   then settle(judgement, the commit's corrections)  -> Settled { decision }   (ADR-79)
+//! Links::within(session)                  -> the commits a sighting of the session claims, and
+//!                                            those a correction naming a run of the session
+//!                                            decides, with what the whole ledger decided
+//!                                            (ADR-77, ADR-79)
+//!
+//! Corrections::new(kept)               each commit's corrections in one chain  | BrokenChain
+//! AdmittedCorrection::of(proposal, ..) accepts a correction, or says why not
+//! settle(rule, chain, runs, policy)    Rule | Confirmed | Corrected, over the rule's judgement
 //!
 //! LinkShare::of(links): record | estimate | unlinked, over commits; ratio None over none
 //! Readings::of(sightings): by SightingContent::journals, sightings that read no
@@ -68,8 +77,11 @@
 //!   alone; whether an entry adds a commit is one match there. Which entries
 //!   were read as added, and their places, come from the module of journals,
 //!   which counts places once.
-//! - Whether evidence is a record or an estimate is
-//!   [`evidence::Evidence::strength`] alone.
+//! - Whether something rests on a record or on an estimate is decided by one
+//!   method for each kind of thing that can be the ground of a link:
+//!   [`evidence::Evidence::strength`] for the evidence of a sighting, and
+//!   [`correction::Correction::strength`] for a correction, which is made
+//!   afterwards and so is an estimate (REQ-11, ADR-79).
 //! - One entry is a journal, a place and an entry equal as a whole (ADR-68).
 //! - What is not compared is outside the type that is: the time a sighting was
 //!   seen is outside its content (ADR-71). Two marks are compared whole, the
@@ -154,6 +166,7 @@
 //!   identity. The store keeps the first of an identity and puts the others
 //!   apart (ADR-43, ADR-71), so it hands over one; find where it keeps them.
 
+pub mod correction;
 pub mod evidence;
 pub mod links;
 pub mod replacement;

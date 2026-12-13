@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797142817330,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a49e50931a33fbdefd8fd9908225fc46aaee820a",
+      "hash": "sha256:65613b56d580db9e794768d558fadd0d1494d3434989cf587974ac25da0cd4c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa936c81202"
+    },
+    {
+      "address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+      "hash": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    }
+  ],
+  "id": "01a26e0f-2a97-73dc-a8ce-823c7e08122f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Delegated by the maintainer's policy (MGR AI): reviewed with the design and the implementation of #60",
+  "revision": "7287ad5ac53301d716fb62b863848ea714f40971",
+  "seen": "sha256:cf3ec5f5405ee31ed0d99fcd1c95e3844c56ccde682bdff56bd8e2337dcd6b90",
+  "seen_address": "c2fa5233ddc2f8133ac1ee0985927f4d8788cebe",
+  "subject": "01a26dda-afa6-77bc-aa03-76b74a9984e8",
+  "v": 1,
+  "verb": "approve"
+}

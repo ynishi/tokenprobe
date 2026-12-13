@@ -1,10 +1,11 @@
-//! The ledger as files: one JSON document per observation, mark and sighting, in
-//! one directory.
+//! The ledger as files: one JSON document per observation, mark, sighting and
+//! correction, in one directory.
 //!
-//! [`FileLedger`] implements the five storage ports of the ledger,
+//! [`FileLedger`] implements the six storage ports of the ledger,
 //! [`FactStore`], [`DifferingLog`], [`UnreadableLog`],
-//! [`MarkStore`](crate::app::ports::hook::MarkStore) and
-//! [`SightingStore`](crate::app::ports::hook::SightingStore), over a directory
+//! [`MarkStore`](crate::app::ports::hook::MarkStore),
+//! [`SightingStore`](crate::app::ports::hook::SightingStore) and
+//! [`CorrectionStore`](crate::app::ports::CorrectionStore), over a directory
 //! that holds nothing else of the ledger's: the observations are the record, and
 //! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
 //! ADR-40). Nothing is sent anywhere (REQ-35).
@@ -23,6 +24,7 @@
 //!                                                 the first sighting of an identity
 //!   sightings/v1/apart/<identity digest>/<content digest>.json
 //!                                                 a later sighting of the identity
+//!   corrections/v1/<hh>/<key>.json               one correction of a link, written once
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -32,11 +34,14 @@
 //! ```
 //!
 //! The digests of a mark and of a sighting are defined under
-//! [Marks and sightings](#marks-and-sightings).
+//! [Marks and sightings](#marks-and-sightings), and the key of a correction under
+//! [Corrections](#corrections).
 //!
-//! Inside `facts/v1`, `differing/v1`, `unreadable/v1` and `sightings/v1` nothing
+//! Inside `facts/v1`, `differing/v1`, `unreadable/v1`, `sightings/v1` and
+//! `corrections/v1` nothing
 //! is skipped silently. At the two directory levels of the first two every entry
-//! must be a directory (`unreadable/v1` has only the file level); `sightings/v1`
+//! must be a directory (`unreadable/v1` has only the file level, and
+//! `corrections/v1` one directory level, `<hh>`); `sightings/v1`
 //! has the two directories `first` and `apart` and the two levels below them. At
 //! the file level every entry must be a regular file named `*.json` (a document),
 //! or a regular file named `.tmp-*` (a write in flight, or what a crash left:
@@ -99,13 +104,17 @@
 //! mark(key)   look at the one name of the key ──> none | not a file | read and check
 //! sightings() walk sightings/v1 ──> read, map and check EVERY first and later one
 //!                           ──> each first one with the later ones of its identity
+//! corrections() walk corrections/v1 ──> read, map and check EVERY correction
+//!                           ──> each with its key; whether they make one chain is
+//!                               not the store's to say
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
 //! under the directory and digest of its key, a differing record under the
 //! directory of its key and the name `<its own id>.json`, an unreadable-input
 //! record under `<its digest>.json`, and the files of marks and sightings under
-//! the names [Marks and sightings](#marks-and-sightings) gives.
+//! the names [Marks and sightings](#marks-and-sightings) gives, and a correction
+//! under the name [Corrections](#corrections) gives.
 //!
 //! # Invariants
 //!
@@ -128,6 +137,11 @@
 //!   and a later one that differs is kept whole beside the first, never in its
 //!   place (ADR-38, ADR-43, ADR-71). The store never compares two of them: it
 //!   names a file by what the domain says identifies the value, and that is all.
+//! - A correction is written once and never rewritten, in the same way, under a
+//!   name made from its commit and the correction it follows, so of two writers
+//!   that follow one correction the file system lets one succeed and the other is
+//!   returned the one kept. The store never compares them, and does not say
+//!   whether the corrections of a commit are one chain (ADR-38, ADR-78).
 //! - Every file is read back through checked mappers, and a file that cannot be
 //!   read is an error, never skipped.
 //!
@@ -378,13 +392,60 @@
 //! first sighting, with what it differs in, in the order the comparison lists
 //! them, and it is read back as one of the later sightings of the first one.
 //!
+//! # Corrections
+//!
+//! A correction says that a run made a commit, or did not, and follows the last
+//! correction of the same commit (REQ-14, ADR-78). It is one file, and it says
+//! which command made it, in which version, and no name of a person. The rules
+//! are the rules of the facts' files, with the name made as follows.
+//!
+//! - The key of a correction is the lowercase hexadecimal SHA-256 of the text
+//!   `commit`, a line break, the 40 characters of its commit, a line break, and
+//!   either the 64 characters of the key of the correction it follows or
+//!   `first`. One function makes it, and neither a hash nor a key has a line
+//!   break, so the text cannot be read two ways. What the correction says (the
+//!   run, and whether it made the commit) and the time are not in it.
+//! - The file is `corrections/v1/<hh>/<key>.json`, `<hh>` being the first two
+//!   characters of the key. Only one correction can follow another: a second
+//!   writer of the same name finds the file there and is returned the one kept.
+//!   The store compares nothing: the use case does (ADR-78).
+//! - A file is accepted only under the name its own `commit` and `follows` give.
+//!   The store does not look at whether the corrections of a commit make one
+//!   chain; that is the domain's, and a correction that follows none kept is an
+//!   error of reading the corrections, not a file skipped.
+//! - The directory is made by the first write that needs it. Before that
+//!   `corrections` finds none.
+//! - The time of the correction is a member of the file outside `correction`, as
+//!   the time seen is outside the content of a sighting. The correction the file
+//!   follows is a form of its own, `"first"` or `{"after":"<key>"}`, and no
+//!   member is `null`.
+//!
+//! The first correction of a commit, which says that the agent `agent_01` of the
+//! session `sess_01` made it:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/correction-first-v1.json")]
+#![doc = "```"]
+//!
+//! A correction made after another one, which says that the main run of the
+//! session did not make the commit. `after` is the key of the correction it
+//! follows (here a made-up key, as the example holds one file alone):
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/correction-after-v1.json")]
+#![doc = "```"]
+//!
+//! Each example is a file under the crate's `tests/golden/`: a test writes the
+//! same value and compares the bytes, and reads the file back, so a change to
+//! these bytes is a change of the format.
+//!
 //! # Opening
 //!
 //! [`FileLedger::open`] creates the directory tree of the facts, the differing
 //! records and the unreadable inputs when it is missing, syncing the parent of
-//! each directory it creates. The directories of marks and of sightings are made
-//! by the first write that needs them, so a ledger that is only read is opened
-//! without writing there. Opening removes nothing. A hook opens the ledger in
+//! each directory it creates. The directories of marks, of sightings and of
+//! corrections are made by the first write that needs them, so a ledger that is
+//! only read is opened without writing there. Opening removes nothing. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
 //! file of a write another process is in the middle of, and nothing tells that
 //! file from one a crash left; removing it would fail the other write. A
@@ -425,6 +486,8 @@
 //!   identity that has no first one, so nothing was written. The caller is wrong,
 //!   not a file; fix the caller.
 
+mod correction;
+mod correction_dto;
 mod dto;
 mod hook;
 mod hook_dto;

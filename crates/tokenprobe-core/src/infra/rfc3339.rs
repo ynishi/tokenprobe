@@ -10,6 +10,7 @@
 //! "2026-12-02T03:04:05.678Z" --parse_time--> Timestamp   (nanoseconds since 1970-01-01)
 //! "2026-12-01"               --parse_date--> TableDate   (days since 1970-01-01)
 //! TableDate                  --date_text---> "2026-12-01"
+//! Timestamp                  --time_text---> "2026-12-02T03:04:05.678Z"
 //! ```
 //!
 //! Invariants:
@@ -26,6 +27,9 @@
 //!   or after 2262-04-11T23:47:16Z, to the second) is refused: it is not read as
 //!   another time.
 //! - [`date_text`] and [`parse_date`] are inverse over every [`TableDate`].
+//!   [`time_text`] writes the time in the form [`parse_time`] reads, the
+//!   fraction only when there is one, and the two are inverse over every
+//!   [`Timestamp`] but the earliest.
 //!
 //! # Errors
 //!
@@ -238,9 +242,52 @@ pub fn date_text(date: TableDate) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The time written `YYYY-MM-DDTHH:MM:SS[.fraction]Z`, in UTC, the fraction
+/// only when there is one and without its trailing zeros. It cannot fail: a
+/// [`Timestamp`] counts 64-bit nanoseconds, which are the years 1677 to 2262.
+/// [`parse_time`] reads the text back to the same time, but for the earliest
+/// time, whose whole seconds [`parse_time`] does not take.
+pub fn time_text(time: Timestamp) -> String {
+    let nanos = time.as_unix_nanos();
+    let seconds = nanos.div_euclid(1_000_000_000);
+    let fraction = nanos.rem_euclid(1_000_000_000);
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let of_day = seconds.rem_euclid(86_400);
+    let mut text = format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        of_day / 3_600,
+        of_day % 3_600 / 60,
+        of_day % 60
+    );
+    if fraction != 0 {
+        text.push('.');
+        text.push_str(format!("{fraction:09}").trim_end_matches('0'));
+    }
+    text.push('Z');
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_is_written_in_utc_and_read_back_to_the_same_time() {
+        let cases = [
+            (0, "1970-01-01T00:00:00Z"),
+            (1_700_000_000_000_000_000, "2023-11-14T22:13:20Z"),
+            (1_700_000_000_500_000_000, "2023-11-14T22:13:20.5Z"),
+            (1_700_000_000_000_000_123, "2023-11-14T22:13:20.000000123Z"),
+            (-1, "1969-12-31T23:59:59.999999999Z"),
+            (-86_400_000_000_000, "1969-12-31T00:00:00Z"),
+            (i64::MAX, "2262-04-11T23:47:16.854775807Z"),
+        ];
+        for (nanos, text) in cases {
+            let time = Timestamp::from_unix_nanos(nanos);
+            assert_eq!(time_text(time), text, "{nanos}");
+            assert_eq!(parse_time(text), Ok(time), "{text}");
+        }
+    }
 
     /// The nanoseconds of a time text.
     fn parse_timestamp(text: &str) -> Result<i64, TimeTextError> {

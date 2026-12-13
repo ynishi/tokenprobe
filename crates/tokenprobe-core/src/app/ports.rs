@@ -29,6 +29,9 @@
 //!          ──put_mark────> MarkStore       keeps the mark before a tool call
 //!          ──put_sighting> SightingStore   keeps the sighting after it
 //!          ──record──────> UnreadableLog   keeps a hook input that cannot be read
+//!
+//!   correct ──put_correction──> CorrectionStore   keeps a correction, once per commit and
+//!           ──corrections─────>                   the correction it follows; reads them all
 //! ```
 //!
 //! Invariants:
@@ -52,6 +55,11 @@
 //!   fact read, and sameness is decided at the intake.
 //! - A batch accounts for every record it was made from: each gave a fact, was
 //!   counted in [`IgnoredEvents`], or is an [`UnreadableInput`].
+//! - A [`CorrectionStore`] never compares: it returns the correction it finds
+//!   under the name of the one it is given, and the use case compares
+//!   ([`crate::domain::link::correction::AdmittedCorrection::against`]). It does
+//!   not say whether the corrections make one chain either: that is
+//!   [`crate::domain::link::correction::Corrections::new`]'s.
 //! - A [`KindReader`] reads the kind of a call from the fact its event already
 //!   keeps, when the ledger is read, so that a corrected list of kinds applies
 //!   to a ledger already written, and says which list it read with
@@ -89,6 +97,7 @@ pub mod hook;
 
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::kind::EventKind;
+use crate::domain::link::correction::{AdmittedCorrection, KeptCorrection};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
 use crate::domain::time::Timestamp;
@@ -249,7 +258,8 @@ impl Envelope {
 }
 
 /// What a put found under the key of the value: [`FactStore::put`] of an
-/// observation, and the puts of a mark and of a sighting in [`hook`].
+/// observation, and the puts of a mark and of a sighting in [`hook`], and of a
+/// correction ([`CorrectionStore::put_correction`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutOutcome<T = Observation> {
     /// The key was free and the value is stored.
@@ -358,6 +368,29 @@ pub trait DifferingLog {
     /// session itself (a copy does), and what a call says must not depend on
     /// which range is asked for.
     fn received(&self) -> Result<Vec<Observation>, StoreError>;
+}
+
+/// The keeper of corrections of links: one under each name, written once and
+/// never changed (ADR-38, ADR-78).
+///
+/// A correction is named by its commit and the correction it follows, so only
+/// one correction can follow another. It never compares: the use case does, with
+/// [`AdmittedCorrection::against`].
+pub trait CorrectionStore {
+    /// Keeps `correction` under the name of its commit and the correction it
+    /// follows; when the name is taken, returns the one kept there and leaves it
+    /// as it is.
+    fn put_correction(
+        &self,
+        correction: &AdmittedCorrection,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptCorrection>, StoreError>;
+
+    /// Every correction kept, each with its key and checked to be under the name
+    /// that its commit and the correction it follows give. Whether they make one
+    /// chain for each commit is not the store's to say
+    /// ([`Corrections::new`](crate::domain::link::correction::Corrections::new)).
+    fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError>;
 }
 
 /// The maker of the id an observation is given when it is received.

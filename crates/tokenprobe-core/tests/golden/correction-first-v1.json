@@ -1,0 +1,1 @@
+{"v":1,"adapter":{"name":"tokenprobe-correct","version":"1.0.0"},"made_at":1700000000000000000,"correction":{"commit":"0123456789abcdef0123456789abcdef01234567","follows":"first","run":{"session_id":"sess_01","place":{"kind":"agent","id":"agent_01"}},"says":"made"}}

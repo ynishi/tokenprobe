@@ -5,10 +5,12 @@
 //! ADR-11, ADR-57, ADR-61, ADR-62, ADR-65, ADR-73, ADR-77).
 //!
 //! ```text
-//! LinkAccount::of(calls, sightings, policy, session, pricing)
+//! LinkAccount::of(calls, sightings, corrections, policy, session, pricing)
 //!
-//!   calls (every call) + sightings (every sighting)
-//!     |-- Links::of(&calls, sightings, policy)       the whole ledger's links
+//!   calls (every call) + sightings (every sighting) + corrections (every one)
+//!     |-- Links::of(&calls, sightings, corrections, policy)
+//!     |                                              the whole ledger's links, after
+//!     |                                              the corrections
 //!     |-- Replacements::of(sightings)                the whole ledger's replacements
 //!     |
 //!     |   session: None      -> the whole
@@ -30,8 +32,9 @@
 //!
 //! Invariants:
 //!
-//! - The links and the replacements are worked out once, from the one calls and
-//!   the one sightings given, and over the whole ledger; a range of one session
+//! - The links and the replacements are worked out once, from the one calls,
+//!   the one sightings and the one corrections given, and over the whole ledger;
+//!   a range of one session
 //!   is chosen from them after (ADR-77), by the one function
 //!   (`Links::within`) that chooses it, and the calls of the range by
 //!   [`Calls::of_session`] (ADR-57) with the same session. There is no way to
@@ -48,8 +51,9 @@
 //! - The parts of the calls add up to the whole range's calls, in everything
 //!   [`Totals`] sums, because one loop puts each call in the whole and in its
 //!   part ([`Totals::split`]).
-//! - Each commit of the range has the judgement of the whole ledger, and where
-//!   its replacements lead under the one policy.
+//! - Each commit of the range has what the whole ledger decided of it, the
+//!   rule's judgement and what the corrections decided after it (ADR-79), and
+//!   where its replacements lead under the one policy.
 //!
 //! # Errors
 //!
@@ -61,9 +65,8 @@ use std::collections::BTreeMap;
 use crate::domain::call::Calls;
 use crate::domain::commit::CommitHash;
 use crate::domain::ids::SessionId;
-use crate::domain::link::links::{
-    EvidencePolicy, Judgement, KeptSightings, Links, Readings, ShortCounts,
-};
+use crate::domain::link::correction::{Corrections, Settled};
+use crate::domain::link::links::{EvidencePolicy, KeptSightings, Links, Readings, ShortCounts};
 use crate::domain::link::replacement::{Followed, Replacements};
 use crate::domain::link::share::LinkShare;
 use crate::domain::price::Pricing;
@@ -86,11 +89,12 @@ pub enum RunPart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkAccount {
     policy: EvidencePolicy,
-    /// Each commit of the range, with its judgement and where its replacements
-    /// lead in one entry, so the two cannot come apart.
+    /// Each commit of the range, with what was decided of it and where its
+    /// replacements lead in one entry, so the two cannot come apart.
     judged: BTreeMap<CommitHash, Judged>,
     readings: Readings,
     linked_without_calls: u64,
+    unclaimed: u64,
     share: LinkShare,
     short_counts: ShortCounts,
     runs: Split<RunPart>,
@@ -99,20 +103,21 @@ pub struct LinkAccount {
 /// What is held of one commit of the range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Judged {
-    judgement: Judgement,
+    settled: Settled,
     followed: Followed,
 }
 
 impl LinkAccount {
-    /// Works out the links of the whole ledger, where the replacements lead and
-    /// the calls split by whether their run has a link, and keeps the range of
-    /// `session` when one is given (ADR-77).
+    /// Works out the links of the whole ledger after the corrections, where the
+    /// replacements lead and the calls split by whether their run has a link,
+    /// and keeps the range of `session` when one is given (ADR-77, ADR-79).
     ///
-    /// `calls` is every call of the ledger, and `sightings` every sighting of it:
-    /// the links are judged by what other runs claim and by what other calls'
-    /// spans hold (ADR-61), so a range is chosen after, here, and never before.
-    /// `Calls` does not say which range it is of, so this cannot be checked: calls
-    /// of a range give links to runs that read as having no calls.
+    /// `calls` is every call of the ledger, `sightings` every sighting of it and
+    /// `corrections` every correction: the links are judged by what other runs
+    /// claim and by what other calls' spans hold (ADR-61), so a range is chosen
+    /// after, here, and never before. `Calls` does not say which range it is of,
+    /// so this cannot be checked: calls of a range give links to runs that read
+    /// as having no calls.
     ///
     /// # Errors
     ///
@@ -120,11 +125,12 @@ impl LinkAccount {
     pub fn of(
         calls: Calls,
         sightings: &KeptSightings,
+        corrections: &Corrections,
         policy: EvidencePolicy,
         session: Option<&SessionId>,
         pricing: &Pricing<'_>,
     ) -> Result<LinkAccount, TotalsError> {
-        let whole = Links::of(&calls, sightings, policy);
+        let whole = Links::of(&calls, sightings, corrections, policy);
         let replacements = Replacements::of(sightings);
         let (links, calls) = match session {
             None => (whole, calls),
@@ -135,9 +141,9 @@ impl LinkAccount {
         let judged = links
             .commits()
             .iter()
-            .map(|(commit, judgement)| {
+            .map(|(commit, settled)| {
                 let entry = Judged {
-                    judgement: judgement.clone(),
+                    settled: settled.clone(),
                     followed: replacements.follow(commit, policy),
                 };
                 (commit.clone(), entry)
@@ -158,6 +164,7 @@ impl LinkAccount {
             judged,
             readings: links.readings().clone(),
             linked_without_calls: links.linked_without_calls(),
+            unclaimed: links.unclaimed(),
             share,
             short_counts,
             runs,
@@ -171,14 +178,21 @@ impl LinkAccount {
         self.policy
     }
 
-    /// Every commit of the range, in the order of the commits, with its
-    /// judgement and where its replacements lead.
+    /// Every commit of the range, in the order of the commits, with what was
+    /// decided of it and where its replacements lead.
     pub fn commits(&self) -> impl Iterator<Item = JudgedCommit<'_>> {
         self.judged.iter().map(|(commit, entry)| JudgedCommit {
             commit,
-            judgement: &entry.judgement,
+            settled: &entry.settled,
             followed: &entry.followed,
         })
+    }
+
+    /// How many corrections of the range are of a commit no sighting claims.
+    /// They are in no share (ADR-73) and are counted here, so that they are not
+    /// dropped unseen.
+    pub fn unclaimed_corrections(&self) -> u64 {
+        self.unclaimed
     }
 
     /// The share of the commits of the range linked by record, by estimate and
@@ -213,12 +227,12 @@ impl LinkAccount {
     }
 }
 
-/// One commit of the range with its judgement and where its replacements lead.
-/// Made by [`LinkAccount`] alone.
+/// One commit of the range with what was decided of it and where its
+/// replacements lead. Made by [`LinkAccount`] alone.
 #[derive(Debug, Clone, Copy)]
 pub struct JudgedCommit<'a> {
     commit: &'a CommitHash,
-    judgement: &'a Judgement,
+    settled: &'a Settled,
     followed: &'a Followed,
 }
 
@@ -228,9 +242,9 @@ impl<'a> JudgedCommit<'a> {
         self.commit
     }
 
-    /// What the rule says of it, over the whole ledger.
-    pub fn judgement(&self) -> &'a Judgement {
-        self.judgement
+    /// What the rule and the corrections decided of it, over the whole ledger.
+    pub fn settled(&self) -> &'a Settled {
+        self.settled
     }
 
     /// Where its replacements lead, under the policy of the account.
@@ -244,10 +258,11 @@ mod tests {
     use super::*;
     use crate::domain::commit::HashLookup;
     use crate::domain::commit::fixtures::{amended, commit, made, object, short_of};
-    use crate::domain::link::links::LinkedRun;
+    use crate::domain::link::correction::Decision;
     use crate::domain::link::links::fixtures::{
         adding, identified, kept_sightings, ledger, seen, succeeded, unidentified,
     };
+    use crate::domain::link::links::{Judgement, LinkedRun};
     use crate::domain::link::sighting::{CallEnd, CallSpan, Printed, SightingContent};
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::totals::{RunTotals, ScopeView};
@@ -291,6 +306,7 @@ mod tests {
         LinkAccount::of(
             calls,
             &kept_sightings(contents),
+            &Corrections::default(),
             policy,
             session.as_ref(),
             &Pricing::NoTable,
@@ -396,10 +412,10 @@ mod tests {
             Some("s2"),
         );
 
-        let judged = |account: &LinkAccount| -> Vec<(CommitHash, Judgement)> {
+        let judged = |account: &LinkAccount| -> Vec<(CommitHash, Settled)> {
             account
                 .commits()
-                .map(|entry| (entry.commit().clone(), entry.judgement().clone()))
+                .map(|entry| (entry.commit().clone(), entry.settled().clone()))
                 .collect()
         };
         let all = judged(&whole);
@@ -429,18 +445,20 @@ mod tests {
         let sightings = kept_sightings(contents);
         let calls = three_runs();
         let policy = EvidencePolicy::WithEstimates;
-        let whole = Links::of(&calls, &sightings, policy);
+        let none = Corrections::default();
+        let whole = Links::of(&calls, &sightings, &none, policy);
         let in_s2 = whole.within(&SessionId::try_from("s2").expect("valid"));
         let pricing = Pricing::NoTable;
 
-        let all = LinkAccount::of(calls.clone(), &sightings, policy, None, &pricing).expect("fits");
+        let all = LinkAccount::of(calls.clone(), &sightings, &none, policy, None, &pricing)
+            .expect("fits");
         assert_eq!(all.share(), &LinkShare::of(&whole));
         assert_eq!(all.short_counts(), &ShortCounts::of(&whole));
         assert_eq!(all.readings(), whole.readings());
 
         let session = SessionId::try_from("s2").expect("valid");
-        let ranged =
-            LinkAccount::of(calls, &sightings, policy, Some(&session), &pricing).expect("fits");
+        let ranged = LinkAccount::of(calls, &sightings, &none, policy, Some(&session), &pricing)
+            .expect("fits");
         assert_eq!(ranged.share(), &LinkShare::of(&in_s2));
         assert_eq!(ranged.short_counts(), &ShortCounts::of(&in_s2));
         assert_eq!(ranged.readings(), in_s2.readings());
@@ -500,12 +518,12 @@ mod tests {
         );
         let runs: Vec<LinkedRunKind> = account
             .commits()
-            .filter_map(|judged| match judged.judgement() {
-                Judgement::Linked(link) => Some(match link.run() {
+            .filter_map(|judged| match judged.settled().decision() {
+                Decision::Rule(Judgement::Linked(link)) => Some(match link.run() {
                     LinkedRun::Ledger(_) => LinkedRunKind::Ledger,
                     LinkedRun::NoCalls(_) => LinkedRunKind::NoCalls,
                 }),
-                Judgement::Unlinked(_) => None,
+                _ => None,
             })
             .collect();
         assert_eq!(runs, vec![LinkedRunKind::Ledger, LinkedRunKind::NoCalls]);
