@@ -1218,6 +1218,33 @@ fn the_text_says_what_the_json_says() {
             "{session} {part}"
         );
     }
+    // Each run's block is the one a part has: its calls, figures, findings and
+    // the calls without a prompt id, in the order of the runs of the JSON.
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("run: "))
+        .map(|(at, _)| at)
+        .collect();
+    let runs = doc["runs"].as_array().expect("runs");
+    assert_eq!(starts.len(), runs.len());
+    for (at, run) in starts.iter().zip(runs) {
+        let end = lines[*at + 1..]
+            .iter()
+            .position(|line| !line.starts_with("  "))
+            .map_or(lines.len(), |found| *at + 1 + found);
+        let block = &lines[*at + 1..end];
+        assert_eq!(block[0], format!("  calls: {}", run["calls"]));
+        assert!(
+            block.contains(&"  findings: no findings".to_owned())
+                || block.contains(&"  findings:".to_owned()),
+            "{block:?}"
+        );
+        assert_eq!(
+            block.last().expect("a line"),
+            &format!("  calls without a prompt id: {}", run["without_prompt"])
+        );
+    }
     // The calls of each part, the line after the heading of the part.
     for (heading, part) in [
         ("runs with a link (records only):", "with_link"),

@@ -950,11 +950,9 @@ struct LinkRunOutput {
     session: String,
     run: RunName,
     part: &'static str,
-    calls: u64,
-    without_prompt: u64,
+    /// The run's figures, built as those of a part and of the whole are.
     #[serde(flatten)]
-    figures: Figures,
-    findings: FindingsOutput,
+    scope: ScopeOutput,
     /// What the text says of the part, from the same value as `part`.
     #[serde(skip)]
     kind: RunPart,
@@ -1006,15 +1004,11 @@ impl LinksOutput {
         let split = account.runs();
         let mut runs = Vec::new();
         for (run, part, view) in split.runs() {
-            let totals = view.totals();
             runs.push(LinkRunOutput {
                 session: run.session().as_str().to_owned(),
                 run: RunName::of(run.place()),
                 part: wire_names::run_part(part),
-                calls: totals.calls(),
-                without_prompt: totals.without_prompt(),
-                figures: Figures::of(view)?,
-                findings: FindingsOutput::of(totals.tokens().findings()),
+                scope: ScopeOutput::of(view)?,
                 kind: part,
             });
         }
@@ -1108,8 +1102,7 @@ impl LinksOutput {
                 run.session,
                 part_label(run.kind)
             ));
-            lines.push(format!("  calls: {}", run.calls));
-            figure_lines(&mut lines, &run.figures, "  ");
+            run.scope.lines(&mut lines, "  ");
         }
         lines.join("\n")
     }
