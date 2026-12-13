@@ -133,6 +133,13 @@ and this project adheres to
 - `tokenprobe setup --print` also shows the settings of the hooks to add to a
   settings file of Claude Code, as JSON, and how to remove them; with `--json`,
   the members `hook_settings` and `remove_hooks`. It still changes nothing.
+- The documentation of `tokenprobe hook` states what was measured end to end
+  with Claude Code v2.1.346: the names of the hook input's members, the hook a
+  failed Bash call reaches, that a hook which runs past its `timeout` lets the
+  call go on, the time a hook takes, and that two calls running at once leave
+  each other's commits unlinked. A hook waits for git at most 3 seconds and
+  holds at most 16 MiB of its input; the settings that `setup --print` shows
+  give it 10 seconds.
 - Opening a ledger no longer removes the temporary files an interrupted write
   left. A hook opens the ledger in every process it runs in, and an open that
   removed the temporary file of another process's write failed that write. Such
