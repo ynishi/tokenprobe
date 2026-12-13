@@ -3,18 +3,29 @@
 //! These derive types are the only description of the commands: the help, the
 //! command list and the validation of the arguments come from them, and the
 //! "Command line" section of the crate doc adds what they cannot say (the
-//! output and the exit codes). A usage error is clap's own, with exit code 2.
+//! output and the exit codes). A usage error is clap's own, with exit code 2,
+//! except that of `hook`, which is one line on standard error and exit code 0:
+//! [`is_hook_usage_error`] tells which it is, by the same definition the arguments
+//! are parsed with.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use super::listen::DEFAULT_PORT;
+
+/// The name of the program: the one definition of it, which the help, the
+/// settings that name the command of the hook and the usage error of `hook` use.
+pub(crate) const PROGRAM: &str = env!("CARGO_BIN_NAME");
+
+/// The name of the command that takes in a hook's input.
+pub(crate) const HOOK: &str = "hook";
 
 /// Reads the session records of coding agents into a ledger of what they
 /// spent, and reports what the ledger holds. Nothing is sent anywhere.
 #[derive(Debug, Parser)]
-#[command(name = "tokenprobe", version)]
+#[command(name = PROGRAM, version)]
 pub(crate) struct Args {
     /// The directory of the ledger. Without it the location comes from the
     /// environment variable TOKENPROBE_LEDGER or the platform's default, as
@@ -120,8 +131,18 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = DEFAULT_PORT, value_name = "PORT")]
         port: u16,
     },
-    /// Show what to set so that Claude Code sends its events to `listen`.
-    /// It changes nothing: setting it is up to you.
+    /// Take in one input of a hook of Claude Code, read from standard input
+    /// only, since that is how Claude Code passes it and its only caller has no
+    /// file to give: keep a mark before a Bash call, and what the call made
+    /// after it. It
+    /// writes nothing on standard output, and exits with 0 whatever happens, so
+    /// that it never stops the agent; a failure is one line on standard error.
+    /// The global --json changes nothing here. `setup --print` shows the
+    /// settings that make Claude Code run it.
+    #[command(name = HOOK)]
+    Hook,
+    /// Show what to set so that Claude Code sends its events to `listen`, and
+    /// the hooks for `hook`. It changes nothing: setting it is up to you.
     Setup {
         /// Print the settings. Required: the command has no other use, and it
         /// never writes a setting.
@@ -137,6 +158,25 @@ pub(crate) enum Command {
         )]
         port: u16,
     },
+}
+
+/// Whether `argv` is a usage error of the command `hook`: the arguments are
+/// read again with the definition above, ignoring what is wrong with them, and
+/// the command they name is `hook`. The grammar of the arguments and the list of
+/// the global options stay clap's.
+///
+/// An error before the name of `hook` that hides it (`--ledger hook`, which gives
+/// `--ledger` the value `hook`) leaves no command named, and is not a usage error
+/// of `hook`.
+pub(crate) fn is_hook_usage_error<I, T>(argv: I) -> bool
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Args::command()
+        .ignore_errors(true)
+        .try_get_matches_from(argv)
+        .is_ok_and(|matches| matches.subcommand_name() == Some(HOOK))
 }
 
 /// The forms `export` writes. The names are the values of `--format`.
@@ -390,5 +430,58 @@ mod tests {
     fn no_command_is_a_usage_error() {
         let error = Args::try_parse_from(["tokenprobe"]).expect_err("refused");
         assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn the_program_and_the_hook_are_named_once_and_the_definition_uses_the_names() {
+        assert_eq!(PROGRAM, "tokenprobe");
+        assert_eq!(HOOK, "hook");
+        let command = Args::command();
+        assert_eq!(command.get_name(), PROGRAM);
+        assert!(command.find_subcommand(HOOK).is_some());
+    }
+
+    #[test]
+    fn hook_takes_the_global_options_and_none_of_its_own() {
+        let args = Args::try_parse_from(["tokenprobe", "hook"]).expect("parsed");
+        assert!(matches!(args.command, Command::Hook));
+        let args = Args::try_parse_from(["tokenprobe", "--ledger", "/d", "hook", "--json"])
+            .expect("parsed");
+        assert!(matches!(args.command, Command::Hook));
+        assert!(args.json);
+        assert_eq!(args.ledger, Some(PathBuf::from("/d")));
+        let error = Args::try_parse_from(["tokenprobe", "hook", "--unknown"]).expect_err("refused");
+        assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn a_usage_error_of_hook_is_told_from_one_of_another_command() {
+        for argv in [
+            vec!["tokenprobe", "hook", "--unknown"],
+            vec!["tokenprobe", "hook", "extra"],
+            vec!["tokenprobe", "--ledger", "d", "hook", "--x"],
+            vec!["tokenprobe", "--json", "hook", "--x"],
+            vec!["tokenprobe", "hook", "--ledger"],
+        ] {
+            assert!(is_hook_usage_error(argv.clone()), "{argv:?}");
+        }
+        for argv in [
+            vec!["tokenprobe", "report", "--unknown"],
+            vec!["tokenprobe", "import"],
+            vec!["tokenprobe", "setup"],
+            vec!["tokenprobe"],
+            vec!["tokenprobe", "--unknown"],
+        ] {
+            assert!(!is_hook_usage_error(argv.clone()), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_before_hook_that_hides_it_is_not_a_usage_error_of_hook() {
+        // A mistyped option leaves no way to tell what the person meant, and
+        // `--ledger hook` gives the option the value `hook`: both stay a usage
+        // error with exit code 2.
+        assert!(!is_hook_usage_error(["tokenprobe", "--ledgr", "x", "hook"]));
+        assert!(!is_hook_usage_error(["tokenprobe", "--ledger", "hook"]));
     }
 }

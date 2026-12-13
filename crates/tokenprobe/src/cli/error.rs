@@ -58,12 +58,18 @@
 //! - `Json` and `Write`: the output could not be made or written, a closed
 //!   output pipe included. What an export that fails leaves is told in the
 //!   crate doc.
+//! - `Hook`: the ledger could not take in one input of a hook (the source says
+//!   why: a store or the clock failed, or the repository could not be asked
+//!   before the call). `hook` never exits with it: its error is one line on
+//!   standard error and exit code 0, whichever variant it is (see
+//!   [`super::hook`]).
 
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::links::ReadLinksError;
 use tokenprobe::app::ports::StoreError;
@@ -163,6 +169,10 @@ pub(crate) enum CliError {
     /// exit with it: it answers 503 and keeps the last one for its output.
     #[error("a delivery of events cannot be received")]
     Receive(#[source] ReceiveError),
+    /// The ledger could not take in an input of a hook. `hook` does not exit
+    /// with it: it is one line on standard error.
+    #[error("the hook input could not be taken in")]
+    Hook(#[source] HookError),
     /// The output could not be made.
     #[error("the output cannot be made")]
     Json(#[source] serde_json::Error),
@@ -175,15 +185,21 @@ impl CliError {
     /// The one line `main` prints after `tokenprobe: `: the message and every
     /// source, joined with `: `.
     pub(crate) fn line(&self) -> String {
-        let mut line = self.to_string();
-        let mut next = self.source();
-        while let Some(source) = next {
-            line.push_str(": ");
-            line.push_str(&source.to_string());
-            next = source.source();
-        }
-        line
+        chain(self)
     }
+}
+
+/// An error's message, then every source in its chain, joined with `: `: the
+/// one way an error is made into a line.
+pub(crate) fn chain(error: &dyn Error) -> String {
+    let mut line = error.to_string();
+    let mut next = error.source();
+    while let Some(source) = next {
+        line.push_str(": ");
+        line.push_str(&source.to_string());
+        next = source.source();
+    }
+    line
 }
 
 #[cfg(test)]
@@ -280,6 +296,19 @@ a token sum does not fit in 64 bits"
         assert_eq!(
             error.line(),
             "the ledger's links cannot be read: reading x: denied"
+        );
+    }
+
+    #[test]
+    fn a_hook_that_could_not_be_taken_in_says_so_then_why() {
+        let store = StoreError::Io {
+            context: "writing x".to_owned(),
+            source: io::Error::other("denied"),
+        };
+        let error = CliError::Hook(HookError::Store(store));
+        assert_eq!(
+            error.line(),
+            "the hook input could not be taken in: writing x: denied"
         );
     }
 

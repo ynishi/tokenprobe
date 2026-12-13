@@ -6,6 +6,17 @@
 //! has no global or system settings, a fixed author and date, and a ceiling above
 //! which no repository is searched for, so that a directory made here is in no
 //! repository of the tree it is made in.
+//!
+//! The `mod common;` of each test target that includes this module carries
+//! `#[allow(dead_code, reason = …)]`, because the part of it a target uses differs
+//! from target to target and an `expect` would fail whenever a target came to use
+//! all of it, and `allow` is used for nothing else: every other lint is silenced
+//! with `expect`.
+//!
+//! The directory of a test is named for the test target that includes this
+//! module (`CARGO_CRATE_NAME`), because the target directory is one for the
+//! whole workspace and two targets that use one test name must not remove each
+//! other's directory.
 
 use std::ffi::OsString;
 use std::fs;
@@ -30,7 +41,7 @@ impl Sandbox {
             return None;
         }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("hook_git")
+            .join(env!("CARGO_CRATE_NAME"))
             .join(name);
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the old directory is removed");
@@ -157,6 +168,25 @@ impl Sandbox {
     /// An empty commit with `message`; what git printed.
     pub fn commit(&self, dir: &Path, message: &str) -> String {
         self.git(dir, &["commit", "--allow-empty", "-m", message])
+    }
+
+    /// An empty commit with `message`, whose author and committer are `name` and
+    /// `email`; what git printed.
+    pub fn commit_as(&self, dir: &Path, message: &str, name: &str, email: &str) -> String {
+        let mut command = self.command(dir);
+        command
+            .args(["commit", "--allow-empty", "-m", message])
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+        let output = command.output().expect("git is started");
+        assert!(
+            output.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("git printed UTF-8")
     }
 
     /// The commit `HEAD` is.

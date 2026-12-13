@@ -202,7 +202,8 @@ pub enum AfterEnd {
     /// PostToolUse: the call succeeded, and these are the short hashes it
     /// printed, none when it printed none.
     Succeeded(Vec<ShortHash>),
-    /// PostToolUseFailure: the output is not read.
+    /// The call failed (PostToolUseFailure, or a PostToolUse whose result is the
+    /// text of an error, ADR-76): the output is not read.
     Failed,
 }
 

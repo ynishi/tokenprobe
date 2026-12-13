@@ -1,10 +1,11 @@
-//! The adapter for Claude Code: reads the session records the agent writes, and
-//! the events it exports, into facts (ADR-4, ADR-19, REQ-3, REQ-37).
+//! The adapter for Claude Code: reads the session records the agent writes, the
+//! events it exports and the input of its hooks into facts, and writes the
+//! settings that name the hooks (ADR-4, ADR-19, ADR-64, REQ-3, REQ-37).
 //!
 //! This is the only place that knows the provider's words. What it hands to
-//! [`crate::app`] is a [`crate::app::ports::TranscriptBatch`] or an
-//! [`crate::app::ports::EventBatch`] of domain values, so nothing past this
-//! module sees a provider's member name.
+//! [`crate::app`] is a [`crate::app::ports::TranscriptBatch`], an
+//! [`crate::app::ports::EventBatch`] or a [`crate::app::ports::hook::HookRead`] of
+//! domain values, so nothing past this module sees a provider's member name.
 //!
 //! ```text
 //! TranscriptFiles::new(path) ──> TranscriptSource::read()      (see `transcript`)
@@ -14,6 +15,12 @@
 //! decode(body) ──> EventBatch                                   (see `events`)
 //!                                      │
 //!        body ──> records ──> facts | unreadable inputs | ignored events
+//!
+//! read_hook_from(input) ──> HookRead                            (see `hook`)
+//!                                      │
+//!        bytes ──> a mark's input | a sighting's input | not taken | unreadable input
+//!
+//! hook_settings(command, timeout) ──> HookSettings              (see `hook`)
 //! ```
 //!
 //! What is there:
@@ -22,8 +29,13 @@
 //!   [`crate::app::ports::TranscriptSource`].
 //! - [`decode`]: one request body of the log export in the OTLP JSON encoding,
 //!   as an [`crate::app::ports::EventBatch`].
-//! - `adapter_id` and `events_adapter_id`: the names and versions the facts each
-//!   path reads are received under, built once when a ledger is opened.
+//! - [`read_hook`] and [`read_hook_from`]: one input of a hook of a Bash call, as a
+//!   [`crate::app::ports::hook::HookRead`] (see "What a hook reads and keeps").
+//! - [`hook_settings`]: the settings that make Claude Code run a command at the
+//!   hooks the reader takes, as a [`HookSettings`].
+//! - `adapter_id`, `events_adapter_id` and `hook_adapter_id`: the names and
+//!   versions the facts each path reads are received under, built once when a
+//!   ledger is opened.
 //! - `kind_reader`: the [`crate::app::ports::KindReader`] that reads the kind of
 //!   a call from the fact of its event (see "The kind of a call").
 //!
@@ -114,6 +126,86 @@
 //! for the attributes both paths have, so a reader of a fact need not know which
 //! path it came from.
 //!
+//! # What a hook reads and keeps
+//!
+//! The names of the members of a hook's input below are those of a summary of the
+//! provider's documentation of hooks, read 2026-12-13; no input a hook receives was
+//! seen. If a member the reader needs is named otherwise, every input is an
+//! unreadable input, and the tests on hand-written inputs still pass. The names
+//! are checked against real inputs in #61, before the reader is relied on.
+//!
+//! [`read_hook`] reads a hook's input through a private structure that names only
+//! the members used, and every other member is ignored, because the provider adds
+//! members between versions. A member that is there with a value of another JSON
+//! type is not taken for one that is not there: it is named in the reason of an
+//! unreadable input.
+//!
+//! | member | read as | needed |
+//! |--------|---------|--------|
+//! | `hook_event_name` | which hook it is | always |
+//! | `tool_name` | whether the tool is Bash | always |
+//! | `session_id` | the session | always |
+//! | `cwd` | the working directory, found to be in a repository and never kept | always, not empty |
+//! | `tool_use_id` | the id of the tool call | when it is there |
+//! | `agent_id` | the agent that made the call | after a call, when it is there |
+//! | `tool_response` | an object, or a text | PostToolUse |
+//! | `tool_response.stdout`, `tool_response.stderr` | the short hashes of git's summary lines in them, and nothing else | when it is an object |
+//!
+//! Not read, whatever they hold: `transcript_path`, `scratchpad_dir`,
+//! `tool_input` (the command included), `error`, `is_interrupt`, `prompt_id`,
+//! `permission_mode`, `effort`, `agent_type`, `duration_ms`, and in a `tool_response`
+//! `interrupted`, `isImage` and `bashEditDiff`. The output of a call never leaves
+//! the reader: what does is the short hashes of the summary lines in it, in the
+//! order printed, the standard output first (ADR-60, ADR-64). Nothing is kept of a
+//! command, an output, a branch name, a subject, an author or a path.
+//!
+//! A Bash call is taken at PreToolUse, PostToolUse and PostToolUseFailure. Any
+//! other event and any other tool is [`crate::app::ports::hook::HookRead::NotTaken`],
+//! and nothing else of such an input is looked at, so a matcher wider than Bash
+//! leaves nothing in the ledger.
+//!
+//! - A PostToolUseFailure ends the call as failed, and its output is not read
+//!   (ADR-61).
+//! - A PostToolUse whose `tool_response` is a text ends the call as failed too,
+//!   and the text is not read (ADR-76). Which of the two a Bash call that exits
+//!   other than 0 reaches has not been measured.
+//! - A PostToolUse whose `tool_response` is an object without `stdout` and
+//!   `stderr` as texts, or is neither an object nor a text, is an unreadable
+//!   input, never a call that printed nothing (REQ-31).
+//! - `interrupted` is not read: a call that was interrupted keeps the summary
+//!   lines it printed.
+//!
+//! [`read_hook_from`] holds at most 16 MiB of an input. A longer one is read to
+//! its end, not held, and is one unreadable input with the digest and size of all
+//! of it.
+//!
+//! An unreadable input is kept by its digest, its size and a reason (ADR-42),
+//! never its bytes, and the reason never quotes a value. To find the input,
+//! compute the SHA-256 of its bytes and look for it among the unreadable records
+//! of the ledger. The reasons are of these kinds:
+//!
+//! - ``"`<member>` is missing"``, ``"`<member>` is not a text"``,
+//!   ``"`<member>` is not an id: …"`` and ``"`cwd` is empty"``: the member is named
+//!   (`tool_response.stdout` for one inside `tool_response`) and what is wrong with
+//!   it. If the reasons of every input say that one member is missing, the
+//!   provider's name for it is not the one the reader uses (#61).
+//! - ``"`tool_response` is neither an object nor a text"``: it is a number, a list,
+//!   or an object that has a member twice.
+//! - "the input is not valid UTF-8 (it stops being so at byte N)": the place where
+//!   the bytes stop being text, in whatever member it is, read or not.
+//! - "the input is not valid JSON (it stops being so at column N)", "the input is
+//!   JSON but not an object": what was passed is not a hook input.
+//! - "a member that is read appears more than once (it is found at column N)": two
+//!   members of the input have one name that is read.
+//! - "the hook input is larger than 16 MiB": the limit above.
+//! - "the hook input could not be read to its end (`kind`)": the reading failed,
+//!   and the kind is the `io::ErrorKind` alone. The digest and the size are those
+//!   of what was read.
+//!
+//! [`hook_settings`] gives the fragment of a settings file that makes the hooks
+//! above run a command for the Bash tool, `{"hooks": {…}}`, with the names of the
+//! events and of the tool the reader reads by.
+//!
 //! # The kind of a call
 //!
 //! The attribute `claude_code.query_source` of an event says what the call was
@@ -171,14 +263,17 @@
 //! the ledger.
 
 mod events;
+mod hook;
 mod kinds;
 mod shape;
 mod transcript;
 
 pub use events::decode;
+pub use hook::{HookSettings, hook_settings, read_hook, read_hook_from};
 pub use transcript::TranscriptFiles;
 
 pub(crate) use events::adapter_id as events_adapter_id;
+pub(crate) use hook::hook_adapter_id;
 pub(crate) use kinds::{ClaudeCodeKinds, kind_reader};
 
 use crate::app::ports::{AdapterId, AdapterIdError};

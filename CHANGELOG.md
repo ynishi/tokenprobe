@@ -109,6 +109,15 @@ and this project adheres to
   all. A repository whose references are not stored as files gives journals that
   cannot be read, and a repository whose object names are not 40 hexadecimal
   characters is not read. No command changes.
+- `tokenprobe hook`: takes in one input of a hook of Claude Code, read from
+  standard input, before and after a Bash call. It keeps a mark before the call
+  and a commit sighting after it, records an input it cannot read without its
+  bytes, writes nothing on standard output and exits with 0 whatever happens, so
+  that it never stops the agent; what went wrong is one line on standard error.
+  The reader of the input and `Ledger::hook` are in `tokenprobe-core`; the names
+  of the members of the input come from the provider's documentation and have not
+  been checked against a real input, and nothing it keeps holds a command, an
+  output, a path, a branch name, a subject or an author.
 - `tokenprobe links`: lists which run made which commit, on what evidence, and
   what is left unlinked and why; reports the share linked by record, by
   estimate and not linked, and the cost of runs with and without a link, which
@@ -116,6 +125,9 @@ and this project adheres to
 
 ### Changed
 
+- `tokenprobe setup --print` also shows the settings of the hooks to add to a
+  settings file of Claude Code, as JSON, and how to remove them; with `--json`,
+  the members `hook_settings` and `remove_hooks`. It still changes nothing.
 - Opening a ledger no longer removes the temporary files an interrupted write
   left. A hook opens the ledger in every process it runs in, and an open that
   removed the temporary file of another process's write failed that write. Such

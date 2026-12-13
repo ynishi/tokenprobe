@@ -37,7 +37,10 @@
 //! Claude Code's session records into it (`infra::claude_code`, used through
 //! `infra::ledger::Ledger::import_transcripts`), and the events it exports
 //! (`infra::claude_code::decode`, used through
-//! `infra::ledger::Ledger::receive_events`), and the repository a hook runs in,
+//! `infra::ledger::Ledger::receive_events`), and the input of its hooks
+//! (`infra::claude_code::read_hook`, used through
+//! `infra::ledger::Ledger::hook`) and the settings that name them
+//! (`infra::claude_code::hook_settings`), and the repository a hook runs in,
 //! read with git (`infra::git::GitRepositories`), and the price table a user writes
 //! (`infra::prices::read`, which makes the table the domain prices calls with,
 //! and `infra::rfc3339`, the one place a date or a time is read from text), and
@@ -53,7 +56,9 @@
 //!
 //! `--ledger` and `--json` apply to every command and may be given before or
 //! after the command's name (`setup` has no ledger and ignores `--ledger`;
-//! `export` is always JSON and ignores `--json`). The parser's definition (`src/cli/args.rs`) is
+//! `export` is always JSON and ignores `--json`; `hook` prints nothing and
+//! ignores `--json`; the settings that `setup` shows put `--ledger` after `hook`,
+//! see its section). The parser's definition (`src/cli/args.rs`) is
 //! the description of the arguments, and `tokenprobe --help` prints it; this
 //! section adds what the help cannot say.
 //!
@@ -78,11 +83,14 @@
 //! When no rule gives a location the command stops and says to pass
 //! `--ledger`; it never falls back to a relative or a temporary directory. A
 //! location that is not valid Unicode is refused before anything is opened,
-//! whichever rule gave it. Every command that uses a ledger says where it is and
-//! which rule decided it (`argument`, `environment` or `default`).
+//! whichever rule gave it. Every command that uses a ledger, `hook` apart, which
+//! prints nothing, says where it is and which rule decided it (`argument`,
+//! `environment` or `default`). A hook runs in the directory the agent works in, so
+//! a relative path given to it is relative to that one: give `hook` an absolute
+//! path.
 //!
-//! `import` and `listen` create the directory when it does not exist. `report`,
-//! `reconcile`, `links` and `export` do not: a directory that does not exist is an error
+//! `import`, `listen` and `hook` create the directory when it does not exist.
+//! `report`, `reconcile`, `links` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -988,18 +996,81 @@
 //! | `last_error` | the last error of the ledger as one line, as the errors of the other commands are printed, or `null`; it is never in an answer |
 //! | `cut_short` | whether the wait for open connections was ended by a second signal or by the deadline |
 //!
+//! ## `hook`
+//!
+//! ```text
+//! tokenprobe [--ledger <DIR>] hook
+//! ```
+//!
+//! Takes in one input of a hook of Claude Code, read from standard input. It is
+//! called by the hooks that `setup --print` shows, and is not a command for a
+//! person. Before a Bash call it keeps a mark of where the journals of `HEAD` are;
+//! after it, it keeps a commit sighting when the call named a short hash, added an
+//! entry to a journal, or left something that could hide a commit (ADR-75); and an
+//! input it cannot read is recorded as unreadable, without its bytes (ADR-42). A
+//! call of another tool, and another event, leave nothing.
+//!
+//! The input is read from standard input only, and `hook` has no file argument:
+//! that is how Claude Code passes it, and the only caller has no file to give.
+//! Nothing is read from the command line.
+//!
+//! - **It exits with 0 whatever happens, and writes nothing on standard output.** A
+//!   hook that exits with 2 blocks the tool call it hooks, so `hook` never does: an
+//!   input that cannot be read, a ledger that cannot be opened, a repository that
+//!   cannot be asked, a defect, and a usage error of `hook` itself (an argument
+//!   that is wrong after `hook`) all end with 0. The only things it prints on
+//!   standard output are the help and the version, which `hook --help` and
+//!   `--version` print on standard output as every command does, because a person
+//!   asked; the settings `setup --print` shows never pass them.
+//! - What went wrong is one line on standard error, `tokenprobe: notice:
+//!   <sentence>`, and a call that went well says nothing. A line says that the
+//!   input was recorded as unreadable (and that `report` counts it), that the ledger
+//!   could not be found or opened, that the input could not be taken in (a store, the
+//!   clock, or the repository before the call), that the repository could not be asked
+//!   after the call (the first problem, and how many more there were), that a
+//!   defect stopped it, or that the arguments of `hook` are not understood and the
+//!   input was not taken in. A line may hold what git said, which can hold a path;
+//!   it is shown and not kept.
+//! - The input is read to its end whichever way the command ends. At most 16 MiB
+//!   of it is held; a longer one is recorded as unreadable, by the digest and
+//!   size of all of it.
+//! - The directory of the ledger is created when it does not exist, as `import`
+//!   and `listen` do, and the location is decided by the rules above. A relative
+//!   `--ledger` is relative to the directory Claude Code runs the command in, so
+//!   the settings should give an absolute path.
+//! - `--json` changes nothing: nothing is printed.
+//! - A usage error of `hook` is known by reading the arguments again with the
+//!   parser's own definition and finding that the command named is `hook`. A
+//!   `--ledger` after `hook` is read as the option it is, and a wrong one
+//!   (`tokenprobe hook --ledgr /x`) is a usage error of `hook`: one line, exit 0.
+//!   An error before the name of `hook` that hides it (`tokenprobe --ledgr /x
+//!   hook`, `tokenprobe --ledger hook`) is the parser's usage error, with exit
+//!   code 2: see Limitations.
+//!
+//! What `hook` reads of the input and what it keeps is under Security, and the
+//! names of the members and of the events are those of `infra::claude_code`.
+//!
 //! ## `setup --print [--port <PORT>]`
 //!
-//! Shows what to set so that Claude Code sends its events to `listen`, and how to
-//! undo it. It changes nothing, and has no option that would: `--print` is
-//! required, and `setup` without it is a usage error. The shell lines to set are
-//! `export` lines, the lines to undo them `unset` lines, in a text that is also
-//! valid shell (the explanations are comments). `PORT` is the port of `listen`
-//! (4318 when not given, the same default) and is part of the endpoint.
+//! Shows what to set so that Claude Code sends its events to `listen` and runs
+//! `hook`, and how to undo it. It changes nothing, and has no option that would:
+//! `--print` is required, and `setup` without it is a usage error. The shell lines
+//! to set are `export` lines, the lines to undo them `unset` lines, and the
+//! explanations are comments, so that part of the text is valid shell. The part
+//! about the hooks is not shell: it is the JSON to merge into a settings file of
+//! Claude Code, which the text says in the line before it. `PORT` is the port of
+//! `listen` (4318 when not given, the same default) and is part of the endpoint; it
+//! does not change the settings of the hooks.
+//!
+//! The settings name the three hooks of a Bash call, each with the matcher `Bash`
+//! and the command `tokenprobe hook`, and a timeout of 10 seconds, so that a hook
+//! that stops does not hold the agent for the 10 minutes that is Claude Code's
+//! default. They are made by the adapter of Claude Code, which alone knows their
+//! words, and are the whole `{"hooks": …}` of what is to be added.
 //!
 //! ```text
 //! $ tokenprobe setup --print
-//! # This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset.
+//! # This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.
 //! # To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:
 //! export CLAUDE_CODE_ENABLE_TELEMETRY=1
 //! export OTEL_LOGS_EXPORTER=otlp
@@ -1010,6 +1081,27 @@
 //! unset OTEL_LOGS_EXPORTER
 //! unset OTEL_EXPORTER_OTLP_PROTOCOL
 //! unset OTEL_EXPORTER_OTLP_ENDPOINT
+//! # To let `tokenprobe hook` see the commits of Bash calls, merge this into a Claude Code settings file: under "hooks", add each event's entry to the list of that event, beside the entries already there.
+//! {
+//!   "hooks": {
+//!     "PreToolUse": [
+//!       {
+//!         "matcher": "Bash",
+//!         "hooks": [
+//!           {
+//!             "type": "command",
+//!             "command": "tokenprobe hook",
+//!             "timeout": 10
+//!           }
+//!         ]
+//!       }
+//!     ],
+//!     "PostToolUse": [ … the same entry … ],
+//!     "PostToolUseFailure": [ … the same entry … ]
+//!   }
+//! }
+//! # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under "hooks" the entry whose command is `tokenprobe hook`, and keep the others.
+//! # For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
 //! ```
 //!
 //! With `--json` the output is one document, `SetupOutput` in
@@ -1019,12 +1111,19 @@
 //! {"v":1,"variables":[{"name":"CLAUDE_CODE_ENABLE_TELEMETRY","value":"1"},…],
 //!  "export":["export CLAUDE_CODE_ENABLE_TELEMETRY=1",…],
 //!  "unset":["unset CLAUDE_CODE_ENABLE_TELEMETRY",…],
-//!  "notice":"This command changes nothing: …restore its earlier value instead of using unset."}
+//!  "notice":"This command changes nothing: …restore its earlier value instead of using unset.",
+//!  "hook_settings":{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}],…}},
+//!  "remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}
 //! ```
 //!
 //! `variables` are the settings in order, each with its `name` and `value`;
 //! `export` and `unset` are the shell lines made from them. Only the settings
 //! that receiving needs are shown: the metrics exporter is not set.
+//! `hook_settings` is the fragment of the settings file whole: where the file has
+//! no `hooks` it is the value to write, and where it has, each event's entry is
+//! added to the list of that event, beside the entries already there, as the text
+//! says. `remove_hooks` is the sentence of the text that says how to take the
+//! entries out again.
 //!
 //! ## Output
 //!
@@ -1033,16 +1132,21 @@
 //! `listen`, which prints two (the line that says where it listens, and the
 //! totals when it stops), a line each, and `export`, which prints one JSON line
 //! for each line of its document whatever `--json` says. The text
-//! has no colour and no layout that depends on the width of the terminal.
+//! has no colour and no layout that depends on the width of the terminal. `hook`
+//! prints nothing on standard output at all, except what `--help` and `--version`
+//! print.
 //!
 //! Standard error holds the error, when there is one, and a notice:
 //! `export --format otel-genai` writes the line
 //! `tokenprobe: notice: <sentence>` after its output when it left out calls that
 //! have no time (see its section above). A notice is not an error: it does not
-//! change the exit code, and standard output is whole.
+//! change the exit code, and standard output is whole. `hook` says what went
+//! wrong the same way, with no notice or one, and exits with 0 (see its section
+//! above); a usage error of `hook` is one such line too.
 //!
 //! A usage error (a wrong argument, or no command) is the argument parser's
-//! own text on standard error, which is several lines. Every other error is one
+//! own text on standard error, which is several lines, except that of `hook`,
+//! which is one line. Every other error is one
 //! line, `tokenprobe: <message>`, on standard error, with the causes after the
 //! message separated by `: `. In both cases standard output stays empty, with
 //! `--json` too. `--help` and `--version` print on standard output.
@@ -1051,9 +1155,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile`, `links` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included), the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included), the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1091,7 +1195,10 @@
 //! that adds up the lines must include `error_responses`. For lines imported
 //! with this reading, `stored` and the counts of `report` and `reconcile` do not
 //! count such a line as a call; a fact stored from one by an earlier import
-//! stays (see Limitations). The text
+//! stays (see Limitations). `hook_settings` and `remove_hooks` of `setup` are new
+//! members, so a reader that ignores them stays correct; the `notice` of `setup`
+//! no longer says "these variables", for it now covers the hooks as well, a change
+//! the exception above allows. The text
 //! output is for a person and carries no such promise: read the JSON.
 //!
 //! The stream of `export` is one document, made of all its lines, and its version
@@ -1134,6 +1241,24 @@
 //! connection, sends nothing anywhere and checks for no update (REQ-35). The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
 //! option can change: nothing outside the machine can reach it.
+//!
+//! `hook` reads the JSON that Claude Code writes on its standard input, and of it
+//! only the members that `infra::claude_code` lists as read: the event, the tool,
+//! the session, the working directory, the ids of the tool call and of the agent,
+//! and the short hashes of git's summary lines in the output of a Bash call, which
+//! are found and the output dropped. It does not read `transcript_path`,
+//! `scratchpad_dir`, `tool_input` (the command included) or `error`. It starts the
+//! `git` found on the `PATH`, in the working directory the input names, with the
+//! environment it was started with, to read the repository the call ran in (the
+//! variables that would send git to another repository, or change what it prints,
+//! are removed: see `infra::git`); the variables named above are the only ones
+//! the command itself reads, and git's process inherits the rest. What it keeps is what ADR-64 lists: the session id, the
+//! agent id, the tool call's id, the short hashes, what the repository answered for
+//! them, the digest and position of each journal of `HEAD`, the entries a call
+//! added (their values and whether an entry amended another), and the times. It
+//! keeps no command, no output, no branch name, no subject, no author and no path,
+//! the working directory included. A line on standard error may hold what git said,
+//! which can hold a path: it is shown and not kept.
 //!
 //! Inside the machine the listener is open to any process, and a page of a
 //! browser is a process that can make a request to it: a form or a `no-cors`
@@ -1222,10 +1347,11 @@
 //!   commit that two sessions claim is in the range of both and is counted in
 //!   the share of each (ADR-77), so the shares of the sessions do not add up to
 //!   the share of the whole ledger.
-//! - `links` reads the commit sightings a hook keeps, and `tokenprobe hook` does
-//!   not exist yet: until it does, no hook of Claude Code writes a sighting, and
-//!   `links` over a ledger of the commands above has no commit, every ratio
-//!   `null` and every run in `without_link`.
+//! - `links` reads the commit sightings that `tokenprobe hook` keeps, so it
+//!   finds a commit only in a ledger the hooks of Claude Code (see `setup
+//!   --print`) have written to: over a ledger that only `import` and `listen`
+//!   wrote, it has no commit, every ratio is `null` and every run is in
+//!   `without_link`.
 //! - A commit sighting is not written with the version of the reader that made
 //!   it, and `links` does not say which reader a link was drawn by. This falls
 //!   short of REQ-27 and ADR-68, which ask that every figure say what it rests
@@ -1253,7 +1379,35 @@
 //!   out is the loopback address and the checks of the request, and any
 //!   process on the machine that is not a browser page can still send events.
 //! - Nothing is written to the settings of Claude Code or the shell: `setup`
-//!   only prints.
+//!   only prints, the settings of the hooks as well.
+//! - The names of the members of a hook's input, and of its events, are those of
+//!   a summary of the provider's documentation, and have not been checked against
+//!   an input a hook received (#61). If one the reader needs is named otherwise,
+//!   every input is recorded as unreadable, and `hook` exits with 0 all the same.
+//!   The time a hook adds to a tool call has not been measured either.
+//! - The exit code 0 of `hook` holds for an error after its name. An error before
+//!   it that hides it (`tokenprobe --ledgr /x hook`, `tokenprobe --ledger hook`)
+//!   is the parser's usage error with exit code 2, which stops the tool call the
+//!   hook hooks; the text of `setup --print` says to put `--ledger` after `hook`
+//!   for that reason. A `tokenprobe` that does not know `hook` (an older
+//!   one, left on the `PATH` after the settings were written) gives the same
+//!   usage error: remove the settings before going back to such a version. Nor
+//!   does the promise cover the writing of the help: `hook --help` run where
+//!   standard output is closed exits with 2, as every command does.
+//! - What a hook waits for is bounded in two ways only: git by its deadline
+//!   (`infra::git::GitRepositories::DEFAULT_BUDGET`), and the rest (reading the
+//!   input, writing the ledger) by the `timeout` of the settings, which Claude
+//!   Code enforces. A hook that is killed by it leaves what it had written, and
+//!   its input is lost.
+//! - A hook whose settings give no `--ledger` and where `TOKENPROBE_LEDGER` is
+//!   not set creates the default ledger on its first call, and says nothing about
+//!   it.
+//! - A panic outside what `hook` guards (reading the arguments, writing a line to
+//!   standard error) ends the process with the exit code of a panic, 101, and a
+//!   build with `panic = "abort"` aborts on any panic, so neither keeps the
+//!   promise of exit 0 which holds for a build that unwinds.
+//! - The output of a call that failed is not read (ADR-61, ADR-76): a commit made
+//!   in a call that failed is drawn from the journals only, and is an estimate.
 //! - What the order of the imports decides, the observation received first
 //!   being the fact (ADR-43): (a) in a call with no event (a ledger made from
 //!   the session records alone), the session and the prompt of the call are

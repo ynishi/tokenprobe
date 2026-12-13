@@ -97,9 +97,12 @@ use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
     ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
+use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
+use super::args::HOOK;
+use super::error::CliError;
 use super::listen::Tally;
 use super::location::{Location, Source};
 
@@ -1675,7 +1678,7 @@ impl StoppedOutput {
 // ---- setup ------------------------------------------------------------------
 
 /// The sentence `setup --print` carries about what it does.
-const SETUP_NOTICE: &str = "This command changes nothing: setting these variables is up to you. \
+const SETUP_NOTICE: &str = "This command changes nothing: setting these is up to you. \
 If you had set any of them before, restore its earlier value instead of using unset.";
 
 /// One variable to set.
@@ -1686,6 +1689,10 @@ struct Variable {
 }
 
 /// The result of `setup --print`.
+///
+/// `hook_settings` is the fragment of a settings file that names the hooks, and
+/// `remove_hooks` says how to take them out again; what is under `command` and
+/// `settings_text` is how the text says them, and is not part of the document.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct SetupOutput {
     v: u8,
@@ -1693,12 +1700,26 @@ pub(crate) struct SetupOutput {
     export: Vec<String>,
     unset: Vec<String>,
     notice: &'static str,
+    hook_settings: HookSettings,
+    remove_hooks: String,
+    #[serde(skip)]
+    command: String,
+    #[serde(skip)]
+    settings_text: String,
 }
 
 impl SetupOutput {
-    /// The output for these variables, in this order; the shell lines are made
-    /// from them.
-    pub(crate) fn new(variables: Vec<(&'static str, String)>) -> Self {
+    /// The output for these variables, in this order, and these settings of the
+    /// hooks, which run `command`; the shell lines are made from the variables.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Json`]: the settings cannot be written as text.
+    pub(crate) fn new(
+        variables: Vec<(&'static str, String)>,
+        hook_settings: HookSettings,
+        command: String,
+    ) -> Result<Self, CliError> {
         let export = variables
             .iter()
             .map(|(name, value)| format!("export {name}={value}"))
@@ -1707,7 +1728,13 @@ impl SetupOutput {
             .iter()
             .map(|(name, _)| format!("unset {name}"))
             .collect();
-        Self {
+        let settings_text = serde_json::to_string_pretty(&hook_settings).map_err(CliError::Json)?;
+        let events = hook_settings.events().join(", ");
+        let remove_hooks = format!(
+            "To remove them, delete from each of the lists of the events ({events}) under \
+\"hooks\" the entry whose command is `{command}`, and keep the others."
+        );
+        Ok(Self {
             v: VERSION,
             variables: variables
                 .into_iter()
@@ -1716,13 +1743,20 @@ impl SetupOutput {
             export,
             unset,
             notice: SETUP_NOTICE,
-        }
+            hook_settings,
+            remove_hooks,
+            command,
+            settings_text,
+        })
     }
 
-    /// The output as plain text, without a final line break. A line that
-    /// starts with `#` is a comment to the shell, so the whole text can be
-    /// pasted.
+    /// The output as plain text, without a final line break. The lines of the
+    /// variables are valid shell, and the explanations are comments to it: a line
+    /// that starts with `#` is. The settings of the hooks are JSON to be merged
+    /// into a settings file and are not shell, so the text as a whole is not to be
+    /// pasted into one.
     pub(crate) fn text(&self) -> String {
+        let command = &self.command;
         let mut lines = vec![
             format!("# {}", self.notice),
             "# To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:"
@@ -1731,6 +1765,18 @@ impl SetupOutput {
         lines.extend(self.export.iter().cloned());
         lines.push("# To undo it, run these in the same shell:".to_owned());
         lines.extend(self.unset.iter().cloned());
+        lines.push(format!(
+            "# To let `{command}` see the commits of Bash calls, merge this into a Claude Code \
+settings file: under \"hooks\", add each event's entry to the list of that event, beside the \
+entries already there."
+        ));
+        lines.push(self.settings_text.clone());
+        lines.push(format!("# {}", self.remove_hooks));
+        lines.push(format!(
+            "# For another ledger than the default, make the command `{command} --ledger \
+<absolute path>`, with the option after `{HOOK}`, or set TOKENPROBE_LEDGER where Claude Code \
+starts."
+        ));
         lines.join("\n")
     }
 }
@@ -1741,6 +1787,7 @@ mod tests {
 
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
+    use tokenprobe::infra::claude_code::hook_settings;
 
     use super::*;
 
@@ -3017,23 +3064,58 @@ open connections: cut short";
     }
 
     #[test]
-    fn setup_shows_the_export_lines_the_undo_lines_and_that_it_changes_nothing() {
-        let output = SetupOutput::new(vec![("A", "1".to_owned()), ("B", "x/y".to_owned())]);
-        let expected = "\
-# This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset.
+    fn setup_shows_the_export_lines_the_undo_lines_the_hooks_and_that_it_changes_nothing() {
+        let output = SetupOutput::new(
+            vec![("A", "1".to_owned()), ("B", "x/y".to_owned())],
+            hook_settings("tokenprobe hook", 10),
+            "tokenprobe hook".to_owned(),
+        )
+        .expect("made");
+        let entry = r#"[
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tokenprobe hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]"#;
+        let expected = format!(
+            "\
+# This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.
 # To send Claude Code's events to `tokenprobe listen`, run these in the shell that starts it:
 export A=1
 export B=x/y
 # To undo it, run these in the same shell:
 unset A
-unset B";
+unset B
+# To let `tokenprobe hook` see the commits of Bash calls, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
+{{
+  \"hooks\": {{
+    \"PreToolUse\": {entry},
+    \"PostToolUse\": {entry},
+    \"PostToolUseFailure\": {entry}
+  }}
+}}
+# To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
+# For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts."
+        );
         assert_eq!(output.text(), expected);
+        let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         assert_eq!(
             serde_json::to_string(&output).expect("serializes"),
-            concat!(
-                r#"{"v":1,"variables":[{"name":"A","value":"1"},{"name":"B","value":"x/y"}],"#,
-                r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
-                r#""notice":"This command changes nothing: setting these variables is up to you. If you had set any of them before, restore its earlier value instead of using unset."}"#,
+            format!(
+                concat!(
+                    r#"{{"v":1,"variables":[{{"name":"A","value":"1"}},{{"name":"B","value":"x/y"}}],"#,
+                    r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
+                    r#""notice":"This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.","#,
+                    r#""hook_settings":{{"hooks":{{"PreToolUse":{compact},"PostToolUse":{compact},"PostToolUseFailure":{compact}}}}},"#,
+                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
+                ),
+                compact = compact
             )
         );
     }

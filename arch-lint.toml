@@ -169,6 +169,12 @@ from = "infra-git"
 to = ["infra-claude-code", "infra-fact-store"]
 message = "infra::git knows git's words only; the agent's reader calls it, never the other way, and the store knows neither."
 
+[[deny-scope-dep]]
+name = "agent-knows-no-store"
+from = "infra-claude-code"
+to = ["infra-fact-store"]
+message = "an agent's reader hands domain values to the core; it never writes the ledger's files."
+
 [[restrict-use]]
 name = "pure-domain"
 scope = "domain"

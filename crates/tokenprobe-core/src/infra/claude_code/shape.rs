@@ -1,4 +1,4 @@
-//! What both adapters of Claude Code share: a member that is checked for its
+//! What the adapters of Claude Code share: a member that is checked for its
 //! type, and the one place the digest and the size of an unreadable input are
 //! made.
 //!
@@ -58,11 +58,47 @@ const _: () = assert!(usize::BITS <= 64);
 /// The digest and the size of the bytes of an input, which name the record of
 /// an unreadable input (ADR-42). This is the one place a digest is made.
 pub(super) fn digest_and_size(bytes: &[u8]) -> (InputDigest, u64) {
-    let hash: [u8; 32] = Sha256::digest(bytes).into();
-    // `usize` is no wider than 64 bits (asserted above), so the conversion
-    // cannot fail; the fallback only keeps the function total.
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    (InputDigest::from_sha256(&hash), size)
+    let mut digesting = Digesting::new();
+    digesting.update(bytes);
+    digesting.finish()
+}
+
+/// The digest and the size of an input that arrives in pieces and is not held
+/// whole: what [`digest_and_size`] gives for the pieces joined.
+pub(super) struct Digesting {
+    hash: Sha256,
+    size: u64,
+}
+
+impl Digesting {
+    /// A digest of no bytes yet.
+    pub(super) fn new() -> Self {
+        Self {
+            hash: Sha256::new(),
+            size: 0,
+        }
+    }
+
+    /// Adds the next `piece` of the input.
+    pub(super) fn update(&mut self, piece: &[u8]) {
+        self.hash.update(piece);
+        // `usize` is no wider than 64 bits (asserted above), so the conversion
+        // cannot fail; the fallbacks only keep the function total.
+        let size = u64::try_from(piece.len()).unwrap_or(u64::MAX);
+        self.size = self.size.saturating_add(size);
+    }
+
+    /// The digest and the size of what was added.
+    pub(super) fn finish(self) -> (InputDigest, u64) {
+        let hash: [u8; 32] = self.hash.finalize().into();
+        (InputDigest::from_sha256(&hash), self.size)
+    }
+
+    /// An unreadable input made of what was added, refused for `reason`.
+    pub(super) fn unreadable(self, reason: String) -> UnreadableInput {
+        let (digest, size) = self.finish();
+        UnreadableInput::new(digest, size, reason)
+    }
 }
 
 /// An unreadable input made of `bytes`, refused for `reason`.
@@ -73,12 +109,21 @@ pub(super) fn unreadable_of(bytes: &[u8], reason: String) -> UnreadableInput {
 
 /// A member of an object: not there (or null), there with a value of the type
 /// asked for, or there with a value of another type.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Member<T> {
-    #[default]
     Missing,
     Wrong,
     Is(T),
+}
+
+#[expect(
+    clippy::derivable_impls,
+    reason = "the derive would ask the type of the member for a default, which a member that is not there must not need"
+)]
+impl<T> Default for Member<T> {
+    fn default() -> Self {
+        Member::Missing
+    }
 }
 
 /// A value of the type asked for, or any other value, skipped.
@@ -96,5 +141,27 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
             Some(Loose::Is(value)) => Member::Is(value),
             Some(Loose::Other(_)) => Member::Wrong,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_digest_made_in_pieces_is_the_digest_of_the_pieces_joined() {
+        let whole = digest_and_size(b"abcdef");
+        let mut digesting = Digesting::new();
+        digesting.update(b"ab");
+        digesting.update(b"");
+        digesting.update(b"cdef");
+        assert_eq!(digesting.finish(), whole);
+        assert_eq!(whole.1, 6);
+    }
+
+    #[test]
+    fn a_member_that_is_not_there_is_missing_for_a_type_with_no_default() {
+        struct NoDefault;
+        assert!(matches!(Member::<NoDefault>::default(), Member::Missing));
     }
 }

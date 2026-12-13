@@ -14,6 +14,7 @@
 //!                             │                                    └─ otel-genai: otel_genai::export
 //!                             │                                         ─> one line per span ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
+//!                             ├─ hook: Ledger::hook(input) ─> notices (exit 0 always)
 //!                             └─ setup:  SetupOutput   (no ledger)
 //!                             │
 //!                      output::{json | text}  ──> Finished: the text main writes to
@@ -22,21 +23,22 @@
 //!                                                 exit code
 //! ```
 //!
-//! `import` and `listen` create the ledger's directory when it is missing;
-//! `report`, `reconcile`, `links` and `export` do not, and fail when the
-//! directory does not exist. A directory that exists is a ledger, empty when it holds nothing;
-//! opening it lays out the ledger's own directories in it. `setup` does not
-//! touch a ledger.
+//! `import`, `listen` and `hook` create the ledger's directory when it is
+//! missing; `report`, `reconcile`, `links` and `export` do not, and fail when the
+//! directory does not exist. A directory that exists is a ledger, empty when it
+//! holds nothing; opening it lays out the ledger's own directories in it. `setup`
+//! does not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
 //! - Nothing here reads the environment, prints or exits: `main` reads the
 //!   environment once and hands it in, and [`run`] returns the text to print,
 //!   the notices for standard error and the code to exit with ([`Finished`]).
-//!   Two exceptions write while a command runs, each through what `main` hands
-//!   in: the line `listen` prints when it starts to listen goes to `announce`,
-//!   and the lines of `export` go to the writer of standard output, so that the
-//!   lines of an export are not formed into one text.
+//!   Three exceptions go through what `main` hands in: the line `listen` prints
+//!   when it starts to listen goes to `announce`, the lines of `export` go to the
+//!   writer of standard output, so that the lines of an export are not formed
+//!   into one text, and `hook` reads its one input from `input`, which is
+//!   standard input.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -61,6 +63,7 @@
 mod args;
 mod error;
 mod export;
+mod hook;
 mod links;
 mod listen;
 mod location;
@@ -69,7 +72,7 @@ mod reconcile;
 mod setup;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde::Serialize;
@@ -81,8 +84,9 @@ use tokenprobe::domain::totals::Totals;
 use tokenprobe::infra::ledger::{Ledger, open};
 use tokenprobe::infra::prices as price_file;
 
-pub(crate) use args::Args;
+pub(crate) use args::{Args, is_hook_usage_error};
 pub(crate) use error::{CliError, EXIT_COULD_NOT};
+pub(crate) use hook::{drain, usage_notice};
 pub(crate) use location::{Environment, Platform};
 
 use args::{Command, ExportFormat};
@@ -133,22 +137,30 @@ impl Finished {
 /// it ends: it prints the text it is given at once. Only `listen` calls it, once.
 ///
 /// `out` is the writer of standard output that the second exception of the
-/// rules above names.
+/// rules above names, and `input` is the reader of standard input that the third
+/// names, which only `hook` reads.
 pub(crate) fn run(
     args: &Args,
     environment: &Environment,
     platform: Platform,
     announce: &mut dyn FnMut(&str) -> Result<(), CliError>,
     out: &mut dyn Write,
+    input: &mut dyn Read,
 ) -> Result<Finished, CliError> {
     match &args.command {
+        Command::Hook => Ok(hook::run(
+            args.ledger.as_deref(),
+            environment,
+            platform,
+            input,
+        )),
         Command::Listen { port } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;
             listen::run(args.json, *port, location, ledger, announce).map(Finished::done)
         }
         Command::Setup { port, .. } => {
-            render(args.json, &setup::run(*port), SetupOutput::text).map(Finished::done)
+            render(args.json, &setup::run(*port)?, SetupOutput::text).map(Finished::done)
         }
         Command::Import { path } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
