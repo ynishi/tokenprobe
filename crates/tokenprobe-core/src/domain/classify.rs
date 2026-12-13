@@ -13,11 +13,21 @@
 //!     none holds                                           -> ShareSlot::Unclassified
 //!
 //! ClassAccount::of(calls, agents, labels, rules, pricing)
+//!   each call: its Classification                 (kept: ClassAccount::kind_of)
+//!   each session with a call: its label now       (kept: ClassAccount::labels)
 //!   Totals::split_calls by kind, and by share     (each adds up to the whole)
 //!   each run: the kinds of its calls              -> RunKind::One | Mixed
-//! KindStates::of(class account, outcome account)
+//! KindStates::of(class account, outcome account, the same calls, pricing)
 //!   each judged commit counted under the kind of its run
+//!   Totals::split_calls by (kind_of(call), OutcomeAccount::part_of(run))
+//!                                                 (adds up to the whole)
 //! ```
+//!
+//! Outcome yield per kind of work (REQ-26, TERM-10) is read from
+//! [`KindStates::figure`]: the figures of a kind in the part of yield, over the
+//! figures of that kind in every part. A run's part is the one
+//! [`OutcomeAccount::runs`] puts it in, because both read
+//! [`OutcomeAccount::part_of`].
 //!
 //! A condition is the conjunction of its members, and holds when every member
 //! it names holds of the call; it names one member or more, so no row holds of
@@ -46,13 +56,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Calls};
-use crate::domain::ids::{ModelId, RequestId, id_newtype};
+use crate::domain::ids::{ModelId, RequestId, SessionId, id_newtype};
 use crate::domain::label::{LabelText, Labels};
 use crate::domain::link::links::LinkedRun;
 use crate::domain::observation::{Run, RunRef};
-use crate::domain::outcome::{OutcomeAccount, OutcomeState};
+use crate::domain::outcome::{OutcomeAccount, OutcomePart, OutcomeState};
 use crate::domain::price::{Pricing, TableDate};
-use crate::domain::totals::{CallSplit, Totals, TotalsError};
+use crate::domain::totals::{CallSplit, ScopeView, Totals, TotalsError};
 
 id_newtype!(
     /// The name of a kind of work, as the rules list it.
@@ -413,17 +423,61 @@ impl ShareSlot {
     ];
 }
 
-/// Where a call is on both axes, with the rows that put it there.
+/// What one axis gave a call: a place and the row that gave it, or no row. A
+/// place without a row, or a row with no place, cannot be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Matched<S> {
+    /// The row, counted from 0, gave this place.
+    Row { slot: S, row: usize },
+    /// No row of the axis holds.
+    None,
+}
+
+impl<S: Copy> Matched<S> {
+    fn row(self) -> Option<usize> {
+        match self {
+            Matched::Row { row, .. } => Some(row),
+            Matched::None => None,
+        }
+    }
+}
+
+/// Where a call is on both axes, with the rows that put it there. Only
+/// [`ClassRules::classify`] makes one, so a place has a row exactly when it is
+/// not unclassified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Classification {
+    /// The kind, by its place in the list of kinds.
+    kind: Matched<usize>,
+    share: Matched<Share>,
+}
+
+impl Classification {
     /// Its kind.
-    pub kind: KindSlot,
+    pub fn kind(&self) -> KindSlot {
+        match self.kind {
+            Matched::Row { slot, .. } => KindSlot::Kind(slot),
+            Matched::None => KindSlot::Unclassified,
+        }
+    }
+
     /// The kind row that gave it, none when unclassified.
-    pub kind_row: Option<usize>,
+    pub fn kind_row(&self) -> Option<usize> {
+        self.kind.row()
+    }
+
     /// Its share.
-    pub share: ShareSlot,
+    pub fn share(&self) -> ShareSlot {
+        match self.share {
+            Matched::Row { slot, .. } => ShareSlot::Share(slot),
+            Matched::None => ShareSlot::Unclassified,
+        }
+    }
+
     /// The share row that gave it, none when unclassified.
-    pub share_row: Option<usize>,
+    pub fn share_row(&self) -> Option<usize> {
+        self.share.row()
+    }
 }
 
 /// A set of rules: the kinds, and the rows of each axis, read in order.
@@ -511,30 +565,30 @@ impl ClassRules {
 
     /// Where a call with `traits` is on both axes: the one place it is decided.
     pub fn classify(&self, traits: &CallTraits<'_>) -> Classification {
-        let kind_row = self
+        // `new` checked that every row's kind is listed, so a row that holds
+        // always has a place; the `None` arm is never taken.
+        let kind = self
             .kind_rows
             .iter()
-            .position(|rule| rule.when.holds(traits));
-        let kind = kind_row
-            .and_then(|row| {
+            .enumerate()
+            .find(|(_, rule)| rule.when.holds(traits))
+            .and_then(|(row, rule)| {
                 self.kinds
                     .iter()
-                    .position(|k| k == &self.kind_rows[row].kind)
+                    .position(|k| k == &rule.kind)
+                    .map(|slot| Matched::Row { slot, row })
             })
-            .map_or(KindSlot::Unclassified, KindSlot::Kind);
-        let share_row = self
+            .unwrap_or(Matched::None);
+        let share = self
             .share_rows
             .iter()
-            .position(|rule| rule.when.holds(traits));
-        let share = share_row.map_or(ShareSlot::Unclassified, |row| {
-            ShareSlot::Share(self.share_rows[row].share)
-        });
-        Classification {
-            kind,
-            kind_row,
-            share,
-            share_row,
-        }
+            .enumerate()
+            .find(|(_, rule)| rule.when.holds(traits))
+            .map_or(Matched::None, |(row, rule)| Matched::Row {
+                slot: rule.share,
+                row,
+            });
+        Classification { kind, share }
     }
 }
 
@@ -550,14 +604,17 @@ pub enum RunKind {
 /// The names of the agent each call's observations carry, by request id.
 pub type AgentNames = BTreeMap<RequestId, BTreeSet<AgentName>>;
 
-/// The calls of a range classified under a set of rules: the totals of each
-/// place on each axis, and the kind of each run.
+/// The calls of a range classified under a set of rules: the classification of
+/// each call, the totals of each place on each axis, the kind of each run, and
+/// the label each session with a call in range has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassAccount {
     rules: ClassRules,
+    classes: BTreeMap<RequestId, Classification>,
     by_kind: CallSplit<KindSlot>,
     by_share: CallSplit<ShareSlot>,
     runs: BTreeMap<Run, RunKind>,
+    labels: BTreeMap<SessionId, LabelText>,
 }
 
 impl ClassAccount {
@@ -590,23 +647,29 @@ impl ClassAccount {
         };
         let mut classified: BTreeMap<RequestId, Classification> = BTreeMap::new();
         let mut run_kinds: BTreeMap<Run, BTreeSet<KindSlot>> = BTreeMap::new();
+        let mut current: BTreeMap<SessionId, LabelText> = BTreeMap::new();
         for call in calls.iter() {
             let class = classify(call);
             run_kinds
                 .entry(call.in_run())
                 .or_default()
-                .insert(class.kind);
+                .insert(class.kind());
             classified.insert(call.request_id().clone(), class);
+            if let Some(text) = labels.of(call.session()) {
+                current
+                    .entry(call.session().clone())
+                    .or_insert_with(|| text.clone());
+            }
         }
         let kind_of = |call: &Call| {
             classified
                 .get(call.request_id())
-                .map_or(KindSlot::Unclassified, |class| class.kind)
+                .map_or(KindSlot::Unclassified, Classification::kind)
         };
         let share_of = |call: &Call| {
             classified
                 .get(call.request_id())
-                .map_or(ShareSlot::Unclassified, |class| class.share)
+                .map_or(ShareSlot::Unclassified, Classification::share)
         };
         let by_kind = Totals::split_calls(calls, pricing, kind_of)?;
         let by_share = Totals::split_calls(calls, pricing, share_of)?;
@@ -622,15 +685,31 @@ impl ClassAccount {
             .collect();
         Ok(ClassAccount {
             rules,
+            classes: classified,
             by_kind,
             by_share,
             runs,
+            labels: current,
         })
     }
 
     /// The rules.
     pub fn rules(&self) -> &ClassRules {
         &self.rules
+    }
+
+    /// The kind of `call`: the one it was put in when this account was made,
+    /// unclassified when the call was not among those calls.
+    pub fn kind_of(&self, call: &Call) -> KindSlot {
+        self.classes
+            .get(call.request_id())
+            .map_or(KindSlot::Unclassified, Classification::kind)
+    }
+
+    /// Each session with a call in range that has a label, with the label it
+    /// has now (the one the rules read), in the order of the session ids.
+    pub fn labels(&self) -> impl Iterator<Item = (&SessionId, &LabelText)> + '_ {
+        self.labels.iter()
     }
 
     /// The totals of each place on the axis of kinds; they add up to the whole.
@@ -675,14 +754,39 @@ pub enum UnitKind {
     NoCalls,
 }
 
-/// The states of judged commits, counted under the kind of their run (REQ-26).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KindStates(BTreeMap<UnitKind, BTreeMap<OutcomeState, u64>>);
+/// Outcomes by kind of work (REQ-26): the states of judged commits, counted
+/// under the kind of their run, and the figures of the calls (tokens and cost)
+/// split by the kind of each call and the outcome part of its run, so that the
+/// outcome yield of a kind (TERM-10) is its figures in the part of yield over
+/// its figures in all parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindStates {
+    counts: BTreeMap<UnitKind, BTreeMap<OutcomeState, u64>>,
+    figures: CallSplit<(KindSlot, OutcomePart)>,
+}
 
 impl KindStates {
     /// Counts each commit `outcomes` judged under the kind `classes` gives its
-    /// run. The counts of all kinds add up to the counts of `outcomes`.
-    pub fn of(classes: &ClassAccount, outcomes: &OutcomeAccount) -> KindStates {
+    /// run, and splits `calls` by the kind `classes` gives each call and the
+    /// part `outcomes` gives its run. The counts of all kinds add up to the
+    /// counts of `outcomes`, and the figures of all pairs add up to those of
+    /// `calls`.
+    ///
+    /// `calls` are the calls `classes` was made from: a call `classes` did not
+    /// classify is put in [`KindSlot::Unclassified`].
+    ///
+    /// # Errors
+    ///
+    /// [`TotalsError`]: a sum does not fit, as for [`Totals::of`].
+    pub fn of(
+        classes: &ClassAccount,
+        outcomes: &OutcomeAccount,
+        calls: &Calls,
+        pricing: &Pricing<'_>,
+    ) -> Result<KindStates, TotalsError> {
+        let figures = Totals::split_calls(calls, pricing, |call| {
+            (classes.kind_of(call), outcomes.part_of(&call.in_run()))
+        })?;
         let mut counts: BTreeMap<UnitKind, BTreeMap<OutcomeState, u64>> = BTreeMap::new();
         for unit in outcomes.units() {
             let kind = match unit.run() {
@@ -697,12 +801,12 @@ impl KindStates {
                 .entry(unit.verdict().state())
                 .or_insert(0) += 1;
         }
-        KindStates(counts)
+        Ok(KindStates { counts, figures })
     }
 
     /// How many commits of `kind` are in `state`.
     pub fn count(&self, kind: UnitKind, state: OutcomeState) -> u64 {
-        self.0
+        self.counts
             .get(&kind)
             .and_then(|states| states.get(&state))
             .copied()
@@ -711,7 +815,19 @@ impl KindStates {
 
     /// The kinds that have a judged commit, in order.
     pub fn kinds(&self) -> impl Iterator<Item = UnitKind> + '_ {
-        self.0.keys().copied()
+        self.counts.keys().copied()
+    }
+
+    /// The figures of the calls split by kind of call and outcome part of its
+    /// run; the pairs add up to the whole.
+    pub fn figures(&self) -> &CallSplit<(KindSlot, OutcomePart)> {
+        &self.figures
+    }
+
+    /// The figures of the calls of `kind` whose run is in `part`; a pair no
+    /// call fell in is the scope of no call.
+    pub fn figure(&self, kind: KindSlot, part: OutcomePart) -> ScopeView<'_> {
+        self.figures.part((kind, part))
     }
 }
 
@@ -719,10 +835,22 @@ impl KindStates {
 mod tests {
     use super::*;
     use crate::domain::call::Received;
+    use crate::domain::commit::fixtures::{commit, made};
     use crate::domain::kind::{EventKind, KindLabel};
     use crate::domain::label::{KeptLabel, LabelKey, SessionLabel};
+    use crate::domain::link::correction::Corrections;
+    use crate::domain::link::evidence::Strength;
+    use crate::domain::link::links::EvidencePolicy;
+    use crate::domain::link::links::fixtures::{
+        adding, agent_run as link_agent_run, identified, kept_sightings, ledger, seen, succeeded,
+    };
+    use crate::domain::link::sighting::SightingContent;
     use crate::domain::observation::Parent;
     use crate::domain::observation::fixtures::{FactSpec, agent};
+    use crate::domain::outcome::{
+        self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
+        Presence, RefName, RefTarget, Rule,
+    };
     use crate::domain::time::Timestamp;
 
     fn reference() -> RulesRef {
@@ -815,15 +943,17 @@ mod tests {
         let label = LabelText::try_from("fix").expect("valid");
 
         let by_label = rules.classify(&traits(RunPlace::Main, &none, &fable, None, Some(&label)));
-        assert_eq!(by_label.kind, KindSlot::Kind(0));
-        assert_eq!(by_label.kind_row, Some(0));
+        assert_eq!(by_label.kind(), KindSlot::Kind(0));
+        assert_eq!(by_label.kind_row(), Some(0));
 
         let by_agent = rules.classify(&traits(RunPlace::Agent, &explore, &fable, None, None));
-        assert_eq!(by_agent.kind, KindSlot::Kind(1));
+        assert_eq!(by_agent.kind(), KindSlot::Kind(1));
+        assert_eq!(by_agent.kind_row(), Some(1));
 
         let by_model = rules.classify(&traits(RunPlace::Main, &none, &fable, None, None));
-        assert_eq!(by_model.kind, KindSlot::Kind(2));
-        assert_eq!(by_model.share, ShareSlot::Share(Share::Direct));
+        assert_eq!(by_model.kind(), KindSlot::Kind(2));
+        assert_eq!(by_model.share(), ShareSlot::Share(Share::Direct));
+        assert_eq!(by_model.share_row(), Some(1));
 
         let compact = rules.classify(&traits(
             RunPlace::Main,
@@ -832,8 +962,8 @@ mod tests {
             Some("compact"),
             None,
         ));
-        assert_eq!(compact.share, ShareSlot::Share(Share::Indirect));
-        assert_eq!(compact.share_row, Some(0));
+        assert_eq!(compact.share(), ShareSlot::Share(Share::Indirect));
+        assert_eq!(compact.share_row(), Some(0));
     }
 
     #[test]
@@ -842,9 +972,10 @@ mod tests {
         let none = BTreeSet::new();
         let opus = ModelId::try_from("claude-opus-5-5").expect("valid");
         let class = rules.classify(&traits(RunPlace::Agent, &none, &opus, None, None));
-        assert_eq!(class.kind, KindSlot::Unclassified);
-        assert_eq!(class.kind_row, None);
-        assert_eq!(class.share, ShareSlot::Unclassified);
+        assert_eq!(class.kind(), KindSlot::Unclassified);
+        assert_eq!(class.kind_row(), None);
+        assert_eq!(class.share(), ShareSlot::Unclassified);
+        assert_eq!(class.share_row(), None);
         assert_eq!(rules.kind_name(KindSlot::Unclassified), None);
     }
 
@@ -860,7 +991,7 @@ mod tests {
         assert_eq!(
             rules
                 .classify(&traits(RunPlace::Agent, &two, &opus, None, None))
-                .kind,
+                .kind(),
             KindSlot::Unclassified
         );
     }
@@ -1017,6 +1148,142 @@ mod tests {
             account.run_kind(&main_s2),
             Some(RunKind::One(KindSlot::Kind(0)))
         );
+
+        let kinds_of: BTreeMap<String, KindSlot> = calls
+            .iter()
+            .map(|call| (call.request_id().as_str().to_owned(), account.kind_of(call)))
+            .collect();
+        let expected: BTreeMap<String, KindSlot> = [
+            ("r1".to_owned(), KindSlot::Kind(2)),
+            ("r2".to_owned(), KindSlot::Unclassified),
+            ("r3".to_owned(), KindSlot::Kind(1)),
+            ("r4".to_owned(), KindSlot::Kind(0)),
+        ]
+        .into();
+        assert_eq!(kinds_of, expected);
+        let current: Vec<(&str, &str)> = account
+            .labels()
+            .map(|(session, text)| (session.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(current, vec![("s2", "fix")]);
+    }
+
+    fn reachable_main() -> Definition {
+        Definition::new(
+            DefinitionRef::new(
+                DefinitionId::try_from("test").expect("valid"),
+                DefinitionVersion::try_from("1").expect("valid"),
+                TableDate::new(20_800).expect("in range"),
+                DefinitionDigest::from_sha256(&[7; 32]),
+            ),
+            EvidencePolicy::RecordsOnly,
+            vec![Rule::new(
+                outcome::Condition::Reachable(RefTarget::Exact(
+                    RefName::try_from("refs/heads/main").expect("valid"),
+                )),
+                OutcomeState::Yield,
+            )],
+            OutcomeState::Pending,
+        )
+        .expect("rows")
+    }
+
+    fn record(byte: u8, run: &str, id: &str) -> SightingContent {
+        identified(
+            &seen(run),
+            id,
+            succeeded(&[byte]),
+            adding(vec![made(Some(2), byte)]),
+        )
+    }
+
+    #[test]
+    fn the_figures_of_each_kind_and_part_add_up_to_the_whole_and_follow_the_outcome_of_the_run() {
+        // r1 s1 main, r2 s2 main, r3 s2 agent a1, r4 s3 main.
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s2", RunRef::Main),
+            ("s2", link_agent_run("a1", None)),
+            ("s3", RunRef::Main),
+        ]);
+        let rules = ClassRules::new(
+            reference(),
+            vec![kind("fix"), kind("delegated")],
+            vec![
+                KindRule::new(
+                    when(ConditionParts {
+                        label: Some(LabelText::try_from("fix").expect("valid")),
+                        ..ConditionParts::default()
+                    }),
+                    kind("fix"),
+                ),
+                KindRule::new(
+                    when(ConditionParts {
+                        run: Some(RunPlace::Agent),
+                        ..ConditionParts::default()
+                    }),
+                    kind("delegated"),
+                ),
+            ],
+            vec![],
+        )
+        .expect("rules");
+        let classes = ClassAccount::of(
+            &calls,
+            &AgentNames::new(),
+            &labelled("s1", "fix"),
+            rules,
+            &Pricing::NoTable,
+        )
+        .expect("sums");
+        // Commit 3 of s1 reaches main (yield); commit 4 of s2 does not (pending).
+        let sightings = kept_sightings(vec![record(3, "s1", "t1"), record(4, "s2", "t2")]);
+        let outcomes = OutcomeAccount::of(
+            calls.clone(),
+            &sightings,
+            &Corrections::default(),
+            &reachable_main(),
+            None,
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(9),
+            |_| Presence::Present,
+            |hash, _| {
+                if *hash == commit(3) {
+                    Answer::Holds(Strength::Record)
+                } else {
+                    Answer::DoesNotHold
+                }
+            },
+        )
+        .expect("fits");
+        let states = KindStates::of(&classes, &outcomes, &calls, &Pricing::NoTable).expect("sums");
+
+        let calls_in = |kind, part| states.figure(kind, part).totals().calls();
+        let sum: u64 = classes
+            .rules()
+            .kind_slots()
+            .flat_map(|kind| OutcomePart::ALL.into_iter().map(move |part| (kind, part)))
+            .map(|(kind, part)| calls_in(kind, part))
+            .sum();
+        assert_eq!(sum, states.figures().all().totals().calls());
+        assert_eq!(sum, 4);
+        let yielded = OutcomePart::State(OutcomeState::Yield);
+        let pending = OutcomePart::State(OutcomeState::Pending);
+        assert_eq!(calls_in(KindSlot::Kind(0), yielded), 1);
+        assert_eq!(calls_in(KindSlot::Unclassified, pending), 1);
+        assert_eq!(calls_in(KindSlot::Kind(1), OutcomePart::NoLink), 1);
+        assert_eq!(calls_in(KindSlot::Unclassified, OutcomePart::NoLink), 1);
+        assert_eq!(calls_in(KindSlot::Kind(1), yielded), 0);
+        // Each call lands where its kind and the part of its run say.
+        for call in calls.iter() {
+            let part = outcomes.part_of(&call.in_run());
+            assert!(calls_in(classes.kind_of(call), part) >= 1);
+        }
+        // The commit counts are kept beside the figures.
+        let s1_main = UnitKind::Run(RunKind::One(KindSlot::Kind(0)));
+        assert_eq!(states.count(s1_main, OutcomeState::Yield), 1);
+        let s2_main = UnitKind::Run(RunKind::One(KindSlot::Unclassified));
+        assert_eq!(states.count(s2_main, OutcomeState::Pending), 1);
     }
 
     #[test]

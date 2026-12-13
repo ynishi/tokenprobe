@@ -150,8 +150,11 @@ pub fn label(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::fakes::{FakeDiffering, FakeKinds, FakeLabelStore, FakeStore, FixedClock};
+    use crate::app::fakes::{
+        CountingClock, FakeDiffering, FakeKinds, FakeLabelStore, FakeStore, FixedClock,
+    };
     use crate::app::ports::{Envelope, KindSource, ProviderVersion};
+    use crate::domain::label::{LabelKey, SessionLabel};
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::time::Timestamp;
 
@@ -234,5 +237,152 @@ mod tests {
             Err(LabelError::Refused(LabelRefused::UnknownSession(_)))
         ));
         assert!(labels.labels().expect("read").is_empty());
+    }
+
+    /// Gives `session` the label `text` over a ledger with a call of `s1`, with
+    /// `labels` and `clock`.
+    fn run_with(
+        labels: &FakeLabelStore,
+        clock: &dyn Clock,
+        session_id: &str,
+        word: &str,
+    ) -> Result<LabelOutcome, LabelError> {
+        let store = store_with_session("s1");
+        let differing = FakeDiffering::default();
+        let kinds = kinds();
+        let adapter = adapter();
+        let ports = LabelPorts {
+            store: &store,
+            differing: &differing,
+            kinds: &kinds,
+            labels,
+            clock,
+            adapter: &adapter,
+        };
+        label(session(session_id), text(word), &ports)
+    }
+
+    fn clock() -> FixedClock {
+        FixedClock(Ok(Timestamp::from_unix_nanos(5)))
+    }
+
+    /// A label of `s1` after nothing, kept under the key made of `n`.
+    fn kept_of(n: u8, word: &str) -> KeptLabel {
+        KeptLabel::new(
+            LabelKey::from_sha256(&[n; 32]),
+            SessionLabel::new(
+                session("s1"),
+                None,
+                text(word),
+                Timestamp::from_unix_nanos(3),
+            ),
+        )
+    }
+
+    #[test]
+    fn the_label_written_is_the_one_read_back_with_the_time_the_clock_said() {
+        let labels = FakeLabelStore::default();
+        let outcome = run_with(&labels, &clock(), "s1", "feature").expect("kept");
+        let LabelOutcome::Kept(kept) = outcome else {
+            panic!("not kept: {outcome:?}");
+        };
+        assert_eq!(kept.label().after(), None);
+        assert_eq!(kept.label().text(), &text("feature"));
+        assert_eq!(kept.label().made_at(), Timestamp::from_unix_nanos(5));
+        assert_eq!(labels.kept(), vec![kept]);
+        assert_eq!(labels.puts(), 1);
+    }
+
+    #[test]
+    fn the_same_label_recorded_at_once_is_already_kept_and_another_is_refused() {
+        // Another command kept a label of s1 after nothing, while this one read
+        // that the session had none.
+        let ahead = kept_of(9, "feature");
+        let labels = FakeLabelStore::racing(ahead.clone());
+        let same = run_with(&labels, &clock(), "s1", "feature").expect("same");
+        assert_eq!(same, LabelOutcome::AlreadyKept(ahead.clone()));
+        assert_eq!(labels.kept(), vec![ahead.clone()]);
+
+        let labels = FakeLabelStore::racing(ahead.clone());
+        let other = run_with(&labels, &clock(), "s1", "fix");
+        let Err(error) = other else {
+            panic!("not refused: {other:?}");
+        };
+        assert!(
+            matches!(
+                error,
+                LabelError::Refused(LabelRefused::RecordedAtOnce { .. })
+            ),
+            "{error:?}"
+        );
+        assert!(!error.was_written());
+        assert_eq!(labels.kept(), vec![ahead.clone()]);
+
+        // Run again, the label follows the one kept first.
+        let next = run_with(&labels, &clock(), "s1", "fix").expect("kept");
+        let LabelOutcome::Kept(next) = next else {
+            panic!("not kept: {next:?}");
+        };
+        assert_eq!(next.label().after(), Some(ahead.key()));
+    }
+
+    #[test]
+    fn a_label_written_and_not_read_back_says_it_was_written() {
+        // The first read finds none; the second, which looks for the label just
+        // written, fails or finds none.
+        let unread = FakeLabelStore::failing_from_read(1);
+        let Err(error) = run_with(&unread, &clock(), "s1", "feature") else {
+            panic!("the read back failed");
+        };
+        assert!(matches!(error, LabelError::KeptUnread(_)), "{error:?}");
+        assert!(error.was_written());
+        assert_eq!(unread.kept().len(), 1);
+
+        let lost = FakeLabelStore::forgetting_from_read(1);
+        let Err(error) = run_with(&lost, &clock(), "s1", "feature") else {
+            panic!("the label is not found");
+        };
+        assert!(matches!(error, LabelError::Lost), "{error:?}");
+        assert!(error.was_written());
+        assert_eq!(lost.kept().len(), 1);
+    }
+
+    #[test]
+    fn a_write_that_fails_is_an_error_of_the_store_and_writes_nothing() {
+        let labels = FakeLabelStore::failing_put();
+        let Err(error) = run_with(&labels, &clock(), "s1", "feature") else {
+            panic!("the write did not fail");
+        };
+        assert!(matches!(error, LabelError::Store(_)), "{error:?}");
+        assert!(!error.was_written());
+        assert_eq!(labels.puts(), 1);
+        assert!(labels.kept().is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_cannot_be_read_writes_nothing() {
+        let labels = FakeLabelStore::default();
+        let broken = FixedClock(Err(ClockError::BeforeEpoch));
+        let Err(error) = run_with(&labels, &broken, "s1", "feature") else {
+            panic!("the clock did not fail");
+        };
+        assert!(matches!(error, LabelError::Clock(_)), "{error:?}");
+        assert!(!error.was_written());
+        assert_eq!(labels.puts(), 0);
+    }
+
+    #[test]
+    fn the_clock_is_read_once_for_each_label() {
+        let labels = FakeLabelStore::default();
+        let counting = CountingClock::new(Ok(Timestamp::from_unix_nanos(5)));
+        run_with(&labels, &counting, "s1", "feature").expect("kept");
+        assert_eq!(counting.reads(), 1);
+        run_with(&labels, &counting, "s1", "fix").expect("kept");
+        assert_eq!(counting.reads(), 2);
+
+        let refused = CountingClock::new(Ok(Timestamp::from_unix_nanos(5)));
+        let result = run_with(&labels, &refused, "s9", "fix");
+        assert!(matches!(result, Err(LabelError::Refused(_))), "{result:?}");
+        assert_eq!(refused.reads(), 1);
     }
 }

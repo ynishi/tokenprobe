@@ -41,10 +41,11 @@
 //! parent, none means the main run. The `agentType` the meta file gives, the
 //! type the agent was started as, is kept with each of its facts as the
 //! attribute `claude_code.agent_name`, which the rules of classification read
-//! (ADR-27). A line that does not fit (an agent id in a
+//! (ADR-27); a meta file without it gives the facts no such attribute, and no
+//! fact of the main run has one. A line that does not fit (an agent id in a
 //! file that is not a subagent's, no agent id or another one in a subagent's
-//! file, no meta file or one that cannot be read) cannot be placed, and is an
-//! unreadable input.
+//! file, no meta file, one that cannot be read, or one whose `agentType` is not
+//! text) cannot be placed, and is an unreadable input that says why.
 //!
 //! Invariants:
 //!
@@ -1285,5 +1286,71 @@ mod tests {
         assert_eq!(usage.speed, Member::Is("fast".to_owned()));
         assert!(serde_json::from_str::<Obj<Usage>>("[1,2]").is_err());
         assert!(serde_json::from_str::<Obj<Usage>>(r#"{"speed":"fast"}"#).is_ok());
+    }
+
+    /// A response line of the agent `a1`, or of the main run when `agent` is
+    /// false.
+    fn agent_line(agent: bool) -> String {
+        let agent = if agent { r#""agentId":"a1","# } else { "" };
+        format!(
+            r#"{{"type":"assistant","uuid":"u","parentUuid":null,"timestamp":"2026-12-02T00:00:00Z","sessionId":"s",{agent}"requestId":"r","message":{{"id":"m","model":"x","usage":{{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}}}}}}"#
+        )
+    }
+
+    /// The placement of `agent-a1.jsonl` in a fresh `subagents` directory of
+    /// the test `name`, with `meta` as the text of its meta file.
+    fn subagent_placement(name: &str, meta: &str) -> Placement {
+        let dir = std::env::temp_dir()
+            .join("tokenprobe-transcript-unit")
+            .join(format!("{name}-{}", std::process::id()))
+            .join("subagents");
+        fs::create_dir_all(&dir).expect("the directory is created");
+        fs::write(dir.join("agent-a1.meta.json"), meta).expect("the meta file is written");
+        Placement::of(&dir.join("agent-a1.jsonl"))
+    }
+
+    fn agent_name_of(call: &Call) -> Option<&AttributeValue> {
+        call.attributes
+            .get(&AttributeName::try_from(kept::AGENT_NAME).expect("valid"))
+    }
+
+    #[test]
+    fn the_agent_type_of_the_meta_file_is_kept_as_the_agent_name_of_its_calls() {
+        let mut placement = subagent_placement("agent-type", r#"{"agentType":"Explore"}"#);
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Call(call),
+                ..
+            } => assert_eq!(
+                agent_name_of(&call),
+                Some(&AttributeValue::Text("Explore".to_owned()))
+            ),
+            _ => panic!("the line should be a call"),
+        }
+        // A meta file without it gives no name, and the main run has none.
+        let mut placement = subagent_placement("no-agent-type", "{}");
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Call(call),
+                ..
+            } => assert_eq!(agent_name_of(&call), None),
+            _ => panic!("the line should be a call"),
+        }
+        match kind_of(&agent_line(false)) {
+            Kind::Call(call) => assert_eq!(agent_name_of(&call), None),
+            _ => panic!("the line should be a call"),
+        }
+    }
+
+    #[test]
+    fn an_agent_type_that_is_not_text_makes_the_line_unreadable_and_names_it() {
+        let mut placement = subagent_placement("agent-type-wrong", r#"{"agentType":7}"#);
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Unreadable(reason),
+                ..
+            } => assert!(reason.contains("`agentType`"), "{reason}"),
+            _ => panic!("the line should be unreadable"),
+        }
     }
 }

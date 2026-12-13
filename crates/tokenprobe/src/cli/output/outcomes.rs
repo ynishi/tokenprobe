@@ -43,8 +43,9 @@ pub(crate) struct OutcomesOutput {
     totals: ScopeOutput,
     parts: PartsOutput,
     runs: Vec<RunOutput>,
-    /// The commits of each state by the kind of their run, with the rules
-    /// classified under; `null` without `--classes`.
+    /// The commits of each state by the kind of their run, and the tokens and
+    /// cost of each kind's calls by the outcome part of their run, with the
+    /// rules classified under; `null` without `--classes`.
     kinds: Option<KindsOutput>,
     unreadable_records: u64,
     cost: CostOutput,
@@ -380,8 +381,9 @@ struct RunOutput {
     scope: ScopeOutput,
 }
 
-/// How the text says a part.
-const fn part_label(part: OutcomePart) -> &'static str {
+/// How the text says a part; also how `outcomes --classes` says the part of
+/// a kind's calls.
+pub(super) const fn part_label(part: OutcomePart) -> &'static str {
     match part {
         OutcomePart::State(OutcomeState::Yield) => "runs whose commits are a yield",
         OutcomePart::State(OutcomeState::Loss) => "runs whose commits are a loss",
@@ -447,7 +449,9 @@ impl OutcomesOutput {
             totals: ScopeOutput::of(all)?,
             parts: PartsOutput(parts),
             runs,
-            kinds: kinds.map(|(states, rules)| KindsOutput::of(states, rules)),
+            kinds: kinds
+                .map(|(states, rules)| KindsOutput::of(states, rules))
+                .transpose()?,
             unreadable_records,
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),

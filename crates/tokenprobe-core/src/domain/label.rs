@@ -3,7 +3,9 @@
 //!
 //! ```text
 //! Labels::new(kept*)        each session's labels in one chain, from the one
-//!                           that follows none  | BrokenLabels
+//!                           that follows none
+//!   two labels follow the same one         -> BrokenLabels (Branch)
+//!   labels the chain does not reach        -> BrokenLabels (Unreached)
 //! Labels::of(session)       the last label of the chain, or none
 //!
 //! AdmittedLabel::of(session, text, made_at, calls, labels)
@@ -21,8 +23,9 @@
 //! Invariants:
 //!
 //! - Whether the labels of a session are one chain is [`Labels::new`] alone. A
-//!   label that follows none kept for its session is refused as a whole, never
-//!   skipped.
+//!   label that follows none kept for its session, or two labels that follow
+//!   the same one, are refused as a whole, never skipped: no label is dropped
+//!   unseen.
 //! - Which label a session has now is [`Labels::of`] alone.
 //! - Whether a label is accepted is [`AdmittedLabel::of`] alone; whether a
 //!   label found under the same name is the same is [`AdmittedLabel::against`]
@@ -34,8 +37,9 @@
 //!
 //! - [`LabelRefused`]: the label is not accepted; each variant's message says
 //!   what to do.
-//! - [`BrokenLabels`]: labels follow one that is not kept. Move the files it
-//!   names out of the ledger, or restore the label they follow from a backup.
+//! - [`BrokenLabels`]: labels follow one that is not kept, or two labels follow
+//!   the same one ([`Breakage`]). Its message says which files to move out of
+//!   the ledger, or to restore from a backup.
 //! - [`LabelKeyError`]: a stored key is not 64 lowercase hexadecimal
 //!   characters.
 
@@ -163,25 +167,65 @@ impl KeptLabel {
     }
 }
 
-/// Labels that follow one that is not kept for their session.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the labels of the session {session} are not one chain: {} follow a label that is not \
-     kept; move these label files out of the ledger, or restore the label they follow from a \
-     backup",
-    keys.iter().map(LabelKey::to_hex).collect::<Vec<_>>().join(", ")
-)]
+/// How the labels of a session fail to be one chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Breakage {
+    /// Labels follow one that is not kept, so the chain from the first label
+    /// does not reach them.
+    Unreached,
+    /// Two labels or more follow the same label (or none), so the chain
+    /// branches and no one label is the last.
+    Branch,
+}
+
+/// Labels of a session that are not one chain: they follow a label that is not
+/// kept, or two of them follow the same label.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenLabels {
     session: String,
+    breakage: Breakage,
     keys: Vec<LabelKey>,
 }
 
 impl BrokenLabels {
-    /// The keys of the labels that are not in the chain.
+    /// The keys of the labels that are not in the chain, or that branch it.
     pub fn keys(&self) -> &[LabelKey] {
         &self.keys
     }
+
+    /// How the chain is broken.
+    pub fn breakage(&self) -> Breakage {
+        self.breakage
+    }
 }
+
+impl fmt::Display for BrokenLabels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = self
+            .keys
+            .iter()
+            .map(LabelKey::to_hex)
+            .collect::<Vec<_>>()
+            .join(", ");
+        match self.breakage {
+            Breakage::Unreached => write!(
+                f,
+                "the labels of the session {} are not one chain: {keys} follow a label that is \
+                 not kept; move these label files out of the ledger, or restore the label they \
+                 follow from a backup",
+                self.session
+            ),
+            Breakage::Branch => write!(
+                f,
+                "the labels of the session {} are not one chain: {keys} follow the same label; \
+                 move all of these label files but one out of the ledger",
+                self.session
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BrokenLabels {}
 
 /// The labels of the ledger, in one chain for each session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -195,8 +239,9 @@ impl Labels {
     ///
     /// # Errors
     ///
-    /// [`BrokenLabels`]: a session has labels that the chain from its first
-    /// label does not reach.
+    /// [`BrokenLabels`]: a session has two labels that follow the same label
+    /// ([`Breakage::Branch`]), or labels that the chain from its first label
+    /// does not reach ([`Breakage::Unreached`]).
     pub fn new(kept: Vec<KeptLabel>) -> Result<Labels, BrokenLabels> {
         let mut by_session: BTreeMap<SessionId, Vec<KeptLabel>> = BTreeMap::new();
         for label in kept {
@@ -207,9 +252,21 @@ impl Labels {
         }
         let mut chains = BTreeMap::new();
         for (session, labels) in by_session {
-            let mut next: BTreeMap<Option<LabelKey>, KeptLabel> = labels
+            let mut by_after: BTreeMap<Option<LabelKey>, Vec<KeptLabel>> = BTreeMap::new();
+            for label in labels {
+                by_after.entry(label.label.after).or_default().push(label);
+            }
+            if let Some(branch) = by_after.values().find(|followers| followers.len() > 1) {
+                let keys: BTreeSet<LabelKey> = branch.iter().map(|label| label.key).collect();
+                return Err(BrokenLabels {
+                    session: session.as_str().to_owned(),
+                    breakage: Breakage::Branch,
+                    keys: keys.into_iter().collect(),
+                });
+            }
+            let mut next: BTreeMap<Option<LabelKey>, KeptLabel> = by_after
                 .into_iter()
-                .map(|label| (label.label.after, label))
+                .filter_map(|(after, mut followers)| followers.pop().map(|label| (after, label)))
                 .collect();
             let mut chain = Vec::new();
             let mut after = None;
@@ -221,6 +278,7 @@ impl Labels {
                 let keys: BTreeSet<LabelKey> = next.values().map(|label| label.key).collect();
                 return Err(BrokenLabels {
                     session: session.as_str().to_owned(),
+                    breakage: Breakage::Unreached,
                     keys: keys.into_iter().collect(),
                 });
             }
@@ -385,8 +443,34 @@ mod tests {
             kept(4, "s1", Some(9), "fix"),
         ])
         .expect_err("not one chain");
+        assert_eq!(error.breakage(), Breakage::Unreached);
         assert_eq!(error.keys(), &[LabelKey::from_sha256(&[4; 32])]);
         assert!(error.to_string().contains(&"04".repeat(32)));
+    }
+
+    #[test]
+    fn two_labels_that_follow_the_same_one_break_the_chain_and_none_is_dropped() {
+        let error = Labels::new(vec![
+            kept(1, "s1", None, "feature"),
+            kept(2, "s1", Some(1), "fix"),
+            kept(3, "s1", Some(1), "research"),
+        ])
+        .expect_err("a branch");
+        assert_eq!(error.breakage(), Breakage::Branch);
+        assert_eq!(
+            error.keys(),
+            &[
+                LabelKey::from_sha256(&[2; 32]),
+                LabelKey::from_sha256(&[3; 32])
+            ]
+        );
+        assert!(error.to_string().contains(&"03".repeat(32)));
+        let first = Labels::new(vec![
+            kept(1, "s1", None, "feature"),
+            kept(2, "s1", None, "fix"),
+        ])
+        .expect_err("two first labels");
+        assert_eq!(first.breakage(), Breakage::Branch);
     }
 
     #[test]

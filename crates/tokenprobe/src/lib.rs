@@ -810,9 +810,19 @@
 //! of each state by the kind of work of their run (REQ-26): each kind the rules
 //! list, `unclassified`, `mixed` for a run whose calls are of several kinds, and
 //! `no_calls` for a commit whose run has no call in the range. The counts of all
-//! kinds add up to `states`. In the JSON it is `kinds`, `null` without the
-//! option: `rules` (`id`, `version`, `date`, `sha256`) and `by_kind`, a count of
-//! each state for each kind.
+//! kinds add up to `states`. It also splits the calls of each kind of work
+//! (each kind the rules list, then `unclassified`; a call has one kind, so
+//! there is no `mixed` here) by the outcome part of their run, with the tokens
+//! and cost of each, so that the outcome yield of a kind (REQ-26) is its
+//! `yield` part, under the definition the output names. The parts of a kind add
+//! up to that kind's calls in `classes` for the same range and rules, and all
+//! the kinds' parts add up to `parts`. The text writes them after the counts,
+//! under `calls by kind and by the state of their run:`, each kind's parts
+//! labelled as `parts` is. In the JSON it is `kinds`, `null` without the option:
+//! `rules` (`id`, `version`, `date`, `sha256`), `by_kind`, a count of each state
+//! for each kind, and `calls_by_kind`, for each kind an object with one member
+//! for each part (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`),
+//! each the figures of those calls written as in `links`.
 //!
 //! ## `label <SESSION> <LABEL>`
 //!
@@ -870,11 +880,16 @@
 //!
 //! With `--json` it is one object (`v` 1), its shape fixed in
 //! `src/cli/output/classes.rs`: `ledger`, `session`, `rules` (`id`, `version`,
-//! `date`, `sha256`), `totals`, `kinds` (each kind in the order of the rules, then
-//! `unclassified`, each with its `kind` and its figures), `shares` (`direct`,
-//! `indirect`, `unclassified`), `runs` (each with its `session`, `run` and `kind`,
-//! `mixed` for a run of several kinds), `unreadable_records` and `cost`, the
-//! figures written as in `links`. The kinds add up to `totals`, and so do the
+//! `date`, `sha256`), `kind_sources` (what the kinds of the calls were read
+//! with, as `reconcile` writes it), `totals`, `kinds` (each kind in the order of
+//! the rules, then `unclassified`, each with its `kind` and its figures),
+//! `shares` (`direct`, `indirect`, `unclassified`), `runs` (each with its
+//! `session`, `run` and `kind`, `mixed` for a run of several kinds), `labels`
+//! (an object of the label each session with a call in the range has now, which
+//! is the one the rules read, by the session's id; `{}` when none has one),
+//! `unreadable_records` and `cost`, the figures written as in `links`. The text
+//! writes the kind sources after the rules, as `call kinds read by:` lines, and
+//! each label last, as `label: the session <id> is labelled <label>`. The kinds add up to `totals`, and so do the
 //! shares; both are those of `report` for the same range. Figures under rules of
 //! another `id`, `version` or `sha256` are not to be put against each other.
 //!
@@ -1420,7 +1435,7 @@
 //! |------|---------|
 //! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified is no answer of no), and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`, `classes` or `export` finds no ledger at the location, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --classes` cannot be read or are not valid, `classes` is given neither or both of `--rules` and `--template`, a label file cannot be read back or labels follow one that is not kept, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` cannot be read or is not valid, `outcomes` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` is not `OWNER/NAME`, the outcomes cannot be worked out (what `links` reads cannot be read, or the clock that gives the time of the judgement fails; evidence that cannot be read is not this: the commit is `unknown`, and the code is 0), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`, `classes` or `export` finds no ledger at the location, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --classes` cannot be read or are not valid, `classes` is given neither or both of `--rules` and `--template`, a label file cannot be read back or labels follow one that is not kept, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` cannot be read or is not valid, `outcomes` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` is not `OWNER/NAME`, the outcomes cannot be worked out (what `links` reads cannot be read, or the clock that gives the time of the judgement fails; evidence that cannot be read is not this: the commit is `unknown`, and the code is 0), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.

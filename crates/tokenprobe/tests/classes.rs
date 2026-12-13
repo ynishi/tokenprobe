@@ -138,6 +138,81 @@ fn without_labels_the_template_leaves_every_call_unclassified_and_direct() {
     assert_each_axis_adds_up(&doc);
     let report = document(&in_ledger(&ledger, true, &["report"]));
     assert_eq!(doc["totals"]["tokens"], report["totals"]["tokens"]);
+    assert_eq!(doc["labels"], serde_json::json!({}));
+}
+
+#[test]
+fn the_json_names_what_the_kinds_were_read_with_and_the_label_of_each_session() {
+    let (_, ledger) = imported("sources_and_labels");
+    document(&in_ledger(&ledger, true, &["label", SESSION_A, "feat"]));
+    document(&in_ledger(&ledger, true, &["label", SESSION_A, "fix"]));
+    let doc = document(&in_ledger(
+        &ledger,
+        true,
+        &["classes", "--template", "conventional"],
+    ));
+    // The label a session has now, the last one, and only the sessions with one.
+    assert_eq!(doc["labels"], serde_json::json!({ SESSION_A: "fix" }));
+    // The kind sources are written as `reconcile` writes them.
+    let sources = doc["kind_sources"].as_array().expect("a list");
+    for source in sources {
+        assert!(source["adapter"]["name"].is_string(), "{source}");
+        assert!(source["adapter"]["version"].is_string(), "{source}");
+        assert!(source["measured_with"].is_string(), "{source}");
+    }
+    let reconcile = in_ledger(&ledger, true, &["reconcile"]);
+    let reconciled: Value =
+        serde_json::from_str(&reconcile.stdout).expect("standard output is one JSON document");
+    assert_eq!(doc["kind_sources"], reconciled["kind_sources"]);
+
+    let run = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| line == format!("label: the session {SESSION_A} is labelled fix")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
+    let dir = fresh_dir("before_ledger");
+    let absent = dir.join("absent");
+    let rules = dir.join("bad.json");
+    fs::write(
+        &rules,
+        r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [{"when": {}, "kind": "a"}], "share_rules": []}"#,
+    )
+    .expect("written");
+    let cases: [(&[&str], &str); 4] = [
+        (&["classes", "--rules", text_of(&rules)], "names no member"),
+        (
+            &[
+                "outcomes",
+                "--template",
+                "tag",
+                "--classes",
+                text_of(&rules),
+            ],
+            "names no member",
+        ),
+        (&["label", SESSION_A, ""], "the label given is not valid"),
+        (
+            &["label", "", "fix"],
+            "the session id given to label is not valid",
+        ),
+    ];
+    for (arguments, about) in cases {
+        let line = failure(&in_ledger(&absent, false, arguments));
+        // The error is about what was written, not that there is no ledger,
+        // and no ledger is made.
+        assert!(line.contains(about), "{arguments:?}: {line}");
+        assert!(!line.contains("no ledger"), "{arguments:?}: {line}");
+        assert!(!line.contains("--session"), "{arguments:?}: {line}");
+        assert!(!absent.exists(), "{arguments:?}");
+    }
 }
 
 #[test]

@@ -68,7 +68,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
-use crate::app::classes::{ClassPorts, ReadClassesError, classes};
+use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
@@ -82,7 +82,7 @@ use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
-use crate::domain::classify::{ClassAccount, ClassRules};
+use crate::domain::classify::ClassRules;
 use crate::domain::ids::SessionId;
 use crate::domain::label::{LabelText, Labels};
 use crate::domain::link::correction::Proposal;
@@ -333,14 +333,15 @@ impl Ledger {
         read_labels(&self.files)
     }
 
-    /// The calls of `scope` classified under `rules`, priced as `pricing` says.
-    /// Nothing is written.
+    /// The calls of `scope` classified under `rules`, priced as `pricing` says,
+    /// with the calls the account was made from and what their kinds were read
+    /// with (REQ-27). Nothing is written.
     pub fn classes(
         &self,
         scope: &Scope,
         rules: ClassRules,
         pricing: &Pricing<'_>,
-    ) -> Result<ClassAccount, ReadClassesError> {
+    ) -> Result<ReadClasses, ReadClassesError> {
         classes(
             &ClassPorts {
                 store: &self.files,

@@ -1,6 +1,7 @@
 //! `outcomes`: judges each commit linked to a run under an outcome definition,
-//! and splits the calls by the state of their run (REQ-13, REQ-15, REQ-17,
-//! REQ-18, REQ-20, REQ-27, REQ-32, REQ-35; ADR-28, ADR-81).
+//! and splits the calls by the state of their run, and with rules of
+//! classification by their kind of work too (REQ-13, REQ-15, REQ-17, REQ-18,
+//! REQ-20, REQ-26, REQ-27, REQ-32, REQ-35; ADR-28, ADR-81).
 //!
 //! ```text
 //! --template NAME --print ─> the template's text            (no ledger opened)
@@ -10,7 +11,8 @@
 //! --repository DIR (default: the current directory) ─> GitEvidence
 //! --classes FILE | --classes-template NAME ─> ClassRules   (read before the ledger)
 //! Ledger::outcomes(scope, definition, pricing, git, github) ─> OutcomeAccount
-//! Ledger::classes(scope, rules, pricing) ─> KindStates::of(classes, outcomes)  (with rules)
+//! Ledger::classes(scope, rules, pricing) ─> ReadClasses                  (with rules)
+//!   KindStates::of(account, outcomes, calls, pricing) ─> counts and figures by kind
 //!                                                         ─> OutcomesOutput ─> text | JSON
 //! ```
 //!
@@ -118,13 +120,15 @@ pub(super) fn run(
         .outcomes(&range, &definition, &pricing, &repository, pull_requests)
         .map_err(CliError::Outcomes)?;
     // The kind of each run is worked out over the same range as the outcomes,
-    // so that every commit judged is counted under the kind of its run.
+    // so that every commit judged is counted under the kind of its run, and
+    // every call of the range under its kind and the part of its run.
     let kinds = rules
         .map(|rules| {
-            ledger
+            let read = ledger
                 .classes(&range, rules, &pricing)
-                .map(|classes| (KindStates::of(&classes, &account), classes))
-                .map_err(CliError::Classes)
+                .map_err(CliError::Classes)?;
+            let states = KindStates::of(read.account(), &account, read.calls(), &pricing)?;
+            Ok::<_, CliError>((states, read))
         })
         .transpose()?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
@@ -134,7 +138,7 @@ pub(super) fn run(
         &account,
         kinds
             .as_ref()
-            .map(|(states, classes)| (states, classes.rules())),
+            .map(|(states, read)| (states, read.account().rules())),
         asked.github,
         unreadable_records,
     )?;

@@ -496,6 +496,29 @@ fn with_rules_the_commits_of_each_state_are_counted_by_the_kind_of_their_run() {
             .sum();
         assert_eq!(sum, number(&doc["states"][state]), "{state}");
     }
+    // The calls of each kind are split by the part of their run (REQ-26): the
+    // kinds' figures of a part add up to that part, tokens included.
+    let calls_by_kind = kinds["calls_by_kind"].as_object().expect("an object");
+    assert!(calls_by_kind.contains_key("fix"), "{calls_by_kind:?}");
+    assert!(
+        calls_by_kind.contains_key("unclassified"),
+        "{calls_by_kind:?}"
+    );
+    assert!(!calls_by_kind.contains_key("mixed"), "{calls_by_kind:?}");
+    for part in PARTS {
+        let of_kinds: Vec<Value> = calls_by_kind
+            .values()
+            .map(|parts| figures_of(&parts[part]))
+            .collect();
+        assert_adds_up(
+            &figures_of(&doc["parts"][part]),
+            &of_kinds,
+            &format!("the kinds of {part}"),
+        );
+    }
+    // Session A's main run made the commit on main, which is a yield, and
+    // session A is unclassified.
+    assert!(number(&calls_by_kind["unclassified"]["yield"]["calls"]) > 0);
     let without = document(&in_ledger(
         &ledger,
         true,
@@ -649,6 +672,46 @@ fn the_text_names_the_definition_the_time_and_each_commits_basis() {
 }
 
 #[test]
+fn with_rules_the_text_shows_the_figures_of_each_kind_by_the_state_of_its_runs() {
+    let (ledger, repo, definition) = built("kinds_text");
+    document(&in_ledger(&ledger, true, &["label", SESSION_B, "fix"]));
+    let run = in_ledger(
+        &ledger,
+        false,
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&definition),
+            "--repository",
+            text_of(&repo.dir),
+            "--classes-template",
+            "conventional",
+        ],
+    );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines.contains(&"commits by the kind of their run:"));
+    let start = lines
+        .iter()
+        .position(|line| *line == "calls by kind and by the state of their run:")
+        .unwrap_or_else(|| panic!("the kinds section is written: {}", run.stdout));
+    let section = &lines[start..];
+    for kind in ["fix", "unclassified"] {
+        let at = section
+            .iter()
+            .position(|line| *line == format!("  kind {kind}:"))
+            .unwrap_or_else(|| panic!("kind {kind} is written: {}", run.stdout));
+        assert_eq!(section[at + 1], "    runs whose commits are a yield:");
+        assert!(
+            section[at + 2].starts_with("      calls: "),
+            "{}",
+            section[at + 2]
+        );
+    }
+    assert!(section.contains(&"    runs with no linked commit (not attributed):"));
+}
+
+#[test]
 fn each_template_is_read_and_judged() {
     let (ledger, repo, _) = built("templates");
     for name in TEMPLATE_NAMES {
@@ -748,8 +811,14 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
     let missing = dir.join("missing.json");
     let table = dir.join("prices.json");
     fs::write(&table, "this is not a price table").expect("written");
+    let rules = dir.join("rules.json");
+    fs::write(
+        &rules,
+        r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [{"when": {}, "kind": "a"}], "share_rules": []}"#,
+    )
+    .expect("written");
 
-    let cases: [(&[&str], &str); 6] = [
+    let cases: [(&[&str], &str); 7] = [
         (&["outcomes", "--definition", text_of(&wrong)], "estimates"),
         (
             &["outcomes", "--definition", text_of(&missing)],
@@ -773,6 +842,16 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
         (
             &["outcomes", "--template", "tag", "--prices", text_of(&table)],
             "price table",
+        ),
+        (
+            &[
+                "outcomes",
+                "--template",
+                "tag",
+                "--classes",
+                text_of(&rules),
+            ],
+            "names no member",
         ),
     ];
     for (arguments, about) in cases {

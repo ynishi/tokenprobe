@@ -65,8 +65,10 @@
 //!   is recorded: the exit code is 2 as for every error of a command, and the
 //!   message says to look at `links` before running the command again, which
 //!   adds the same correction to the chain once more.
-//! - `LabelText`: the word given to `label` is not an id (empty, too long, or
-//!   with a control character). It is found before the ledger is opened.
+//! - `LabelSession`, `LabelText`: the session or the word given to `label` is
+//!   not an id (empty, too long, or with a control character). They are found
+//!   before the ledger is opened. The session is the first argument of `label`,
+//!   not `--session`, and the message says so.
 //! - `Label`: the label is not recorded. The source says why: the ledger has no
 //!   call of the session, another label was recorded at the same time and the
 //!   command is to be run again, a label file cannot be read back or the labels
@@ -74,13 +76,17 @@
 //!   ledger), or a store or the clock failed. Nothing is written when the ledger
 //!   does not accept the label.
 //! - `LabelRecorded`: the label was written, and the labels could not be read
-//!   again to show it; as `Recorded` is for a correction.
+//!   again to show it; as `Recorded` is for a correction. The message says to
+//!   look at the labels `classes` writes (under any rules) before running the
+//!   command again.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
 //! - `Rules`: the file given to `--rules` or `--classes` cannot be read, or is
 //!   not rules of classification. The message names the file and the member.
-//! - `RulesChoice`: `classes` was given neither `--rules` nor `--template`, or
-//!   both; or `outcomes` was given both `--classes` and `--classes-template`.
+//! - `RulesChoice`: `classes` was given neither `--rules` nor `--template`.
+//!   Both of them, or both `--classes` and `--classes-template` of `outcomes`,
+//!   never reach it: the argument parser refuses them first, as a usage error
+//!   (exit code 2). `outcomes` without either option classifies nothing.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it
@@ -222,6 +228,9 @@ pub(crate) enum CliError {
          more"
     )]
     Recorded(#[source] CorrectError),
+    /// The session given to `label` is not an id the ledger accepts.
+    #[error("the session id given to label is not valid")]
+    LabelSession(#[source] IdError),
     /// The word given to `label` is not one the ledger accepts.
     #[error("the label given is not valid")]
     LabelText(#[source] IdError),
@@ -231,8 +240,9 @@ pub(crate) enum CliError {
     Label(#[source] LabelError),
     /// The label is recorded, and the labels cannot be read again to show it.
     #[error(
-        "the label is recorded, but what was recorded cannot be read back; look at what \
-         `classes` says before running the command again, which adds the same label once more"
+        "the label is recorded, but what was recorded cannot be read back; look at the labels \
+         `tokenprobe classes` writes before running the command again, which adds the same \
+         label once more"
     )]
     LabelRecorded(#[source] LabelError),
     /// The calls of the ledger cannot be classified.
@@ -327,6 +337,28 @@ mod tests {
         assert_eq!(
             error.line(),
             "the session id given to --session is not valid: an id cannot be empty"
+        );
+    }
+
+    #[test]
+    fn a_session_given_to_label_is_not_said_to_be_given_to_the_session_option() {
+        let error = CliError::LabelSession(IdError::Empty);
+        assert_eq!(
+            error.line(),
+            "the session id given to label is not valid: an id cannot be empty"
+        );
+        assert!(!error.line().contains("--session"));
+    }
+
+    #[test]
+    fn a_label_written_and_not_read_back_points_to_the_labels_of_classes() {
+        let error = CliError::LabelRecorded(LabelError::Lost);
+        assert!(
+            error
+                .line()
+                .starts_with("the label is recorded, but what was recorded cannot be read back; look at the labels `tokenprobe classes` writes"),
+            "{}",
+            error.line()
         );
     }
 

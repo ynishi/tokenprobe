@@ -313,16 +313,26 @@ pub const fn share_slot(slot: ShareSlot) -> &'static str {
     }
 }
 
-/// What the output writes for a call no row of an axis covers, and for a run
-/// whose calls are of more than one kind ([`MIXED`]); neither can be the name of
-/// a kind a rules file lists, which [`crate::infra::classes`] refuses.
+/// What the output writes for a call no row of an axis covers: on the axis of
+/// kinds [`KindSlot::Unclassified`](crate::domain::classify::KindSlot::Unclassified),
+/// on the axis of shares [`ShareSlot::Unclassified`]. A run, and a commit of
+/// that run, all of whose calls no kind row covers is of this kind too.
+///
+/// It, [`MIXED`] and [`NO_CALLS`] are what the output writes where no kind is,
+/// so none of the three can be the name of a kind a rules file lists, which
+/// [`crate::infra::classes`] refuses.
 pub const UNCLASSIFIED: &str = "unclassified";
 
-/// What the output writes for a run whose calls are of more than one kind.
+/// What the output writes for the kind of a run whose calls are in more than
+/// one place on the axis of kinds, unclassified counted as one
+/// ([`RunKind::Mixed`](crate::domain::classify::RunKind::Mixed)), and for a
+/// commit of such a run.
 pub const MIXED: &str = "mixed";
 
-/// What the output writes for the kind of a commit whose run has no call in the
-/// range.
+/// What the output writes for the kind of a judged commit whose run has no call
+/// in the range: a link to a run the ledger has no call of, or a run outside
+/// the range ([`UnitKind::NoCalls`](crate::domain::classify::UnitKind::NoCalls)).
+/// No call is of this kind.
 pub const NO_CALLS: &str = "no_calls";
 
 /// The name of a pull request's state, as a definition's file writes it.

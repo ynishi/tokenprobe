@@ -61,14 +61,14 @@
 //! | member | holds when |
 //! |--------|------------|
 //! | `run` | `main`: the call is of the main run; `agent`: of an agent's run |
-//! | `agent` | the call's observations name exactly this agent (its type, such as `Explore`); a call whose observations name two is covered by no row with `agent` |
+//! | `agent` | the call's observations name exactly this agent (its type, such as `Explore`); a call whose observations name two is covered by no row with `agent`; `custom` is refused, being what Claude Code's events say of every agent the user defined, which is read as no name on an event |
 //! | `model` | the call's model is exactly this |
 //! | `model_prefix` | the call's model starts with this, not empty |
 //! | `purpose` | the call's event says it was for exactly this (such as `compact`); a call no event observed says nothing |
 //! | `label` | the session's label, given with `tokenprobe label`, is exactly this |
 //!
 //! Nothing a rule reads is content of the work: no prompt, message, command or
-//! path (REQ-35). A call no row of an axis covers is unclassified on that axis,
+//! path (ADR-27). A call no row of an axis covers is unclassified on that axis,
 //! and is counted as such, never folded into a kind or a share (REQ-25): there is
 //! no row of last resort, and a condition that names nothing is refused.
 //!
@@ -92,7 +92,8 @@
 //! - `Io`: the file cannot be read. Check the path given to `--rules`.
 //! - `Format`: not JSON, not an object, a member missing, unknown, written as
 //!   `null` or of another type, another `v`, a `run` or a `share` that is not
-//!   one, a condition that names nothing or an empty `model_prefix`, no kind, a
+//!   one, a condition that names nothing, an empty `model_prefix` or the agent
+//!   `custom`, no kind, a
 //!   kind written twice or reserved, or a row that gives a kind not listed.
 //! - `Id`: `id`, `version`, a kind, an agent, a model or a label is not an id.
 //! - `Time`: `date` is not a day the calendar has.
@@ -110,6 +111,7 @@ use crate::domain::classify::{
 };
 use crate::domain::ids::{IdError, ModelId};
 use crate::domain::label::LabelText;
+use crate::infra::claude_code::GENERIC_AGENT;
 use crate::infra::object::Obj;
 use crate::infra::rfc3339::{TimeTextError, parse_date};
 use crate::infra::wire_names;
@@ -325,6 +327,13 @@ fn condition_of(
             source,
         }
     };
+    if text(&when.agent).as_deref() == Some(GENERIC_AGENT) {
+        return Err(refused(format!(
+            "`agent` is \"{GENERIC_AGENT}\", which Claude Code's events say of every agent the \
+             user defined and which is read there as no name, so the row would not hold of a \
+             call seen by its event; name the agent's own type"
+        )));
+    }
     let agent = text(&when.agent)
         .map(|name| AgentName::try_from(name.as_str()).map_err(id_at("agent")))
         .transpose()?;
@@ -476,10 +485,10 @@ mod tests {
             label: Some(&fix),
         });
         assert_eq!(
-            rules.kind_name(in_fix.kind).map(KindName::as_str),
+            rules.kind_name(in_fix.kind()).map(KindName::as_str),
             Some("fix")
         );
-        assert_eq!(in_fix.share, ShareSlot::Share(Share::Direct));
+        assert_eq!(in_fix.share(), ShareSlot::Share(Share::Direct));
         let unlabelled = rules.classify(&CallTraits {
             run: RunPlace::Agent,
             agents: &explore,
@@ -488,7 +497,7 @@ mod tests {
             label: None,
         });
         assert_eq!(
-            rules.kind_name(unlabelled.kind).map(KindName::as_str),
+            rules.kind_name(unlabelled.kind()).map(KindName::as_str),
             Some("research")
         );
         let main = rules.classify(&CallTraits {
@@ -498,8 +507,8 @@ mod tests {
             purpose: Some("compact"),
             label: None,
         });
-        assert_eq!(main.kind, KindSlot::Unclassified);
-        assert_eq!(main.share, ShareSlot::Share(Share::Indirect));
+        assert_eq!(main.kind(), KindSlot::Unclassified);
+        assert_eq!(main.share(), ShareSlot::Share(Share::Indirect));
     }
 
     fn with(kinds: &str, kind_rules: &str, share_rules: &str) -> String {
@@ -567,6 +576,32 @@ mod tests {
             .contains("share_rules[0]")
         );
         assert!(!reason(&with(r#""a""#, "", "").replace(r#", "share_rules": []"#, "")).is_empty());
+    }
+
+    #[test]
+    fn a_row_that_names_the_generic_agent_is_refused_and_named_where_it_is() {
+        let refused = reason(&with(
+            r#""a""#,
+            r#"{"when": {"run": "agent"}, "kind": "a"}, {"when": {"agent": "custom"}, "kind": "a"}"#,
+            "",
+        ));
+        assert!(refused.contains("`kind_rules[1].when`"), "{refused}");
+        assert!(refused.contains("\"custom\""), "{refused}");
+        let refused = reason(&with(
+            r#""a""#,
+            "",
+            r#"{"when": {"agent": "custom", "run": "agent"}, "share": "direct"}"#,
+        ));
+        assert!(refused.contains("`share_rules[0].when`"), "{refused}");
+        // Another name, "Custom" included, is a name.
+        assert!(
+            of(&with(
+                r#""a""#,
+                r#"{"when": {"agent": "Custom"}, "kind": "a"}"#,
+                ""
+            ))
+            .is_ok()
+        );
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! --template NAME --print ─> the template's text        (no ledger opened)
 //! --rules FILE | --template NAME ─> ClassRules          (read before the ledger)
 //! --prices FILE ─> Pricing                              (read before the ledger)
-//! Ledger::classes(scope, rules, pricing) ─> ClassAccount ─> ClassesOutput ─> text | JSON
+//! Ledger::classes(scope, rules, pricing) ─> ReadClasses ─> ClassesOutput ─> text | JSON
+//!   (the account, the kind sources, the current label of each session)
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -105,10 +106,10 @@ pub(super) fn run(
         .ok_or_else(|| CLASSES_OPTIONS.refused())?;
     let table = read_table(asked.prices)?;
     let (location, ledger) = open_existing(args, environment, platform)?;
-    let account = ledger
+    let read = ledger
         .classes(&scope(session.as_ref()), rules, &pricing_of(table.as_ref()))
         .map_err(CliError::Classes)?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
-    let output = ClassesOutput::new(location, session.as_ref(), &account, unreadable_records)?;
+    let output = ClassesOutput::new(location, session.as_ref(), &read, unreadable_records)?;
     render(args.json, &output, ClassesOutput::text).map(Finished::done)
 }

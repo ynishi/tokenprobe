@@ -314,6 +314,34 @@ impl Clock for FixedClock {
     }
 }
 
+/// A clock that always answers the same, and counts how often it was read.
+pub(crate) struct CountingClock {
+    answer: Result<Timestamp, ClockError>,
+    reads: AtomicU64,
+}
+
+impl CountingClock {
+    /// A clock that says `answer` every time.
+    pub(crate) fn new(answer: Result<Timestamp, ClockError>) -> Self {
+        Self {
+            answer,
+            reads: AtomicU64::new(0),
+        }
+    }
+
+    /// How many times it was read.
+    pub(crate) fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for CountingClock {
+    fn now(&self) -> Result<Timestamp, ClockError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.answer
+    }
+}
+
 /// What a [`FakeRepository`] was asked, and in which order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Asked {
@@ -767,10 +795,70 @@ impl FakeCorrectionStore {
     }
 }
 
-/// A store of labels over a list, which names the n-th label it keeps by n.
+/// A store of labels over a list, which names the n-th label it keeps by n and
+/// counts the puts. Like [`FakeCorrectionStore`], it can be told to hide what it
+/// holds from the first read, as a store does for a command that read before
+/// another wrote, to fail or find none from a read on, and to fail every put.
 #[derive(Default)]
 pub(crate) struct FakeLabelStore {
     kept: Mutex<Vec<KeptLabel>>,
+    puts: AtomicU64,
+    reads: AtomicU64,
+    /// What the first read does not see.
+    hidden_from_first_read: Vec<KeptLabel>,
+    /// The read, counted from 0, from which every read fails.
+    failing_from_read: Option<u64>,
+    /// The read, counted from 0, from which every read finds none.
+    forgetting_from_read: Option<u64>,
+    /// Every put fails, and keeps nothing.
+    failing_put: bool,
+}
+
+impl FakeLabelStore {
+    /// A store that holds `ahead`, and that the first read does not see: another
+    /// command wrote it after that read.
+    pub(crate) fn racing(ahead: KeptLabel) -> Self {
+        Self {
+            kept: Mutex::new(vec![ahead.clone()]),
+            hidden_from_first_read: vec![ahead],
+            ..Self::default()
+        }
+    }
+
+    /// A store whose reads fail from the `n`-th, counted from 0.
+    pub(crate) fn failing_from_read(n: u64) -> Self {
+        Self {
+            failing_from_read: Some(n),
+            ..Self::default()
+        }
+    }
+
+    /// A store that finds none from the `n`-th read, counted from 0, whatever it
+    /// holds.
+    pub(crate) fn forgetting_from_read(n: u64) -> Self {
+        Self {
+            forgetting_from_read: Some(n),
+            ..Self::default()
+        }
+    }
+
+    /// A store whose every put fails and keeps nothing.
+    pub(crate) fn failing_put() -> Self {
+        Self {
+            failing_put: true,
+            ..Self::default()
+        }
+    }
+
+    /// The labels kept, in the order they were first kept.
+    pub(crate) fn kept(&self) -> Vec<KeptLabel> {
+        locked(&self.kept).clone()
+    }
+
+    /// How many times a label was put.
+    pub(crate) fn puts(&self) -> u64 {
+        self.puts.load(Ordering::SeqCst)
+    }
 }
 
 impl LabelStore for FakeLabelStore {
@@ -779,6 +867,10 @@ impl LabelStore for FakeLabelStore {
         label: &AdmittedLabel,
         _adapter: &AdapterId,
     ) -> Result<PutOutcome<KeptLabel>, StoreError> {
+        self.puts.fetch_add(1, Ordering::SeqCst);
+        if self.failing_put {
+            return Err(failure());
+        }
         let wanted = label.label();
         let mut kept = locked(&self.kept);
         let found = kept.iter().find(|held| {
@@ -797,27 +889,47 @@ impl LabelStore for FakeLabelStore {
     }
 
     fn labels(&self) -> Result<Vec<KeptLabel>, StoreError> {
-        Ok(locked(&self.kept).clone())
+        let read = self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.failing_from_read.is_some_and(|from| read >= from) {
+            return Err(failure());
+        }
+        if self.forgetting_from_read.is_some_and(|from| read >= from) {
+            return Ok(Vec::new());
+        }
+        let mut seen = locked(&self.kept).clone();
+        if read == 0 {
+            seen.retain(|held| !self.hidden_from_first_read.contains(held));
+        }
+        Ok(seen)
     }
 }
 
-/// A reader of agents' names that says the name it was told for each request.
+/// A reader of agents' names that says the name it was told for each fact, and
+/// none for any other.
+///
+/// It is told a whole fact, as a real reader reads one: two observations of one
+/// request (an event and a record, or a stored one and one set apart under the
+/// same key) can carry different names, or one a name and the other none.
 #[derive(Default)]
 pub(crate) struct FakeTraits {
-    names: BTreeMap<RequestId, AgentName>,
+    names: Vec<(Fact, AgentName)>,
 }
 
 impl FakeTraits {
-    /// The same reader, saying `name` for the facts of `request_id`.
-    pub(crate) fn naming(mut self, request_id: RequestId, name: AgentName) -> Self {
-        self.names.insert(request_id, name);
+    /// The same reader, saying `name` for `fact`.
+    pub(crate) fn naming(mut self, fact: Fact, name: AgentName) -> Self {
+        self.names.retain(|(told, _)| told != &fact);
+        self.names.push((fact, name));
         self
     }
 }
 
 impl TraitReader for FakeTraits {
     fn agent_name(&self, fact: &Fact) -> Option<AgentName> {
-        self.names.get(fact.key().request_id()).cloned()
+        self.names
+            .iter()
+            .find(|(told, _)| told == fact)
+            .map(|(_, name)| name.clone())
     }
 }
 

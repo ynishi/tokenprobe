@@ -4,9 +4,11 @@
 //! the kind of their run (REQ-22, REQ-23, REQ-25, REQ-26, REQ-27).
 //!
 //! ```text
-//! ClassAccount ─ClassesOutput::new─> { rules, totals, kinds[], shares{}, runs[] }
+//! ReadClasses  ─ClassesOutput::new─> { rules, kind_sources[], totals, kinds[], shares{},
+//!                                      runs[], labels{ <session>: <label> } }
 //! LabelOutcome ─LabelOutput::new───> { kept: new | already, label }
-//! KindStates   ─KindsOutput::of────> { rules, by_kind{ <kind>: { <state>: n } } }
+//! KindStates   ─KindsOutput::of────> { rules, by_kind{ <kind>: { <state>: n } },
+//!                                      calls_by_kind{ <kind>: { <part>: figures } } }
 //! ```
 //!
 //! It writes what the core holds and decides nothing; every kind of the core is
@@ -14,19 +16,23 @@
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::app::label::LabelOutcome;
 use tokenprobe::domain::classify::{
-    ClassAccount, ClassRules, KindSlot, KindStates, RulesRef, RunKind, ShareSlot, UnitKind,
+    ClassRules, KindSlot, KindStates, RulesRef, RunKind, ShareSlot, UnitKind,
 };
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::label::KeptLabel;
-use tokenprobe::domain::outcome::OutcomeState;
+use tokenprobe::domain::outcome::{OutcomePart, OutcomeState};
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
 
 use super::links::ScopeOutput;
-use super::{ComputedStatus, CostOutput, Location, NOTICE, RunName, VERSION, ledger_line};
+use super::outcomes::part_label;
+use super::{
+    ComputedStatus, CostOutput, KindSourceOutput, Location, NOTICE, RunName, VERSION, ledger_line,
+};
 
 /// What names the rules (REQ-23).
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -102,6 +108,21 @@ struct RunKindOutput {
     kind: String,
 }
 
+/// The current label of each session, by the session's id, in the order the
+/// account gives them.
+#[derive(Debug, PartialEq, Eq)]
+struct LabelsOutput(Vec<(String, String)>);
+
+impl Serialize for LabelsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (session, label) in &self.0 {
+            map.serialize_entry(session, label)?;
+        }
+        map.end()
+    }
+}
+
 /// The result of `classes`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ClassesOutput {
@@ -109,22 +130,28 @@ pub(crate) struct ClassesOutput {
     ledger: Location,
     session: Option<String>,
     rules: RulesOutput,
+    /// What the kinds of the calls were read with, written as `reconcile`
+    /// writes it.
+    kind_sources: Vec<KindSourceOutput>,
     totals: ScopeOutput,
     kinds: Vec<KindOutput>,
     shares: SharesOutput,
     runs: Vec<RunKindOutput>,
+    /// The label each session of the range has now, which the rules read.
+    labels: LabelsOutput,
     unreadable_records: u64,
     cost: CostOutput,
 }
 
 impl ClassesOutput {
-    /// The output of `account`.
+    /// The output of what `read` holds.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
-        account: &ClassAccount,
+        read: &ReadClasses,
         unreadable_records: u64,
     ) -> Result<Self, TotalsError> {
+        let account = read.account();
         let rules = account.rules();
         let mut kinds = Vec::new();
         for slot in rules.kind_slots() {
@@ -151,10 +178,23 @@ impl ClassesOutput {
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             rules: RulesOutput::of(rules.reference()),
+            kind_sources: read
+                .kind_sources()
+                .iter()
+                .map(KindSourceOutput::of)
+                .collect(),
             totals: ScopeOutput::of(all)?,
             kinds,
             shares: SharesOutput(shares),
             runs,
+            labels: LabelsOutput(
+                account
+                    .labels()
+                    .map(|(session, label)| {
+                        (session.as_str().to_owned(), label.as_str().to_owned())
+                    })
+                    .collect(),
+            ),
             unreadable_records,
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
@@ -174,6 +214,8 @@ impl ClassesOutput {
             },
             self.rules.line(),
         ];
+        // What the kinds were read with comes before the figures that rest on it.
+        lines.extend(self.kind_sources.iter().map(KindSourceOutput::line));
         self.totals.lines(&mut lines, "");
         for kind in &self.kinds {
             lines.push(format!("kind {}:", kind.kind));
@@ -196,6 +238,9 @@ impl ClassesOutput {
                 run.session,
                 run.kind
             ));
+        }
+        for (session, label) in &self.labels.0 {
+            lines.push(format!("label: the session {session} is labelled {label}"));
         }
         lines.join("\n")
     }
@@ -296,15 +341,49 @@ impl Serialize for ByKind {
     }
 }
 
+/// The calls of one kind of work in each outcome part, every part written,
+/// named as `wire_names::outcome_part` names them.
+#[derive(Debug, PartialEq, Eq)]
+struct PartFigures(Vec<(OutcomePart, ScopeOutput)>);
+
+impl Serialize for PartFigures {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (part, scope) in &self.0 {
+            map.serialize_entry(wire_names::outcome_part(*part), scope)?;
+        }
+        map.end()
+    }
+}
+
+/// The calls of each kind of work by the outcome part of their run, every kind
+/// of the rules written, then `unclassified` (REQ-26).
+#[derive(Debug, PartialEq, Eq)]
+struct CallsByKind(Vec<(String, PartFigures)>);
+
+impl Serialize for CallsByKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (kind, parts) in &self.0 {
+            map.serialize_entry(kind, parts)?;
+        }
+        map.end()
+    }
+}
+
 /// What `outcomes --classes` adds.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct KindsOutput {
     rules: RulesOutput,
     by_kind: ByKind,
+    /// The tokens and cost of the calls of each kind in the runs of each
+    /// outcome part: the yield of a kind is its `yield` part, under the
+    /// definition the output names.
+    calls_by_kind: CallsByKind,
 }
 
 impl KindsOutput {
-    pub(super) fn of(states: &KindStates, rules: &ClassRules) -> Self {
+    pub(super) fn of(states: &KindStates, rules: &ClassRules) -> Result<Self, TotalsError> {
         let counts = |kind: UnitKind| {
             StateCounts(
                 OutcomeState::ALL
@@ -325,13 +404,23 @@ impl KindsOutput {
             counts(UnitKind::Run(RunKind::Mixed)),
         ));
         by_kind.push((wire_names::NO_CALLS.to_owned(), counts(UnitKind::NoCalls)));
-        Self {
+        let mut calls_by_kind = Vec::new();
+        for slot in rules.kind_slots() {
+            let mut parts = Vec::new();
+            for part in OutcomePart::ALL {
+                parts.push((part, ScopeOutput::of(states.figure(slot, part))?));
+            }
+            calls_by_kind.push((kind_name(rules, slot), PartFigures(parts)));
+        }
+        Ok(Self {
             rules: RulesOutput::of(rules.reference()),
             by_kind: ByKind(by_kind),
-        }
+            calls_by_kind: CallsByKind(calls_by_kind),
+        })
     }
 
-    /// The lines of the text: the rules, then each kind with its counts.
+    /// The lines of the text: the rules, each kind with its counts, then each
+    /// kind with the figures of its calls in each part.
     pub(super) fn lines(&self, lines: &mut Vec<String>) {
         lines.push(self.rules.line());
         lines.push("commits by the kind of their run:".to_owned());
@@ -342,6 +431,14 @@ impl KindsOutput {
                 .map(|(state, count)| format!("{} {count}", wire_names::outcome_state(*state)))
                 .collect();
             lines.push(format!("  {kind}: {}", said.join(", ")));
+        }
+        lines.push("calls by kind and by the state of their run:".to_owned());
+        for (kind, parts) in &self.calls_by_kind.0 {
+            lines.push(format!("  kind {kind}:"));
+            for (part, scope) in &parts.0 {
+                lines.push(format!("    {}:", part_label(*part)));
+                scope.lines(lines, "      ");
+            }
         }
     }
 }
