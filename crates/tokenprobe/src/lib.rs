@@ -82,7 +82,7 @@
 //! which rule decided it (`argument`, `environment` or `default`).
 //!
 //! `import` and `listen` create the directory when it does not exist. `report`,
-//! `reconcile` and `export` do not: a directory that does not exist is an error
+//! `reconcile`, `links` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -520,6 +520,169 @@
 //! input the ledger holds, as in `report`. It does not change the exit code: when
 //! it is not 0, an exit 0 means that every call that could be read agrees.
 //!
+//! ## `links [--session <ID>] [--estimates] [--prices <FILE>]`
+//!
+//! Lists which run made which commit and on what evidence, which commits are
+//! left unlinked and why, how much of the commits is linked, what could not be
+//! read, and the tokens and cost of the runs with a link and of the runs without
+//! one. A link is drawn from the commit sightings a hook keeps in the ledger
+//! (see Limitations for what writes them), never from the transcripts, and rests
+//! on a claim made by a sighting: a commit named in the output of a call, or
+//! added to a journal of HEAD during it, or both. The `strength` of a claim is
+//! that of its evidence alone, before any span is compared: a claim that is both
+//! is a record and every other claim is an estimate (ADR-61). That an entry is
+//! also held by another call's span is not in a claim's `strength`: the reason
+//! `spans_overlap` says it, and leaves the commit unlinked. By default only a
+//! record counts (ADR-11); `--estimates` counts an estimate too, and the output
+//! says which it counted, in `evidence`. The ledger must exist, as for `report`;
+//! `--prices` is that of `report`, and the table is read before the ledger is
+//! opened, where `report` reads it after: a table that is wrong is refused with
+//! no ledger touched.
+//!
+//! The links are worked out over every call and every sighting of the ledger,
+//! and `--session` keeps the commits that a sighting of that session claims,
+//! with the judgement the whole ledger gave them (ADR-77): a commit that another
+//! session also claims, or whose entry another session's span holds, is not
+//! linked in the range of the session either. The calls split into the runs with
+//! and without a link are the calls of the session (ADR-57). A commit that two
+//! sessions claim is in the range of both, so the shares of the sessions do not
+//! add up to the share of the whole ledger (see Limitations).
+//!
+//! A run has a link when a commit that counts is linked to it, whatever else it
+//! claimed: all the cost of the run is in the part `with_link`. A run that made
+//! no commit, or that only claimed what does not count, is in `without_link`.
+//! The two parts add up to the whole range, call by call, in everything `report`
+//! sums, and `totals` is what `report` gives for the same ledger, the same
+//! `--session` and the same `--prices`: its `calls`, `without_prompt`, `totals`
+//! and `findings`.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger links
+//! ledger: ledger (from argument)
+//! session: all
+//! evidence: records only
+//! commits: 2
+//! linked by record: 1 of 2
+//! linked by estimate: 0 of 2
+//! not linked: 1 of 2
+//! link: <40 hex digits> to main (session e1000000-0000-4000-8000-000000000000): record, named in the output and added to a journal
+//!   claim: call toolu_01 (session e1000000-0000-4000-8000-000000000000): record, named in the output and added to a journal
+//!   now: stands
+//! not linked: <40 hex digits>: it rests on an estimate, and estimates do not count
+//!   would be linked to: agent a0123456789abcdef, started by main (session e1000000-0000-4000-8000-000000000000)
+//!   claims of agent a0123456789abcdef (session e1000000-0000-4000-8000-000000000000):
+//!     claim: call toolu_02 (session e1000000-0000-4000-8000-000000000000): estimate, named in the output, and added to no journal
+//!   now: stands
+//! links to runs with no calls: 0
+//! short hashes that name no commit: not found 0, several 0, not a commit 0, unanswered 0
+//! sightings that read no journal: no id of the call 0, no mark 1, a mark of another repository 0, repository not read 0
+//! journals read: 1
+//! journals that gave no span: lost (too short) 0, lost (entry differs) 0, worktree gone 0, turned off now 0, unreadable now 0, no position (turned off) 0, no position (no entries) 0, no position (unreadable) 0, no mark (on) 0, no mark (unreadable) 0
+//! calls: 4
+//! tokens input: 1111
+//! …
+//! findings: no findings
+//! calls without a prompt id: 0
+//! runs with a link (records only):
+//!   calls: 1
+//!   …
+//! runs without a link (records only):
+//!   calls: 3
+//!   …
+//! computed cost: not computed (no price table)
+//! notice: Neither the reported cost nor a computed cost is a bill.
+//! unreadable records: 0
+//! run: main (session e1000000-0000-4000-8000-000000000000): with a link
+//!   calls: 1
+//!   …
+//! ```
+//!
+//! A count by reason (`short hashes`, `journals that gave no span`) names every
+//! reason, 0 included: a 0 is a count that was made and found none, and what
+//! could not be counted at all is not among them. A ratio is its two numbers (`1
+//! of 2`), and over no commit the text says `0 (no commit)`.
+//!
+//! With `--json` the output is one document, `LinksOutput` in
+//! `src/cli/output/links.rs`; `<figures>` and `<findings>` are those of
+//! `report`, and the other forms are below:
+//!
+//! ```text
+//! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//!  "evidence":"records_only",
+//!  "share":{"commits":2,
+//!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2}},
+//!           "estimate":{"count":0,"ratio":{"numerator":0,"denominator":2}},
+//!           "unlinked":{"count":1,"ratio":{"numerator":1,"denominator":2}}},
+//!  "links":[{"commit":"<40 hex digits>","made_by":"sightings",
+//!            "run":<run>,"evidence":"named_and_added","strength":"record",
+//!            "claims":[<claim>],"now":<now>}],
+//!  "unlinked":[{"commit":"<40 hex digits>","reason":"estimate_not_counted",
+//!               "run":<run>,"claims":[<run claims>],"now":<now>}],
+//!  "linked_without_calls":0,
+//!  "short_hashes":{"not_found":0,"several":0,"not_a_commit":0,"unanswered":0},
+//!  "readings":{"no_call_id":0,"no_mark":1,"mark_elsewhere":0,"repository_unread":0,
+//!              "journals_read":1,
+//!              "journals_unread":{"lost_too_short":0,"lost_entry_differs":0,
+//!                "worktree_gone":0,"off_now":0,"unreadable_now":0,"no_position_off":0,
+//!                "no_position_no_entries":0,"no_position_unreadable":0,
+//!                "unmarked_on":0,"unmarked_unreadable":0}},
+//!  "totals":{"calls":4,"without_prompt":0,<figures>,"findings":{<findings>}},
+//!  "parts":{"with_link":{"calls":1,"without_prompt":0,<figures>,"findings":{<findings>}},
+//!           "without_link":{"calls":3,"without_prompt":0,<figures>,"findings":{<findings>}}},
+//!  "runs":[{"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"main"},
+//!           "part":"with_link","calls":1,"without_prompt":0,<figures>,"findings":{<findings>}}, …],
+//!  "unreadable_records":0,
+//!  "cost":{"computed":{"state":"not_computed","reason":"no price table"},
+//!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
+//!
+//! <run>        = {"in_ledger":true,"session":"…","kind":"main"}
+//!              | {"in_ledger":true,"session":"…","kind":"agent","id":"…","parent":{"kind":"main"}}
+//!              | {"in_ledger":false,"session":"…","kind":"main"}
+//!              | {"in_ledger":false,"session":"…","kind":"agent","id":"…"}
+//! <claim>      = {"sighting":<sighting>,"evidence":"named_and_added","strength":"record",
+//!                 "entries":[{"journal":"<64 hex digits>","place":4}],"differing":[]}
+//! <sighting>   = {"session":"…","call":"toolu_01"}
+//!              | {"session":"…","run":{"kind":"main"},"seen_at":"1767225600000000000"}
+//! <run claims> = {"session":"…","run":{"kind":"main"},"claims":[<claim>, …]}
+//! <now>        = {"state":"stands","commit":"<40 hex digits>","through":[<replacement>, …]}
+//!              | {"state":"forked","at":"…","afters":["…","…"],"through":[…]}
+//!              | {"state":"uncounted","at":"…","next":<replacement>,"through":[…]}
+//!              | {"state":"returns","at":"…","through":[…]}
+//! <replacement> = {"before":"…","after":"…","strength":"record"}
+//! ```
+//!
+//! The members are written in the order shown, and `unlinked` has, after
+//! `reason` and before `claims`, the members of its reason (below).
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
+//! | `session` | the session asked for, or `null` for all |
+//! | `evidence` | what the links, the share, where replacements lead and the parts all counted: `records_only`, or `with_estimates` when `--estimates` was given. It is the one place that says it |
+//! | `share` | over the commits that sightings claim, each commit once (ADR-73): `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count` and a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0. Under `records_only` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes` |
+//! | `links` | each commit linked to a run, in the order of the commits: its `commit` (40 hexadecimal digits), `made_by`, the `run`, the `evidence` and `strength` the link rests on, the `claims` of that run on it and `now` |
+//! | `made_by` | what the link was drawn from: `sightings` for every link of this version. Its values may grow (a link of another origin has another value), and a reader that does not know a value reads the link as not drawn from a sighting (see Compatibility) |
+//! | `run` | the run: whether the ledger has calls of it (`in_ledger`), its `session` and its place: `kind` (`main` or `agent`) and, for an agent, its `id` and, when `in_ledger`, its `parent`. A run the ledger has no calls of is a link kept and told apart (ADR-65), and counted in `linked_without_calls`; it has no `parent`, which the hook does not carry |
+//! | `evidence` (of a link or a claim) | `named_and_added` (named in the output and added to a journal), `named_only`, `added_only` (added, not named) or `added_in_failed_call`; its `strength` is `record` for `named_and_added` and `estimate` for the others. A link rests on the strongest of its claims |
+//! | `claims` of a link | every claim of the run on the commit, in the order of the sightings: the `sighting` that made it (by its call, or, when the hook gave no id of the call, by the run and the time it was seen), its `evidence` and `strength`, the `entries` it rests on (the journal by the digest of its worktree's path, never the path, and the place of the entry), and `differing`: the fields (`run`, `call`, `end`, `span`) in which a later sighting of the same call differed from the first, `[]` when none did (ADR-43) |
+//! | `unlinked` | each commit that is not linked, with its `reason` and, in `claims`, the claims of each run on it, run by run (`run claims`: the `session` and `run` the hook named, `kind` and, for an agent, `id`, and its `claims`, as above). A claim that only names the commit is among them, with its evidence |
+//! | `reason` | `spans_overlap`: an entry that makes the commit is in the spans of two or more calls (ADR-61), and `entries` lists each such entry (its `journal` and `place`) with the `sightings` that hold it, by name; they are the holders of the entry, and not every claimant, which `claims` lists. `several_runs`: two or more runs claim it, whatever the evidence; no more members. `run_ambiguous`: one run claims it and it matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `estimate_not_counted`: it rests on an estimate and estimates do not count; `run` is the run it would be linked to, written as the `run` of a link is. The reasons are tried in this order, and each means that the ones before it did not hold |
+//! | `run` of `estimate_not_counted` and of an entry of its `claims` | two runs that are not the same value: the `run` of the reason is the run the commit would be linked to, written as the `run` of a link (`in_ledger`, `session`, `kind`, `id`, and `parent` of a run the ledger has), and the `run` of each entry of `claims` is the run the hook named, a `kind` and, for an agent, an `id`, as in `run claims` |
+//! | `now` | where following the replacements from the commit ends (ADR-62, ADR-16): `stands` at `commit`, which is the commit itself when nothing replaced it, with the `through` replacements followed; `forked` at a commit with two or more afters, listed in `afters`, whatever their strength; `uncounted`, when the one after is an estimate and estimates do not count, with that replacement as `next`; `returns` when the chain came back to a commit already passed. Each replacement is a `before`, an `after` and the `strength` of the evidence of the after. Under `records_only` only a record is followed |
+//! | `linked_without_calls` | commits linked to a run that the ledger has no calls of (ADR-65); they are in no part, since there is no call to put in one |
+//! | `short_hashes` | the printed short hashes that name no commit, by why: `not_found`, `several` (two or more objects), `not_a_commit` (a tree, a blob or a tag), `unanswered` (the repository could not be asked or its answer could not be read); each sighting's short hash counts once, so one printed by two calls counts twice (ADR-73) |
+//! | `readings` | what the sightings could not read (ADR-72, ADR-75): `no_call_id`, `no_mark`, `mark_elsewhere` and `repository_unread` count the sightings that read no journal, each under its reason; `journals_read` counts the journals read, with entries added or none, and `journals_unread` the journals that gave no span, by why, every reason named. A commit made in a journal that could not be read is missing without being counted as missing, which is why these are reported (REQ-31). With `--session` they are the counts of that session's sightings |
+//! | `totals` | the figures over every call of the range, as `report` gives them: `calls`, `without_prompt`, the three figures, `computed_cost` with `--prices` and `findings` |
+//! | `parts` | `with_link` and `without_link`: the same members for the calls of the runs with a link and of the runs without one. The two add up to `totals` in everything it holds: `calls`, `without_prompt`, the tokens, the split, the reported cost, the computed cost (its value, `counted`, `absent` and each reason) and each finding |
+//! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run` (as in `report`), the `part` it is in, and its figures, as an entry of `report` has them with `without_prompt`; the part is the core's, and the figures of the runs of a part add up to that part |
+//! | `unreadable_records`, `cost` | as in `report` |
+//!
+//! `--session` of an id the ledger holds no sighting of gives no link and no
+//! commit, and the calls of the session in `without_link`. A ledger with no
+//! sighting at all gives `commits` 0, every ratio `null` and every run in
+//! `without_link`.
+//!
 //! ## `export --format <FORMAT> [--session <ID>] [--prices <FILE>]`
 //!
 //! Writes the calls of the ledger, for every session or for the one given, for
@@ -888,9 +1051,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it included), the path given to `import` cannot be imported, the price table given to `report --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not: the arguments are wrong (the parser's usage error, `setup` without `--print` included), the ledger's location cannot be worked out, `report`, `reconcile`, `links` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included), the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -938,6 +1101,14 @@
 //! stays correct, and the meaning or the type of a member changes only with `v`
 //! raised.
 //!
+//! In `links`, `made_by` of a link is a member whose values may grow: `sightings`
+//! says the link was drawn from a commit sighting, and a link of another origin
+//! has another value. A reader that does not know a value reads the link as not
+//! drawn from a sighting, and stays correct, so a value added later does not
+//! raise `v`. That a later change of the evidence moves a commit from one
+//! judgement to another, or a run from one part to the other, is a change in
+//! what was found, and not in what a member means.
+//!
 //! `export --format otel-genai` has no `v`: its lines are not a document of
 //! tokenprobe's, but the form of the OpenTelemetry file exporter for OTLP's JSON,
 //! with the names and rules of the GenAI conventions of the version that the
@@ -957,7 +1128,7 @@
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
 //! It reads the transcripts at the path given to `import`, the price table at
-//! the path given to `report --prices` or `export --prices` (and nowhere else: no
+//! the path given to `report --prices`, `links --prices` or `export --prices` (and nowhere else: no
 //! environment variable or setting names a table), and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
 //! connection, sends nothing anywhere and checks for no update (REQ-35). The
@@ -1042,6 +1213,27 @@
 //!   request id, instead of being counted among the calls with no time.
 //! - The bytes of an input that could not be read are not kept, and there is
 //!   no option to keep them; the ledger holds its digest, size and reason.
+//! - The cost of a run that has no link is a cost per run: `links` does not give
+//!   the cost of a commit that is left unlinked, and does not share the cost of
+//!   the work between commits. A run with a link in `with_link` has all its
+//!   cost there, even when it also claimed commits that are not linked, and a
+//!   run that made no commit is in `without_link`.
+//! - The share of a session is not part of the share of the whole ledger: a
+//!   commit that two sessions claim is in the range of both and is counted in
+//!   the share of each (ADR-77), so the shares of the sessions do not add up to
+//!   the share of the whole ledger.
+//! - `links` reads the commit sightings a hook keeps, and `tokenprobe hook` does
+//!   not exist yet: until it does, no hook of Claude Code writes a sighting, and
+//!   `links` over a ledger of the commands above has no commit, every ratio
+//!   `null` and every run in `without_link`.
+//! - A commit sighting is not written with the version of the reader that made
+//!   it, and `links` does not say which reader a link was drawn by. This falls
+//!   short of REQ-27 and ADR-68, which ask that every figure say what it rests
+//!   on down to the reader; carrying the version through the port of sightings
+//!   is a change of its own.
+//! - The before of an amend that is known only from a transcript is not
+//!   followed, so `now` follows only the replacements the journals of HEAD show
+//!   (ADR-22, ADR-62). A link cannot be corrected yet.
 //! - Only the session transcripts and the events of one provider, Claude Code,
 //!   are read.
 //! - The list of kinds the record does not carry (see "Calls the record does not

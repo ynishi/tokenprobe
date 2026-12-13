@@ -18,7 +18,16 @@
 //! call_cost_state    CallCost        scope_cost_state   ScopeCost
 //! pricing_state      Pricing         standing           Standing
 //! same_response      SameResponse    call_kind          CallKind
+//! evidence           Evidence        strength           Strength
+//! evidence_policy    EvidencePolicy  unlinked_reason    UnlinkedReason
+//! short_reason       ShortReason     unread             Unread
+//! run_part           RunPart         followed           Followed
+//! sighting_field     SightingField   seen_place         SeenPlace
 //! ```
+//!
+//! An output that writes a count for every value of a kind, 0 included, goes
+//! through the list of all its values that the domain's enum holds (`ALL`, as
+//! [`FindingKind::ALL`] does), and writes each by the name given here.
 //!
 //! Invariants:
 //!
@@ -34,9 +43,15 @@
 
 use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
 use crate::domain::cost::Currency;
+use crate::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use crate::domain::kind::{CallKind, EventKind};
+use crate::domain::link::evidence::{Evidence, Strength};
+use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
+use crate::domain::link::replacement::Followed;
+use crate::domain::link::sighting::SightingField;
+use crate::domain::link_account::RunPart;
 use crate::domain::measured::AbsentReason;
-use crate::domain::observation::{Parent, RunRef};
+use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
 
@@ -114,12 +129,41 @@ pub const fn call_field(field: CallField) -> &'static str {
     }
 }
 
+/// The two kinds of a run's place, whether the place is a [`RunRef`] of a run of
+/// the ledger or a [`SeenPlace`] a hook named: the one place their names are
+/// written, so that a place has one name whichever value it is read from.
+#[derive(Clone, Copy)]
+enum PlaceKind {
+    Main,
+    Agent,
+}
+
+impl PlaceKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// The name of the kind of a run's place: the main run, or an agent's.
 pub const fn run_kind(place: &RunRef) -> &'static str {
     match place {
-        RunRef::Main => "main",
-        RunRef::Agent { .. } => "agent",
+        RunRef::Main => PlaceKind::Main,
+        RunRef::Agent { .. } => PlaceKind::Agent,
     }
+    .name()
+}
+
+/// The name of the kind of the place a hook named for a run: the main run, or an
+/// agent's. It is the name [`run_kind`] gives the place of a run of the ledger.
+pub const fn seen_place(place: &SeenPlace) -> &'static str {
+    match place {
+        SeenPlace::Main => PlaceKind::Main,
+        SeenPlace::Agent(_) => PlaceKind::Agent,
+    }
+    .name()
 }
 
 /// The name of the kind of a run's parent: the main run, or an agent.
@@ -148,6 +192,101 @@ pub const fn currency(currency: Currency) -> &'static str {
         Currency::Usd => "usd",
     }
 }
+
+/// The name of the kind of evidence a link or a claim rests on.
+pub const fn evidence(evidence: &Evidence) -> &'static str {
+    match evidence {
+        Evidence::NamedAndAdded(_) => "named_and_added",
+        Evidence::NamedOnly => "named_only",
+        Evidence::AddedOnly(_) => "added_only",
+        Evidence::AddedInFailedCall(_) => "added_in_failed_call",
+    }
+}
+
+/// The name of whether evidence is a record or an estimate.
+pub const fn strength(strength: Strength) -> &'static str {
+    match strength {
+        Strength::Record => "record",
+        Strength::Estimate => "estimate",
+    }
+}
+
+/// The name of whether estimates count: what a document says its evidence is.
+pub const fn evidence_policy(policy: EvidencePolicy) -> &'static str {
+    match policy {
+        EvidencePolicy::RecordsOnly => "records_only",
+        EvidencePolicy::WithEstimates => "with_estimates",
+    }
+}
+
+/// The name of the reason a commit is not linked.
+pub const fn unlinked_reason(reason: &UnlinkedReason) -> &'static str {
+    match reason {
+        UnlinkedReason::SpansOverlap { .. } => "spans_overlap",
+        UnlinkedReason::SeveralRuns { .. } => "several_runs",
+        UnlinkedReason::RunAmbiguous { .. } => "run_ambiguous",
+        UnlinkedReason::EstimateNotCounted { .. } => "estimate_not_counted",
+    }
+}
+
+/// The name of the reason a printed short hash names no commit.
+pub const fn short_reason(reason: ShortReason) -> &'static str {
+    match reason {
+        ShortReason::NotFound => "not_found",
+        ShortReason::Several => "several",
+        ShortReason::NotACommit => "not_a_commit",
+        ShortReason::Unanswered => "unanswered",
+    }
+}
+
+/// The name of why a journal gave a call no span.
+pub const fn unread(why: Unread) -> &'static str {
+    match why {
+        Unread::Kept(NotRead::Lost(Lost::TooShort)) => "lost_too_short",
+        Unread::Kept(NotRead::Lost(Lost::EntryDiffers)) => "lost_entry_differs",
+        Unread::Kept(NotRead::WorktreeGone) => "worktree_gone",
+        Unread::Kept(NotRead::OffNow) => "off_now",
+        Unread::Kept(NotRead::Unreadable) => "unreadable_now",
+        Unread::NoPosition(NoPositionAtMark::Off) => "no_position_off",
+        Unread::NoPosition(NoPositionAtMark::NoEntries) => "no_position_no_entries",
+        Unread::NoPosition(NoPositionAtMark::Unreadable) => "no_position_unreadable",
+        Unread::Unmarked(NowState::On) => "unmarked_on",
+        Unread::Unmarked(NowState::Unreadable) => "unmarked_unreadable",
+    }
+}
+
+/// The name of whether the calls of a run are of a run that has a link.
+pub const fn run_part(part: RunPart) -> &'static str {
+    match part {
+        RunPart::WithLink => "with_link",
+        RunPart::WithoutLink => "without_link",
+    }
+}
+
+/// The name of where following the replacements from a commit ended.
+pub const fn followed(followed: &Followed) -> &'static str {
+    match followed {
+        Followed::Stands { .. } => "stands",
+        Followed::Forked { .. } => "forked",
+        Followed::Uncounted { .. } => "uncounted",
+        Followed::Returns { .. } => "returns",
+    }
+}
+
+/// The name of a field of a sighting, as a later sighting is said to differ in it.
+pub const fn sighting_field(field: SightingField) -> &'static str {
+    match field {
+        SightingField::Run => "run",
+        SightingField::Call => "call",
+        SightingField::End => "end",
+        SightingField::Span => "span",
+    }
+}
+
+/// What a link says it was made by: the sightings of the hook. A link of another
+/// origin has another value, so a reader that does not know the value reads the
+/// link as not drawn from a sighting.
+pub const MADE_BY_SIGHTINGS: &str = "sightings";
 
 /// The states of a cost, of a call or of a scope: the one place their names
 /// are written, so that a state has one name whichever value it is read from.
@@ -205,10 +344,15 @@ pub const fn pricing_state(pricing: &Pricing<'_>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::num::NonZeroU64;
 
     use super::*;
     use crate::domain::call::{Calls, Received};
+    use crate::domain::commit::{CommitHash, EntryKind, JournalEntry, ObjectHash};
     use crate::domain::ids::{AgentId, ModelId, SessionId};
+    use crate::domain::journal::{
+        HeadMarks, JournalId, JournalMark, JournalPlace, JournalsNow, PlacedEntry, Position, Tail,
+    };
     use crate::domain::kind::KindLabel;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
@@ -457,5 +601,147 @@ mod tests {
         }
         assert_eq!(pricing_state(&Pricing::NoTable), "not_computed");
         assert_eq!(pricing_state(&Pricing::Table(&table)), "computed");
+    }
+
+    /// One entry read as added, made with the public values of the journals.
+    fn one_placed_entry() -> NonEmpty<PlacedEntry> {
+        let hash = |digit: char| {
+            let text = digit.to_string().repeat(40);
+            CommitHash::from_object(ObjectHash::try_from(text.as_str()).expect("40 hex digits"))
+        };
+        let newest = JournalEntry::new(hash('1'), EntryKind::Other { old: None });
+        let added = JournalEntry::new(
+            hash('2'),
+            EntryKind::Other {
+                old: Some(hash('1')),
+            },
+        );
+        let place = JournalPlace::new(NonZeroU64::new(3).expect("a place is 1 or more"));
+        let mark = JournalMark::Kept(Position::new(place, newest.clone()));
+        let journal = JournalId::from_sha256(&[1; 32]);
+        let marks = HeadMarks::new(NonEmpty::with_head((journal, mark), vec![])).expect("one");
+        let now = JournalsNow::new(vec![]).expect("none listed");
+        let spans = marks.since(&now, |_| Tail::Entries(vec![newest.clone(), added.clone()]));
+        NonEmpty::new(spans.added()).expect("one entry was added")
+    }
+
+    #[test]
+    fn the_kinds_of_evidence_and_their_strengths_are_named_and_the_names_differ() {
+        let held = one_placed_entry();
+        let kinds = [
+            evidence(&Evidence::NamedAndAdded(held.clone())),
+            evidence(&Evidence::NamedOnly),
+            evidence(&Evidence::AddedOnly(held.clone())),
+            evidence(&Evidence::AddedInFailedCall(held)),
+        ];
+        assert_eq!(
+            kinds,
+            [
+                "named_and_added",
+                "named_only",
+                "added_only",
+                "added_in_failed_call"
+            ]
+        );
+        assert!(all_distinct(&kinds));
+        let strengths = [strength(Strength::Record), strength(Strength::Estimate)];
+        assert_eq!(strengths, ["record", "estimate"]);
+        assert!(all_distinct(&strengths));
+        let policies = [
+            evidence_policy(EvidencePolicy::RecordsOnly),
+            evidence_policy(EvidencePolicy::WithEstimates),
+        ];
+        assert_eq!(policies, ["records_only", "with_estimates"]);
+        assert!(all_distinct(&policies));
+    }
+
+    #[test]
+    fn each_reason_a_short_hash_names_no_commit_is_named_and_listed_once() {
+        let names: Vec<&str> = ShortReason::ALL.into_iter().map(short_reason).collect();
+        assert_eq!(
+            names,
+            ["not_found", "several", "not_a_commit", "unanswered"]
+        );
+        assert!(all_distinct(&names));
+        let listed: BTreeSet<ShortReason> = ShortReason::ALL.into_iter().collect();
+        assert_eq!(listed.len(), ShortReason::ALL.len());
+    }
+
+    #[test]
+    fn each_reason_a_journal_gave_no_span_is_named_and_listed_once() {
+        let names: Vec<&str> = Unread::ALL.into_iter().map(unread).collect();
+        assert_eq!(
+            names,
+            [
+                "lost_too_short",
+                "lost_entry_differs",
+                "worktree_gone",
+                "off_now",
+                "unreadable_now",
+                "no_position_off",
+                "no_position_no_entries",
+                "no_position_unreadable",
+                "unmarked_on",
+                "unmarked_unreadable",
+            ]
+        );
+        assert!(all_distinct(&names));
+        let listed: BTreeSet<Unread> = Unread::ALL.into_iter().collect();
+        assert_eq!(listed.len(), Unread::ALL.len());
+    }
+
+    #[test]
+    fn a_run_part_a_field_of_a_sighting_and_where_following_ended_are_named() {
+        let parts = [run_part(RunPart::WithLink), run_part(RunPart::WithoutLink)];
+        assert_eq!(parts, ["with_link", "without_link"]);
+        assert!(all_distinct(&parts));
+
+        let fields = [
+            sighting_field(SightingField::Run),
+            sighting_field(SightingField::Call),
+            sighting_field(SightingField::End),
+            sighting_field(SightingField::Span),
+        ];
+        assert_eq!(fields, ["run", "call", "end", "span"]);
+        assert!(all_distinct(&fields));
+
+        let at = CommitHash::from_object(
+            ObjectHash::try_from("3".repeat(40).as_str()).expect("40 hex digits"),
+        );
+        let others = NonEmpty::with_head(at.clone(), vec![]);
+        let ended = [
+            followed(&Followed::Stands {
+                now: at.clone(),
+                through: vec![],
+            }),
+            followed(&Followed::Forked {
+                at: at.clone(),
+                first: at.clone(),
+                rest: others,
+                through: vec![],
+            }),
+            followed(&Followed::Returns {
+                at,
+                through: vec![],
+            }),
+        ];
+        assert_eq!(ended, ["stands", "forked", "returns"]);
+        assert!(all_distinct(&ended));
+    }
+
+    #[test]
+    fn the_place_a_hook_named_has_the_name_of_the_same_place_of_a_run_of_the_ledger() {
+        let agent = AgentId::try_from("a1").expect("valid agent id");
+        assert_eq!(seen_place(&SeenPlace::Main), run_kind(&RunRef::Main));
+        let seen_agent = SeenPlace::Agent(agent.clone());
+        let in_ledger = RunRef::Agent {
+            id: agent,
+            parent: Parent::Main,
+        };
+        assert_eq!(seen_place(&seen_agent), run_kind(&in_ledger));
+        assert!(all_distinct(&[
+            seen_place(&SeenPlace::Main),
+            seen_place(&seen_agent),
+        ]));
     }
 }

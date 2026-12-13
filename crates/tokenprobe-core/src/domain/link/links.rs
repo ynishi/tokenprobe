@@ -8,19 +8,24 @@
 //! KeptSightings::new(kept*)        --> KeptSightings   each identity once, by name,
 //!                                                      the claims worked out once
 //!
-//! Links::of(calls, sightings, policy)
+//! Links::of(calls, sightings, policy)      worked out by the one rule, over the whole
+//!                                          ledger, and made only by `LinkAccount::of`
 //!   commits: CommitHash -> Judgement
 //!              Linked(Link { run, drawn, evidence })
 //!              Unlinked(SpansOverlap | SeveralRuns | RunAmbiguous | EstimateNotCounted)
 //!   shorts:  (SightingName, ShortClaim)*   printed short hashes that name no commit
 //!   readings: Readings                     what was not read
+//!   claimed, readings by session           what a range of one session is chosen by
 //!
+//! Links::within(session)                   the commits a sighting of the session claims,
+//!                                          with the judgement of the whole ledger
 //! ShortCounts::of(links)           --> short hashes that name no commit, by reason
 //! ```
 //!
 //! The rule is the one in [`crate::domain::link`]; this module holds its values
-//! and its entry points. Which table a commit is judged by is
-//! [`Links::of`]'s doc.
+//! and its entry points. Which table a commit is judged by is [`Links`]'s doc.
+//! The links are made through [`LinkAccount::of`](crate::domain::link_account::LinkAccount::of),
+//! which also chooses the range of a session.
 //!
 //! Invariants:
 //!
@@ -28,12 +33,16 @@
 //!   apart, so a sighting without the id of its call cannot say that another
 //!   one differed.
 //! - [`KeptSightings`] holds no identity twice.
-//! - The constructors of what [`Links::of`] returns are private: a link, a
-//!   reason and a claim come from the rule alone, and each reason holds what it
-//!   rests on.
+//! - The constructors of what [`Links`] holds are private: a link, a reason and
+//!   a claim come from the rule alone, and each reason holds what it rests on.
 //! - Every count of what was not read, and of short hashes that name no commit,
-//!   is worked out by one function ([`Readings::of`], [`ShortCounts::of`]), and
-//!   is added to by `call::increment`.
+//!   is worked out by one function (`Readings::add`, used by [`Readings::of`]
+//!   and by the rule, and [`ShortCounts::of`]), and is added to by
+//!   `call::increment`.
+//! - A range of one session is chosen from the links of the whole ledger, never
+//!   worked out from the session's sightings and calls alone (ADR-77): a commit
+//!   is in the range when a sighting of the session claims it, and its judgement
+//!   is the whole ledger's.
 //!
 //! # Errors
 //!
@@ -49,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Calls, increment};
 use crate::domain::commit::{CommitHash, UnresolvedReason};
+use crate::domain::ids::SessionId;
 use crate::domain::journal::{JournalReading, PlacedEntry, Unread};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Run, RunMatch, SeenRun};
@@ -269,43 +279,72 @@ impl EvidencePolicy {
     }
 }
 
-/// The links worked out from the calls of the ledger and the sightings.
+/// The links worked out from the calls of the ledger and the sightings, or the
+/// part of them a range of one session chooses (ADR-77).
+///
+/// Each commit claimed is judged once, by the first of these that holds:
+///
+/// | # | an entry it rests on is in another span | runs that claim it | the ledger's runs for the claiming run | the strongest evidence counts | judgement |
+/// |---|---|---|---|---|---|
+/// | 1 | yes | | | | `Unlinked(SpansOverlap)` |
+/// | 2 | no | two or more | | | `Unlinked(SeveralRuns)` |
+/// | 3 | no | one | several | | `Unlinked(RunAmbiguous)` |
+/// | 4 | no | one | one, or none | no | `Unlinked(EstimateNotCounted)` |
+/// | 5 | no | one | one, or none | yes | `Linked` |
+///
+/// A run with no calls in the ledger is kept as a link and told apart
+/// ([`LinkedRun::NoCalls`], ADR-65).
+///
+/// They are worked out by one rule (ADR-61, ADR-65, ADR-70, ADR-72, ADR-11)
+/// over every call and every sighting of the ledger, and by
+/// [`LinkAccount::of`](crate::domain::link_account::LinkAccount::of) alone.
+/// [`KeptSightings`] is in an order that does not depend on how the sightings
+/// were given, so neither does the result, but for the order of
+/// [`Links::shorts`] noted there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Links {
     commits: BTreeMap<CommitHash, Judgement>,
     shorts: Vec<(SightingName, ShortClaim)>,
     policy: EvidencePolicy,
     readings: Readings,
+    /// The commits each session's sightings claim: what a range is chosen by.
+    claimed: BTreeMap<SessionId, BTreeSet<CommitHash>>,
+    /// What each session's sightings could not read.
+    readings_by_session: BTreeMap<SessionId, Readings>,
 }
 
 impl Links {
-    /// The one rule that works out links (ADR-61, ADR-65, ADR-70, ADR-72,
-    /// ADR-11). [`KeptSightings`] is in an order that does not depend on how the
-    /// sightings were given, so neither does the result, but for the order of
-    /// [`Links::shorts`] noted there.
+    /// Works out the links of the whole ledger by the table of [`Links`]; the
+    /// one function that does.
     ///
-    /// Each commit claimed is judged once, by the first of these that holds:
-    ///
-    /// | # | an entry it rests on is in another span | runs that claim it | the ledger's runs for the claiming run | the strongest evidence counts | judgement |
-    /// |---|---|---|---|---|---|
-    /// | 1 | yes | | | | `Unlinked(SpansOverlap)` |
-    /// | 2 | no | two or more | | | `Unlinked(SeveralRuns)` |
-    /// | 3 | no | one | several | | `Unlinked(RunAmbiguous)` |
-    /// | 4 | no | one | one, or none | no | `Unlinked(EstimateNotCounted)` |
-    /// | 5 | no | one | one, or none | yes | `Linked` |
-    ///
-    /// A run with no calls in the ledger is kept as a link and told apart
-    /// ([`LinkedRun::NoCalls`], ADR-65).
-    pub fn of(calls: &Calls, sightings: &KeptSightings, policy: EvidencePolicy) -> Links {
+    /// `calls` is every call of the ledger and `sightings` is every sighting.
+    pub(in crate::domain) fn of(
+        calls: &Calls,
+        sightings: &KeptSightings,
+        policy: EvidencePolicy,
+    ) -> Links {
         let index = SpanIndex::of(sightings);
         let ledger: BTreeSet<Run> = calls.iter().map(|call| call.in_run()).collect();
         let mut claimants: BTreeMap<CommitHash, Claimants> = BTreeMap::new();
+        let mut claimed_by_session: BTreeMap<SessionId, BTreeSet<CommitHash>> = BTreeMap::new();
+        let mut readings = Readings::default();
+        let mut readings_by_session: BTreeMap<SessionId, Readings> = BTreeMap::new();
         let mut shorts = Vec::new();
         for claimed in sightings.iter() {
             let sighting = claimed.kept().sighting();
             let from = sighting.name();
             let run = sighting.content().run();
+            let session = from.session();
+            readings.add(sighting.content());
+            readings_by_session
+                .entry(session.clone())
+                .or_default()
+                .add(sighting.content());
             for (commit, evidence) in claimed.claims().commits() {
+                claimed_by_session
+                    .entry(session.clone())
+                    .or_default()
+                    .insert(commit.clone());
                 let drawn = Drawn {
                     from: from.clone(),
                     evidence: evidence.clone(),
@@ -330,7 +369,47 @@ impl Links {
             commits,
             shorts,
             policy,
-            readings: Readings::of(sightings),
+            readings,
+            claimed: claimed_by_session,
+            readings_by_session,
+        }
+    }
+
+    /// The links of the whole ledger kept to one session (ADR-77): the commits a
+    /// sighting of `session` claims, whatever the strength of the claim and
+    /// whatever the judgement, each with the judgement the whole ledger gave it;
+    /// the short hashes of that session's sightings; and what that session's
+    /// sightings could not read.
+    ///
+    /// It takes nothing but the links of the whole ledger, so a range cannot be
+    /// worked out from other calls or sightings. Kept to the same session again
+    /// it gives the same links.
+    pub(in crate::domain) fn within(&self, session: &SessionId) -> Links {
+        let claimed = self.claimed.get(session);
+        let commits = self
+            .commits
+            .iter()
+            .filter(|(commit, _)| claimed.is_some_and(|held| held.contains(*commit)))
+            .map(|(commit, judgement)| (commit.clone(), judgement.clone()))
+            .collect();
+        let shorts = self
+            .shorts
+            .iter()
+            .filter(|(name, _)| name.session() == session)
+            .cloned()
+            .collect();
+        let readings = self.readings_by_session.get(session);
+        Links {
+            commits,
+            shorts,
+            policy: self.policy,
+            readings: readings.cloned().unwrap_or_default(),
+            claimed: claimed
+                .map(|held| BTreeMap::from([(session.clone(), held.clone())]))
+                .unwrap_or_default(),
+            readings_by_session: readings
+                .map(|held| BTreeMap::from([(session.clone(), held.clone())]))
+                .unwrap_or_default(),
         }
     }
 
@@ -366,7 +445,23 @@ impl Links {
             .collect()
     }
 
-    /// How many sightings read no journal, and how many journals said what.
+    /// How many commits are linked to a run that has no calls in the ledger
+    /// (ADR-65): links that [`Links::linked_runs`] does not hold.
+    pub fn linked_without_calls(&self) -> u64 {
+        let mut linked = 0;
+        for judgement in self.commits.values() {
+            if let Judgement::Linked(link) = judgement
+                && let LinkedRun::NoCalls(_) = link.run()
+            {
+                increment(&mut linked);
+            }
+        }
+        linked
+    }
+
+    /// How many sightings read no journal, and how many journals said what: over
+    /// the sightings of these links, which are the sightings of one session for
+    /// a range of one session.
     pub fn readings(&self) -> &Readings {
         &self.readings
     }
@@ -462,7 +557,17 @@ impl Drawn {
 pub enum UnlinkedReason {
     /// An entry that adds the commit lies in the spans of two or more calls
     /// (ADR-61, ADR-68).
-    SpansOverlap(NonEmpty<SharedEntry>),
+    SpansOverlap {
+        /// The entries held by two or more spans, each with the sightings that
+        /// hold it. They name the holders of an entry, not everyone who claims
+        /// the commit.
+        entries: NonEmpty<SharedEntry>,
+        /// Every claim on the commit, whether or not its sighting holds one of
+        /// `entries`, kept by run: one or more runs, in the order of each run's
+        /// first sighting, each with all its claims. A claim that only names the
+        /// commit is among them.
+        claims: NonEmpty<RunClaims>,
+    },
     /// Two or more runs claim the commit, as a record or as an estimate (ADR-61,
     /// REQ-12).
     SeveralRuns {
@@ -607,7 +712,7 @@ impl Claimants {
     }
 }
 
-/// What the rule says of one commit: the first of the rows of [`Links::of`] that
+/// What the rule says of one commit: the first of the rows of [`Links`] that
 /// holds. It is called by [`Links::of`] alone.
 fn judge_commit(
     claimants: Claimants,
@@ -632,7 +737,11 @@ fn judge_commit(
         }
     }
     if let Some(entries) = NonEmpty::new(shared) {
-        return Judgement::Unlinked(UnlinkedReason::SpansOverlap(entries));
+        let claims = NonEmpty::with_head(
+            first.into_claims(),
+            rest.into_iter().map(RunDrawn::into_claims).collect(),
+        );
+        return Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims });
     }
     let others: Vec<RunClaims> = rest.into_iter().map(RunDrawn::into_claims).collect();
     match NonEmpty::new(others) {
@@ -693,33 +802,39 @@ pub struct Readings {
 }
 
 impl Readings {
-    /// The one place the counts are worked out: each sighting by
-    /// [`SightingContent::journals`], and each journal of those that read them
-    /// by [`JournalSpans::readings`](crate::domain::journal::JournalSpans::readings);
-    /// one is added by `call::increment`. A sighting that found a mark of another
-    /// repository, or that could not read the repository, is one count of its own
-    /// and adds none among the journals (ADR-75).
+    /// The counts over `sightings`: each one counted by `Readings::add`, the one
+    /// place the counts are worked out.
     pub fn of(sightings: &KeptSightings) -> Readings {
         let mut readings = Readings::default();
         for claimed in sightings.iter() {
-            match claimed.kept().sighting().content().journals() {
-                JournalsRead::NoCallId => increment(&mut readings.no_call_id),
-                JournalsRead::NoMark => increment(&mut readings.no_mark),
-                JournalsRead::MarkElsewhere => increment(&mut readings.mark_elsewhere),
-                JournalsRead::RepositoryUnread => increment(&mut readings.repository_unread),
-                JournalsRead::Read(spans) => {
-                    for (_, reading) in spans.readings() {
-                        match reading {
-                            JournalReading::Read => increment(&mut readings.read),
-                            JournalReading::Unread(why) => {
-                                increment(readings.unread.entry(why).or_default());
-                            }
+            readings.add(claimed.kept().sighting().content());
+        }
+        readings
+    }
+
+    /// Counts one sighting: by [`SightingContent::journals`], and each journal of
+    /// those that read them by
+    /// [`JournalSpans::readings`](crate::domain::journal::JournalSpans::readings);
+    /// one is added by `call::increment`. A sighting that found a mark of another
+    /// repository, or that could not read the repository, is one count of its own
+    /// and adds none among the journals (ADR-75).
+    fn add(&mut self, content: &SightingContent) {
+        match content.journals() {
+            JournalsRead::NoCallId => increment(&mut self.no_call_id),
+            JournalsRead::NoMark => increment(&mut self.no_mark),
+            JournalsRead::MarkElsewhere => increment(&mut self.mark_elsewhere),
+            JournalsRead::RepositoryUnread => increment(&mut self.repository_unread),
+            JournalsRead::Read(spans) => {
+                for (_, reading) in spans.readings() {
+                    match reading {
+                        JournalReading::Read => increment(&mut self.read),
+                        JournalReading::Unread(why) => {
+                            increment(self.unread.entry(why).or_default());
                         }
                     }
                 }
             }
         }
-        readings
     }
 
     /// Sightings whose hook input had no id of the call (ADR-61).
@@ -767,6 +882,17 @@ pub enum ShortReason {
     /// The repository's answer could not be read, or the repository could not be
     /// asked.
     Unanswered,
+}
+
+impl ShortReason {
+    /// Every reason, in the order declared: what an output that writes a count
+    /// for each reason, 0 included, goes through.
+    pub const ALL: [ShortReason; 4] = [
+        ShortReason::NotFound,
+        ShortReason::Several,
+        ShortReason::NotACommit,
+        ShortReason::Unanswered,
+    ];
 }
 
 /// The number of printed short hashes that name no commit, by reason: each
@@ -1241,7 +1367,7 @@ mod tests {
                 LinkedRun::Ledger(_) => Verdict::LinkedLedger,
                 LinkedRun::NoCalls(_) => Verdict::LinkedNoCalls,
             },
-            Judgement::Unlinked(UnlinkedReason::SpansOverlap(_)) => Verdict::Overlap,
+            Judgement::Unlinked(UnlinkedReason::SpansOverlap { .. }) => Verdict::Overlap,
             Judgement::Unlinked(UnlinkedReason::SeveralRuns { .. }) => Verdict::SeveralRuns,
             Judgement::Unlinked(UnlinkedReason::RunAmbiguous { .. }) => Verdict::Ambiguous,
             Judgement::Unlinked(UnlinkedReason::EstimateNotCounted { run, .. }) => match run {
@@ -1390,7 +1516,10 @@ mod tests {
         let first = record(&s1, "t1");
         let second = identified(&s1, "t2", succeeded(&[]), adding(vec![made(Some(2), 3)]));
         let links = links_of(vec![first, second], &calls, EvidencePolicy::WithEstimates);
-        let Judgement::Unlinked(UnlinkedReason::SpansOverlap(shared)) = judged(&links, 3) else {
+        let Judgement::Unlinked(UnlinkedReason::SpansOverlap {
+            entries: shared, ..
+        }) = judged(&links, 3)
+        else {
             panic!("not an overlap: {:?}", judged(&links, 3));
         };
         let [entry] = shared.as_slice() else {
@@ -1459,6 +1588,257 @@ mod tests {
         assert_eq!(verdict(judged(&links, 3)), Verdict::LinkedLedger);
         assert_eq!(verdict(judged(&links, 4)), Verdict::LinkedNoCalls);
         assert_eq!(verdict(judged(&links, 5)), Verdict::SeveralRuns);
+    }
+
+    #[test]
+    fn a_commit_linked_to_a_run_with_no_calls_is_counted_apart() {
+        let (s1, s2, s3) = (seen("s1"), seen("s2"), seen("s3"));
+        let calls = ledger(&[("s1", RunRef::Main)]);
+        let made_by = |byte: u8, run: &SeenRun, id: &str| {
+            let entry = vec![made(Some(2), byte)];
+            identified(run, id, succeeded(&[byte]), adding(entry))
+        };
+        // Commits 3 and 5 are linked to runs the ledger has no calls of, commit
+        // 4 to a run it has, and commit 6 is not linked.
+        let sightings = vec![
+            made_by(3, &s2, "t1"),
+            made_by(4, &s1, "t2"),
+            made_by(5, &s3, "t3"),
+            estimate_of(6, &s1, "t4"),
+        ];
+        let links = links_of(sightings, &calls, EvidencePolicy::RecordsOnly);
+        assert_eq!(links.linked_without_calls(), 2);
+        assert_eq!(links.linked_runs().len(), 1);
+        assert_eq!(links.within(&session("s2")).linked_without_calls(), 1);
+        assert_eq!(links.within(&session("s1")).linked_without_calls(), 0);
+    }
+
+    /// A claim on commit `byte` that only the output names: an estimate.
+    fn estimate_of(byte: u8, run: &SeenRun, id: &str) -> SightingContent {
+        identified(run, id, succeeded(&[byte]), CallSpan::NoMark)
+    }
+
+    #[test]
+    fn an_overlap_keeps_every_run_that_claims_the_commit_with_its_claims_in_the_order_of_the_runs()
+    {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let calls = two_runs();
+        let held = |run: &SeenRun, id: &str| {
+            identified(run, id, succeeded(&[]), adding(vec![made(Some(2), 3)]))
+        };
+
+        // One run: two of its calls hold the one entry.
+        let links = links_of(
+            vec![record(&s1, "t1"), held(&s1, "t2")],
+            &calls,
+            EvidencePolicy::RecordsOnly,
+        );
+        let Judgement::Unlinked(UnlinkedReason::SpansOverlap { claims, .. }) = judged(&links, 3)
+        else {
+            panic!("not an overlap: {:?}", judged(&links, 3));
+        };
+        let [one] = claims.as_slice() else {
+            panic!("one run claims it");
+        };
+        assert_eq!(one.run(), &s1);
+        assert_eq!(one.drawn().as_slice().len(), 2);
+
+        // Two runs, in the order of their first sightings; each has its drawn.
+        let links = links_of(
+            vec![held(&s2, "t3"), record(&s1, "t1"), held(&s2, "t4")],
+            &calls,
+            EvidencePolicy::RecordsOnly,
+        );
+        let Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims }) =
+            judged(&links, 3)
+        else {
+            panic!("not an overlap: {:?}", judged(&links, 3));
+        };
+        let runs: Vec<(&SeenRun, usize)> = claims
+            .as_slice()
+            .iter()
+            .map(|run| (run.run(), run.drawn().as_slice().len()))
+            .collect();
+        assert_eq!(runs, vec![(&s1, 1), (&s2, 2)]);
+        assert_eq!(entries.as_slice().len(), 1);
+        let names: Vec<&SightingName> = claims
+            .as_slice()
+            .iter()
+            .flat_map(|run| run.drawn().as_slice().iter().map(|drawn| drawn.from()))
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn a_claim_that_only_names_the_commit_is_in_the_claims_of_an_overlap_it_does_not_hold() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let held = |id: &str| identified(&s2, id, succeeded(&[]), adding(vec![made(Some(2), 3)]));
+        let calls = ledger(&[("s1", RunRef::Main), ("s2", RunRef::Main)]);
+        let links = links_of(
+            vec![estimate(&s1, "t1"), held("t2"), held("t3")],
+            &calls,
+            EvidencePolicy::WithEstimates,
+        );
+        let Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims }) =
+            judged(&links, 3)
+        else {
+            panic!("not an overlap: {:?}", judged(&links, 3));
+        };
+        let holders: Vec<&SessionId> = entries
+            .as_slice()
+            .iter()
+            .flat_map(|entry| std::iter::once(entry.first()).chain(entry.rest().as_slice()))
+            .map(SightingName::session)
+            .collect();
+        assert_eq!(holders, vec![&session("s2"), &session("s2")]);
+        let first = &claims.as_slice()[0];
+        assert_eq!(first.run(), &s1);
+        assert_eq!(first.drawn().as_slice()[0].evidence(), &Evidence::NamedOnly);
+        assert_eq!(claims.as_slice().len(), 2);
+    }
+
+    // ---- Links::within ------------------------------------------------------
+
+    /// A commit that session `s1` only names, whose entry two calls of session
+    /// `s2` hold, and a commit only `s2` claims, with the short hashes and the
+    /// readings of each.
+    fn two_sessions_of_sightings() -> (Calls, Vec<SightingContent>) {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let held = |id: &str| identified(&s2, id, succeeded(&[]), adding(vec![made(Some(2), 3)]));
+        let by_two = |id: &str| {
+            identified(
+                &s2,
+                id,
+                CallEnd::Succeeded(vec![printed(4), unrecorded()]),
+                CallSpan::NoMark,
+            )
+        };
+        let contents = vec![
+            identified(
+                &s1,
+                "t1",
+                CallEnd::Succeeded(vec![printed(3), unrecorded()]),
+                CallSpan::NoMark,
+            ),
+            unidentified(&s1, CallEnd::Succeeded(vec![unrecorded()])),
+            held("t2"),
+            held("t3"),
+            by_two("t4"),
+        ];
+        (two_runs(), contents)
+    }
+
+    #[test]
+    fn the_range_of_a_session_keeps_the_commits_a_sighting_of_it_claims_with_the_judgement_of_the_whole()
+     {
+        let (calls, contents) = two_sessions_of_sightings();
+        let whole = links_of(contents, &calls, EvidencePolicy::RecordsOnly);
+        assert_eq!(whole.commits().len(), 2);
+        assert_eq!(verdict(judged(&whole, 3)), Verdict::Overlap);
+
+        let in_s1 = whole.within(&session("s1"));
+        let in_s2 = whole.within(&session("s2"));
+        let in_none = whole.within(&session("s9"));
+        let keys = |links: &Links| links.commits().keys().cloned().collect::<Vec<_>>();
+        // Session s1 only names commit 3, and still has it, with the judgement
+        // the whole ledger gave it.
+        assert_eq!(keys(&in_s1), vec![commit(3)]);
+        assert_eq!(keys(&in_s2), vec![commit(3), commit(4)]);
+        assert!(in_none.commits().is_empty());
+        for links in [&in_s1, &in_s2] {
+            for (commit, judgement) in links.commits() {
+                assert_eq!(judgement, &whole.commits()[commit]);
+            }
+        }
+        assert_eq!(in_s1.policy(), whole.policy());
+    }
+
+    #[test]
+    fn the_range_of_a_session_keeps_the_short_hashes_and_the_readings_of_its_sightings() {
+        let (calls, contents) = two_sessions_of_sightings();
+        let whole = links_of(contents.clone(), &calls, EvidencePolicy::RecordsOnly);
+        assert_eq!(whole.shorts().len(), 3);
+        let counts =
+            |readings: &Readings| (readings.no_call_id(), readings.no_mark(), readings.read());
+        assert_eq!(counts(whole.readings()), (1, 2, 2));
+
+        for (id, expected_shorts) in [("s1", 2), ("s2", 1), ("s9", 0)] {
+            let links = whole.within(&session(id));
+            assert_eq!(links.shorts().len(), expected_shorts, "{id}");
+            assert!(
+                links
+                    .shorts()
+                    .iter()
+                    .all(|(name, _)| name.session() == &session(id)),
+                "{id}"
+            );
+            let of_session: Vec<SightingContent> = contents
+                .iter()
+                .filter(|content| content.run().session() == &session(id))
+                .cloned()
+                .collect();
+            assert_eq!(links.readings(), &readings_of(of_session), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_readings_of_the_sessions_add_up_to_the_readings_of_the_whole() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let first = spans_from(
+            vec![
+                (1, kept_at_three()),
+                (2, JournalMark::NoPosition(NoPositionAtMark::Off)),
+            ],
+            vec![(3, NowState::On)],
+            vec![(1, Tail::WorktreeGone)],
+        );
+        let second = spans_from(
+            vec![(1, kept_at_three()), (4, kept_at_three())],
+            vec![],
+            vec![(1, Tail::WorktreeGone), (4, gained(vec![]))],
+        );
+        let contents = vec![
+            identified(&s1, "t1", succeeded(&[]), CallSpan::Journals(first)),
+            identified(&s2, "t2", succeeded(&[]), CallSpan::Journals(second)),
+            unidentified(&s2, succeeded(&[3])),
+            identified(&s1, "t3", succeeded(&[]), CallSpan::MarkElsewhere),
+        ];
+        let links = links_of(contents, &two_runs(), EvidencePolicy::RecordsOnly);
+        let parts = [links.within(&session("s1")), links.within(&session("s2"))];
+        let sum = |count: fn(&Readings) -> u64| -> u64 {
+            parts.iter().map(|part| count(part.readings())).sum()
+        };
+        assert_eq!(sum(Readings::no_call_id), links.readings().no_call_id());
+        assert_eq!(sum(Readings::no_mark), links.readings().no_mark());
+        assert_eq!(
+            sum(Readings::mark_elsewhere),
+            links.readings().mark_elsewhere()
+        );
+        assert_eq!(
+            sum(Readings::repository_unread),
+            links.readings().repository_unread()
+        );
+        assert_eq!(sum(Readings::read), links.readings().read());
+        let mut unread: BTreeMap<Unread, u64> = BTreeMap::new();
+        for part in &parts {
+            for (why, number) in part.readings().unread() {
+                *unread.entry(*why).or_default() += number;
+            }
+        }
+        assert_eq!(&unread, links.readings().unread());
+        assert_eq!(links.readings().mark_elsewhere(), 1);
+    }
+
+    #[test]
+    fn a_range_kept_to_the_same_session_again_is_the_same_range() {
+        let (calls, contents) = two_sessions_of_sightings();
+        let whole = links_of(contents, &calls, EvidencePolicy::WithEstimates);
+        for id in ["s1", "s2", "s9"] {
+            let once = whole.within(&session(id));
+            assert_eq!(once.within(&session(id)), once, "{id}");
+        }
     }
 
     // ---- the decisions, as examples ----------------------------------------
@@ -1822,6 +2202,24 @@ mod tests {
     }
 
     // ---- ShortCounts --------------------------------------------------------
+
+    /// The place of a reason in `ShortReason::ALL`: an exhaustive match, so a
+    /// reason that is added does not compile until it is placed here, and the
+    /// test below then fails until `ALL` lists it.
+    fn place_in_all(reason: ShortReason) -> usize {
+        match reason {
+            ShortReason::NotFound => 0,
+            ShortReason::Several => 1,
+            ShortReason::NotACommit => 2,
+            ShortReason::Unanswered => 3,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_reason_a_short_hash_names_no_commit_once_in_order() {
+        let places: Vec<usize> = ShortReason::ALL.into_iter().map(place_in_all).collect();
+        assert_eq!(places, vec![0, 1, 2, 3]);
+    }
 
     #[test]
     fn each_reason_a_short_hash_names_no_commit_is_counted_apart() {

@@ -1,9 +1,9 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`]
-//! and [`Ledger::calls`]; it never builds the parts or passes ports itself, so
-//! the wiring is written in one place.
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
+//! [`Ledger::calls`] and [`Ledger::links`]; it never builds the parts or passes
+//! ports itself, so the wiring is written in one place.
 //!
 //! ```text
 //! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
@@ -20,6 +20,8 @@
 //!                                          ids, clock, the events adapter's id)
 //! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
+//!              Ledger::links      ──> app::links::links(files, files, kinds, files, scope,
+//!                                                       policy, pricing)
 //!              Ledger::unreadable_count ──> files.count()
 //! ```
 //!
@@ -36,9 +38,11 @@
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
 //! a [`ReceiveError`], [`Ledger::calls`] a
-//! [`ReadError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
+//! [`ReadError`], [`Ledger::links`] a [`ReadLinksError`] and
+//! [`Ledger::unreadable_count`] a [`StoreError`]; the module
 //! docs of [`crate::app::ingest`], [`crate::app::import`],
-//! [`crate::app::receive`], [`crate::app::calls`], [`crate::app::ports`] and
+//! [`crate::app::receive`], [`crate::app::calls`], [`crate::app::links`],
+//! [`crate::app::ports`] and
 //! [`crate::infra::claude_code`] say what each means and how to fix it.
 
 use std::path::Path;
@@ -46,10 +50,14 @@ use std::path::Path;
 use crate::app::calls::{ReadCalls, ReadError, calls};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
+use crate::app::links::{ReadLinksError, links};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
+use crate::domain::link::links::EvidencePolicy;
+use crate::domain::link_account::LinkAccount;
 use crate::domain::observation::Fact;
+use crate::domain::price::Pricing;
 use crate::infra::claude_code::{
     ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, kind_reader,
 };
@@ -159,5 +167,26 @@ impl Ledger {
     /// [`Ledger::read_calls`] returns, without what the kinds were read with.
     pub fn calls(&self, scope: &Scope) -> Result<Calls, ReadError> {
         self.read_calls(scope).map(ReadCalls::into_calls)
+    }
+
+    /// What `links` reports for `scope`: the links of every call and every
+    /// sighting of the ledger, worked out under `policy`, kept to the session of
+    /// `scope` when it is one, with the calls of the range split by whether
+    /// their run has a link and priced as `pricing` says.
+    pub fn links(
+        &self,
+        scope: &Scope,
+        policy: EvidencePolicy,
+        pricing: &Pricing<'_>,
+    ) -> Result<LinkAccount, ReadLinksError> {
+        links(
+            &self.files,
+            &self.files,
+            &self.kinds,
+            &self.files,
+            scope,
+            policy,
+            pricing,
+        )
     }
 }

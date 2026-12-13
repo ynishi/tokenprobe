@@ -13,6 +13,13 @@
 //!                                                      (&Run, ScopeView) for each run,
 //!                                                      Run = session + place (RunRef)
 //!
+//! Calls --Totals::split(calls, pricing, part_of)--> Split<P>
+//!                                         |-- all()    the same ScopeView as Totals::of gives
+//!                                         |-- runs()   (&Run, P, ScopeView): each run with the
+//!                                         |            part `part_of` put it in, asked once
+//!                                         `-- part(p)  ScopeView of the calls of the runs of
+//!                                                      part p; the scope of no call when none
+//!
 //! ScopeView { totals: RunTotals,                          counts of the scope
 //!             cost:   ScopeCost }
 //! RunTotals { calls, without_prompt,
@@ -42,6 +49,14 @@
 //!   computed cost: its value, its counts and its counts by reason. One loop,
 //!   generic over what it adds, puts each call in the whole and in its run, so
 //!   this holds whether or not a table was given.
+//! - [`Totals::split`] goes through the same loop as [`Totals::of`], which also
+//!   puts each call in the part of its run: every call is in the whole, in its
+//!   run and in the one part of its run, so the figures of the parts add up to
+//!   the figure of the whole in everything listed above. A part is decided once
+//!   for each run, when the run is first met, and is the one `runs` returns; and
+//!   a part that no call fell in is the scope of no call, never missing. No sum
+//!   fails for a part alone: a call is added to the whole first, and a part's
+//!   sum is part of the whole's, of values that are never negative.
 //! - Whether a cost was computed is decided once for the whole [`Totals`], by
 //!   the [`Pricing`] it was made with: every scope has a computed cost or none
 //!   does, and the scopes never differ.
@@ -417,30 +432,61 @@ impl ScopeAccumulator for PricedAcc<'_> {
     }
 }
 
-/// Puts every call in the whole and in its run, in one loop: the only place a
-/// call is put in a run, whatever is added.
-fn accumulate<A: ScopeAccumulator>(
-    calls: &Calls,
-    make: impl Fn() -> A,
-) -> Result<(A, BTreeMap<Run, A>), TotalsError> {
-    let mut all = make();
-    let mut by_run: BTreeMap<Run, A> = BTreeMap::new();
-    for call in calls.iter() {
-        all.add(call)?;
-        by_run
-            .entry(call.in_run())
-            .or_insert_with(&make)
-            .add(call)?;
-    }
-    Ok((all, by_run))
+/// The sums of a loop over calls: the whole, each run with the part it was put
+/// in, and each part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sums<A, P> {
+    all: A,
+    by_run: BTreeMap<Run, (P, A)>,
+    by_part: BTreeMap<P, A>,
 }
 
-/// Finishes the sum of every run.
-fn finish_runs<A, T>(by_run: BTreeMap<Run, A>, finish: impl Fn(A) -> T) -> BTreeMap<Run, T> {
-    by_run
-        .into_iter()
-        .map(|(run, accumulator)| (run, finish(accumulator)))
-        .collect()
+impl<A, P: Ord> Sums<A, P> {
+    /// Finishes every sum.
+    fn finish<T>(self, finish: impl Fn(A) -> T) -> Sums<T, P> {
+        Sums {
+            all: finish(self.all),
+            by_run: self
+                .by_run
+                .into_iter()
+                .map(|(run, (part, accumulator))| (run, (part, finish(accumulator))))
+                .collect(),
+            by_part: self
+                .by_part
+                .into_iter()
+                .map(|(part, accumulator)| (part, finish(accumulator)))
+                .collect(),
+        }
+    }
+}
+
+/// Puts every call in the whole, in its run and in the part of its run, in one
+/// loop: the only place a call is put in a run or a part, whatever is added.
+///
+/// `part_of` is asked once for each run, when the run is first met, and what it
+/// answers is the part of every call of that run. A call is added to the whole
+/// first, so a sum that does not fit fails there, before any part is touched.
+fn accumulate<A: ScopeAccumulator, P: Ord + Copy>(
+    calls: &Calls,
+    make: impl Fn() -> A,
+    part_of: impl Fn(&Run) -> P,
+) -> Result<Sums<A, P>, TotalsError> {
+    let mut all = make();
+    let mut by_run: BTreeMap<Run, (P, A)> = BTreeMap::new();
+    let mut by_part: BTreeMap<P, A> = BTreeMap::new();
+    for call in calls.iter() {
+        all.add(call)?;
+        let (part, in_run) = by_run
+            .entry(call.in_run())
+            .or_insert_with_key(|run| (part_of(run), make()));
+        in_run.add(call)?;
+        by_part.entry(*part).or_insert_with(&make).add(call)?;
+    }
+    Ok(Sums {
+        all,
+        by_run,
+        by_part,
+    })
 }
 
 impl Totals {
@@ -452,21 +498,59 @@ impl Totals {
     pub fn of(calls: &Calls, pricing: &Pricing<'_>) -> Result<Totals, TotalsError> {
         match *pricing {
             Pricing::NoTable => {
-                let (all, by_run) = accumulate(calls, PlainAcc::new)?;
+                let sums = accumulate(calls, PlainAcc::new, |_| ())?.finish(PlainAcc::finish);
                 Ok(Totals(Inner::NotComputed {
-                    all: Box::new(all.finish()),
-                    by_run: finish_runs(by_run, PlainAcc::finish),
+                    all: Box::new(sums.all),
+                    by_run: runs_only(sums.by_run),
                 }))
             }
             Pricing::Table(table) => {
-                let (all, by_run) = accumulate(calls, || PricedAcc::new(table))?;
+                let sums =
+                    accumulate(calls, || PricedAcc::new(table), |_| ())?.finish(PricedAcc::finish);
                 Ok(Totals(Inner::Computed {
                     table: table.reference().clone(),
-                    all: Box::new(all.finish()),
-                    by_run: finish_runs(by_run, PricedAcc::finish),
+                    all: Box::new(sums.all),
+                    by_run: runs_only(sums.by_run),
                 }))
             }
         }
+    }
+
+    /// Sums the calls as [`Totals::of`] does, and puts them in parts by run:
+    /// `part_of` is asked once for each run that has a call, and each call is
+    /// added to the whole, to its run and to the part of its run in one loop, so
+    /// that the figures of the parts add up to the whole's whatever `part_of`
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Totals::of`], for the same calls and the same pricing: the
+    /// whole fails first, and no part fails alone.
+    pub fn split<P: Ord + Copy>(
+        calls: &Calls,
+        pricing: &Pricing<'_>,
+        part_of: impl Fn(&Run) -> P,
+    ) -> Result<Split<P>, TotalsError> {
+        Ok(Split(match *pricing {
+            Pricing::NoTable => {
+                let sums = accumulate(calls, PlainAcc::new, part_of)?.finish(PlainAcc::finish);
+                SplitInner::NotComputed(Box::new(Parted {
+                    sums,
+                    empty: PlainAcc::new().finish(),
+                }))
+            }
+            Pricing::Table(table) => {
+                let sums =
+                    accumulate(calls, || PricedAcc::new(table), part_of)?.finish(PricedAcc::finish);
+                SplitInner::Computed {
+                    table: table.reference().clone(),
+                    parted: Box::new(Parted {
+                        sums,
+                        empty: PricedAcc::new(table).finish(),
+                    }),
+                }
+            }
+        }))
     }
 
     /// The figures, and the computed cost, over every call in range.
@@ -537,6 +621,129 @@ impl<'a> Iterator for Runs<'a> {
 }
 
 impl ExactSizeIterator for Runs<'_> {}
+
+/// The runs of the sums without their parts, as [`Totals`] keeps them.
+fn runs_only<T>(by_run: BTreeMap<Run, ((), T)>) -> BTreeMap<Run, T> {
+    by_run
+        .into_iter()
+        .map(|(run, ((), totals))| (run, totals))
+        .collect()
+}
+
+/// The totals of a range of calls put in parts by run (see [`Totals::split`]):
+/// the whole, each run with its part, and the sum of each part.
+///
+/// The whole is what [`Totals::of`] gives for the same calls and the same
+/// pricing, and the parts add up to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split<P>(SplitInner<P>);
+
+/// The sums of a split with a table, or with none, and the scope of no call
+/// that a part with no call has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SplitInner<P> {
+    NotComputed(Box<Parted<RunTotals, P>>),
+    Computed {
+        table: TableRef,
+        parted: Box<Parted<Priced, P>>,
+    },
+}
+
+/// The sums of one kind of scope, with the scope a part that no call fell in
+/// has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Parted<T, P> {
+    sums: Sums<T, P>,
+    empty: T,
+}
+
+impl<P: Ord + Copy> Split<P> {
+    /// The figures, and the computed cost, over every call in range: what
+    /// [`Totals::all`] gives for the same calls and the same pricing.
+    pub fn all(&self) -> ScopeView<'_> {
+        match &self.0 {
+            SplitInner::NotComputed(parted) => plain_view(&parted.sums.all),
+            SplitInner::Computed { table, parted } => parted.sums.all.view(table),
+        }
+    }
+
+    /// The calls of the runs `part_of` put in `part`. A part no call fell in is
+    /// the scope of no call, with nothing counted, never missing.
+    pub fn part(&self, part: P) -> ScopeView<'_> {
+        match &self.0 {
+            SplitInner::NotComputed(parted) => {
+                plain_view(parted.sums.by_part.get(&part).unwrap_or(&parted.empty))
+            }
+            SplitInner::Computed { table, parted } => parted
+                .sums
+                .by_part
+                .get(&part)
+                .unwrap_or(&parted.empty)
+                .view(table),
+        }
+    }
+
+    /// Each run that has a call, with the part `part_of` put it in and its
+    /// figures, in the order of [`Run`]. The runs add up to [`Split::all`], and
+    /// the runs of one part to [`Split::part`].
+    pub fn runs(&self) -> SplitRuns<'_, P> {
+        SplitRuns(match &self.0 {
+            SplitInner::NotComputed(parted) => {
+                SplitRunsInner::NotComputed(parted.sums.by_run.iter())
+            }
+            SplitInner::Computed { table, parted } => SplitRunsInner::Computed {
+                table,
+                runs: parted.sums.by_run.iter(),
+            },
+        })
+    }
+}
+
+/// The scope of counts with no computed cost.
+fn plain_view(totals: &RunTotals) -> ScopeView<'_> {
+    ScopeView {
+        totals,
+        cost: ScopeCost::NotComputed,
+    }
+}
+
+/// The runs of a [`Split`], each with its part and its [`ScopeView`], in the
+/// order of [`Run`].
+#[derive(Debug, Clone)]
+pub struct SplitRuns<'a, P>(SplitRunsInner<'a, P>);
+
+#[derive(Debug, Clone)]
+enum SplitRunsInner<'a, P> {
+    NotComputed(btree_map::Iter<'a, Run, (P, RunTotals)>),
+    Computed {
+        table: &'a TableRef,
+        runs: btree_map::Iter<'a, Run, (P, Priced)>,
+    },
+}
+
+impl<'a, P: Copy> Iterator for SplitRuns<'a, P> {
+    type Item = (&'a Run, P, ScopeView<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            SplitRunsInner::NotComputed(runs) => runs
+                .next()
+                .map(|(run, (part, totals))| (run, *part, plain_view(totals))),
+            SplitRunsInner::Computed { table, runs } => runs
+                .next()
+                .map(|(run, (part, priced))| (run, *part, priced.view(table))),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            SplitRunsInner::NotComputed(runs) => runs.size_hint(),
+            SplitRunsInner::Computed { runs, .. } => runs.size_hint(),
+        }
+    }
+}
+
+impl<P: Copy> ExactSizeIterator for SplitRuns<'_, P> {}
 
 #[cfg(test)]
 mod tests {
@@ -1522,5 +1729,197 @@ mod tests {
         assert_eq!(all.totals().reported_cost().value().amount(), &dec("0.5"));
         let (_, cost) = computed_of(all);
         assert_eq!(cost.figure().value(), &dec("0.00021"));
+    }
+
+    // ---- split ---------------------------------------------------------
+
+    /// The main run of session `s1` is one part, every other run the other.
+    fn in_first_main(run: &Run) -> bool {
+        run.session().as_str() == "s1" && run.place() == &RunRef::Main
+    }
+
+    fn counted_and_absent<T>(figure: &Figure<T>) -> (u64, u64) {
+        (figure.counted(), figure.absent())
+    }
+
+    fn plus(left: (u64, u64), right: (u64, u64)) -> (u64, u64) {
+        (left.0 + right.0, left.1 + right.1)
+    }
+
+    #[test]
+    fn the_whole_and_the_runs_of_a_split_are_those_of_totals_of() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let totals = Totals::of(&calls, &pricing).expect("fits");
+            let split = Totals::split(&calls, &pricing, in_first_main).expect("fits");
+            assert_eq!(split.all(), totals.all());
+            let split_runs: Vec<(&Run, ScopeView<'_>)> =
+                split.runs().map(|(run, _, view)| (run, view)).collect();
+            let runs: Vec<(&Run, ScopeView<'_>)> = totals.runs().collect();
+            assert_eq!(split_runs, runs);
+            assert_eq!(split.runs().len(), 4);
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_split_add_up_to_the_whole_in_everything_the_whole_holds() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let split = Totals::split(&calls, &pricing, in_first_main).expect("fits");
+            let parts = [split.part(true), split.part(false)];
+            let whole = split.all().totals();
+            let sum = |number: fn(&RunTotals) -> u64| -> u64 {
+                parts.iter().map(|part| number(part.totals())).sum()
+            };
+            assert_eq!(sum(RunTotals::calls), whole.calls());
+            assert_eq!(whole.calls(), 6);
+            assert_eq!(sum(RunTotals::without_prompt), whole.without_prompt());
+
+            let counts = |pick: fn(&RunTotals) -> (u64, u64)| {
+                parts
+                    .iter()
+                    .map(|part| pick(part.totals()))
+                    .fold((0, 0), plus)
+            };
+            assert_eq!(
+                counts(|totals| counted_and_absent(totals.tokens())),
+                counted_and_absent(whole.tokens())
+            );
+            assert_eq!(
+                counts(|totals| counted_and_absent(totals.cache_write_split())),
+                counted_and_absent(whole.cache_write_split())
+            );
+            assert_eq!(
+                counts(|totals| counted_and_absent(totals.reported_cost())),
+                counted_and_absent(whole.reported_cost())
+            );
+
+            let tokens = parts
+                .iter()
+                .try_fold(TokenCounts::new(0, 0, 0, 0), |sum, part| {
+                    sum.checked_add(part.totals().tokens().value())
+                })
+                .expect("fits");
+            assert_eq!(&tokens, whole.tokens().value());
+            let writes = parts
+                .iter()
+                .try_fold(CacheWriteSplit::new(0, 0), |sum, part| {
+                    sum.checked_add(part.totals().cache_write_split().value())
+                })
+                .expect("fits");
+            assert_eq!(&writes, whole.cache_write_split().value());
+            for kind in FindingKind::ALL {
+                let found: u64 = parts
+                    .iter()
+                    .map(|part| part.totals().tokens().findings().get(kind))
+                    .sum();
+                assert_eq!(found, whole.tokens().findings().get(kind), "{kind:?}");
+            }
+
+            match pricing {
+                Pricing::NoTable => {
+                    for part in parts {
+                        assert_eq!(part.cost(), ScopeCost::NotComputed);
+                    }
+                }
+                Pricing::Table(_) => {
+                    let figures: Vec<&ComputedCostFigure> =
+                        parts.iter().map(|part| computed_of(*part).1).collect();
+                    let (_, all) = computed_of(split.all());
+                    let value = figures
+                        .iter()
+                        .try_fold(Decimal::zero(), |sum, figure| {
+                            sum.checked_add(figure.figure().value())
+                        })
+                        .expect("fits");
+                    assert_eq!(&value, all.figure().value());
+                    let priced = figures
+                        .iter()
+                        .map(|figure| counted_and_absent(figure.figure()))
+                        .fold((0, 0), plus);
+                    assert_eq!(priced, counted_and_absent(all.figure()));
+                    assert!(priced.0 > 0 && priced.1 > 0, "some are priced, some not");
+                    for kind in UnpricedKind::ALL {
+                        let left_out: u64 = figures
+                            .iter()
+                            .map(|figure| figure.unpriced().get(kind))
+                            .sum();
+                        assert_eq!(left_out, all.unpriced().get(kind), "{kind:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_run_is_in_the_part_part_of_put_it_in_and_the_runs_of_a_part_are_that_part() {
+        let calls = calls_with_grandchildren();
+        let split = Totals::split(&calls, &Pricing::NoTable, in_first_main).expect("fits");
+        let parts: Vec<(&Run, bool)> = split.runs().map(|(run, part, _)| (run, part)).collect();
+        assert_eq!(parts.len(), 4);
+        for (run, part) in &parts {
+            assert_eq!(*part, in_first_main(run));
+        }
+        for wanted in [true, false] {
+            let calls_of_part: u64 = split
+                .runs()
+                .filter(|(_, part, _)| *part == wanted)
+                .map(|(_, _, view)| view.totals().calls())
+                .sum();
+            assert_eq!(split.part(wanted).totals().calls(), calls_of_part);
+        }
+    }
+
+    #[test]
+    fn a_part_is_decided_once_for_each_run_however_many_calls_it_has() {
+        let calls = calls_with_grandchildren();
+        let asked = std::cell::Cell::new(0_u32);
+        let split = Totals::split(&calls, &Pricing::NoTable, |run| {
+            asked.set(asked.get() + 1);
+            in_first_main(run)
+        })
+        .expect("fits");
+        assert_eq!(asked.get(), 4, "four runs, six calls");
+        assert_eq!(split.all().totals().calls(), 6);
+    }
+
+    #[test]
+    fn a_part_that_no_call_fell_in_is_the_scope_of_no_call() {
+        let calls = calls_with_grandchildren();
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let split = Totals::split(&calls, &pricing, |_| false).expect("fits");
+            let none = split.part(true);
+            let empty = Totals::of(&calls_of(&[]), &pricing).expect("fits");
+            assert_eq!(none, empty.all());
+            assert_eq!(none.totals().calls(), 0);
+            assert_eq!(counted_and_absent(none.totals().tokens()), (0, 0));
+            assert_eq!(split.part(false), split.all());
+        }
+    }
+
+    #[test]
+    fn a_split_of_no_call_has_no_run_and_empty_parts() {
+        let table = table();
+        for pricing in [Pricing::NoTable, Pricing::Table(&table)] {
+            let split = Totals::split(&calls_of(&[]), &pricing, in_first_main).expect("fits");
+            assert_eq!(split.runs().count(), 0);
+            assert_eq!(split.part(true).totals().calls(), 0);
+            assert_eq!(split.all(), split.part(false));
+        }
+    }
+
+    #[test]
+    fn a_split_fails_as_the_totals_of_the_same_calls_do() {
+        let calls = calls_of(&[
+            FactSpec::event("r1").tokens(u64::MAX, 0, 0, 0).no_split(),
+            FactSpec::event("r2").tokens(1, 0, 0, 0).no_split(),
+        ]);
+        assert_eq!(
+            Totals::split(&calls, &Pricing::NoTable, |_| ()),
+            Err(TotalsError::Tokens(TokenError::Overflow))
+        );
     }
 }

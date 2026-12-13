@@ -64,6 +64,30 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
+    /// List which run made which commit and on what evidence, and which commits
+    /// are not linked and why: the share linked by record, by estimate and not
+    /// linked, the short hashes that name no commit, what could not be read,
+    /// and the tokens and cost of the runs with and without a link, which add up
+    /// to those of `report`. Only records count unless --estimates is given. The
+    /// ledger must exist; import creates it.
+    Links {
+        /// Report one session only, by its id: the commits that a sighting of
+        /// that session claims, judged over the whole ledger. Without it every
+        /// session is reported.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+
+        /// Count an estimate as a link too. Without it only a record counts, and
+        /// the output says which of the two it counted.
+        #[arg(long)]
+        estimates: bool,
+
+        /// A file of prices you wrote, to compute each call's cost from. The
+        /// file's form is described in the documentation; tokenprobe ships no
+        /// prices. Without it no cost is computed.
+        #[arg(long, value_name = "FILE")]
+        prices: Option<PathBuf>,
+    },
     /// Write the calls of the ledger for another tool to read, as JSON lines.
     /// With the format json, one line for each call between a line that says
     /// what the lines are and a line that counts them; with otel-genai, one
@@ -190,6 +214,47 @@ mod tests {
     fn reconcile_does_not_take_a_price_table() {
         let error = Args::try_parse_from(["tokenprobe", "reconcile", "--prices", "t.json"])
             .expect_err("refused");
+        assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn links_takes_a_session_the_estimates_and_a_price_table_file_all_optional() {
+        let args = Args::try_parse_from(["tokenprobe", "links"]).expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Links {
+                session: None,
+                estimates: false,
+                prices: None
+            }
+        ));
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "links",
+            "--session",
+            "s1",
+            "--estimates",
+            "--prices",
+            "t.json",
+            "--json",
+        ])
+        .expect("parsed");
+        assert!(args.json);
+        match args.command {
+            Command::Links {
+                session,
+                estimates,
+                prices,
+            } => {
+                assert_eq!(session.as_deref(), Some("s1"));
+                assert!(estimates);
+                assert_eq!(prices, Some(PathBuf::from("t.json")));
+            }
+            other => panic!("expected links, got {other:?}"),
+        }
+        // `--estimates` is a switch: a value is a usage error.
+        let error =
+            Args::try_parse_from(["tokenprobe", "links", "--estimates=yes"]).expect_err("refused");
         assert!(error.use_stderr());
     }
 

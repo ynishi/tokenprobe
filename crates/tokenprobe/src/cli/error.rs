@@ -16,9 +16,9 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report`, `reconcile` or `export` was pointed at a directory
-//!   that does not exist. Run `import`, which creates the ledger, or check the
-//!   path.
+//! - `NoLedger`: `report`, `reconcile`, `links` or `export` was pointed at a
+//!   directory that does not exist. Run `import`, which creates the ledger, or
+//!   check the path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
 //! - `Open`: the directory or a directory of its tree cannot be created. Check
@@ -31,6 +31,10 @@
 //!   back (damaged, from a newer version, or not the ledger's own), or an
 //!   entry the layout does not allow, such as a stray file. The source names
 //!   it: restore it from a backup or move it out of the ledger.
+//! - `Links`: the same of what `links` reads, which is the calls and the commit
+//!   sightings (a sighting file that cannot be read back, or two that are of
+//!   one identity), or a sum of the calls that does not fit. The source says
+//!   which, as the module doc of `tokenprobe::app::links` does.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it
@@ -61,6 +65,7 @@ use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
 use tokenprobe::app::import::ImportError;
+use tokenprobe::app::links::ReadLinksError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::ids::IdError;
@@ -120,6 +125,9 @@ pub(crate) enum CliError {
     /// The calls cannot be read from the ledger.
     #[error("the ledger cannot be read")]
     Calls(#[source] ReadError),
+    /// The links cannot be read from the ledger.
+    #[error("the ledger's links cannot be read")]
+    Links(#[source] ReadLinksError),
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
@@ -259,6 +267,19 @@ mod tests {
             "the calls cannot be exported as OpenTelemetry GenAI spans: \
 the tokens of the call req_ex01 cannot be converted to the input of the conventions: \
 a token sum does not fit in 64 bits"
+        );
+    }
+
+    #[test]
+    fn links_that_cannot_be_read_are_named_with_the_cause() {
+        let store = StoreError::Io {
+            context: "reading x".to_owned(),
+            source: io::Error::other("denied"),
+        };
+        let error = CliError::Links(ReadLinksError::Calls(ReadError::Store(store)));
+        assert_eq!(
+            error.line(),
+            "the ledger's links cannot be read: reading x: denied"
         );
     }
 

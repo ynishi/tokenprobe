@@ -109,6 +109,10 @@ and this project adheres to
   all. A repository whose references are not stored as files gives journals that
   cannot be read, and a repository whose object names are not 40 hexadecimal
   characters is not read. No command changes.
+- `tokenprobe links`: lists which run made which commit, on what evidence, and
+  what is left unlinked and why; reports the share linked by record, by
+  estimate and not linked, and the cost of runs with and without a link, which
+  add up to `report`'s. Records only unless `--estimates`.
 
 ### Changed
 

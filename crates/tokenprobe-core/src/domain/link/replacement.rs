@@ -73,12 +73,14 @@ pub struct Replacements(BTreeMap<CommitHash, BTreeMap<CommitHash, Strength>>);
 
 impl Replacements {
     /// The replacements from the amend entries the sightings' claims hold
-    /// (ADR-62, ADR-74).
+    /// (ADR-62, ADR-74), over every sighting of the ledger: made by
+    /// [`LinkAccount::of`](crate::domain::link_account::LinkAccount::of) alone,
+    /// from the same sightings the links are made from.
     ///
     /// The strength comes from the claim of the after: it is what
     /// `SpanIndex::standing` says of the claim, so an entry that another
     /// sighting holds makes an estimate.
-    pub fn of(sightings: &KeptSightings) -> Replacements {
+    pub(in crate::domain) fn of(sightings: &KeptSightings) -> Replacements {
         let index = SpanIndex::of(sightings);
         let mut replacements: BTreeMap<CommitHash, BTreeMap<CommitHash, Strength>> =
             BTreeMap::new();

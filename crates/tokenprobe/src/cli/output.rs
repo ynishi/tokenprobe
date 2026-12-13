@@ -1,6 +1,7 @@
 //! What the commands print: the output values, as JSON and as text.
 //!
-//! [`ImportOutput`], [`ReportOutput`], [`ReconcileOutput`], [`ListeningOutput`],
+//! [`ImportOutput`], [`ReportOutput`], [`ReconcileOutput`], [`LinksOutput`] (in
+//! `output/links.rs`, which uses the types here), [`ListeningOutput`],
 //! [`StoppedOutput`] and [`SetupOutput`] are the shape of the output. With
 //! `--json` a value is written as one JSON document with serde, so the types
 //! here are the only description of the document besides the tables in the
@@ -43,6 +44,12 @@
 //!   `computed_cost` member and no line of one is written.
 //! - A computed cost is never rounded (ADR-49): its amount is the decimal the
 //!   core prints.
+//! - A count by reason in `links` (the short hashes that name no commit, the
+//!   journals that gave no span) has a member for every reason the core lists in
+//!   `wire_names`, 0 included, because it is a count that was made; what could
+//!   not be counted is a member of its own. `evidence` is the policy the core
+//!   worked under, written once, and the part of a run is the one the core's
+//!   split gave it: the output decides neither.
 //! - Nothing here adds up or counts anything: the sums and the counts of calls
 //!   are the core's totals and its [`Reconciliation`], and a ratio is its two
 //!   numbers, never a quotient.
@@ -70,6 +77,8 @@
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
 
+mod links;
+
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
@@ -93,6 +102,8 @@ use tokenprobe::infra::wire_names;
 
 use super::listen::Tally;
 use super::location::{Location, Source};
+
+pub(crate) use links::LinksOutput;
 
 /// The version of every document.
 const VERSION: u8 = 1;
