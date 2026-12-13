@@ -38,7 +38,10 @@
 //! a directory named `subagents`, with `agent-<id>.meta.json` beside it; there
 //! the agent is the one the file is named for, every line must name that agent,
 //! and the parent comes from the meta file: a parent agent id there names the
-//! parent, none means the main run. A line that does not fit (an agent id in a
+//! parent, none means the main run. The `agentType` the meta file gives, the
+//! type the agent was started as, is kept with each of its facts as the
+//! attribute `claude_code.agent_name`, which the rules of classification read
+//! (ADR-27). A line that does not fit (an agent id in a
 //! file that is not a subagent's, no agent id or another one in a subagent's
 //! file, no meta file or one that cannot be read) cannot be placed, and is an
 //! unreadable input.
@@ -305,6 +308,14 @@ struct ServerToolUse {
 #[serde(default, rename_all = "camelCase")]
 struct Meta {
     parent_agent_id: Member<String>,
+    agent_type: Member<String>,
+}
+
+/// What a subagent's meta file says: the parent agent, none for the main run,
+/// and the type the agent was started as, when it says one.
+struct MetaRead {
+    parent: Option<AgentId>,
+    agent_type: Option<String>,
 }
 
 /// Reads one line's [`Head`], saying why it cannot when it cannot. The reason
@@ -469,8 +480,16 @@ fn attributes_of(
     line: &AssistantLine,
     message: &Message,
     usage: &Usage,
+    agent_type: Option<&str>,
 ) -> Result<Attributes, String> {
     let mut pairs = Pairs::default();
+    if let Some(name) = agent_type {
+        pairs.text(
+            kept::AGENT_NAME,
+            "agentType",
+            &Member::Is(name.to_owned()),
+        )?;
+    }
     pairs.text(kept::VERSION, "version", &line.version)?;
     pairs.text(
         kept::REQUESTED_MODEL,
@@ -534,21 +553,30 @@ struct Subagent {
 /// is named for and the parent in the meta file beside it, read once.
 struct Placement {
     subagent: Option<Subagent>,
-    parent: Option<Result<Option<AgentId>, String>>,
+    meta: Option<Result<MetaRead, String>>,
 }
 
 impl Placement {
     fn of(file: &Path) -> Placement {
         Placement {
             subagent: subagent_of(file),
-            parent: None,
+            meta: None,
+        }
+    }
+
+    /// The type the meta file says the agent was started as, once a line of
+    /// the subagent's record was placed; none in a file that is not one.
+    fn agent_type(&self) -> Option<&str> {
+        match &self.meta {
+            Some(Ok(meta)) => meta.agent_type.as_deref(),
+            _ => None,
         }
     }
 
     /// The run of a line that names `line_agent`, or none.
     fn run(&mut self, line_agent: Option<AgentId>) -> Result<RunRef, String> {
         let cannot = |why: &str| format!("the run of this line cannot be told: {why}");
-        let Placement { subagent, parent } = self;
+        let Placement { subagent, meta } = self;
         match (subagent.as_ref(), line_agent) {
             (None, None) => Ok(RunRef::Main),
             (None, Some(_)) => Err(cannot(
@@ -570,8 +598,8 @@ impl Placement {
                 if &agent != file_agent {
                     return Err(cannot("its agent is not the one the file is named for"));
                 }
-                match parent.get_or_insert_with(|| read_parent(meta_path)) {
-                    Ok(parent) => RunRef::from_ids(Some(agent), parent.clone())
+                match meta.get_or_insert_with(|| read_meta(meta_path)) {
+                    Ok(read) => RunRef::from_ids(Some(agent), read.parent.clone())
                         .map_err(|error| cannot(&error.to_string())),
                     Err(reason) => Err(cannot(reason)),
                 }
@@ -596,8 +624,9 @@ fn subagent_of(file: &Path) -> Option<Subagent> {
     })
 }
 
-/// The parent agent the meta file at `path` names, or none for the main run.
-fn read_parent(path: &Path) -> Result<Option<AgentId>, String> {
+/// What the meta file at `path` says: the parent agent it names, or none for
+/// the main run, and the agent's type, when it gives one.
+fn read_meta(path: &Path) -> Result<MetaRead, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -610,7 +639,13 @@ fn read_parent(path: &Path) -> Result<Option<AgentId>, String> {
     }
     let meta: Meta =
         serde_json::from_slice(&bytes).map_err(|_| "its meta file is not valid JSON".to_owned())?;
-    optional_id_of(&meta.parent_agent_id, "parentAgentId")
+    let parent = optional_id_of(&meta.parent_agent_id, "parentAgentId")?;
+    let agent_type = match meta.agent_type {
+        Member::Missing => None,
+        Member::Wrong => return Err("`agentType` in its meta file is not text".to_owned()),
+        Member::Is(text) => Some(text),
+    };
+    Ok(MetaRead { parent, agent_type })
 }
 
 // ---- one line -----------------------------------------------------------
@@ -801,9 +836,11 @@ fn call_of(
             )?,
         )),
     };
-    let attributes = attributes_of(line, message, usage)?;
     let agent = optional_id_of::<AgentId>(&line.agent_id, "agentId")?;
     let run = placement.run(agent)?;
+    // The meta file is read by the placing of the line, so its type is known
+    // here for every line of a subagent's record.
+    let attributes = attributes_of(line, message, usage, placement.agent_type())?;
     Ok(Call {
         key,
         session,

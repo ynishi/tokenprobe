@@ -266,6 +266,7 @@ mod events;
 mod hook;
 mod kinds;
 mod shape;
+mod traits;
 mod transcript;
 
 pub use events::decode;
@@ -275,6 +276,7 @@ pub use transcript::TranscriptFiles;
 pub(crate) use events::adapter_id as events_adapter_id;
 pub(crate) use hook::hook_adapter_id;
 pub(crate) use kinds::{ClaudeCodeKinds, kind_reader};
+pub(crate) use traits::ClaudeCodeTraits;
 
 use crate::app::ports::{AdapterId, AdapterIdError};
 

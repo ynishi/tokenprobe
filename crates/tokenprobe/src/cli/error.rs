@@ -16,8 +16,9 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `correct` or
-//!   `export` was pointed at a directory that does not exist. Run `import`,
+//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `correct`,
+//!   `label`, `classes` or `export` was pointed at a directory that does not
+//!   exist. Run `import`,
 //!   which creates the ledger, or check the path.
 //! - `Check`: whether the directory exists could not be told (permissions on
 //!   a parent directory, say).
@@ -64,6 +65,22 @@
 //!   is recorded: the exit code is 2 as for every error of a command, and the
 //!   message says to look at `links` before running the command again, which
 //!   adds the same correction to the chain once more.
+//! - `LabelText`: the word given to `label` is not an id (empty, too long, or
+//!   with a control character). It is found before the ledger is opened.
+//! - `Label`: the label is not recorded. The source says why: the ledger has no
+//!   call of the session, another label was recorded at the same time and the
+//!   command is to be run again, a label file cannot be read back or the labels
+//!   of a session are not one chain (the message names what to move out of the
+//!   ledger), or a store or the clock failed. Nothing is written when the ledger
+//!   does not accept the label.
+//! - `LabelRecorded`: the label was written, and the labels could not be read
+//!   again to show it; as `Recorded` is for a correction.
+//! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
+//!   for `Label`), or a sum does not fit.
+//! - `Rules`: the file given to `--rules` or `--classes` cannot be read, or is
+//!   not rules of classification. The message names the file and the member.
+//! - `RulesChoice`: `classes` was given neither `--rules` nor `--template`, or
+//!   both; or `outcomes` was given both `--classes` and `--classes-template`.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it
@@ -98,7 +115,10 @@ use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::classes::ReadClassesError;
 use tokenprobe::app::correction::CorrectError;
+use tokenprobe::app::label::LabelError;
+use tokenprobe::infra::classes::ClassesFileError;
 use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::links::ReadLinksError;
@@ -202,6 +222,33 @@ pub(crate) enum CliError {
          more"
     )]
     Recorded(#[source] CorrectError),
+    /// The word given to `label` is not one the ledger accepts.
+    #[error("the label given is not valid")]
+    LabelText(#[source] IdError),
+    /// The label is not recorded: the ledger does not accept it, or it cannot be
+    /// read or written before the label is.
+    #[error("the label is not recorded")]
+    Label(#[source] LabelError),
+    /// The label is recorded, and the labels cannot be read again to show it.
+    #[error(
+        "the label is recorded, but what was recorded cannot be read back; look at what \
+         `classes` says before running the command again, which adds the same label once more"
+    )]
+    LabelRecorded(#[source] LabelError),
+    /// The calls of the ledger cannot be classified.
+    #[error("the ledger's classes cannot be worked out")]
+    Classes(#[source] ReadClassesError),
+    /// The rules given cannot be read.
+    #[error(transparent)]
+    Rules(#[from] ClassesFileError),
+    /// Neither or both of a rules file and a template were given.
+    #[error("give one of {file} FILE and {template} NAME")]
+    RulesChoice {
+        /// The option of a file.
+        file: &'static str,
+        /// The option of a template.
+        template: &'static str,
+    },
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),

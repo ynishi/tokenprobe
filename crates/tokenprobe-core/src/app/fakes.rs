@@ -13,9 +13,11 @@ use crate::app::ports::hook::{
 };
 use crate::app::ports::{
     AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, IdSource,
-    KindReader, KindSource, PutOutcome, SourceError, StoreError, TranscriptBatch, TranscriptSource,
-    UnreadableInput, UnreadableLog,
+    KindReader, KindSource, LabelStore, PutOutcome, SourceError, StoreError, TraitReader,
+    TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
 };
+use crate::domain::classify::AgentName;
+use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{ObservationId, RequestId};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
@@ -762,6 +764,60 @@ impl FakeCorrectionStore {
     /// How many times a correction was put.
     pub(crate) fn puts(&self) -> u64 {
         self.puts.load(Ordering::SeqCst)
+    }
+}
+
+/// A store of labels over a list, which names the n-th label it keeps by n.
+#[derive(Default)]
+pub(crate) struct FakeLabelStore {
+    kept: Mutex<Vec<KeptLabel>>,
+}
+
+impl LabelStore for FakeLabelStore {
+    fn put_label(
+        &self,
+        label: &AdmittedLabel,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptLabel>, StoreError> {
+        let wanted = label.label();
+        let mut kept = locked(&self.kept);
+        let found = kept.iter().find(|held| {
+            held.label().session() == wanted.session() && held.label().after() == wanted.after()
+        });
+        if let Some(held) = found {
+            return Ok(PutOutcome::Exists(held.clone()));
+        }
+        // A double holds a few labels; past 255 the keys would repeat.
+        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
+        kept.push(KeptLabel::new(
+            LabelKey::from_sha256(&[number; 32]),
+            wanted.clone(),
+        ));
+        Ok(PutOutcome::Created)
+    }
+
+    fn labels(&self) -> Result<Vec<KeptLabel>, StoreError> {
+        Ok(locked(&self.kept).clone())
+    }
+}
+
+/// A reader of agents' names that says the name it was told for each request.
+#[derive(Default)]
+pub(crate) struct FakeTraits {
+    names: BTreeMap<RequestId, AgentName>,
+}
+
+impl FakeTraits {
+    /// The same reader, saying `name` for the facts of `request_id`.
+    pub(crate) fn naming(mut self, request_id: RequestId, name: AgentName) -> Self {
+        self.names.insert(request_id, name);
+        self
+    }
+}
+
+impl TraitReader for FakeTraits {
+    fn agent_name(&self, fact: &Fact) -> Option<AgentName> {
+        self.names.get(fact.key().request_id()).cloned()
     }
 }
 

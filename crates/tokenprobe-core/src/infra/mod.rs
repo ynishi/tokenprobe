@@ -38,6 +38,7 @@
 //! moves to a crate of its own.
 
 pub mod claude_code;
+pub mod classes;
 pub mod clock;
 pub mod definition;
 pub mod fact_store;

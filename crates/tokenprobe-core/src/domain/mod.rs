@@ -41,6 +41,12 @@
 //!                                  ledger, the range of a session chosen from
 //!                                  them, where each commit's replacements lead, and
 //!                                  the calls split by whether their run has a link
+//! ids time call
+//!    `-- label                     the words a user gives sessions, one chain each
+//! call totals price label outcome
+//!    `-- classify                  rules of classification, each call's kind and
+//!                                  share, the calls split by each, and the states
+//!                                  of commits by the kind of their run
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -82,7 +88,11 @@
 //! ([`link::links::EvidencePolicy::admit`]), the share linked
 //! ([`link::share::LinkShare::of`]) and where replacements lead
 //! ([`link::replacement::Replacements::follow`]), the sums of calls put in parts
-//! by run ([`totals::Totals::split`]). The totals and the
+//! by run ([`totals::Totals::split`]) and call by call
+//! ([`totals::Totals::split_calls`]), whether the labels of a session are one
+//! chain ([`label::Labels::new`]), whether a label is accepted
+//! ([`label::AdmittedLabel::of`]), and which kind and share a call has
+//! ([`classify::ClassRules::classify`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -91,12 +101,14 @@
 
 pub mod attributes;
 pub mod call;
+pub mod classify;
 pub mod commit;
 pub mod cost;
 pub mod hex;
 pub mod ids;
 pub mod journal;
 pub mod kind;
+pub mod label;
 pub mod link;
 pub mod link_account;
 pub mod measured;

@@ -461,6 +461,56 @@ fn each_commit_gets_its_state_and_the_parts_add_up_to_the_report() {
 }
 
 #[test]
+fn with_rules_the_commits_of_each_state_are_counted_by_the_kind_of_their_run() {
+    let (ledger, repo, definition) = built("kinds");
+    document(&in_ledger(&ledger, true, &["label", SESSION_B, "fix"]));
+    let doc = document(&in_ledger(
+        &ledger,
+        true,
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&definition),
+            "--repository",
+            text_of(&repo.dir),
+            "--classes-template",
+            "conventional",
+        ],
+    ));
+    let kinds = &doc["kinds"];
+    assert_eq!(kinds["rules"]["id"], "conventional");
+    // Every run of session B is labelled fix, so its commits are counted under
+    // fix; session A has no label, and its runs are unclassified.
+    assert_eq!(kinds["by_kind"]["fix"]["yield"], 1);
+    assert_eq!(kinds["by_kind"]["fix"]["pending"], 1);
+    assert_eq!(kinds["by_kind"]["fix"]["unknown"], 1);
+    assert_eq!(kinds["by_kind"]["unclassified"]["yield"], 1);
+    assert_eq!(kinds["by_kind"]["unclassified"]["loss"], 1);
+    // The counts of all kinds add up to the states.
+    for state in ["yield", "loss", "pending", "unknown"] {
+        let sum: u64 = kinds["by_kind"]
+            .as_object()
+            .expect("an object")
+            .values()
+            .map(|counts| number(&counts[state]))
+            .sum();
+        assert_eq!(sum, number(&doc["states"][state]), "{state}");
+    }
+    let without = document(&in_ledger(
+        &ledger,
+        true,
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&definition),
+            "--repository",
+            text_of(&repo.dir),
+        ],
+    ));
+    assert_eq!(without["kinds"], Value::Null);
+}
+
+#[test]
 fn under_a_price_table_the_cost_of_the_parts_and_runs_adds_up_to_the_report() {
     let (ledger, repo, definition) = built("priced");
     let prices = prices_fixture("example-2026-12.json");

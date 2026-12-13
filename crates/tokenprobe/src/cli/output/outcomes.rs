@@ -9,6 +9,7 @@
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+use tokenprobe::domain::classify::{ClassRules, KindStates};
 use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::evidence::Strength;
@@ -21,6 +22,7 @@ use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
 
+use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
 use super::{ComputedStatus, CostOutput, Location, NOTICE, RunName, VERSION, ledger_line};
 
@@ -41,6 +43,9 @@ pub(crate) struct OutcomesOutput {
     totals: ScopeOutput,
     parts: PartsOutput,
     runs: Vec<RunOutput>,
+    /// The commits of each state by the kind of their run, with the rules
+    /// classified under; `null` without `--classes`.
+    kinds: Option<KindsOutput>,
     unreadable_records: u64,
     cost: CostOutput,
 }
@@ -393,6 +398,7 @@ impl OutcomesOutput {
         location: Location,
         session: Option<&SessionId>,
         account: &OutcomeAccount,
+        kinds: Option<(&KindStates, &ClassRules)>,
         github: Option<&str>,
         unreadable_records: u64,
     ) -> Result<Self, TotalsError> {
@@ -441,6 +447,7 @@ impl OutcomesOutput {
             totals: ScopeOutput::of(all)?,
             parts: PartsOutput(parts),
             runs,
+            kinds: kinds.map(|(states, rules)| KindsOutput::of(states, rules)),
             unreadable_records,
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
@@ -502,6 +509,9 @@ impl OutcomesOutput {
         for (part, scope) in &self.parts.0 {
             lines.push(format!("{}:", part_label(*part)));
             scope.lines(&mut lines, "  ");
+        }
+        if let Some(kinds) = &self.kinds {
+            kinds.lines(&mut lines);
         }
         match &self.totals.figures.computed_cost {
             Some(computed) => lines.push(format!("price table: {}", computed.table.words())),

@@ -90,7 +90,7 @@
 //! path.
 //!
 //! `import`, `listen` and `hook` create the directory when it does not exist.
-//! `report`, `reconcile`, `links`, `outcomes`, `correct` and `export` do not: a directory that does not exist is an error
+//! `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`, `classes` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -805,6 +805,79 @@
 //! Figures under definitions of another `id`, `version` or `sha256` are not to be
 //! put against each other (REQ-32). The exit code is 0 whatever is found.
 //!
+//! With `--classes <FILE>` or `--classes-template <NAME>`, rules of
+//! classification as `classes` reads them, `outcomes` also counts the commits
+//! of each state by the kind of work of their run (REQ-26): each kind the rules
+//! list, `unclassified`, `mixed` for a run whose calls are of several kinds, and
+//! `no_calls` for a commit whose run has no call in the range. The counts of all
+//! kinds add up to `states`. In the JSON it is `kinds`, `null` without the
+//! option: `rules` (`id`, `version`, `date`, `sha256`) and `by_kind`, a count of
+//! each state for each kind.
+//!
+//! ## `label <SESSION> <LABEL>`
+//!
+//! Gives a session a word for its kind of work, such as `fix` or `research`,
+//! which a rule of `classes` can name (REQ-22). A label is a new fact that
+//! follows the last label of the session, which is the one the session has;
+//! nothing is changed or removed. The session must be one the ledger has a call
+//! of, and the word follows the rules of an id. Labels are kept as corrections
+//! are (see `tokenprobe_core::infra::fact_store::files`): one chain for each
+//! session, and two commands that label one session at once are told `already`
+//! when they say the same and are refused otherwise.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger label sess_01 fix
+//! ledger: ledger (from option)
+//! label kept: the session sess_01 is labelled fix
+//! made at: 2026-12-13T10:00:00Z
+//! ```
+//!
+//! With `--json`: `{"v":1,"ledger":…,"kept":"new" | "already","label":{"key",
+//! "session","label","follows","made_at"}}`, `follows` being the key of the
+//! label it follows, or `null` for the first.
+//!
+//! ## `classes --rules <FILE> | --template <NAME> [--session <ID>] [--prices <FILE>]`
+//!
+//! Puts each call of the range in a kind of work and in `direct` or `indirect`,
+//! under rules of classification you write or a template tokenprobe ships, and
+//! splits the calls by each (REQ-22, REQ-23). The rules read what the ledger
+//! holds that is not content of the work: where the run sits, the type of the
+//! agent, the model, what the call's event says it was for, and the session's
+//! label; their form and the template are described in
+//! `tokenprobe::infra::classes`. A call no rule of an axis covers is
+//! `unclassified` on that axis, counted apart and never folded into a kind
+//! (REQ-25). Nothing classified is kept: the same calls under changed rules give
+//! a changed classification. `--template <NAME> --print` prints a template to
+//! start from, and opens no ledger.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger classes --template conventional
+//! ledger: ledger (from option)
+//! session: all
+//! rules: conventional version 1 (2026-12-13, sha256 <64 hex digits>)
+//! calls: 12
+//! ...
+//! kind fix:
+//!   calls: 5
+//! ...
+//! kind unclassified:
+//!   calls: 4
+//! ...
+//! share direct:
+//! ...
+//! run: main (session <id>): fix
+//! ```
+//!
+//! With `--json` it is one object (`v` 1), its shape fixed in
+//! `src/cli/output/classes.rs`: `ledger`, `session`, `rules` (`id`, `version`,
+//! `date`, `sha256`), `totals`, `kinds` (each kind in the order of the rules, then
+//! `unclassified`, each with its `kind` and its figures), `shares` (`direct`,
+//! `indirect`, `unclassified`), `runs` (each with its `session`, `run` and `kind`,
+//! `mixed` for a run of several kinds), `unreadable_records` and `cost`, the
+//! figures written as in `links`. The kinds add up to `totals`, and so do the
+//! shares; both are those of `report` for the same range. Figures under rules of
+//! another `id`, `version` or `sha256` are not to be put against each other.
+//!
 //! ## `correct made|not-made <HASH> --session <ID> [--agent <ID>]`
 //!
 //! Records that a run made a commit (`made`), or that it did not (`not-made`),
@@ -1345,9 +1418,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified is no answer of no), and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `correct` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` cannot be read or is not valid, `outcomes` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` is not `OWNER/NAME`, the outcomes cannot be worked out (what `links` reads cannot be read, or the clock that gives the time of the judgement fails; evidence that cannot be read is not this: the commit is `unknown`, and the code is 0), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`, `classes` or `export` finds no ledger at the location, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --classes` cannot be read or are not valid, `classes` is given neither or both of `--rules` and `--template`, a label file cannot be read back or labels follow one that is not kept, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` cannot be read or is not valid, `outcomes` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` is not `OWNER/NAME`, the outcomes cannot be worked out (what `links` reads cannot be read, or the clock that gives the time of the judgement fails; evidence that cannot be read is not this: the commit is `unknown`, and the code is 0), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1522,6 +1595,19 @@
 //!
 //! # Limitations
 //!
+//! - The type of an agent is read from the meta file of its record
+//!   (`agentType`) and kept with each of its calls. A record imported by an
+//!   earlier build has it not, so importing it again sets its agents' calls
+//!   apart as differing in their attributes: the first fact stays, the type is
+//!   read from the one set apart, and those calls carry the finding of an
+//!   observation that differs until the ledger is imported anew. An event names every agent the user defined
+//!   `custom`, which tells no agent apart and is read as no name.
+//! - Classification reads no content of the work, so a call no rule covers by
+//!   its run, agent, model, purpose or label stays unclassified: in this
+//!   project's own records, the type of the agent alone left most calls
+//!   unclassified, and a label on the session is what covers the main run and
+//!   the agents of the general types. A run whose calls are of several kinds is
+//!   `mixed` when its commits are counted by kind, not split.
 //! - The report carries the cost the provider reported, summed exactly, and,
 //!   when it is given a price table, a cost computed from it. Neither is a
 //!   bill; the computed cost is an estimate that is as good as the table.

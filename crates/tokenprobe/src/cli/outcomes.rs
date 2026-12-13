@@ -8,7 +8,9 @@
 //! --prices FILE ─> Pricing                                  (read before the ledger)
 //! --github OWNER/NAME ─> GitHubEvidence(GhCli)  | none: nothing is sent
 //! --repository DIR (default: the current directory) ─> GitEvidence
+//! --classes FILE | --classes-template NAME ─> ClassRules   (read before the ledger)
 //! Ledger::outcomes(scope, definition, pricing, git, github) ─> OutcomeAccount
+//! Ledger::classes(scope, rules, pricing) ─> KindStates::of(classes, outcomes)  (with rules)
 //!                                                         ─> OutcomesOutput ─> text | JSON
 //! ```
 //!
@@ -28,12 +30,14 @@
 use std::path::Path;
 
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
+use tokenprobe::domain::classify::KindStates;
 use tokenprobe::domain::outcome::Definition;
 use tokenprobe::infra::definition::{self as definition_file, template};
 use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 
 use super::args::Args;
+use super::classes::{RulesOptions, rules_of};
 use super::output::OutcomesOutput;
 use super::{
     CliError, Environment, Finished, Platform, open_existing, parse_session, pricing_of,
@@ -49,7 +53,15 @@ pub(super) struct Asked<'a> {
     pub(super) prices: Option<&'a Path>,
     pub(super) repository: Option<&'a Path>,
     pub(super) github: Option<&'a str>,
+    pub(super) classes: Option<&'a Path>,
+    pub(super) classes_template: Option<&'a str>,
 }
+
+/// The options of `outcomes` that name rules of classification.
+const CLASSES_OPTIONS: RulesOptions = RulesOptions {
+    file: "--classes",
+    template: "--classes-template",
+};
 
 /// The definition asked for: the file given to `--definition`, or the template
 /// named by `--template`, read by the one reader of definitions.
@@ -82,6 +94,12 @@ pub(super) fn run(
     }
     let session = parse_session(asked.session)?;
     let definition = definition_of(asked)?;
+    let rules = rules_of(
+        asked.classes,
+        asked.classes_template,
+        &CLASSES_OPTIONS,
+        false,
+    )?;
     let table = read_table(asked.prices)?;
     let github = asked
         .github
@@ -94,20 +112,27 @@ pub(super) fn run(
     let pull_requests = hosting
         .as_ref()
         .map(|reader| reader as &dyn PullRequestEvidence);
+    let range = scope(session.as_ref());
+    let pricing = pricing_of(table.as_ref());
     let account = ledger
-        .outcomes(
-            &scope(session.as_ref()),
-            &definition,
-            &pricing_of(table.as_ref()),
-            &repository,
-            pull_requests,
-        )
+        .outcomes(&range, &definition, &pricing, &repository, pull_requests)
         .map_err(CliError::Outcomes)?;
+    // The kind of each run is worked out over the same range as the outcomes,
+    // so that every commit judged is counted under the kind of its run.
+    let kinds = rules
+        .map(|rules| {
+            ledger
+                .classes(&range, rules, &pricing)
+                .map(|classes| (KindStates::of(&classes, &account), classes))
+                .map_err(CliError::Classes)
+        })
+        .transpose()?;
     let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
     let output = OutcomesOutput::new(
         location,
         session.as_ref(),
         &account,
+        kinds.as_ref().map(|(states, classes)| (states, classes.rules())),
         asked.github,
         unreadable_records,
     )?;

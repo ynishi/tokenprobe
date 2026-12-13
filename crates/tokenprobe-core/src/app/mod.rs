@@ -48,16 +48,25 @@
 //!   definition, to [`crate::domain::outcome::OutcomeAccount::of`], routing
 //!   each row's question to the repository or the pull request evidence
 //!   ([`ports::outcome`]); a row whose reader is not given is off.
+//! - [`label`]: give a session a word for its kind of work, as a label that
+//!   follows the last label of the session, and read the labels back as one
+//!   chain for each session ([`ports::LabelStore`]).
+//! - [`classes`]: read every observation and label and hand the calls of the
+//!   range, the agents' names their facts carry ([`ports::TraitReader`]) and the
+//!   labels, with a set of rules, to
+//!   [`crate::domain::classify::ClassAccount::of`].
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
+pub mod classes;
 pub mod correction;
 pub mod hook;
 pub mod import;
 pub mod ingest;
 mod intake;
+pub mod label;
 pub mod links;
 pub mod outcomes;
 pub mod ports;

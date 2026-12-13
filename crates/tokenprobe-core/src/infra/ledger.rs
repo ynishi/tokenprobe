@@ -2,8 +2,9 @@
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
 //! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
-//! [`Ledger::hook`], [`Ledger::calls`], [`Ledger::links`] and
-//! [`Ledger::correct`]; it never builds the
+//! [`Ledger::hook`], [`Ledger::calls`], [`Ledger::links`],
+//! [`Ledger::correct`], [`Ledger::label`] and [`Ledger::classes`]; it never
+//! builds the
 //! parts or passes
 //! ports itself, so the wiring is written in one place.
 //!
@@ -32,6 +33,12 @@
 //!                ──> app::correction::correct(proposal, files, files, kinds, files, files,
 //!                                             clock, the correction adapter's id)
 //!              Ledger::unreadable_count ──> files.count()
+//! labels       Ledger::label(session, text)
+//!                ──> app::label::label(session, text, files, files, kinds, files,
+//!                                      clock, the label adapter's id)
+//!              Ledger::labels  ──> app::label::read_labels(files)
+//! classes      Ledger::classes ──> app::classes::classes(files, files, kinds, traits,
+//!                                                        files, scope, rules, pricing)
 //! ```
 //!
 //! Invariants: a ledger is one directory (REQ-34) and sends nothing anywhere
@@ -61,6 +68,11 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
+use crate::app::classes::{ClassPorts, ReadClassesError, classes};
+use crate::app::label::{LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels};
+use crate::domain::classify::{ClassAccount, ClassRules};
+use crate::domain::ids::SessionId;
+use crate::domain::label::{LabelText, Labels};
 use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
@@ -78,8 +90,8 @@ use crate::domain::observation::Fact;
 use crate::domain::outcome::{Definition, OutcomeAccount};
 use crate::domain::price::Pricing;
 use crate::infra::claude_code::{
-    ClaudeCodeKinds, TranscriptFiles, adapter_id, decode, events_adapter_id, hook_adapter_id,
-    kind_reader, read_hook_from,
+    ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
+    hook_adapter_id, kind_reader, read_hook_from,
 };
 use crate::infra::clock::SystemClock;
 use crate::infra::fact_store::files::FileLedger;
@@ -96,7 +108,9 @@ pub struct Ledger {
     events_adapter: AdapterId,
     hook_adapter: AdapterId,
     correction_adapter: AdapterId,
+    label_adapter: AdapterId,
     kinds: ClaudeCodeKinds,
+    traits: ClaudeCodeTraits,
     git: GitRepositories,
 }
 
@@ -126,7 +140,9 @@ pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
         events_adapter: events_adapter_id()?,
         hook_adapter: hook_adapter_id()?,
         correction_adapter: correction_adapter_id()?,
+        label_adapter: label_adapter_id()?,
         kinds: kind_reader()?,
+        traits: ClaudeCodeTraits,
         git: GitRepositories::new(),
     })
 }
@@ -291,6 +307,51 @@ impl Ledger {
             },
         )
     }
+
+    /// Gives `session` the label `text`, after the last label of the session.
+    /// Nothing is changed or removed; a label the ledger does not accept writes
+    /// nothing.
+    pub fn label(&self, session: SessionId, text: LabelText) -> Result<LabelOutcome, LabelError> {
+        label(
+            session,
+            text,
+            &LabelPorts {
+                store: &self.files,
+                differing: &self.files,
+                kinds: &self.kinds,
+                labels: &self.files,
+                clock: &self.clock,
+                adapter: &self.label_adapter,
+            },
+        )
+    }
+
+    /// Every label of the ledger, in one chain for each session.
+    pub fn labels(&self) -> Result<Labels, ReadLabelsError> {
+        read_labels(&self.files)
+    }
+
+    /// The calls of `scope` classified under `rules`, priced as `pricing` says.
+    /// Nothing is written.
+    pub fn classes(
+        &self,
+        scope: &Scope,
+        rules: ClassRules,
+        pricing: &Pricing<'_>,
+    ) -> Result<ClassAccount, ReadClassesError> {
+        classes(
+            &ClassPorts {
+                store: &self.files,
+                differing: &self.files,
+                kinds: &self.kinds,
+                traits: &self.traits,
+                labels: &self.files,
+            },
+            scope,
+            rules,
+            pricing,
+        )
+    }
 }
 
 /// The name of the command that makes a correction, which the ledger keeps with
@@ -302,6 +363,15 @@ fn correction_adapter_id() -> Result<AdapterId, AdapterIdError> {
     AdapterId::new(CORRECTION_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
 }
 
+/// The name of the command that gives a session a label, which the ledger keeps
+/// with each (ADR-38); its version is the core's.
+const LABEL_ADAPTER_NAME: &str = "tokenprobe-label";
+
+/// The adapter a label is kept as, from the package.
+fn label_adapter_id() -> Result<AdapterId, AdapterIdError> {
+    AdapterId::new(LABEL_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +381,8 @@ mod tests {
         let adapter = correction_adapter_id().expect("valid");
         assert_eq!(adapter.name(), "tokenprobe-correct");
         assert_eq!(adapter.version(), env!("CARGO_PKG_VERSION"));
+        let label = label_adapter_id().expect("valid");
+        assert_eq!(label.name(), "tokenprobe-label");
+        assert_eq!(label.version(), env!("CARGO_PKG_VERSION"));
     }
 }

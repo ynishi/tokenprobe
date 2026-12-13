@@ -32,6 +32,10 @@
 //!
 //!   correct ──put_correction──> CorrectionStore   keeps a correction, once per commit and
 //!           ──corrections─────>                   the correction it follows; reads them all
+//!
+//!   label   ──put_label───────> LabelStore        keeps a label, once per session and
+//!           ──labels──────────>                   the label it follows; reads them all
+//!   classes ──agent_name──────> TraitReader       the agent's name a fact says
 //! ```
 //!
 //! Invariants:
@@ -96,8 +100,10 @@
 pub mod hook;
 pub mod outcome;
 
+use crate::domain::classify::AgentName;
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::kind::EventKind;
+use crate::domain::label::{AdmittedLabel, KeptLabel};
 use crate::domain::link::correction::{AdmittedCorrection, KeptCorrection};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
@@ -392,6 +398,34 @@ pub trait CorrectionStore {
     /// chain for each commit is not the store's to say
     /// ([`Corrections::new`](crate::domain::link::correction::Corrections::new)).
     fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError>;
+}
+
+/// The keeper of session labels: one per session and the label it follows,
+/// written once and never changed (ADR-38, ADR-78).
+///
+/// It never compares: the use case does, with [`AdmittedLabel::against`].
+pub trait LabelStore {
+    /// Keeps `label` under the name of its session and the label it follows;
+    /// when the name is taken, returns the one kept there and leaves it as it is.
+    fn put_label(
+        &self,
+        label: &AdmittedLabel,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptLabel>, StoreError>;
+
+    /// Every label kept, each with its key and checked to be under the name its
+    /// session and the label it follows give. Whether they make one chain for
+    /// each session is not the store's to say
+    /// ([`Labels::new`](crate::domain::label::Labels::new)).
+    fn labels(&self) -> Result<Vec<KeptLabel>, StoreError>;
+}
+
+/// The reader of what a fact says of the agent that made it: an adapter, the one
+/// place a provider's words for an agent's type are known (ADR-27).
+pub trait TraitReader {
+    /// The name of the agent `fact` says made its call, or none when it says
+    /// none or gives one name to every agent alike.
+    fn agent_name(&self, fact: &Fact) -> Option<AgentName>;
 }
 
 /// The maker of the id an observation is given when it is received.
