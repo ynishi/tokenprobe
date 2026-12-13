@@ -100,6 +100,15 @@ and this project adheres to
   journals out of order or is under another name is reported as unreadable and
   never skipped. A mark or a sighting set apart for a key or an identity that
   has no first one writes nothing and is refused. No command changes.
+- The repository of a hook read with `git`, in `tokenprobe-core`
+  (`infra::git::GitRepositories`): whether a directory is in a repository, told
+  from any other failure of git; the mark of each worktree's journal of `HEAD`
+  and what each holds after a call, with the amends and the moves of `HEAD` told
+  from the other entries by the words of the journal; and the objects a short
+  hash may name, each beginning with it. A hook waits for git for 3 seconds in
+  all. A repository whose references are not stored as files gives journals that
+  cannot be read, and a repository whose object names are not 40 hexadecimal
+  characters is not read. No command changes.
 
 ### Changed
 

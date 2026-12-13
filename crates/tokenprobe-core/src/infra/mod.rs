@@ -10,6 +10,10 @@
 //! - [`claude_code`]: the adapter for Claude Code, which reads its session
 //!   records ([`claude_code::TranscriptFiles`]) and the events it exports
 //!   ([`claude_code::decode`]) into facts.
+//! - [`git`]: the repository of a hook read with `git`
+//!   ([`git::GitRepositories`]): whether a directory is in a repository, the
+//!   journals of `HEAD` of each worktree, and what a short hash may name. The one
+//!   place git's words are known.
 //! - [`ids`]: [`ids::UuidV7Ids`], the source of the ids observations are given.
 //! - [`clock`]: [`clock::SystemClock`], the reader of the time of receipt.
 //! - [`ledger`]: [`ledger::Ledger`] and [`ledger::open`], the one composition of
@@ -36,6 +40,7 @@
 pub mod claude_code;
 pub mod clock;
 pub mod fact_store;
+pub mod git;
 pub mod ids;
 pub mod ledger;
 mod object;

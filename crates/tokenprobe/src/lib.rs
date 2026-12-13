@@ -37,7 +37,8 @@
 //! Claude Code's session records into it (`infra::claude_code`, used through
 //! `infra::ledger::Ledger::import_transcripts`), and the events it exports
 //! (`infra::claude_code::decode`, used through
-//! `infra::ledger::Ledger::receive_events`), and the price table a user writes
+//! `infra::ledger::Ledger::receive_events`), and the repository a hook runs in,
+//! read with git (`infra::git::GitRepositories`), and the price table a user writes
 //! (`infra::prices::read`, which makes the table the domain prices calls with,
 //! and `infra::rfc3339`, the one place a date or a time is read from text), and
 //! the translation of calls into the spans of the OpenTelemetry GenAI
