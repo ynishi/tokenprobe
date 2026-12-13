@@ -136,11 +136,13 @@ and this project adheres to
 - `tokenprobe classes`: puts each call in a kind of work and in direct or
   indirect under versioned rules you write or a template it ships, reading no
   content of the work, and splits the cost by each, with what no rule covers
-  apart as unclassified; the parts add up to `report`'s.
+  apart as unclassified; the parts add up to `report`'s. It also shows the
+  label of each session and the lists the call kinds were read with.
 - `tokenprobe label`: gives a session a word for its kind of work, which the
   rules can name; the last label of a session counts and none is removed.
 - `tokenprobe outcomes --classes`: also counts the commits of each state by the
-  kind of work of their run.
+  kind of work of their run, and gives the tokens and cost of each kind in each
+  state, so the yield of a kind can be read.
 
 ### Changed
 
