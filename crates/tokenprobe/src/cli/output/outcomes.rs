@@ -94,7 +94,8 @@ impl Serialize for ReasonsOutput {
     }
 }
 
-/// A row that never decides, and the earlier row that holds first.
+/// A row that never gives its own state, and the earlier row that holds first.
+/// It can still end the reading as unknown.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct ShadowedOutput {
     row: usize,
@@ -490,7 +491,7 @@ impl OutcomesOutput {
         }
         for shadowed in &self.shadowed_rows {
             lines.push(format!(
-                "row {} never decides: row {} holds wherever it does",
+                "row {} never gives its own state: row {} holds wherever it does",
                 shadowed.row, shadowed.by
             ));
         }

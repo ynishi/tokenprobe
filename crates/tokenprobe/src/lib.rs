@@ -796,7 +796,9 @@
 //! each reason there is one of: `forked`, `uncounted`, `returns`,
 //! `not_in_repository`, `evidence_unreadable`, `adapter_off`,
 //! `estimate_excluded`, `defined`), `shadowed_rows` (a row an earlier row covers,
-//! which never decides), `commits` (each with its `commit`, `run`, `link`,
+//! which never gives its own state but can still end the reading as `unknown`,
+//! as an exact ref under an earlier prefix row does when the ref is missing),
+//! `commits` (each with its `commit`, `run`, `link`,
 //! `followed`, `now`, `state`, `basis` and the `rows` read with their `answer`),
 //! `totals`, `parts` (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`),
 //! `runs`, `unreadable_records` and `cost`, the figures written as in `links`.

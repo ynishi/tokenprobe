@@ -279,7 +279,10 @@ pub enum RefTarget {
 impl RefTarget {
     /// Whether every commit reachable from `other` is reachable from this
     /// target too, so that a row of `other` after a row of this one never holds
-    /// where this one did not.
+    /// where this one did not. Such a row never gives its own state, but it is
+    /// still asked, and can still end the reading as unknown: an exact ref under
+    /// an earlier prefix row that the repository does not have is evidence that
+    /// could not be read.
     fn covers(&self, other: &RefTarget) -> bool {
         match (self, other) {
             (RefTarget::Exact(a), RefTarget::Exact(b)) => a == b,
@@ -291,12 +294,14 @@ impl RefTarget {
 }
 
 /// The state of the pull request a commit belongs to, as a condition names it.
+///
+/// There are two (ADR-28): one pull request merged into the default branch, or
+/// open ones only. Any other answer, pull requests all closed without being
+/// merged included, is no state: the commit is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PullRequestState {
     /// Merged into the default branch.
     Merged,
-    /// Closed without being merged.
-    Closed,
     /// Still open.
     Open,
 }
@@ -314,7 +319,7 @@ pub enum Condition {
 
 impl Condition {
     /// Whether this condition holds wherever `later` holds, so that a row of
-    /// `later` after a row of this one never decides.
+    /// `later` after a row of this one never gives its own state.
     fn covers(&self, later: &Condition) -> bool {
         match (self, later) {
             (Condition::Reachable(a), Condition::Reachable(b)) => a.covers(b),
@@ -355,11 +360,14 @@ pub enum DefinitionError {
     NoRule,
 }
 
-/// A row that never decides, because an earlier row holds wherever it holds
-/// (shadowing). Told, not refused: the definition is the user's.
+/// A row that never gives its own state, because an earlier row holds wherever
+/// it holds (shadowing). It is still asked when the earlier row does not hold,
+/// so it can still end the reading as unknown: an exact ref under an earlier
+/// prefix row, when the repository does not have the ref. Told, not refused:
+/// the definition is the user's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shadowed {
-    /// The row that never decides, counted from 0.
+    /// The row that never gives its own state, counted from 0.
     pub row: usize,
     /// The earlier row that holds first.
     pub by: usize,
@@ -440,8 +448,9 @@ impl Definition {
         self.otherwise
     }
 
-    /// The rows that never decide, each with the first earlier row that holds
-    /// wherever it holds.
+    /// The rows that never give their own state, each with the first earlier
+    /// row that holds wherever it holds. Such a row can still end the reading
+    /// as unknown; see [`Shadowed`].
     pub fn shadowed(&self) -> Vec<Shadowed> {
         let rules = self.rules();
         rules
@@ -852,7 +861,7 @@ impl OutcomeAccount {
         self.judged_at
     }
 
-    /// The definition's rows that never decide.
+    /// The definition's rows that never give their own state.
     pub fn shadowed(&self) -> &[Shadowed] {
         &self.shadowed
     }
@@ -915,10 +924,6 @@ mod tests {
                     OutcomeState::Yield,
                 ),
                 Rule::new(
-                    Condition::PullRequest(PullRequestState::Closed),
-                    OutcomeState::Loss,
-                ),
-                Rule::new(
                     Condition::PullRequest(PullRequestState::Open),
                     OutcomeState::Pending,
                 ),
@@ -954,16 +959,11 @@ mod tests {
     fn each_state_is_given_by_the_first_row_that_holds() {
         let definition = merged_pull_request(EvidencePolicy::RecordsOnly);
         let merged = Condition::PullRequest(PullRequestState::Merged);
-        let closed = Condition::PullRequest(PullRequestState::Closed);
         let open = Condition::PullRequest(PullRequestState::Open);
         for (answers, state) in [
             (
                 vec![(merged.clone(), Answer::Holds(Strength::Record))],
                 OutcomeState::Yield,
-            ),
-            (
-                vec![(closed, Answer::Holds(Strength::Record))],
-                OutcomeState::Loss,
             ),
             (
                 vec![(open, Answer::Holds(Strength::Record))],
@@ -1024,12 +1024,12 @@ mod tests {
     fn evidence_that_could_not_be_read_or_is_off_ends_the_reading_as_unknown() {
         let definition = merged_pull_request(EvidencePolicy::RecordsOnly);
         let merged = Condition::PullRequest(PullRequestState::Merged);
-        let closed = Condition::PullRequest(PullRequestState::Closed);
-        // A later row would hold, and give a loss, if the reading went past.
+        let open = Condition::PullRequest(PullRequestState::Open);
+        // A later row would hold, and give pending, if the reading went past.
         let answers = |at_merged: Answer| {
             vec![
                 (merged.clone(), at_merged),
-                (closed.clone(), Answer::Holds(Strength::Record)),
+                (open.clone(), Answer::Holds(Strength::Record)),
             ]
         };
         let unread = definition.judge(
@@ -1038,7 +1038,6 @@ mod tests {
             asking(answers(Answer::Unreadable("no answer".to_owned()))),
         );
         assert_eq!(unread.state(), OutcomeState::Unknown);
-        assert_ne!(unread.state(), OutcomeState::Loss);
         assert_eq!(unread.unknown_reason(), Some(UnknownReason::Unreadable));
         assert_eq!(
             unread.basis(),
@@ -1050,7 +1049,6 @@ mod tests {
         assert_eq!(unread.read().len(), 2);
         let off = definition.judge(&stands(3), present, asking(answers(Answer::Off)));
         assert_eq!(off.state(), OutcomeState::Unknown);
-        assert_ne!(off.state(), OutcomeState::Loss);
         assert_eq!(off.unknown_reason(), Some(UnknownReason::Off));
         assert_eq!(off.basis(), &Basis::Off { row: 1 });
         assert_eq!(off.read().len(), 2);

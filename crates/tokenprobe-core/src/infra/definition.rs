@@ -36,7 +36,6 @@
 //!   "rules": [
 //!     { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
 //!     { "evidence": "pull_request", "condition": { "state": "merged" }, "state": "yield" },
-//!     { "evidence": "pull_request", "condition": { "state": "closed" }, "state": "loss" },
 //!     { "evidence": "pull_request", "condition": { "state": "open" }, "state": "pending" }
 //!   ],
 //!   "otherwise": "pending"
@@ -60,15 +59,18 @@
 //! |----------|---------|-----------|------------|
 //! | `reachable` | Git | `ref` (a ref in full, `refs/heads/main`) or `ref_prefix` (a beginning, `refs/tags/`), exactly one | the commit is reachable from the ref, or from a ref whose name starts with the beginning; a record |
 //! | `reverted` | Git | `ref` | a commit whose message says `This reverts commit <the commit>.` is reachable from the ref; an estimate, the words being a form nothing guarantees (REQ-21) |
-//! | `pull_request` | GitHub, off unless turned on | `state`: `merged`, `closed` or `open` | the pull request the commit belongs to, found as ADR-28 decides, is in the state; a record |
+//! | `pull_request` | GitHub, off unless turned on | `state`: `merged` or `open` | the commit's pull requests, read as ADR-28 decides, are in the state: `merged` when exactly one is merged into the default branch, `open` when only open ones are; a record. Any other answer, pull requests all closed without being merged included, is evidence that could not be read |
 //!
 //! What no definition changes comes before the rows (ADR-81): a commit whose
 //! replacements cannot be followed, or that the repository does not have, is
 //! `unknown`. A row whose evidence cannot be read, or whose adapter is off,
 //! gives `unknown` and ends the reading. Under `excluded`, a row only an
 //! estimate would make hold gives `unknown`. A row an earlier row covers (the
-//! same condition, or a `ref` under an earlier `ref_prefix`) never decides; the
-//! output says so, and the file is read all the same.
+//! same condition, or a `ref` under an earlier `ref_prefix`) never gives its
+//! own state, but it is still asked and can still end the reading as `unknown`:
+//! a `ref` under an earlier `ref_prefix` that the repository does not have is
+//! evidence that could not be read. The output tells such a row, and the file
+//! is read all the same.
 //!
 //! The format is published here, in this table, and the reader refuses what the
 //! table does not list: no JSON Schema is published in this first form (ADR-81).
@@ -132,7 +134,6 @@ pub const MERGED_PULL_REQUEST: &str = r#"{
   "rules": [
     { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
     { "evidence": "pull_request", "condition": { "state": "merged" }, "state": "yield" },
-    { "evidence": "pull_request", "condition": { "state": "closed" }, "state": "loss" },
     { "evidence": "pull_request", "condition": { "state": "open" }, "state": "pending" }
   ],
   "otherwise": "pending"
@@ -394,15 +395,14 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
         }
         "pull_request" => {
             only(&["state"])?;
-            let Some(state) = [
-                PullRequestState::Merged,
-                PullRequestState::Closed,
-                PullRequestState::Open,
-            ]
-            .into_iter()
-            .find(|state| state_text.as_deref() == Some(wire_names::pull_request_state(*state))) else {
+            let Some(state) = [PullRequestState::Merged, PullRequestState::Open]
+                .into_iter()
+                .find(|state| {
+                    state_text.as_deref() == Some(wire_names::pull_request_state(*state))
+                })
+            else {
                 return Err(refused(
-                    "`pull_request` names `state`: \"merged\", \"closed\" or \"open\"".to_owned(),
+                    "`pull_request` names `state`: \"merged\" or \"open\"".to_owned(),
                 ));
             };
             Condition::PullRequest(state)
@@ -548,7 +548,6 @@ mod tests {
             vec![
                 OutcomeState::Loss,
                 OutcomeState::Yield,
-                OutcomeState::Loss,
                 OutcomeState::Pending
             ]
         );
@@ -666,6 +665,10 @@ mod tests {
             (
                 r#"{"evidence": "pull_request", "condition": {"state": "draft"}, "state": "yield"}"#,
                 "`pull_request` names `state`",
+            ),
+            (
+                r#"{"evidence": "pull_request", "condition": {"state": "closed"}, "state": "loss"}"#,
+                "`pull_request` names `state`: \"merged\" or \"open\"",
             ),
             (
                 r#"{"evidence": "pull_request", "condition": {"state": "merged", "ref": "refs/heads/main"}, "state": "yield"}"#,

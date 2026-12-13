@@ -287,7 +287,6 @@ pub const fn condition_kind(condition: &Condition) -> &'static str {
 pub const fn pull_request_state(state: PullRequestState) -> &'static str {
     match state {
         PullRequestState::Merged => "merged",
-        PullRequestState::Closed => "closed",
         PullRequestState::Open => "open",
     }
 }
@@ -910,10 +909,9 @@ mod tests {
 
         let pull_requests = [
             pull_request_state(PullRequestState::Merged),
-            pull_request_state(PullRequestState::Closed),
             pull_request_state(PullRequestState::Open),
         ];
-        assert_eq!(pull_requests, ["merged", "closed", "open"]);
+        assert_eq!(pull_requests, ["merged", "open"]);
         assert!(all_distinct(&pull_requests));
 
         let main = RefName::try_from("refs/heads/main").expect("valid");

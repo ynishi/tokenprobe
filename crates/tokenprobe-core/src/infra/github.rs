@@ -10,10 +10,9 @@
 //!                   exactly one merged into the default branch  -> merged
 //!                   two or more merged into it                  -> unknown (REQ-12)
 //!                   none merged, every one open                 -> open
-//!                   exactly one, closed without merging, into
-//!                     the default branch                        -> closed
 //!                   none                                        -> unknown
-//!                   any other answer                            -> unknown
+//!                   any other answer, pull requests all closed
+//!                     without being merged included             -> unknown
 //!                state named == state found -> Holds(record), else DoesNotHold
 //!   no answer, or an answer that is not the API's form          -> unknown, with the reason
 //! ```
@@ -25,7 +24,10 @@
 //! fork; one of those among the answer makes it unknown, since which of them
 //! speaks for the work is not known. Open is read only when every pull request
 //! named is open: an open one beside one closed, or merged into another branch,
-//! is unknown, never pending (ADR-28, REQ-20).
+//! is unknown, never pending (ADR-28, REQ-20). There is no closed state: a pull
+//! request closed without being merged, even the only one, is unknown, never a
+//! loss, as ADR-28 reads the answer; the API documents only merged and open
+//! pull requests for a commit.
 //!
 //! `gh` is given [`GhCli::DEFAULT_BUDGET`], or what [`GhCli::with_budget`] sets,
 //! for each request; one that has not answered by then is ended, and the answer
@@ -295,15 +297,8 @@ fn resolve(pulls: &[PullDto], repository: &str, default: &str) -> Found {
     {
         return Found::State(PullRequestState::Open);
     }
-    let closed: Vec<_> = pulls
-        .iter()
-        .filter(|pull| pull.state == "closed" && pull.merged_at.is_none())
-        .collect();
-    if closed.len() == pulls.len() && closed.len() == 1 && closed.iter().all(into_default) {
-        return Found::State(PullRequestState::Closed);
-    }
     Found::Unknown(
-        "the commit's pull requests are not one merged, open or closed pull request of the default branch"
+        "the commit's pull requests are neither one merged into the default branch nor open ones only"
             .to_owned(),
     )
 }
@@ -398,27 +393,22 @@ mod tests {
     }
 
     fn answers(reader: &GitHubEvidence<Recorded>) -> Vec<Answer> {
-        [
-            PullRequestState::Merged,
-            PullRequestState::Closed,
-            PullRequestState::Open,
-        ]
-        .into_iter()
-        .map(|state| reader.pull_request(&commit(3), state))
-        .collect()
+        [PullRequestState::Merged, PullRequestState::Open]
+            .into_iter()
+            .map(|state| reader.pull_request(&commit(3), state))
+            .collect()
     }
 
     const HOLDS: Answer = Answer::Holds(Strength::Record);
     const NOT: Answer = Answer::DoesNotHold;
 
     #[test]
-    fn one_merged_one_open_and_one_closed_pull_request_each_give_their_state() {
+    fn one_merged_pull_request_and_open_ones_only_each_give_their_state() {
+        // The API writes a merged pull request's `state` as "closed".
         let merged = reader(&format!("[{}]", pull("closed", true, "main")));
-        assert_eq!(answers(&merged), vec![HOLDS, NOT, NOT]);
+        assert_eq!(answers(&merged), vec![HOLDS, NOT]);
         let open = reader(&format!("[{}]", pull("open", false, "main")));
-        assert_eq!(answers(&open), vec![NOT, NOT, HOLDS]);
-        let closed = reader(&format!("[{}]", pull("closed", false, "main")));
-        assert_eq!(answers(&closed), vec![NOT, HOLDS, NOT]);
+        assert_eq!(answers(&open), vec![NOT, HOLDS]);
         // A merged one decides past an open one and one merged elsewhere.
         let several = reader(&format!(
             "[{},{},{}]",
@@ -426,20 +416,20 @@ mod tests {
             pull("closed", true, "main"),
             pull("closed", true, "release")
         ));
-        assert_eq!(answers(&several), vec![HOLDS, NOT, NOT]);
+        assert_eq!(answers(&several), vec![HOLDS, NOT]);
         // Open ones only, into any branch, are open.
         let two_open = reader(&format!(
             "[{},{}]",
             pull("open", false, "main"),
             pull("open", false, "release")
         ));
-        assert_eq!(answers(&two_open), vec![NOT, NOT, HOLDS]);
+        assert_eq!(answers(&two_open), vec![NOT, HOLDS]);
         // The repository is compared without regard to case.
         let cased = reader(&format!(
             "[{}]",
             pull_into("closed", true, "main", r#"{"full_name":"Owner/Name"}"#)
         ));
-        assert_eq!(answers(&cased), vec![HOLDS, NOT, NOT]);
+        assert_eq!(answers(&cased), vec![HOLDS, NOT]);
     }
 
     #[test]
@@ -506,9 +496,11 @@ mod tests {
     }
 
     #[test]
-    fn answers_that_are_not_one_pull_request_are_unknown_never_a_loss() {
+    fn answers_that_are_not_one_merged_or_open_ones_only_are_unknown_never_a_loss() {
         for pulls in [
             "[]".to_owned(),
+            // One pull request into the default branch, closed without merging.
+            format!("[{}]", pull("closed", false, "main")),
             format!(
                 "[{},{}]",
                 pull("closed", true, "main"),
