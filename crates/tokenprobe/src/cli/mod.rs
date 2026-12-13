@@ -16,8 +16,15 @@
 //!                             │            --repository DIR ─> GitEvidence ─────────────────┴─┐
 //!                             │              Ledger::outcomes ─> OutcomesOutput <─────────────┘
 //!                             │            --template NAME --print ─> the template (no ledger)
+//!                             │            --classes FILE | --classes-template NAME
+//!                             │              ─> Ledger::classes ─> KindStates::of(classes, outcomes)
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
+//!                             ├─ label: SESSION LABEL ─> Ledger::label ─> LabelOutput
+//!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
+//!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
+//!                             │             Ledger::classes ─> ClassesOutput <────────────┘
+//!                             │           --template NAME --print ─> the template (no ledger)
 //!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
 //!                             │                                    └─ otel-genai: otel_genai::export
 //!                             │                                         ─> one line per span ─> out
@@ -32,10 +39,11 @@
 //! ```
 //!
 //! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile`, `links`, `outcomes`, `correct` and `export` do
-//! not, and fail when the directory does not exist. A directory that exists is a
-//! ledger, empty when it holds nothing; opening it lays out the ledger's own
-//! directories in it. `setup` and `outcomes --print` do not touch a ledger.
+//! missing; `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`,
+//! `classes` and `export` do not, and fail when the directory does not exist. A
+//! directory that exists is a ledger, empty when it holds nothing; opening it
+//! lays out the ledger's own directories in it. `setup`, `outcomes --print` and
+//! `classes --print` do not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
@@ -69,10 +77,12 @@
 //!   never added up from the core's figures.
 
 mod args;
+mod classes;
 mod correct;
 mod error;
 mod export;
 mod hook;
+mod label;
 mod links;
 mod listen;
 mod location;
@@ -216,6 +226,8 @@ pub(crate) fn run(
             prices,
             repository,
             github,
+            classes,
+            classes_template,
         } => outcomes::run(
             args,
             environment,
@@ -228,6 +240,33 @@ pub(crate) fn run(
                 prices: prices.as_deref(),
                 repository: repository.as_deref(),
                 github: github.as_deref(),
+                classes: classes.as_deref(),
+                classes_template: classes_template.as_deref(),
+            },
+        ),
+        Command::Label { session, label } => {
+            // The words are checked before the ledger is opened, so that an id
+            // that is wrong touches no ledger.
+            let (session, text) = label::words_of(session, label)?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
+            label::run(args.json, &ledger, location, session, text)
+        }
+        Command::Classes {
+            rules,
+            template,
+            print,
+            session,
+            prices,
+        } => classes::run(
+            args,
+            environment,
+            platform,
+            &classes::Asked {
+                rules: rules.as_deref(),
+                template: template.as_deref(),
+                print: *print,
+                session: session.as_deref(),
+                prices: prices.as_deref(),
             },
         ),
         Command::Correct { says } => {

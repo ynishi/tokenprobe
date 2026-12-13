@@ -38,10 +38,14 @@
 //! a directory named `subagents`, with `agent-<id>.meta.json` beside it; there
 //! the agent is the one the file is named for, every line must name that agent,
 //! and the parent comes from the meta file: a parent agent id there names the
-//! parent, none means the main run. A line that does not fit (an agent id in a
+//! parent, none means the main run. The `agentType` the meta file gives, the
+//! type the agent was started as, is kept with each of its facts as the
+//! attribute `claude_code.agent_name`, which the rules of classification read
+//! (ADR-27); a meta file without it gives the facts no such attribute, and no
+//! fact of the main run has one. A line that does not fit (an agent id in a
 //! file that is not a subagent's, no agent id or another one in a subagent's
-//! file, no meta file or one that cannot be read) cannot be placed, and is an
-//! unreadable input.
+//! file, no meta file, one that cannot be read, or one whose `agentType` is not
+//! text) cannot be placed, and is an unreadable input that says why.
 //!
 //! Invariants:
 //!
@@ -305,6 +309,14 @@ struct ServerToolUse {
 #[serde(default, rename_all = "camelCase")]
 struct Meta {
     parent_agent_id: Member<String>,
+    agent_type: Member<String>,
+}
+
+/// What a subagent's meta file says: the parent agent, none for the main run,
+/// and the type the agent was started as, when it says one.
+struct MetaRead {
+    parent: Option<AgentId>,
+    agent_type: Option<String>,
 }
 
 /// Reads one line's [`Head`], saying why it cannot when it cannot. The reason
@@ -469,8 +481,12 @@ fn attributes_of(
     line: &AssistantLine,
     message: &Message,
     usage: &Usage,
+    agent_type: Option<&str>,
 ) -> Result<Attributes, String> {
     let mut pairs = Pairs::default();
+    if let Some(name) = agent_type {
+        pairs.text(kept::AGENT_NAME, "agentType", &Member::Is(name.to_owned()))?;
+    }
     pairs.text(kept::VERSION, "version", &line.version)?;
     pairs.text(
         kept::REQUESTED_MODEL,
@@ -534,21 +550,30 @@ struct Subagent {
 /// is named for and the parent in the meta file beside it, read once.
 struct Placement {
     subagent: Option<Subagent>,
-    parent: Option<Result<Option<AgentId>, String>>,
+    meta: Option<Result<MetaRead, String>>,
 }
 
 impl Placement {
     fn of(file: &Path) -> Placement {
         Placement {
             subagent: subagent_of(file),
-            parent: None,
+            meta: None,
+        }
+    }
+
+    /// The type the meta file says the agent was started as, once a line of
+    /// the subagent's record was placed; none in a file that is not one.
+    fn agent_type(&self) -> Option<&str> {
+        match &self.meta {
+            Some(Ok(meta)) => meta.agent_type.as_deref(),
+            _ => None,
         }
     }
 
     /// The run of a line that names `line_agent`, or none.
     fn run(&mut self, line_agent: Option<AgentId>) -> Result<RunRef, String> {
         let cannot = |why: &str| format!("the run of this line cannot be told: {why}");
-        let Placement { subagent, parent } = self;
+        let Placement { subagent, meta } = self;
         match (subagent.as_ref(), line_agent) {
             (None, None) => Ok(RunRef::Main),
             (None, Some(_)) => Err(cannot(
@@ -570,8 +595,8 @@ impl Placement {
                 if &agent != file_agent {
                     return Err(cannot("its agent is not the one the file is named for"));
                 }
-                match parent.get_or_insert_with(|| read_parent(meta_path)) {
-                    Ok(parent) => RunRef::from_ids(Some(agent), parent.clone())
+                match meta.get_or_insert_with(|| read_meta(meta_path)) {
+                    Ok(read) => RunRef::from_ids(Some(agent), read.parent.clone())
                         .map_err(|error| cannot(&error.to_string())),
                     Err(reason) => Err(cannot(reason)),
                 }
@@ -596,8 +621,9 @@ fn subagent_of(file: &Path) -> Option<Subagent> {
     })
 }
 
-/// The parent agent the meta file at `path` names, or none for the main run.
-fn read_parent(path: &Path) -> Result<Option<AgentId>, String> {
+/// What the meta file at `path` says: the parent agent it names, or none for
+/// the main run, and the agent's type, when it gives one.
+fn read_meta(path: &Path) -> Result<MetaRead, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -610,7 +636,13 @@ fn read_parent(path: &Path) -> Result<Option<AgentId>, String> {
     }
     let meta: Meta =
         serde_json::from_slice(&bytes).map_err(|_| "its meta file is not valid JSON".to_owned())?;
-    optional_id_of(&meta.parent_agent_id, "parentAgentId")
+    let parent = optional_id_of(&meta.parent_agent_id, "parentAgentId")?;
+    let agent_type = match meta.agent_type {
+        Member::Missing => None,
+        Member::Wrong => return Err("`agentType` in its meta file is not text".to_owned()),
+        Member::Is(text) => Some(text),
+    };
+    Ok(MetaRead { parent, agent_type })
 }
 
 // ---- one line -----------------------------------------------------------
@@ -801,9 +833,11 @@ fn call_of(
             )?,
         )),
     };
-    let attributes = attributes_of(line, message, usage)?;
     let agent = optional_id_of::<AgentId>(&line.agent_id, "agentId")?;
     let run = placement.run(agent)?;
+    // The meta file is read by the placing of the line, so its type is known
+    // here for every line of a subagent's record.
+    let attributes = attributes_of(line, message, usage, placement.agent_type())?;
     Ok(Call {
         key,
         session,
@@ -1252,5 +1286,71 @@ mod tests {
         assert_eq!(usage.speed, Member::Is("fast".to_owned()));
         assert!(serde_json::from_str::<Obj<Usage>>("[1,2]").is_err());
         assert!(serde_json::from_str::<Obj<Usage>>(r#"{"speed":"fast"}"#).is_ok());
+    }
+
+    /// A response line of the agent `a1`, or of the main run when `agent` is
+    /// false.
+    fn agent_line(agent: bool) -> String {
+        let agent = if agent { r#""agentId":"a1","# } else { "" };
+        format!(
+            r#"{{"type":"assistant","uuid":"u","parentUuid":null,"timestamp":"2026-12-02T00:00:00Z","sessionId":"s",{agent}"requestId":"r","message":{{"id":"m","model":"x","usage":{{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}}}}}}"#
+        )
+    }
+
+    /// The placement of `agent-a1.jsonl` in a fresh `subagents` directory of
+    /// the test `name`, with `meta` as the text of its meta file.
+    fn subagent_placement(name: &str, meta: &str) -> Placement {
+        let dir = std::env::temp_dir()
+            .join("tokenprobe-transcript-unit")
+            .join(format!("{name}-{}", std::process::id()))
+            .join("subagents");
+        fs::create_dir_all(&dir).expect("the directory is created");
+        fs::write(dir.join("agent-a1.meta.json"), meta).expect("the meta file is written");
+        Placement::of(&dir.join("agent-a1.jsonl"))
+    }
+
+    fn agent_name_of(call: &Call) -> Option<&AttributeValue> {
+        call.attributes
+            .get(&AttributeName::try_from(kept::AGENT_NAME).expect("valid"))
+    }
+
+    #[test]
+    fn the_agent_type_of_the_meta_file_is_kept_as_the_agent_name_of_its_calls() {
+        let mut placement = subagent_placement("agent-type", r#"{"agentType":"Explore"}"#);
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Call(call),
+                ..
+            } => assert_eq!(
+                agent_name_of(&call),
+                Some(&AttributeValue::Text("Explore".to_owned()))
+            ),
+            _ => panic!("the line should be a call"),
+        }
+        // A meta file without it gives no name, and the main run has none.
+        let mut placement = subagent_placement("no-agent-type", "{}");
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Call(call),
+                ..
+            } => assert_eq!(agent_name_of(&call), None),
+            _ => panic!("the line should be a call"),
+        }
+        match kind_of(&agent_line(false)) {
+            Kind::Call(call) => assert_eq!(agent_name_of(&call), None),
+            _ => panic!("the line should be a call"),
+        }
+    }
+
+    #[test]
+    fn an_agent_type_that_is_not_text_makes_the_line_unreadable_and_names_it() {
+        let mut placement = subagent_placement("agent-type-wrong", r#"{"agentType":7}"#);
+        match read_line(agent_line(true).as_bytes(), &mut placement) {
+            Read::Line {
+                kind: Kind::Unreadable(reason),
+                ..
+            } => assert!(reason.contains("`agentType`"), "{reason}"),
+            _ => panic!("the line should be unreadable"),
+        }
     }
 }

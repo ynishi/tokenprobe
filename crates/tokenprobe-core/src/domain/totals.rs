@@ -489,6 +489,31 @@ fn accumulate<A: ScopeAccumulator, P: Ord + Copy>(
     })
 }
 
+/// Puts every call in the whole and in the part `part_of` says of it, in one
+/// loop: the only place a call is put in a part of a [`CallSplit`]. No run is
+/// kept. A call is added to the whole first, so a sum that does not fit fails
+/// there, before any part is touched.
+fn accumulate_calls<A: ScopeAccumulator, P: Ord + Copy>(
+    calls: &Calls,
+    make: impl Fn() -> A,
+    part_of: impl Fn(&Call) -> P,
+) -> Result<Sums<A, P>, TotalsError> {
+    let mut all = make();
+    let mut by_part: BTreeMap<P, A> = BTreeMap::new();
+    for call in calls.iter() {
+        all.add(call)?;
+        by_part
+            .entry(part_of(call))
+            .or_insert_with(&make)
+            .add(call)?;
+    }
+    Ok(Sums {
+        all,
+        by_run: BTreeMap::new(),
+        by_part,
+    })
+}
+
 impl Totals {
     /// Sums the calls, for the whole range and for each run (REQ-3).
     ///
@@ -542,6 +567,43 @@ impl Totals {
             Pricing::Table(table) => {
                 let sums =
                     accumulate(calls, || PricedAcc::new(table), part_of)?.finish(PricedAcc::finish);
+                SplitInner::Computed {
+                    table: table.reference().clone(),
+                    parted: Box::new(Parted {
+                        sums,
+                        empty: PricedAcc::new(table).finish(),
+                    }),
+                }
+            }
+        }))
+    }
+
+    /// Sums the calls as [`Totals::of`] does, and puts each call in the part
+    /// `part_of` says, in one loop, so that the parts add up to the whole
+    /// whatever `part_of` answers. Unlike [`Totals::split`], a part is asked of
+    /// each call, not of its run, so the calls of one run can be in several
+    /// parts, and no figure of a run is kept.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Totals::of`], for the same calls and the same pricing.
+    pub fn split_calls<P: Ord + Copy>(
+        calls: &Calls,
+        pricing: &Pricing<'_>,
+        part_of: impl Fn(&Call) -> P,
+    ) -> Result<CallSplit<P>, TotalsError> {
+        Ok(CallSplit(match *pricing {
+            Pricing::NoTable => {
+                let sums =
+                    accumulate_calls(calls, PlainAcc::new, part_of)?.finish(PlainAcc::finish);
+                SplitInner::NotComputed(Box::new(Parted {
+                    sums,
+                    empty: PlainAcc::new().finish(),
+                }))
+            }
+            Pricing::Table(table) => {
+                let sums = accumulate_calls(calls, || PricedAcc::new(table), part_of)?
+                    .finish(PricedAcc::finish);
                 SplitInner::Computed {
                     table: table.reference().clone(),
                     parted: Box::new(Parted {
@@ -696,6 +758,40 @@ impl<P: Ord + Copy> Split<P> {
                 runs: parted.sums.by_run.iter(),
             },
         })
+    }
+}
+
+/// The totals of a range of calls put in parts call by call (see
+/// [`Totals::split_calls`]): the whole and the sum of each part.
+///
+/// The whole is what [`Totals::of`] gives for the same calls and the same
+/// pricing, and the parts add up to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSplit<P>(SplitInner<P>);
+
+impl<P: Ord + Copy> CallSplit<P> {
+    /// The figures, and the computed cost, over every call in range.
+    pub fn all(&self) -> ScopeView<'_> {
+        match &self.0 {
+            SplitInner::NotComputed(parted) => plain_view(&parted.sums.all),
+            SplitInner::Computed { table, parted } => parted.sums.all.view(table),
+        }
+    }
+
+    /// The calls `part_of` put in `part`. A part no call fell in is the scope of
+    /// no call, with nothing counted, never missing.
+    pub fn part(&self, part: P) -> ScopeView<'_> {
+        match &self.0 {
+            SplitInner::NotComputed(parted) => {
+                plain_view(parted.sums.by_part.get(&part).unwrap_or(&parted.empty))
+            }
+            SplitInner::Computed { table, parted } => parted
+                .sums
+                .by_part
+                .get(&part)
+                .unwrap_or(&parted.empty)
+                .view(table),
+        }
     }
 }
 

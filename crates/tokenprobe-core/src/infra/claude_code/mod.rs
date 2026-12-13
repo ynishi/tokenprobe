@@ -38,6 +38,10 @@
 //!   ledger is opened.
 //! - `kind_reader`: the [`crate::app::ports::KindReader`] that reads the kind of
 //!   a call from the fact of its event (see "The kind of a call").
+//! - `ClaudeCodeTraits`: the [`crate::app::ports::TraitReader`] that reads the
+//!   name of the agent of a call from the attribute `claude_code.agent_name` of
+//!   a fact, and `GENERIC_AGENT`, the name an event gives every agent the user
+//!   defined, which is no name (see `traits`).
 //!
 //! # What is read
 //!
@@ -59,7 +63,8 @@
 //!   `cache_creation.ephemeral_1h_input_tokens`, `service_tier`, `speed`,
 //!   `inference_geo`, `output_tokens_details.thinking_tokens` and
 //!   `server_tool_use.web_search_requests` and `.web_fetch_requests`.
-//! - The meta file beside a subagent's record: `parentAgentId`.
+//! - The meta file beside a subagent's record: `parentAgentId`, and `agentType`,
+//!   the type the agent was started as (such as `Explore`).
 //!
 //! A line of `type` `assistant` whose `isApiErrorMessage` is true is an error
 //! response (TERM-23), not a call (ADR-58): it yields no fact and is counted
@@ -79,12 +84,25 @@
 //! claude_code.service_tier         text
 //! claude_code.speed                text
 //! claude_code.inference_geo        text
+//! claude_code.agent_name           text
 //! ```
+//!
+//! `claude_code.agent_name` is the `agentType` of the meta file, kept with every
+//! fact of that subagent's record, and with no fact of the main run; the rules
+//! of classification read it (ADR-27, see `traits`). The other attributes are
+//! the line's own members.
 //!
 //! An attribute whose member is not there is not kept; a member that is there
 //! with a value of another JSON type is not left out silently: the line is an
-//! unreadable input that names the member. A record carries no cost per call, so
-//! the fact's reported cost is absent (REQ-4).
+//! unreadable input that names the member, and a meta file whose `agentType` is
+//! not text makes every line of its record one. A record carries no cost per
+//! call, so the fact's reported cost is absent (REQ-4).
+//!
+//! Records read before `claude_code.agent_name` was kept gave subagent facts
+//! without it. Importing such a record again gives facts that differ from the
+//! ones the ledger holds in their attributes, and the intake sets the new ones
+//! apart as differing (ADR-40, ADR-43). This is accepted before the first
+//! release.
 //!
 //! # What an event reads and keeps
 //!
@@ -266,6 +284,7 @@ mod events;
 mod hook;
 mod kinds;
 mod shape;
+mod traits;
 mod transcript;
 
 pub use events::decode;
@@ -275,6 +294,7 @@ pub use transcript::TranscriptFiles;
 pub(crate) use events::adapter_id as events_adapter_id;
 pub(crate) use hook::hook_adapter_id;
 pub(crate) use kinds::{ClaudeCodeKinds, kind_reader};
+pub(crate) use traits::{ClaudeCodeTraits, GENERIC_AGENT};
 
 use crate::app::ports::{AdapterId, AdapterIdError};
 

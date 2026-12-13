@@ -37,6 +37,7 @@
 //! so that nothing past this layer sees them. An adapter that grows large
 //! moves to a crate of its own.
 
+pub mod classes;
 pub mod claude_code;
 pub mod clock;
 pub mod definition;

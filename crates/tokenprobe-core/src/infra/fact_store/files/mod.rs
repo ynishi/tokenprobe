@@ -1,11 +1,12 @@
-//! The ledger as files: one JSON document per observation, mark, sighting and
-//! correction, in one directory.
+//! The ledger as files: one JSON document per observation, mark, sighting,
+//! correction and session label, in one directory.
 //!
-//! [`FileLedger`] implements the six storage ports of the ledger,
+//! [`FileLedger`] implements the seven storage ports of the ledger,
 //! [`FactStore`], [`DifferingLog`], [`UnreadableLog`],
 //! [`MarkStore`](crate::app::ports::hook::MarkStore),
-//! [`SightingStore`](crate::app::ports::hook::SightingStore) and
-//! [`CorrectionStore`](crate::app::ports::CorrectionStore), over a directory
+//! [`SightingStore`](crate::app::ports::hook::SightingStore),
+//! [`CorrectionStore`](crate::app::ports::CorrectionStore) and
+//! [`LabelStore`](crate::app::ports::LabelStore), over a directory
 //! that holds nothing else of the ledger's: the observations are the record, and
 //! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
 //! ADR-40). Nothing is sent anywhere (REQ-35).
@@ -25,6 +26,7 @@
 //!   sightings/v1/apart/<identity digest>/<content digest>.json
 //!                                                 a later sighting of the identity
 //!   corrections/v1/<hh>/<key>.json               one correction of a link, written once
+//!   labels/v1/<hh>/<key>.json                    one label of a session, written once
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -34,14 +36,15 @@
 //! ```
 //!
 //! The digests of a mark and of a sighting are defined under
-//! [Marks and sightings](#marks-and-sightings), and the key of a correction under
-//! [Corrections](#corrections).
+//! [Marks and sightings](#marks-and-sightings), the key of a correction under
+//! [Corrections](#corrections), and the key of a label under
+//! [Labels](#labels).
 //!
-//! Inside `facts/v1`, `differing/v1`, `unreadable/v1`, `sightings/v1` and
-//! `corrections/v1` nothing
+//! Inside `facts/v1`, `differing/v1`, `unreadable/v1`, `sightings/v1`,
+//! `corrections/v1` and `labels/v1` nothing
 //! is skipped silently. At the two directory levels of the first two every entry
 //! must be a directory (`unreadable/v1` has only the file level, and
-//! `corrections/v1` one directory level, `<hh>`); `sightings/v1`
+//! `corrections/v1` and `labels/v1` one directory level, `<hh>`); `sightings/v1`
 //! has the two directories `first` and `apart` and the two levels below them. At
 //! the file level every entry must be a regular file named `*.json` (a document),
 //! or a regular file named `.tmp-*` (a write in flight, or what a crash left:
@@ -107,6 +110,7 @@
 //! corrections() walk corrections/v1 ──> read, map and check EVERY correction
 //!                           ──> each with its key; whether they make one chain is
 //!                               not the store's to say
+//! labels()    walk labels/v1 ──> read, map and check EVERY label, in the same way
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -141,7 +145,9 @@
 //!   name made from its commit and the correction it follows, so of two writers
 //!   that follow one correction the file system lets one succeed and the other is
 //!   returned the one kept. The store never compares them, and does not say
-//!   whether the corrections of a commit are one chain (ADR-38, ADR-78).
+//!   whether the corrections of a commit are one chain (ADR-38, ADR-78). A
+//!   session label is written and read in the same way, named by its session
+//!   and the label it follows.
 //! - Every file is read back through checked mappers, and a file that cannot be
 //!   read is an error, never skipped.
 //!
@@ -435,6 +441,34 @@
 #![doc = include_str!("../../../../tests/golden/correction-after-v1.json")]
 #![doc = "```"]
 //!
+//! # Labels
+//!
+//! A label is a word the user gives a session, which the rules of classification
+//! can read (REQ-22, REQ-23; ADR-27); it follows the last label of the same
+//! session, and the last one is the one the session has. The rules are the rules
+//! of corrections, with these differences.
+//!
+//! - The key of a label is the lowercase hexadecimal SHA-256 of the text
+//!   `label`, a line break, the session id, a line break, and either the 64
+//!   characters of the key of the label it follows or `first`. A session id has
+//!   no control character, so the text cannot be read two ways. The word and the
+//!   time are not in it.
+//! - The file is `labels/v1/<hh>/<key>.json`, accepted only under the name its
+//!   own `session_id` and `follows` give. Whether the labels of a session make one
+//!   chain is the domain's.
+//!
+//! The first label of a session:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/label-first-v1.json")]
+#![doc = "```"]
+//!
+//! A label given after another one (here after a made-up key):
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/label-after-v1.json")]
+#![doc = "```"]
+//!
 //! Each example is a file under the crate's `tests/golden/`: a test writes the
 //! same value and compares the bytes, and reads the file back, so a change to
 //! these bytes is a change of the format.
@@ -443,8 +477,8 @@
 //!
 //! [`FileLedger::open`] creates the directory tree of the facts, the differing
 //! records and the unreadable inputs when it is missing, syncing the parent of
-//! each directory it creates. The directories of marks, of sightings and of
-//! corrections are made by the first write that needs them, so a ledger that is
+//! each directory it creates. The directories of marks, of sightings, of
+//! corrections and of labels are made by the first write that needs them, so a ledger that is
 //! only read is opened without writing there. Opening removes nothing. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
 //! file of a write another process is in the middle of, and nothing tells that
@@ -491,6 +525,8 @@ mod correction_dto;
 mod dto;
 mod hook;
 mod hook_dto;
+mod label;
+mod label_dto;
 
 use std::fs;
 use std::io::{self, Write};

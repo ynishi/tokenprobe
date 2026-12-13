@@ -79,6 +79,7 @@
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
 
+mod classes;
 mod correct;
 mod links;
 mod outcomes;
@@ -110,6 +111,7 @@ use super::error::CliError;
 use super::listen::Tally;
 use super::location::{Location, Source};
 
+pub(crate) use classes::{ClassesOutput, LabelOutput};
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
 pub(crate) use outcomes::OutcomesOutput;

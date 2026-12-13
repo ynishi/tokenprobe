@@ -23,8 +23,11 @@
 //! Invariants:
 //!
 //! - This is the one place the application builds [`Calls`]; a report, an
-//!   export and a reconciliation take their calls from here, so they agree on
-//!   what a call is.
+//!   export, a reconciliation and the classes take their calls from here, so
+//!   they agree on what a call is. A use case that reads the observations for
+//!   more than the calls (the classes read the agents' names their facts carry)
+//!   reads them once and hands them to `calls_of`, the part of [`calls`] after
+//!   the reads.
 //! - A kind is read when the ledger is read, from what the ledger already keeps
 //!   of an event, by the [`KindReader`] given: nothing about a kind is stored,
 //!   and the list the kinds were read with is told beside the calls
@@ -51,6 +54,7 @@
 
 use crate::app::ports::{DifferingLog, FactStore, KindReader, KindSource, Scope, StoreError};
 use crate::domain::call::{Calls, CallsError, Received};
+use crate::domain::observation::Observation;
 
 /// Why the calls of a range could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +90,11 @@ impl ReadCalls {
     pub fn into_calls(self) -> Calls {
         self.calls
     }
+
+    /// The calls and what their kinds were read with, apart.
+    pub(crate) fn into_parts(self) -> (Calls, Vec<KindSource>) {
+        (self.calls, self.kind_sources)
+    }
 }
 
 /// The calls of `scope`: the stored observations and those set apart, joined by
@@ -98,11 +107,25 @@ pub fn calls(
     kinds: &dyn KindReader,
     scope: &Scope,
 ) -> Result<ReadCalls, ReadError> {
-    let stored = store
-        .all()?
+    let stored = store.all()?;
+    let set_apart = differing.received()?;
+    Ok(calls_of(stored, set_apart, kinds, scope)?)
+}
+
+/// The calls of `scope` put together from observations already read: `stored`,
+/// every observation of the store, and `set_apart`, every observation of the
+/// differing log. A use case that reads more of the same observations than
+/// [`calls`] does (the names their facts carry, in [`crate::app::classes`])
+/// reads the ledger once and builds its calls here, the same way.
+pub(crate) fn calls_of(
+    stored: Vec<Observation>,
+    set_apart: Vec<Observation>,
+    kinds: &dyn KindReader,
+    scope: &Scope,
+) -> Result<ReadCalls, CallsError> {
+    let stored = stored
         .into_iter()
         .map(|observation| Received::new(observation, |fact| kinds.kind_of(fact)));
-    let set_apart = differing.received()?;
     let calls = Calls::from_evidence(stored, set_apart)?;
     let calls = match scope {
         Scope::All => calls,

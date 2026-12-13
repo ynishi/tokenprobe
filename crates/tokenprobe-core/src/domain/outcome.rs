@@ -25,6 +25,7 @@
 //!         part_of(run) = State(s)  when every judged commit of the run is in s
 //!                        Mixed     when they are in two or more states
 //!                        NoLink    when no commit is linked to the run
+//! OutcomeAccount::part_of(run)                    the same map as part_of above
 //! ```
 //!
 //! Invariants:
@@ -73,6 +74,7 @@ use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, Linke
 use crate::domain::link::replacement::Followed;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::observation::Run;
 use crate::domain::price::{Pricing, TableDate};
 use crate::domain::time::Timestamp;
 use crate::domain::totals::{Split, TotalsError};
@@ -759,7 +761,17 @@ pub struct OutcomeAccount {
     units: Vec<JudgedUnit>,
     states: BTreeMap<OutcomeState, u64>,
     unknown: BTreeMap<UnknownReason, u64>,
+    /// The part of each run of the ledger a judged commit is linked to; a run
+    /// not here is [`OutcomePart::NoLink`].
+    parts: BTreeMap<Run, OutcomePart>,
     runs: Split<OutcomePart>,
+}
+
+/// The part of `run` in `parts`, [`OutcomePart::NoLink`] when it is not there:
+/// the one reading of the map, for the split and for
+/// [`OutcomeAccount::part_of`].
+fn part_in(parts: &BTreeMap<Run, OutcomePart>, run: &Run) -> OutcomePart {
+    parts.get(run).copied().unwrap_or(OutcomePart::NoLink)
 }
 
 impl OutcomeAccount {
@@ -814,7 +826,7 @@ impl OutcomeAccount {
         }
         let mut states: BTreeMap<OutcomeState, u64> = BTreeMap::new();
         let mut unknown: BTreeMap<UnknownReason, u64> = BTreeMap::new();
-        let mut of_run: BTreeMap<_, BTreeSet<OutcomeState>> = BTreeMap::new();
+        let mut of_run: BTreeMap<Run, BTreeSet<OutcomeState>> = BTreeMap::new();
         for unit in &units {
             *states.entry(unit.verdict.state).or_default() += 1;
             if let Some(reason) = unit.verdict.unknown_reason() {
@@ -827,13 +839,17 @@ impl OutcomeAccount {
                     .insert(unit.verdict.state);
             }
         }
-        let runs = account.split(pricing, |run| match of_run.get(run) {
-            None => OutcomePart::NoLink,
-            Some(set) if set.len() == 1 => {
-                OutcomePart::State(*set.iter().next().unwrap_or(&OutcomeState::Unknown))
-            }
-            Some(_) => OutcomePart::Mixed,
-        })?;
+        let parts: BTreeMap<Run, OutcomePart> = of_run
+            .into_iter()
+            .map(|(run, set)| {
+                let part = match set.iter().next() {
+                    Some(only) if set.len() == 1 => OutcomePart::State(*only),
+                    _ => OutcomePart::Mixed,
+                };
+                (run, part)
+            })
+            .collect();
+        let runs = account.split(pricing, |run| part_in(&parts, run))?;
         Ok(OutcomeAccount {
             definition: definition.reference().clone(),
             estimates: definition.estimates(),
@@ -842,8 +858,16 @@ impl OutcomeAccount {
             units,
             states,
             unknown,
+            parts,
             runs,
         })
+    }
+
+    /// The part the calls of `run` go to: the one [`OutcomeAccount::runs`] puts
+    /// them in, [`OutcomePart::NoLink`] when no commit judged is linked to it
+    /// (REQ-13). The same map gives both, so they never differ.
+    pub fn part_of(&self, run: &Run) -> OutcomePart {
+        part_in(&self.parts, run)
     }
 
     /// The definition judged under.
@@ -1379,6 +1403,55 @@ mod tests {
         let sum: u64 = OutcomePart::ALL.into_iter().map(calls_of).sum();
         assert_eq!(sum, account.runs().all().totals().calls());
         assert_eq!(account.judged_at(), Timestamp::from_unix_nanos(9));
+    }
+
+    #[test]
+    fn the_part_of_a_run_is_the_part_the_split_puts_it_in() {
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s2", RunRef::Main),
+            ("s3", RunRef::Main),
+        ]);
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        let sightings = kept_sightings(vec![
+            record(3, &s1, "t1"),
+            record(4, &s2, "t2"),
+            record(5, &s2, "t3"),
+        ]);
+        let account = OutcomeAccount::of(
+            calls,
+            &sightings,
+            &Corrections::default(),
+            &reachable_main(),
+            None,
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(9),
+            present,
+            |hash, _| {
+                if *hash == commit(4) {
+                    Answer::DoesNotHold
+                } else {
+                    Answer::Holds(Strength::Record)
+                }
+            },
+        )
+        .expect("fits");
+        let mut seen_parts = BTreeSet::new();
+        for (run, part, _) in account.runs().runs() {
+            assert_eq!(account.part_of(run), part, "{run:?}");
+            seen_parts.insert(part);
+        }
+        assert_eq!(
+            seen_parts,
+            [
+                OutcomePart::State(OutcomeState::Yield),
+                OutcomePart::Mixed,
+                OutcomePart::NoLink
+            ]
+            .into()
+        );
+        let elsewhere = Run::new(SessionId::try_from("s9").expect("valid"), RunRef::Main);
+        assert_eq!(account.part_of(&elsewhere), OutcomePart::NoLink);
     }
 
     #[test]

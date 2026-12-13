@@ -144,6 +144,61 @@ pub(crate) enum Command {
         /// nothing is sent, and such rows give unknown.
         #[arg(long, value_name = "OWNER/NAME")]
         github: Option<String>,
+
+        /// Also count the commits of each state by the kind of work of their
+        /// run, under the rules of classification you wrote. Their form is
+        /// described in the documentation.
+        #[arg(long, value_name = "FILE", conflicts_with = "classes_template")]
+        classes: Option<PathBuf>,
+
+        /// The same under a template of rules tokenprobe ships: conventional.
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
+        classes_template: Option<String>,
+    },
+    /// Give a session a word for its kind of work, such as fix or research,
+    /// which the rules of `classes` can read. It is a new fact that follows the
+    /// last label of the session, which is the one that counts; nothing is
+    /// removed. The session must be one the ledger has a call of. The ledger
+    /// must exist; import creates it.
+    Label {
+        /// The session, by its id.
+        #[arg(value_name = "SESSION")]
+        session: String,
+
+        /// The word, with the rules of an id: not empty, at most 256 bytes, no
+        /// control character.
+        #[arg(value_name = "LABEL")]
+        label: String,
+    },
+    /// Put each call in a kind of work and in direct or indirect, under rules
+    /// of classification, and report the tokens and cost of each kind and of
+    /// each, with what no rule covers apart as unclassified, so that the parts
+    /// add up to those of `report`. The rules read no content of the work. The
+    /// ledger must exist; import creates it.
+    Classes {
+        /// The rules you wrote. Their form is described in the documentation.
+        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        rules: Option<PathBuf>,
+
+        /// Classify under a template tokenprobe ships instead of a file:
+        /// conventional. With --print, print it.
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
+        template: Option<String>,
+
+        /// Print the template given to --template, to start rules from, and
+        /// classify nothing. The ledger is not opened.
+        #[arg(long, requires = "template")]
+        print: bool,
+
+        /// Classify one session only, by its id. Without it every session is
+        /// classified.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+
+        /// A file of prices you wrote, to compute each call's cost from. Without
+        /// it no cost is computed.
+        #[arg(long, value_name = "FILE")]
+        prices: Option<PathBuf>,
     },
     /// Record that a run made a commit, or that it did not, as a correction of
     /// what `links` says: a new fact that follows the last correction of the

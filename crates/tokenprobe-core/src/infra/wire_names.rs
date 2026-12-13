@@ -28,6 +28,8 @@
 //! outcome_part       OutcomePart     unknown_reason     UnknownReason
 //! basis              Basis           answer             Answer
 //! condition_kind     Condition       pull_request_state PullRequestState
+//! run_place          RunPlace        share              Share
+//! share_slot         ShareSlot
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -47,6 +49,7 @@
 //! of the members) belongs to the output that writes it.
 
 use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
+use crate::domain::classify::{RunPlace, Share, ShareSlot};
 use crate::domain::cost::Currency;
 use crate::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use crate::domain::kind::{CallKind, EventKind};
@@ -282,6 +285,55 @@ pub const fn condition_kind(condition: &Condition) -> &'static str {
         Condition::PullRequest(_) => "pull_request",
     }
 }
+
+/// The name of where a run sits, as a rules file writes it in a condition. It
+/// is the name [`run_kind`] gives a run in the same place.
+pub const fn run_place(place: RunPlace) -> &'static str {
+    match place {
+        RunPlace::Main => PlaceKind::Main,
+        RunPlace::Agent => PlaceKind::Agent,
+    }
+    .name()
+}
+
+/// The name of a share, in a rules file and in the output.
+pub const fn share(share: Share) -> &'static str {
+    match share {
+        Share::Direct => "direct",
+        Share::Indirect => "indirect",
+    }
+}
+
+/// The name of the place of a call on the axis of shares, in the output: the
+/// share's name, or `unclassified`.
+pub const fn share_slot(slot: ShareSlot) -> &'static str {
+    match slot {
+        ShareSlot::Share(given) => share(given),
+        ShareSlot::Unclassified => UNCLASSIFIED,
+    }
+}
+
+/// What the output writes for a call no row of an axis covers: on the axis of
+/// kinds [`KindSlot::Unclassified`](crate::domain::classify::KindSlot::Unclassified),
+/// on the axis of shares [`ShareSlot::Unclassified`]. A run, and a commit of
+/// that run, all of whose calls no kind row covers is of this kind too.
+///
+/// It, [`MIXED`] and [`NO_CALLS`] are what the output writes where no kind is,
+/// so none of the three can be the name of a kind a rules file lists, which
+/// [`crate::infra::classes`] refuses.
+pub const UNCLASSIFIED: &str = "unclassified";
+
+/// What the output writes for the kind of a run whose calls are in more than
+/// one place on the axis of kinds, unclassified counted as one
+/// ([`RunKind::Mixed`](crate::domain::classify::RunKind::Mixed)), and for a
+/// commit of such a run.
+pub const MIXED: &str = "mixed";
+
+/// What the output writes for the kind of a judged commit whose run has no call
+/// in the range: a link to a run the ledger has no call of, or a run outside
+/// the range ([`UnitKind::NoCalls`](crate::domain::classify::UnitKind::NoCalls)).
+/// No call is of this kind.
+pub const NO_CALLS: &str = "no_calls";
 
 /// The name of a pull request's state, as a definition's file writes it.
 pub const fn pull_request_state(state: PullRequestState) -> &'static str {
@@ -1023,6 +1075,17 @@ mod tests {
         ];
         assert_eq!(answers, ["holds", "does_not_hold", "unreadable", "off"]);
         assert!(all_distinct(&answers));
+    }
+
+    #[test]
+    fn the_names_of_classification_differ_and_a_place_has_the_name_of_a_run_there() {
+        assert_eq!(run_place(RunPlace::Main), run_kind(&RunRef::Main));
+        assert_eq!(run_place(RunPlace::Agent), "agent");
+        let slots = ShareSlot::ALL.map(share_slot);
+        assert_eq!(slots, ["direct", "indirect", "unclassified"]);
+        assert!(all_distinct(&slots));
+        assert_ne!(UNCLASSIFIED, MIXED);
+        assert_ne!(MIXED, NO_CALLS);
     }
 
     #[test]
