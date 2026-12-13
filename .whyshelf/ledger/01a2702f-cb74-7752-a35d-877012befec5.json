@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797178510123,
+  "expires": null,
+  "frame": [
+    {
+      "address": "46f42816e4b62d064b036a53d9a5728af7d76b26",
+      "hash": "sha256:b17d61a648a92b6cc52593b5ffcb197ec5f3f15c3c4f017851909c1444037710",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab5673b0d59"
+    },
+    {
+      "address": "c2c715c76f9415ca1632ab4c18e748f85f9182f6",
+      "hash": "sha256:678a1f77d5ebb63534d90db554bb6962b8b49b4132bf6774a04af51bc62ede21",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab69ad6c6f3"
+    },
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "a456a157795209acf7b05b384768c2c478500267",
+      "hash": "sha256:87e9c90e629e8ac04e82543ed97f1494e06965532cbdcf2796b6cff9dee66f3d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab9d27ef016"
+    }
+  ],
+  "id": "01a2702f-cb74-7752-a35d-877012befec5",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "ADR-27 decided from the trial classification of this repository's records and the maintainer's decision of 2026-12-13 (versioned rules and a session label); delegated MGR approval",
+  "revision": "b23e23336d989c5a84b4c6f0f6a9225931d5ca84",
+  "seen": "sha256:7fc53e0b041f327513177e42b1d033fb06c2a277b17b9261bbc00271ef6a3b4b",
+  "seen_address": "20558c812cbd0b9b77e4c80e21fa9aa30266d547",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec5a54ac6281",
+  "v": 1,
+  "verb": "approve"
+}
