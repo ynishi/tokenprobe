@@ -17,13 +17,6 @@ use crate::domain::commit::ShortHash;
 /// A line of that form is read wherever it is, so a commit's log shown by another
 /// command is read too. That is a limit ADR-60 accepts: what the short hash names
 /// is told by the repository, and only a commit is linked.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the reader of an agent's tool output takes the output of a call through it"
-    )
-)]
 pub(crate) fn short_hashes(text: &str) -> Vec<ShortHash> {
     text.lines().filter_map(short_hash_of).collect()
 }

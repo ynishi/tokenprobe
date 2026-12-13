@@ -4,21 +4,26 @@
 //! The argument parser's definition (clap's derive types in `cli::args`) is the
 //! only description of the commands: help, the command list and validation come
 //! from it, not from a second hand-kept table. Structured input is read from a
-//! file argument, not pasted into the command line.
+//! file argument, not pasted into the command line; the one exception is `hook`,
+//! which Claude Code calls with its input on standard input and which has no
+//! file to be given.
 //!
 //! `main` is the only place that touches the process: it reads the environment
 //! variables once ([`read_environment`]), prints what [`cli::run`] returns on
-//! standard output and its notices on standard error, prints an error on
-//! standard error, and returns the exit code. What the modules under `cli` may
-//! do instead of that is stated in the module doc of `cli` (`src/cli/mod.rs`).
+//! standard output (nothing, when the text is empty) and its notices on standard
+//! error, prints an error on standard error, and returns the exit code. What the
+//! modules under `cli` may do instead of that is stated in the module doc of
+//! `cli` (`src/cli/mod.rs`).
 //!
 //! ```text
 //! argv ──clap──> Args ─┐
 //! environment ─────────┴─> cli::run ──> Finished: text for stdout ──> its exit code (0 or 1)
-//!                              │            └─ notices ──> stderr, a line each
-//!                              │  └───> CliError ──> stderr ──> exit 2
-//!                              ├─ announce (listen's first line) ──> stdout, flushed
-//!                              └─ out (export's lines) ──> buffered writer of stdout
+//!    │                         │            └─ notices ──> stderr, a line each
+//!    │                         │  └───> CliError ──> stderr ──> exit 2
+//!    │                         ├─ announce (listen's first line) ──> stdout, flushed
+//!    │                         ├─ out (export's lines) ──> buffered writer of stdout
+//!    │                         └─ input (hook's input) <── stdin
+//!    └─ a usage error of `hook`: drain stdin ──> one line on stderr ──> exit 0
 //! ```
 //!
 //! What is printed where, and what each exit code promises, is the "Output"
@@ -32,12 +37,22 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use cli::{Args, CliError, EXIT_COULD_NOT, Environment, Platform};
+use cli::{
+    Args, CliError, EXIT_COULD_NOT, Environment, Platform, drain, is_hook_usage_error, usage_notice,
+};
 
 fn main() -> ExitCode {
     let args = match Args::try_parse() {
         Ok(args) => args,
         Err(error) => {
+            // The usage error of `hook` is not the parser's text with code 2: a
+            // hook that exits with 2 stops the tool call it hooks. It is one
+            // line, and the code is 0 whether or not the line could be written.
+            if error.use_stderr() && is_hook_usage_error(std::env::args_os()) {
+                drain(&mut std::io::stdin().lock());
+                say(&usage_notice(&error));
+                return ExitCode::SUCCESS;
+            }
             // Help and version go to standard output and succeed; a usage error
             // goes to standard error with code 2.
             let code = if error.use_stderr() {
@@ -59,6 +74,7 @@ fn main() -> ExitCode {
         Platform::current(),
         &mut |text| print(text.to_owned()),
         &mut out,
+        &mut std::io::stdin().lock(),
     )
     .and_then(|finished| {
         print(finished.text)?;
@@ -83,8 +99,13 @@ fn read_environment() -> Environment {
     }
 }
 
-/// Writes the output to standard output.
+/// Writes the output to standard output. An empty text is not written: a command
+/// that has nothing to print (`hook`) leaves standard output untouched, and a
+/// closed standard output does not fail it.
 fn print(text: String) -> Result<(), CliError> {
+    if text.is_empty() {
+        return Ok(());
+    }
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(text.as_bytes())
