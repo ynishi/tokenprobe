@@ -133,8 +133,20 @@ and this project adheres to
   runs whose commits differ in state apart; the parts add up to `report`'s.
   Evidence is read from the local repository with git, and from GitHub through
   your own `gh` only with `--github`.
+- `tokenprobe classes`: puts each call in a kind of work and in direct or
+  indirect under versioned rules you write or a template it ships, reading no
+  content of the work, and splits the cost by each, with what no rule covers
+  apart as unclassified; the parts add up to `report`'s.
+- `tokenprobe label`: gives a session a word for its kind of work, which the
+  rules can name; the last label of a session counts and none is removed.
+- `tokenprobe outcomes --classes`: also counts the commits of each state by the
+  kind of work of their run.
 
 ### Changed
+
+- Importing a session record keeps the type each subagent was started as, from
+  its meta file, with each of its calls. A record imported by an earlier build
+  sets its subagents' calls apart as differing when it is imported again.
 
 - `tokenprobe setup --print` also shows the settings of the hooks to add to a
   settings file of Claude Code, as JSON, and how to remove them; with `--json`,
