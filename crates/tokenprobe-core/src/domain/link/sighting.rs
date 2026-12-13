@@ -621,6 +621,18 @@ pub enum SightingName {
     },
 }
 
+impl SightingName {
+    /// The session of the sighting's run: the one place a name is read for its
+    /// session, so a range of one session picks the sightings the same way
+    /// whichever way they are named.
+    pub fn session(&self) -> &SessionId {
+        match self {
+            Self::Identified(key) => key.session(),
+            Self::Unidentified { run, .. } => run.session(),
+        }
+    }
+}
+
 /// One field of a sighting's content, the unit of comparison between two
 /// (ADR-43).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -998,6 +1010,19 @@ mod tests {
             seen_at: at(7),
         };
         assert_eq!(without.name(), expected);
+    }
+
+    #[test]
+    fn the_session_of_a_name_is_the_session_of_the_key_or_of_the_run() {
+        let with_id = CommitSighting::new(at(7), identified(succeeded(vec![]), CallSpan::NoMark));
+        let without = CommitSighting::new(at(7), unidentified(succeeded(vec![])));
+        assert_eq!(with_id.name().session(), &session("s1"));
+        assert_eq!(without.name().session(), &session("s1"));
+        let other = SightingName::Unidentified {
+            run: run("s2"),
+            seen_at: at(7),
+        };
+        assert_eq!(other.session(), &session("s2"));
     }
 
     fn head_mark(session_text: &str, journals: Vec<(u8, JournalMark)>) -> HeadMark {

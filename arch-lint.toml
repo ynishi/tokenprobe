@@ -45,6 +45,31 @@ paths = [
     "crates/tokenprobe-core/src/domain/link/**",
 ]
 
+# What the calls cost and are summed to, and the module that puts that together with the links.
+[[scopes]]
+name = "domain-totals"
+paths = [
+    "crates/tokenprobe-core/src/domain/totals.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/domain/totals/**",
+]
+
+[[scopes]]
+name = "domain-price"
+paths = [
+    "crates/tokenprobe-core/src/domain/price.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/domain/price/**",
+]
+
+[[scopes]]
+name = "domain-link-account"
+paths = [
+    "crates/tokenprobe-core/src/domain/link_account.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/domain/link_account/**",
+]
+
 [[scopes]]
 name = "domain-observed"
 paths = [
@@ -113,6 +138,24 @@ name = "journal-knows-no-call"
 from = "domain-journal"
 to = ["domain-observed", "domain-link"]
 message = "domain::journal holds the positions in git's journals only; which call, run or time a mark belongs to, and what it claims, are for domain::link."
+
+[[deny-scope-dep]]
+name = "link-knows-no-totals"
+from = "domain-link"
+to = ["domain-totals", "domain-price"]
+message = "domain::link holds the rule of links only; what costs are summed and priced is for domain::totals and domain::price, and domain::link_account puts them together."
+
+[[deny-scope-dep]]
+name = "totals-know-no-link"
+from = "domain-totals"
+to = ["domain-link", "domain-link-account"]
+message = "domain::totals sums calls and knows no link; which runs have a link is a part a caller gives (Totals::split), and domain::link_account puts the two together."
+
+[[deny-scope-dep]]
+name = "price-knows-no-link"
+from = "domain-price"
+to = ["domain-link", "domain-link-account"]
+message = "domain::price prices a call and knows no link; domain::link_account puts the cost of a run together with its links."
 
 [[deny-scope-dep]]
 name = "store-knows-no-source"

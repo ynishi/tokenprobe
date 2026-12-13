@@ -118,6 +118,10 @@ and this project adheres to
   of the members of the input come from the provider's documentation and have not
   been checked against a real input, and nothing it keeps holds a command, an
   output, a path, a branch name, a subject or an author.
+- `tokenprobe links`: lists which run made which commit, on what evidence, and
+  what is left unlinked and why; reports the share linked by record, by
+  estimate and not linked, and the cost of runs with and without a link, which
+  add up to `report`'s. Records only unless `--estimates`.
 
 ### Changed
 

@@ -35,6 +35,10 @@
 //!   of HEAD) and a hook after it (keep the commit sighting, when it is worth
 //!   keeping), record an input that cannot be read, and read the sightings back
 //!   as the links take them.
+//! - [`links`]: read every call and every sighting of the ledger and hand them
+//!   to [`crate::domain::link_account::LinkAccount::of`], which works out the
+//!   links, where each commit's replacements lead and the calls split by
+//!   whether their run has a link.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
@@ -44,6 +48,7 @@ pub mod hook;
 pub mod import;
 pub mod ingest;
 mod intake;
+pub mod links;
 pub mod ports;
 pub mod receive;
 

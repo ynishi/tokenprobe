@@ -545,6 +545,23 @@ pub enum Unread {
     Unmarked(NowState),
 }
 
+impl Unread {
+    /// Every reason, in the order of the parts and of each part's own: what an
+    /// output that writes a count for each reason, 0 included, goes through.
+    pub const ALL: [Unread; 10] = [
+        Unread::Kept(NotRead::Lost(Lost::TooShort)),
+        Unread::Kept(NotRead::Lost(Lost::EntryDiffers)),
+        Unread::Kept(NotRead::WorktreeGone),
+        Unread::Kept(NotRead::OffNow),
+        Unread::Kept(NotRead::Unreadable),
+        Unread::NoPosition(NoPositionAtMark::Off),
+        Unread::NoPosition(NoPositionAtMark::NoEntries),
+        Unread::NoPosition(NoPositionAtMark::Unreadable),
+        Unread::Unmarked(NowState::On),
+        Unread::Unmarked(NowState::Unreadable),
+    ];
+}
+
 /// What one journal said at the hook after a call, for what it gives the call:
 /// its position held and it was read (entries added or none), or nothing was
 /// read, for this reason (ADR-72, REQ-31).
@@ -1859,5 +1876,29 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The place of a reason in `Unread::ALL`: an exhaustive match, so a reason
+    /// that is added does not compile until it is placed here, and the test
+    /// below then fails until `ALL` lists it.
+    fn place_in_all(why: Unread) -> usize {
+        match why {
+            Unread::Kept(NotRead::Lost(Lost::TooShort)) => 0,
+            Unread::Kept(NotRead::Lost(Lost::EntryDiffers)) => 1,
+            Unread::Kept(NotRead::WorktreeGone) => 2,
+            Unread::Kept(NotRead::OffNow) => 3,
+            Unread::Kept(NotRead::Unreadable) => 4,
+            Unread::NoPosition(NoPositionAtMark::Off) => 5,
+            Unread::NoPosition(NoPositionAtMark::NoEntries) => 6,
+            Unread::NoPosition(NoPositionAtMark::Unreadable) => 7,
+            Unread::Unmarked(NowState::On) => 8,
+            Unread::Unmarked(NowState::Unreadable) => 9,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_reason_a_journal_gave_no_span_once_in_order() {
+        let places: Vec<usize> = Unread::ALL.into_iter().map(place_in_all).collect();
+        assert_eq!(places, (0..10).collect::<Vec<usize>>());
     }
 }

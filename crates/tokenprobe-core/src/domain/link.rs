@@ -1,7 +1,7 @@
 //! What a commit sighting claims and the evidence it rests on, and the links,
 //! the share linked and the replacements worked out from the sightings and the
 //! calls of the ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-66, ADR-70,
-//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-11; REQ-10, REQ-11).
+//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-77, ADR-11; REQ-10, REQ-11).
 //!
 //! ```text
 //! hook before a call:  HeadMark { key: CallKey { session, call }, marks: HeadMarks }
@@ -39,12 +39,16 @@
 //!                                 span is what JournalSpans::added read (ADR-72)
 //! SpanIndex::standing(evidence)   Alone(strength) | Shared(entries)        (ADR-61)
 //!
+//! LinkAccount::of(calls, sightings, policy, session, pricing) is the one way in:
+//!   it works out the links of the whole ledger, and then keeps a session's.
 //! Links::of(calls, sightings, policy), per commit, in this order:
-//!   standing Shared for a claim           -> Unlinked(SpansOverlap)
+//!   standing Shared for a claim           -> Unlinked(SpansOverlap { entries, claims })
 //!   two or more runs claim it             -> Unlinked(SeveralRuns)
 //!   SeenRun::match_in  Several            -> Unlinked(RunAmbiguous)
 //!   strongest(claims) not admitted        -> Unlinked(EstimateNotCounted)
 //!   else                                  -> Linked(Ledger(run) | NoCalls(seen))
+//! Links::within(session)                  -> the commits a sighting of the session claims,
+//!                                            with the judgement of the whole ledger  (ADR-77)
 //!
 //! LinkShare::of(links): record | estimate | unlinked, over commits; ratio None over none
 //! Readings::of(sightings): by SightingContent::journals, sightings that read no
@@ -112,8 +116,12 @@
 //!
 //! What a sighting alone cannot tell: whether another call's span holds the
 //! same entry, which ADR-61 asks of a record. It is worked out over all the
-//! sightings, by one function that [`links::Links::of`] and
-//! [`replacement::Replacements::of`] both use.
+//! sightings, by one function that the rule of links and the replacements both
+//! use, and both are made only by
+//! [`link_account::LinkAccount::of`](crate::domain::link_account::LinkAccount::of),
+//! from the same calls and sightings. A range of one session is chosen from what
+//! it worked out for the whole ledger (ADR-77), never worked out again from the
+//! session's own.
 //!
 //! Limits:
 //!

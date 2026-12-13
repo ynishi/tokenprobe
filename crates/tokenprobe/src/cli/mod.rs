@@ -8,6 +8,8 @@
 //!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
+//!                             ├─ links: --estimates ─> EvidencePolicy ─┐
+//!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
 //!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
 //!                             │                                    └─ otel-genai: otel_genai::export
 //!                             │                                         ─> one line per span ─> out
@@ -22,7 +24,7 @@
 //! ```
 //!
 //! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile` and `export` do not, and fail when the
+//! missing; `report`, `reconcile`, `links` and `export` do not, and fail when the
 //! directory does not exist. A directory that exists is a ledger, empty when it
 //! holds nothing; opening it lays out the ledger's own directories in it. `setup`
 //! does not touch a ledger.
@@ -47,6 +49,9 @@
 //!   output only writes it. The same holds for a call: what the `Pricing` made of
 //!   it (`CallCost`) is what `export` writes. A command that does not take
 //!   `--prices` (`reconcile`) prices nothing.
+//! - Whether estimates count is decided once, by the `EvidencePolicy` that
+//!   `--estimates` makes (`policy_of`), and is the one the core's `LinkAccount`
+//!   says it worked under: the output writes that, and never the flag.
 //! - An answer of "no" is not an error. The code of a command that was able to
 //!   answer is in [`Finished`]; a [`CliError`] is only for a command that could
 //!   not, and its code is always [`EXIT_COULD_NOT`].
@@ -59,6 +64,7 @@ mod args;
 mod error;
 mod export;
 mod hook;
+mod links;
 mod listen;
 mod location;
 mod output;
@@ -72,6 +78,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokenprobe::app::ports::Scope;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::price::{PriceTable, Pricing};
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::infra::ledger::{Ledger, open};
@@ -171,6 +178,25 @@ pub(crate) fn run(
             let session = parse_session(session.as_deref())?;
             let (location, ledger) = open_existing(args, environment, platform)?;
             reconcile::run(args.json, &ledger, location, session.as_ref())
+        }
+        Command::Links {
+            session,
+            estimates,
+            prices,
+        } => {
+            let session = parse_session(session.as_deref())?;
+            // The table is read before the ledger is opened, so that a table
+            // that is wrong is refused before the ledger is touched.
+            let table = read_table(prices.as_deref())?;
+            let (location, ledger) = open_existing(args, environment, platform)?;
+            links::run(
+                args.json,
+                &ledger,
+                location,
+                session.as_ref(),
+                policy_of(*estimates),
+                &pricing_of(table.as_ref()),
+            )
         }
         Command::Export {
             format,
@@ -291,6 +317,17 @@ fn pricing_of(table: Option<&PriceTable>) -> Pricing<'_> {
     match table {
         None => Pricing::NoTable,
         Some(table) => Pricing::Table(table),
+    }
+}
+
+/// Whether estimates count in this run: made once from `--estimates`, and the
+/// one place the flag becomes a policy. Without the flag only a record counts
+/// (ADR-11).
+fn policy_of(estimates: bool) -> EvidencePolicy {
+    if estimates {
+        EvidencePolicy::WithEstimates
+    } else {
+        EvidencePolicy::RecordsOnly
     }
 }
 

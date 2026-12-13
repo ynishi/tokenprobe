@@ -36,6 +36,11 @@
 //!                                  replacements; how many sightings and journals
 //!                                  were not read, and how many printed short
 //!                                  hashes name no commit
+//! link totals price
+//!    `-- link_account               what `links` reports: the links of the whole
+//!                                  ledger, the range of a session chosen from
+//!                                  them, where each commit's replacements lead, and
+//!                                  the calls split by whether their run has a link
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -66,11 +71,13 @@
 //! which run of a ledger a hook's run is ([`observation::SeenRun::match_in`]),
 //! how many sightings and journals were not read
 //! ([`link::links::Readings::of`]), how many short hashes name no commit, by
-//! reason ([`link::links::ShortCounts::of`]), which commits are linked
-//! ([`link::links::Links::of`]), whether evidence counts
+//! reason ([`link::links::ShortCounts::of`]), which commits are linked (the
+//! entrance from outside the domain is [`link_account::LinkAccount::of`]),
+//! whether evidence counts
 //! ([`link::links::EvidencePolicy::admit`]), the share linked
 //! ([`link::share::LinkShare::of`]) and where replacements lead
-//! ([`link::replacement::Replacements::follow`]). The totals and the
+//! ([`link::replacement::Replacements::follow`]), the sums of calls put in parts
+//! by run ([`totals::Totals::split`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -86,6 +93,7 @@ pub mod ids;
 pub mod journal;
 pub mod kind;
 pub mod link;
+pub mod link_account;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;
