@@ -181,11 +181,14 @@ use crate::domain::journal::{
 };
 use crate::domain::nonempty::NonEmpty;
 
+pub use self::evidence::GitEvidence;
 use self::journal::KeptJournal;
 use self::open::{Found, RefFormat, Setting};
 use self::run::Runner;
+pub(crate) use self::run::{Finished, Stopped, run_within};
 use self::worktrees::{Listed, Worktrees};
 
+mod evidence;
 mod journal;
 mod lookup;
 mod open;

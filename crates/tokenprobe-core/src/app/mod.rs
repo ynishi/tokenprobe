@@ -44,6 +44,10 @@
 //!   correction that follows the last correction of the commit, and read the
 //!   corrections back as one chain for each commit
 //!   ([`ports::CorrectionStore`]).
+//! - [`outcomes`]: read what [`links`] reads and hand it, with an outcome
+//!   definition, to [`crate::domain::outcome::OutcomeAccount::of`], routing
+//!   each row's question to the repository or the pull request evidence
+//!   ([`ports::outcome`]); a row whose reader is not given is off.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
@@ -55,6 +59,7 @@ pub mod import;
 pub mod ingest;
 mod intake;
 pub mod links;
+pub mod outcomes;
 pub mod ports;
 pub mod receive;
 

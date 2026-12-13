@@ -10,6 +10,12 @@
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ links: --estimates ─> EvidencePolicy ─┐
 //!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
+//!                             ├─ outcomes: --definition FILE | --template NAME ─> Definition ─┐
+//!                             │            --prices FILE ─> Pricing ────────────────────────┤
+//!                             │            --github OWNER/NAME ─> GitHubEvidence (or none) ─┤
+//!                             │            --repository DIR ─> GitEvidence ─────────────────┴─┐
+//!                             │              Ledger::outcomes ─> OutcomesOutput <─────────────┘
+//!                             │            --template NAME --print ─> the template (no ledger)
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
@@ -26,10 +32,10 @@
 //! ```
 //!
 //! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile`, `links`, `correct` and `export` do not, and fail when the
-//! directory does not exist. A directory that exists is a ledger, empty when it
-//! holds nothing; opening it lays out the ledger's own directories in it. `setup`
-//! does not touch a ledger.
+//! missing; `report`, `reconcile`, `links`, `outcomes`, `correct` and `export` do
+//! not, and fail when the directory does not exist. A directory that exists is a
+//! ledger, empty when it holds nothing; opening it lays out the ledger's own
+//! directories in it. `setup` and `outcomes --print` do not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
@@ -70,6 +76,7 @@ mod hook;
 mod links;
 mod listen;
 mod location;
+mod outcomes;
 mod output;
 mod reconcile;
 mod setup;
@@ -201,6 +208,28 @@ pub(crate) fn run(
                 &pricing_of(table.as_ref()),
             )
         }
+        Command::Outcomes {
+            definition,
+            template,
+            print,
+            session,
+            prices,
+            repository,
+            github,
+        } => outcomes::run(
+            args,
+            environment,
+            platform,
+            &outcomes::Asked {
+                definition: definition.as_deref(),
+                template: template.as_deref(),
+                print: *print,
+                session: session.as_deref(),
+                prices: prices.as_deref(),
+                repository: repository.as_deref(),
+                github: github.as_deref(),
+            },
+        ),
         Command::Correct { says } => {
             // The words are checked before the ledger is opened, so that a hash
             // or an id that is wrong touches no ledger.

@@ -1,6 +1,11 @@
 //! Starting `git`: the one place a process is made, kept to one deadline, and
 //! told as a [`RepositoryError`] when it does not answer.
 //!
+//! [`run_within`] is the part that waits for a process and ends it at its
+//! deadline. The hook's [`Runner`] goes through it, and so do the readers of
+//! outcome evidence, `super::evidence` for `git` and `crate::infra::github` for
+//! `gh`, each with a deadline of its own for each process.
+//!
 //! Every process runs in the hook's working directory with `LC_ALL=C` (so that
 //! what it prints on standard error has fixed words) and `GIT_OPTIONAL_LOCKS=0`
 //! (so that reading takes no lock), after [`scrub`] has removed what the hook
@@ -11,7 +16,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -239,18 +244,10 @@ impl Runner {
         }
         command.env("LC_ALL", "C").env("GIT_OPTIONAL_LOCKS", "0");
         scrub(&mut command);
-        command
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
 
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(source) => {
+        let finished = match run_within(command, self.deadline, stdin) {
+            Ok(finished) => finished,
+            Err(Stopped::NotStarted(source)) => {
                 // The directory can go, or stop being searchable, between the
                 // check and the start; the program is at fault only when it did not.
                 if matches!(
@@ -262,67 +259,121 @@ impl Runner {
                 }
                 return Err(unreachable(step, source));
             }
+            Err(Stopped::Failed(source)) => return Err(unreachable(step, source)),
+            Err(Stopped::TimedOut) => return Err(self.time_is_up(step)),
         };
-
-        // Standard output and error are read while the process runs, so that
-        // neither fills its pipe and stops it.
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            let input = input.to_vec();
-            thread::spawn(move || {
-                // The process may end without reading: its answer says why.
-                drop(pipe.write_all(&input));
-            });
-        }
-
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(source) => {
-                    end(&mut child);
-                    return Err(unreachable(step, source));
-                }
-            }
-            let left = self.left();
-            if left == Some(Duration::ZERO) {
-                end(&mut child);
-                return Err(self.time_is_up(step));
-            }
-            thread::sleep(left.map_or(POLL, |left| left.min(POLL)));
-        };
-
-        let stdout = self.collect(step, &stdout)?;
-        let stderr = self.collect(step, &stderr)?;
-        let Some(code) = status.code() else {
+        let Some(code) = finished.status.code() else {
             return Err(refused(step, "git was ended by a signal"));
         };
         Ok(Ran {
             code,
-            stdout,
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stdout: finished.stdout,
+            stderr: String::from_utf8_lossy(&finished.stderr).into_owned(),
         })
     }
+}
 
-    /// What a reader of a pipe read, within what is left of the deadline and a
-    /// short grace: a process that ended while another one it started holds the
-    /// pipe open is not waited for past it.
-    fn collect(
-        &self,
-        step: RepositoryStep,
-        pipe: &mpsc::Receiver<io::Result<Vec<u8>>>,
-    ) -> Result<Vec<u8>, RepositoryError> {
-        let received = match self.left() {
+/// What a process run by [`run_within`] printed, when it ended by itself.
+pub(crate) struct Finished {
+    /// How it ended.
+    pub(crate) status: ExitStatus,
+    /// What it wrote to standard output.
+    pub(crate) stdout: Vec<u8>,
+    /// What it wrote to standard error.
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// Why a process run by [`run_within`] gave no [`Finished`].
+#[derive(Debug)]
+pub(crate) enum Stopped {
+    /// It could not be started.
+    NotStarted(io::Error),
+    /// It was started, and could not be waited for or its pipes read.
+    Failed(io::Error),
+    /// It did not end, or hand over what it printed, by the deadline: it was
+    /// ended, or was never started because the deadline had already passed.
+    TimedOut,
+}
+
+/// Runs `command` to its end, or until `deadline`, with `stdin` written to it,
+/// and what it prints on standard output and error read. The one place a
+/// process is waited for: the hook's [`Runner`] and the readers of outcome
+/// evidence go through it. A process still running at the deadline is ended
+/// and collected; none is left behind. With no deadline, it is waited for as
+/// long as it runs.
+///
+/// The caller sets the program, the arguments, the directory and the
+/// environment; standard input, output and error are set here.
+pub(crate) fn run_within(
+    mut command: Command,
+    deadline: Option<Instant>,
+    stdin: Option<&[u8]>,
+) -> Result<Finished, Stopped> {
+    let left = || deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    if left() == Some(Duration::ZERO) {
+        return Err(Stopped::TimedOut);
+    }
+    command
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = command.spawn().map_err(Stopped::NotStarted)?;
+
+    // Standard output and error are read while the process runs, so that
+    // neither fills its pipe and stops it.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let input = input.to_vec();
+        thread::spawn(move || {
+            // The process may end without reading: its answer says why.
+            drop(pipe.write_all(&input));
+        });
+    }
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(source) => {
+                end(&mut child);
+                return Err(Stopped::Failed(source));
+            }
+        }
+        let remaining = left();
+        if remaining == Some(Duration::ZERO) {
+            end(&mut child);
+            return Err(Stopped::TimedOut);
+        }
+        thread::sleep(remaining.map_or(POLL, |remaining| remaining.min(POLL)));
+    };
+
+    // What a reader of a pipe read, within what is left of the deadline and a
+    // short grace: a process that ended while another one it started holds the
+    // pipe open is not waited for past it.
+    let collect = |pipe: &mpsc::Receiver<io::Result<Vec<u8>>>| {
+        let received = match left() {
             Some(left) => pipe.recv_timeout(left + GRACE).ok(),
             None => pipe.recv().ok(),
         };
         match received {
             Some(Ok(bytes)) => Ok(bytes),
-            Some(Err(source)) => Err(unreachable(step, source)),
-            None => Err(self.time_is_up(step)),
+            Some(Err(source)) => Err(Stopped::Failed(source)),
+            None => Err(Stopped::TimedOut),
         }
-    }
+    };
+    let stdout = collect(&stdout)?;
+    let stderr = collect(&stderr)?;
+    Ok(Finished {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Ends a process and collects it, so that none is left behind.

@@ -90,7 +90,7 @@
 //! path.
 //!
 //! `import`, `listen` and `hook` create the directory when it does not exist.
-//! `report`, `reconcile`, `links`, `correct` and `export` do not: a directory that does not exist is an error
+//! `report`, `reconcile`, `links`, `outcomes`, `correct` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -739,6 +739,72 @@
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
 //! `without_link`.
 //!
+//! ## `outcomes --definition <FILE> | --template <NAME> [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>]`
+//!
+//! Judges each commit linked to a run under an outcome definition, one of four
+//! states (`yield`, `loss`, `pending`, `unknown`), with what decided it and when
+//! (REQ-20, REQ-27), and splits the calls of the range by the state of their
+//! run (REQ-13). The definition is a file you write, or a template tokenprobe
+//! ships (`--template`); its form, its kinds of evidence and the templates are
+//! described in `tokenprobe::infra::definition`. `--template <NAME> --print`
+//! prints a template to start from, and opens no ledger.
+//!
+//! The links are worked out as `links` works them out, under the definition's
+//! `estimates` (`excluded` is `links` without `--estimates`), and each linked
+//! commit is followed through its replacements to the commit that stands now.
+//! A commit that cannot be followed (a fork, a replacement not counted, a chain
+//! that comes back), or that the repository does not have, is `unknown` before
+//! any row is read. Then the rows are read in order and the first that holds
+//! gives the state; a row whose evidence cannot be read, or whose adapter is off,
+//! gives `unknown` and ends the reading; under `excluded` a row only an estimate
+//! would make hold gives `unknown`; no row holding gives `otherwise`. Nothing
+//! judged is kept: the same facts under a changed definition give changed states
+//! (REQ-17).
+//!
+//! The evidence is read from the local repository `--repository` (the current
+//! directory without it), with `git`, and from GitHub only with `--github`
+//! (below, under Security). A run whose linked commits are all in one state
+//! carries its calls in that state; a run whose commits differ in state carries
+//! them in `mixed`, not split, since nothing says which commit a call's tokens
+//! went to; a run with no linked commit carries them in `no_link`. The six parts
+//! add up to `totals`, which are those of `report` for the same range.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger outcomes --template default-branch
+//! ledger: ledger (from option)
+//! session: all
+//! definition: default-branch version 1 (2026-12-13, sha256 <64 hex digits>)
+//! estimates: excluded (records only)
+//! judged at: 2026-12-13T10:00:00Z
+//! github: off (nothing sent)
+//! yield: 1
+//! loss: 0
+//! pending: 1
+//! unknown: 0
+//! unknown by reason: none
+//! commit <40 hex digits>: yield, linked to main (session <id>) by a record
+//!   decided by: row (row 1)
+//!   row 0: reverted on refs/heads/main: does not hold
+//!   row 1: reachable from refs/heads/main: holds, on record
+//! ...
+//! ```
+//!
+//! With `--json` it is one object (`v` 1), its shape fixed in
+//! `src/cli/output/outcomes.rs`: `ledger`, `session`, `definition` (`id`,
+//! `version`, `date`, `sha256`), `estimates`, `judged_at`, `github` (`null`
+//! when off), `states` (a count of each state), `unknown_reasons` (a count of
+//! each reason there is one of: `forked`, `uncounted`, `returns`,
+//! `not_in_repository`, `evidence_unreadable`, `adapter_off`,
+//! `estimate_excluded`, `defined`), `shadowed_rows` (a row an earlier row covers,
+//! which never gives its own state but can still end the reading as `unknown`,
+//! as an exact ref under an earlier prefix row does when the ref is missing),
+//! `commits` (each with its `commit`, `run`, `link`,
+//! `followed`, `now`, `state`, `basis` and the `rows` read with their `answer`),
+//! `totals`, `parts` (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`),
+//! `runs`, `unreadable_records` and `cost`, the figures written as in `links`.
+//! Figures under definitions of another `id`, `version` or `sha256` are not to be
+//! put against each other (REQ-32). The exit code is 0 whatever is found.
+//!
 //! ## `correct made|not-made <HASH> --session <ID> [--agent <ID>]`
 //!
 //! Records that a run made a commit (`made`), or that it did not (`not-made`),
@@ -1279,9 +1345,9 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `correct` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices` or `export --prices` cannot be read or is not valid, `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `correct` or `export` finds no ledger at the location, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` cannot be read or is not valid, `outcomes` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` is not `OWNER/NAME`, the outcomes cannot be worked out (what `links` reads cannot be read, or the clock that gives the time of the judgement fails; evidence that cannot be read is not this: the commit is `unknown`, and the code is 0), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1375,12 +1441,27 @@
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
 //! It reads the transcripts at the path given to `import`, the price table at
-//! the path given to `report --prices`, `links --prices` or `export --prices` (and nowhere else: no
+//! the path given to `report --prices`, `links --prices`, `outcomes --prices` or
+//! `export --prices` (and nowhere else: no
 //! environment variable or setting names a table), and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
-//! connection, sends nothing anywhere and checks for no update (REQ-35). The
+//! connection, sends nothing anywhere and checks for no update (REQ-35), but
+//! for `outcomes --github`, below. The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
 //! option can change: nothing outside the machine can reach it.
+//!
+//! `outcomes` reads the definition at the path given to `--definition`, and
+//! starts the `git` found on the `PATH` in the directory given to
+//! `--repository`, which reads that repository and writes nothing: whether it has
+//! a commit, whether a ref reaches it, and the full hashes of commits whose
+//! message names it as reverted. It reads no message, author or path into what
+//! it prints, with one exception: the reason of an `unknown` (`basis.reason`,
+//! `rows[].reason`) may quote the first line of git's or gh's error, which can
+//! hold a path. That line is printed, never kept. Only with `--github OWNER/NAME` does anything leave the machine: it
+//! starts your own `gh` (its login, its host) for two kinds of read request, the
+//! repository `OWNER/NAME` once and, for each commit a `pull_request` row reads,
+//! that commit's full hash. Without `--github` no process of `gh` is started and
+//! no connection is attempted.
 //!
 //! `hook` reads the JSON that Claude Code writes on its standard input, and of it
 //! only the members that `infra::claude_code` lists as read: the event, the tool,

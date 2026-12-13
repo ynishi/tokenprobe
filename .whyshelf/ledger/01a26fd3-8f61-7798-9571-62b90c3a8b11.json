@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797172465422,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bebfadb8227edbadf6ca947afa3504207587ce9c",
+      "hash": "sha256:1676e0a494077d9bbf2ccee7fdd205827124ab00b1831df1f17c5f4e23948640",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec409b911da4"
+    },
+    {
+      "address": "fac308614d53eac28659d2418ef03c5225c7fe13",
+      "hash": "sha256:86f28c6423b0069739e9a2ae107fa567877614ce105f4f35aed0c20d9e9a6cb7",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4dd12556b5"
+    },
+    {
+      "address": "93e04f20bc78ee0743da04dbc122d4079bbcc703",
+      "hash": "sha256:7eb27936c5f0933b11153ae626d311b41dd892af512e7fc0777ae5c6cc4a9b7b",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "81"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a26e98-7652-7289-976c-6b7a64ff4359"
+    }
+  ],
+  "id": "01a26fd3-8f61-7798-9571-62b90c3a8b11",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Follows ADR-81: the members of a definition and how it is named",
+  "revision": "8ac0ea6698786ce543941b1a15c9a0e9c5adea80",
+  "seen": "sha256:4ab8a3710eaac17abd702344c408483ba99ef0c0576e545a65dc27637614447e",
+  "seen_address": "4e0772254256a91ddbb0eafcc94ca12be2bae0be",
+  "subject": "01a2318a-3cbe-74a5-9c0b-46277a4086b5",
+  "v": 1,
+  "verb": "approve"
+}

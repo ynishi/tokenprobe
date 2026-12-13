@@ -1,0 +1,523 @@
+//! The output of `outcomes`: the definition judged under and when, each commit
+//! linked to a run with its state and what it rests on, the count of each state
+//! and of each reason a commit is unknown, and the calls split by the state of
+//! their run, the parts adding up to the whole (REQ-13, REQ-20, REQ-27,
+//! REQ-32).
+//!
+//! It writes what [`OutcomeAccount`] holds and decides nothing; every kind is
+//! named by [`wire_names`].
+
+use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
+use tokenprobe::domain::commit::CommitHash;
+use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::link::evidence::Strength;
+use tokenprobe::domain::link::links::LinkedRun;
+use tokenprobe::domain::outcome::{
+    Answer, Basis, Condition, DefinitionRef, JudgedUnit, NotFollowed, OutcomeAccount, OutcomePart,
+    OutcomeState, RefTarget, Shadowed,
+};
+use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::infra::rfc3339::{date_text, time_text};
+use tokenprobe::infra::wire_names;
+
+use super::links::{ScopeOutput, run_in_session, strength_phrase};
+use super::{ComputedStatus, CostOutput, Location, NOTICE, RunName, VERSION, ledger_line};
+
+/// The result of `outcomes`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OutcomesOutput {
+    v: u8,
+    ledger: Location,
+    session: Option<String>,
+    definition: DefinitionOutput,
+    estimates: &'static str,
+    judged_at: String,
+    github: Option<String>,
+    states: StatesOutput,
+    unknown_reasons: ReasonsOutput,
+    shadowed_rows: Vec<ShadowedOutput>,
+    commits: Vec<CommitOutput>,
+    totals: ScopeOutput,
+    parts: PartsOutput,
+    runs: Vec<RunOutput>,
+    unreadable_records: u64,
+    cost: CostOutput,
+}
+
+/// What names the definition (REQ-32).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct DefinitionOutput {
+    id: String,
+    version: String,
+    date: String,
+    sha256: String,
+}
+
+impl DefinitionOutput {
+    fn of(reference: &DefinitionRef) -> Self {
+        Self {
+            id: reference.id().as_str().to_owned(),
+            version: reference.version().as_str().to_owned(),
+            date: date_text(reference.date()),
+            sha256: reference.digest().to_hex(),
+        }
+    }
+}
+
+/// How many commits are in each state, every state written.
+#[derive(Debug, PartialEq, Eq)]
+struct StatesOutput(Vec<(OutcomeState, u64)>);
+
+impl Serialize for StatesOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (state, count) in &self.0 {
+            map.serialize_entry(wire_names::outcome_state(*state), count)?;
+        }
+        map.end()
+    }
+}
+
+/// How many commits are unknown for each reason, the reasons with none left
+/// out.
+#[derive(Debug, PartialEq, Eq)]
+struct ReasonsOutput(Vec<(&'static str, u64)>);
+
+impl Serialize for ReasonsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, count) in &self.0 {
+            map.serialize_entry(name, count)?;
+        }
+        map.end()
+    }
+}
+
+/// A row that never gives its own state, and the earlier row that holds first.
+/// It can still end the reading as unknown.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ShadowedOutput {
+    row: usize,
+    by: usize,
+}
+
+/// A condition as the definition's file writes it.
+#[derive(Debug, PartialEq, Eq)]
+struct ConditionOutput(Condition);
+
+impl Serialize for ConditionOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("evidence", wire_names::condition_kind(&self.0))?;
+        match &self.0 {
+            Condition::Reachable(RefTarget::Exact(name)) | Condition::Reverted(name) => {
+                map.serialize_entry("ref", name.as_str())?;
+            }
+            Condition::Reachable(RefTarget::Prefix(prefix)) => {
+                map.serialize_entry("ref_prefix", prefix.as_str())?;
+            }
+            Condition::PullRequest(state) => {
+                map.serialize_entry("state", wire_names::pull_request_state(*state))?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl ConditionOutput {
+    /// `reachable from refs/heads/main`, `pull request merged`.
+    fn words(&self) -> String {
+        match &self.0 {
+            Condition::Reachable(RefTarget::Exact(name)) => {
+                format!("reachable from {}", name.as_str())
+            }
+            Condition::Reachable(RefTarget::Prefix(prefix)) => {
+                format!("reachable from a ref under {}", prefix.as_str())
+            }
+            Condition::Reverted(name) => format!("reverted on {}", name.as_str()),
+            Condition::PullRequest(state) => {
+                format!("pull request {}", wire_names::pull_request_state(*state))
+            }
+        }
+    }
+}
+
+/// One row read, and its answer.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct RowOutput {
+    row: usize,
+    condition: ConditionOutput,
+    answer: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strength: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl RowOutput {
+    fn words(&self) -> String {
+        let answer = match (&self.strength, &self.reason) {
+            (Some(strength), _) => format!("holds, on {}", strength.replace('_', " ")),
+            (None, Some(reason)) => format!("{}: {reason}", self.answer.replace('_', " ")),
+            (None, None) => self.answer.replace('_', " "),
+        };
+        format!("row {}: {}: {answer}", self.row, self.condition.words())
+    }
+}
+
+/// What decided a commit.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct BasisOutput {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl BasisOutput {
+    fn of(basis: &Basis) -> Self {
+        let mut out = Self {
+            kind: wire_names::basis(basis),
+            row: None,
+            at: None,
+            stopped: None,
+            reason: None,
+        };
+        match basis {
+            Basis::NotFollowed(not) => {
+                let (stopped, at) = match not {
+                    NotFollowed::Forked(at) => ("forked", at),
+                    NotFollowed::Uncounted(at) => ("uncounted", at),
+                    NotFollowed::Returns(at) => ("returns", at),
+                };
+                out.stopped = Some(stopped);
+                out.at = Some(at.as_str().to_owned());
+            }
+            Basis::Missing(now) => out.at = Some(now.as_str().to_owned()),
+            Basis::PresenceUnreadable { now, reason } => {
+                out.at = Some(now.as_str().to_owned());
+                out.reason = Some(reason.clone());
+            }
+            Basis::Row { row, .. } | Basis::Off { row } | Basis::EstimateExcluded { row } => {
+                out.row = Some(*row);
+            }
+            Basis::Unreadable { row, reason } => {
+                out.row = Some(*row);
+                out.reason = Some(reason.clone());
+            }
+            Basis::Otherwise => {}
+        }
+        out
+    }
+
+    fn words(&self) -> String {
+        let mut words = self.kind.replace('_', " ");
+        if let Some(stopped) = self.stopped {
+            words.push_str(&format!(" ({stopped})"));
+        }
+        if let Some(row) = self.row {
+            words.push_str(&format!(" (row {row})"));
+        }
+        if let Some(at) = &self.at {
+            words.push_str(&format!(" at {at}"));
+        }
+        if let Some(reason) = &self.reason {
+            words.push_str(&format!(": {reason}"));
+        }
+        words
+    }
+}
+
+/// The run a commit is linked to.
+#[derive(Debug, PartialEq, Eq)]
+enum UnitRun {
+    Ledger { session: String, run: RunName },
+    NoCalls(String),
+}
+
+impl Serialize for UnitRun {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            UnitRun::Ledger { session, run } => {
+                map.serialize_entry("session", session)?;
+                map.serialize_entry("run", run)?;
+                map.serialize_entry("calls", &true)?;
+            }
+            UnitRun::NoCalls(words) => {
+                map.serialize_entry("seen", words)?;
+                map.serialize_entry("calls", &false)?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl UnitRun {
+    fn of(run: &LinkedRun) -> Self {
+        match run {
+            LinkedRun::Ledger(run) => UnitRun::Ledger {
+                session: run.session().as_str().to_owned(),
+                run: RunName::of(run.place()),
+            },
+            LinkedRun::NoCalls(seen) => UnitRun::NoCalls(run_in_session(seen)),
+        }
+    }
+
+    fn words(&self) -> String {
+        match self {
+            UnitRun::Ledger { session, run } => format!("{} (session {session})", run.text()),
+            UnitRun::NoCalls(words) => format!("{words}, which has no calls in the ledger"),
+        }
+    }
+}
+
+/// One commit linked to a run, judged.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct CommitOutput {
+    commit: String,
+    run: UnitRun,
+    link: &'static str,
+    /// What the text says the link rests on, from the same strength as `link`.
+    #[serde(skip)]
+    link_strength: Strength,
+    followed: &'static str,
+    now: Option<String>,
+    state: &'static str,
+    basis: BasisOutput,
+    rows: Vec<RowOutput>,
+}
+
+fn hash(commit: &CommitHash) -> String {
+    commit.as_str().to_owned()
+}
+
+impl CommitOutput {
+    fn of(unit: &JudgedUnit) -> Self {
+        let verdict = unit.verdict();
+        let rows = verdict
+            .read()
+            .iter()
+            .map(|read| {
+                let (strength, reason) = match &read.answer {
+                    Answer::Holds(strength) => (Some(wire_names::strength(*strength)), None),
+                    Answer::Unreadable(reason) => (None, Some(reason.clone())),
+                    Answer::DoesNotHold | Answer::Off => (None, None),
+                };
+                RowOutput {
+                    row: read.row,
+                    condition: ConditionOutput(read.condition.clone()),
+                    answer: wire_names::answer(&read.answer),
+                    strength,
+                    reason,
+                }
+            })
+            .collect();
+        Self {
+            commit: hash(unit.commit()),
+            run: UnitRun::of(unit.run()),
+            link: wire_names::strength(unit.link()),
+            link_strength: unit.link(),
+            followed: wire_names::followed(unit.followed()),
+            now: verdict.now().map(hash),
+            state: wire_names::outcome_state(verdict.state()),
+            basis: BasisOutput::of(verdict.basis()),
+            rows,
+        }
+    }
+
+    fn lines(&self, lines: &mut Vec<String>) {
+        lines.push(format!(
+            "commit {}: {}, linked to {} by {}",
+            self.commit,
+            self.state,
+            self.run.words(),
+            strength_phrase(self.link_strength)
+        ));
+        match &self.now {
+            Some(now) if *now != self.commit => lines.push(format!("  stands now as {now}")),
+            _ => {}
+        }
+        lines.push(format!("  decided by: {}", self.basis.words()));
+        for row in &self.rows {
+            lines.push(format!("  {}", row.words()));
+        }
+    }
+}
+
+/// The calls of each part, named as `wire_names::outcome_part` names them.
+#[derive(Debug, PartialEq, Eq)]
+struct PartsOutput(Vec<(OutcomePart, ScopeOutput)>);
+
+impl Serialize for PartsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (part, scope) in &self.0 {
+            map.serialize_entry(wire_names::outcome_part(*part), scope)?;
+        }
+        map.end()
+    }
+}
+
+/// One run's calls, with its part.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct RunOutput {
+    session: String,
+    run: RunName,
+    part: &'static str,
+    #[serde(flatten)]
+    scope: ScopeOutput,
+}
+
+/// How the text says a part.
+const fn part_label(part: OutcomePart) -> &'static str {
+    match part {
+        OutcomePart::State(OutcomeState::Yield) => "runs whose commits are a yield",
+        OutcomePart::State(OutcomeState::Loss) => "runs whose commits are a loss",
+        OutcomePart::State(OutcomeState::Pending) => "runs whose commits are pending",
+        OutcomePart::State(OutcomeState::Unknown) => "runs whose commits are unknown",
+        OutcomePart::Mixed => "runs whose commits differ in state (not split)",
+        OutcomePart::NoLink => "runs with no linked commit (not attributed)",
+    }
+}
+
+impl OutcomesOutput {
+    /// The output of `account`.
+    pub(crate) fn new(
+        location: Location,
+        session: Option<&SessionId>,
+        account: &OutcomeAccount,
+        github: Option<&str>,
+        unreadable_records: u64,
+    ) -> Result<Self, TotalsError> {
+        let commits = account.units().iter().map(CommitOutput::of).collect();
+        let split = account.runs();
+        let mut parts = Vec::new();
+        for part in OutcomePart::ALL {
+            parts.push((part, ScopeOutput::of(split.part(part))?));
+        }
+        let mut runs = Vec::new();
+        for (run, part, view) in split.runs() {
+            runs.push(RunOutput {
+                session: run.session().as_str().to_owned(),
+                run: RunName::of(run.place()),
+                part: wire_names::outcome_part(part),
+                scope: ScopeOutput::of(view)?,
+            });
+        }
+        let all = split.all();
+        Ok(Self {
+            v: VERSION,
+            ledger: location,
+            session: session.map(|id| id.as_str().to_owned()),
+            definition: DefinitionOutput::of(account.definition()),
+            estimates: wire_names::estimates_switch(account.estimates()),
+            judged_at: time_text(account.judged_at()),
+            github: github.map(str::to_owned),
+            states: StatesOutput(
+                OutcomeState::ALL
+                    .into_iter()
+                    .map(|state| (state, account.count(state)))
+                    .collect(),
+            ),
+            unknown_reasons: ReasonsOutput(
+                account
+                    .unknown_reasons()
+                    .map(|(reason, count)| (wire_names::unknown_reason(reason), count))
+                    .collect(),
+            ),
+            shadowed_rows: account
+                .shadowed()
+                .iter()
+                .map(|Shadowed { row, by }| ShadowedOutput { row: *row, by: *by })
+                .collect(),
+            commits,
+            totals: ScopeOutput::of(all)?,
+            parts: PartsOutput(parts),
+            runs,
+            unreadable_records,
+            cost: CostOutput {
+                computed: ComputedStatus::of(&all.cost()),
+                notice: NOTICE,
+            },
+        })
+    }
+
+    /// The output as plain text, one labelled line each, without a final line
+    /// break.
+    pub(crate) fn text(&self) -> String {
+        let mut lines = vec![
+            ledger_line(&self.ledger),
+            match &self.session {
+                None => "session: all".to_owned(),
+                Some(id) => format!("session: {id}"),
+            },
+            format!(
+                "definition: {} version {} ({}, sha256 {})",
+                self.definition.id,
+                self.definition.version,
+                self.definition.date,
+                self.definition.sha256
+            ),
+            format!(
+                "estimates: {}",
+                match self.estimates {
+                    "excluded" => "excluded (records only)",
+                    _ => "counted",
+                }
+            ),
+            format!("judged at: {}", self.judged_at),
+            match &self.github {
+                None => "github: off (nothing sent)".to_owned(),
+                Some(name) => format!("github: {name}"),
+            },
+        ];
+        for (state, count) in &self.states.0 {
+            lines.push(format!("{}: {count}", wire_names::outcome_state(*state)));
+        }
+        if self.unknown_reasons.0.is_empty() {
+            lines.push("unknown by reason: none".to_owned());
+        } else {
+            lines.push("unknown by reason:".to_owned());
+            for (name, count) in &self.unknown_reasons.0 {
+                lines.push(format!("  {}: {count}", name.replace('_', " ")));
+            }
+        }
+        for shadowed in &self.shadowed_rows {
+            lines.push(format!(
+                "row {} never gives its own state: row {} holds wherever it does",
+                shadowed.row, shadowed.by
+            ));
+        }
+        for commit in &self.commits {
+            commit.lines(&mut lines);
+        }
+        self.totals.lines(&mut lines, "");
+        for (part, scope) in &self.parts.0 {
+            lines.push(format!("{}:", part_label(*part)));
+            scope.lines(&mut lines, "  ");
+        }
+        match &self.totals.figures.computed_cost {
+            Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
+            None => lines.push(self.cost.computed.line()),
+        }
+        lines.push(format!("notice: {}", self.cost.notice));
+        lines.push(format!("unreadable records: {}", self.unreadable_records));
+        for run in &self.runs {
+            lines.push(format!(
+                "run: {} (session {}): {}",
+                run.run.text(),
+                run.session,
+                run.part.replace('_', " ")
+            ));
+            run.scope.lines(&mut lines, "  ");
+        }
+        lines.join("\n")
+    }
+}

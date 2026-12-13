@@ -24,6 +24,10 @@
 //! run_part           RunPart         followed           Followed
 //! sighting_field     SightingField   seen_place         SeenPlace
 //! says               Says            corrected_reason   Unlinking
+//! outcome_state      OutcomeState    estimates_switch   EvidencePolicy
+//! outcome_part       OutcomePart     unknown_reason     UnknownReason
+//! basis              Basis           answer             Answer
+//! condition_kind     Condition       pull_request_state PullRequestState
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -54,6 +58,9 @@ use crate::domain::link::sighting::SightingField;
 use crate::domain::link_account::RunPart;
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
+use crate::domain::outcome::{
+    Answer, Basis, Condition, OutcomePart, OutcomeState, PullRequestState, UnknownReason,
+};
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
 
@@ -257,6 +264,88 @@ pub const fn unread(why: Unread) -> &'static str {
     }
 }
 
+/// The name of an outcome state, in a definition's file and in the output.
+pub const fn outcome_state(state: OutcomeState) -> &'static str {
+    match state {
+        OutcomeState::Yield => "yield",
+        OutcomeState::Loss => "loss",
+        OutcomeState::Pending => "pending",
+        OutcomeState::Unknown => "unknown",
+    }
+}
+
+/// The name of a row's kind of evidence, as a definition's file writes it.
+pub const fn condition_kind(condition: &Condition) -> &'static str {
+    match condition {
+        Condition::Reachable(_) => "reachable",
+        Condition::Reverted(_) => "reverted",
+        Condition::PullRequest(_) => "pull_request",
+    }
+}
+
+/// The name of a pull request's state, as a definition's file writes it.
+pub const fn pull_request_state(state: PullRequestState) -> &'static str {
+    match state {
+        PullRequestState::Merged => "merged",
+        PullRequestState::Open => "open",
+    }
+}
+
+/// The name of the switch of estimates, as a definition's file writes it.
+pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
+    match policy {
+        EvidencePolicy::RecordsOnly => "excluded",
+        EvidencePolicy::WithEstimates => "counted",
+    }
+}
+
+/// The name of the part a run's calls go to by the state of its commits.
+pub const fn outcome_part(part: OutcomePart) -> &'static str {
+    match part {
+        OutcomePart::State(state) => outcome_state(state),
+        OutcomePart::Mixed => "mixed",
+        OutcomePart::NoLink => "no_link",
+    }
+}
+
+/// The name of why a commit is unknown.
+pub const fn unknown_reason(reason: UnknownReason) -> &'static str {
+    match reason {
+        UnknownReason::Forked => "forked",
+        UnknownReason::Uncounted => "uncounted",
+        UnknownReason::Returns => "returns",
+        UnknownReason::Missing => "not_in_repository",
+        UnknownReason::Unreadable => "evidence_unreadable",
+        UnknownReason::Off => "adapter_off",
+        UnknownReason::EstimateExcluded => "estimate_excluded",
+        UnknownReason::Defined => "defined",
+    }
+}
+
+/// The name of what decided a commit's state.
+pub const fn basis(basis: &Basis) -> &'static str {
+    match basis {
+        Basis::NotFollowed(_) => "not_followed",
+        Basis::Missing(_) => "not_in_repository",
+        Basis::PresenceUnreadable { .. } => "presence_unreadable",
+        Basis::Row { .. } => "row",
+        Basis::Unreadable { .. } => "evidence_unreadable",
+        Basis::Off { .. } => "adapter_off",
+        Basis::EstimateExcluded { .. } => "estimate_excluded",
+        Basis::Otherwise => "otherwise",
+    }
+}
+
+/// The name of what an adapter answered of a row.
+pub const fn answer(answer: &Answer) -> &'static str {
+    match answer {
+        Answer::Holds(_) => "holds",
+        Answer::DoesNotHold => "does_not_hold",
+        Answer::Unreadable(_) => "unreadable",
+        Answer::Off => "off",
+    }
+}
+
 /// The name of whether the calls of a run are of a run that has a link.
 pub const fn run_part(part: RunPart) -> &'static str {
     match part {
@@ -388,6 +477,7 @@ mod tests {
     use crate::domain::kind::KindLabel;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::outcome::{NotFollowed, RefName, RefPrefix, RefTarget};
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
         TableVersion,
@@ -800,6 +890,139 @@ mod tests {
         ];
         let all: Vec<&str> = documented.into_iter().chain(rules).collect();
         assert!(all_distinct(&all));
+    }
+
+    #[test]
+    fn the_names_an_outcome_definition_file_writes_are_pinned_and_differ() {
+        // These are the file format of an outcome definition (`infra::definition`):
+        // a file written today is read by the same names tomorrow.
+        let states: Vec<&str> = OutcomeState::ALL.into_iter().map(outcome_state).collect();
+        assert_eq!(states, ["yield", "loss", "pending", "unknown"]);
+        assert!(all_distinct(&states));
+
+        let switches = [
+            estimates_switch(EvidencePolicy::RecordsOnly),
+            estimates_switch(EvidencePolicy::WithEstimates),
+        ];
+        assert_eq!(switches, ["excluded", "counted"]);
+        assert!(all_distinct(&switches));
+
+        let pull_requests = [
+            pull_request_state(PullRequestState::Merged),
+            pull_request_state(PullRequestState::Open),
+        ];
+        assert_eq!(pull_requests, ["merged", "open"]);
+        assert!(all_distinct(&pull_requests));
+
+        let main = RefName::try_from("refs/heads/main").expect("valid");
+        let kinds = [
+            condition_kind(&Condition::Reachable(RefTarget::Exact(main.clone()))),
+            condition_kind(&Condition::Reachable(RefTarget::Prefix(
+                RefPrefix::try_from("refs/tags/").expect("valid"),
+            ))),
+            condition_kind(&Condition::Reverted(main)),
+            condition_kind(&Condition::PullRequest(PullRequestState::Merged)),
+        ];
+        assert_eq!(
+            kinds,
+            ["reachable", "reachable", "reverted", "pull_request"]
+        );
+        assert!(all_distinct(&kinds[1..]));
+    }
+
+    #[test]
+    fn the_parts_of_an_outcome_account_are_named_and_a_states_part_has_the_states_name() {
+        let parts: Vec<&str> = OutcomePart::ALL.into_iter().map(outcome_part).collect();
+        assert_eq!(
+            parts,
+            ["yield", "loss", "pending", "unknown", "mixed", "no_link"]
+        );
+        assert!(all_distinct(&parts));
+        for state in OutcomeState::ALL {
+            assert_eq!(
+                outcome_part(OutcomePart::State(state)),
+                outcome_state(state)
+            );
+        }
+    }
+
+    #[test]
+    fn why_a_commit_is_unknown_what_decided_it_and_what_a_row_answered_are_named() {
+        let reasons = [
+            unknown_reason(UnknownReason::Forked),
+            unknown_reason(UnknownReason::Uncounted),
+            unknown_reason(UnknownReason::Returns),
+            unknown_reason(UnknownReason::Missing),
+            unknown_reason(UnknownReason::Unreadable),
+            unknown_reason(UnknownReason::Off),
+            unknown_reason(UnknownReason::EstimateExcluded),
+            unknown_reason(UnknownReason::Defined),
+        ];
+        assert_eq!(
+            reasons,
+            [
+                "forked",
+                "uncounted",
+                "returns",
+                "not_in_repository",
+                "evidence_unreadable",
+                "adapter_off",
+                "estimate_excluded",
+                "defined",
+            ]
+        );
+        assert!(all_distinct(&reasons));
+
+        let at = CommitHash::from_object(
+            ObjectHash::try_from("4".repeat(40).as_str()).expect("40 hex digits"),
+        );
+        let bases = [
+            basis(&Basis::NotFollowed(NotFollowed::Forked(at.clone()))),
+            basis(&Basis::Missing(at.clone())),
+            basis(&Basis::PresenceUnreadable {
+                now: at,
+                reason: "why".to_owned(),
+            }),
+            basis(&Basis::Row {
+                row: 0,
+                strength: Strength::Record,
+            }),
+            basis(&Basis::Unreadable {
+                row: 0,
+                reason: "why".to_owned(),
+            }),
+            basis(&Basis::Off { row: 0 }),
+            basis(&Basis::EstimateExcluded { row: 0 }),
+            basis(&Basis::Otherwise),
+        ];
+        assert_eq!(
+            bases,
+            [
+                "not_followed",
+                "not_in_repository",
+                "presence_unreadable",
+                "row",
+                "evidence_unreadable",
+                "adapter_off",
+                "estimate_excluded",
+                "otherwise",
+            ]
+        );
+        assert!(all_distinct(&bases));
+        // A basis that makes a commit unknown has the name of its reason.
+        assert_eq!(bases[1], reasons[3]);
+        assert_eq!(bases[4], reasons[4]);
+        assert_eq!(bases[5], reasons[5]);
+        assert_eq!(bases[6], reasons[6]);
+
+        let answers = [
+            answer(&Answer::Holds(Strength::Record)),
+            answer(&Answer::DoesNotHold),
+            answer(&Answer::Unreadable("why".to_owned())),
+            answer(&Answer::Off),
+        ];
+        assert_eq!(answers, ["holds", "does_not_hold", "unreadable", "off"]);
+        assert!(all_distinct(&answers));
     }
 
     #[test]
