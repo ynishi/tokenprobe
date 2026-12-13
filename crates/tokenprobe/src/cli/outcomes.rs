@@ -132,7 +132,9 @@ pub(super) fn run(
         location,
         session.as_ref(),
         &account,
-        kinds.as_ref().map(|(states, classes)| (states, classes.rules())),
+        kinds
+            .as_ref()
+            .map(|(states, classes)| (states, classes.rules())),
         asked.github,
         unreadable_records,
     )?;

@@ -208,7 +208,11 @@ impl Condition {
     /// [`ClassRulesError::EmptyCondition`] when no member is named (`row` is
     /// the row, `axis` its list), and [`ClassRulesError::EmptyPrefix`] when
     /// `model_prefix` is empty.
-    pub fn new(parts: ConditionParts, axis: Axis, row: usize) -> Result<Condition, ClassRulesError> {
+    pub fn new(
+        parts: ConditionParts,
+        axis: Axis,
+        row: usize,
+    ) -> Result<Condition, ClassRulesError> {
         let ConditionParts {
             run,
             agent,
@@ -254,10 +258,14 @@ impl Condition {
     /// Whether every member named holds of `traits`.
     pub fn holds(&self, traits: &CallTraits<'_>) -> bool {
         self.run.is_none_or(|run| run == traits.run)
-            && self.agent.as_ref().is_none_or(|agent| {
-                traits.agents.len() == 1 && traits.agents.contains(agent)
-            })
-            && self.model.as_ref().is_none_or(|model| model == traits.model)
+            && self
+                .agent
+                .as_ref()
+                .is_none_or(|agent| traits.agents.len() == 1 && traits.agents.contains(agent))
+            && self
+                .model
+                .as_ref()
+                .is_none_or(|model| model == traits.model)
             && self
                 .model_prefix
                 .as_ref()
@@ -350,7 +358,9 @@ pub enum ClassRulesError {
     #[error("`kinds` lists \"{0}\" twice; list each kind once")]
     DuplicateKind(String),
     /// A row gives a kind the list does not have.
-    #[error("`kind_rules[{row}]` gives \"{kind}\", which `kinds` does not list; list it, or give a listed kind")]
+    #[error(
+        "`kind_rules[{row}]` gives \"{kind}\", which `kinds` does not list; list it, or give a listed kind"
+    )]
     UnlistedKind {
         /// The row, counted from 0.
         row: usize,
@@ -506,7 +516,11 @@ impl ClassRules {
             .iter()
             .position(|rule| rule.when.holds(traits));
         let kind = kind_row
-            .and_then(|row| self.kinds.iter().position(|k| k == &self.kind_rows[row].kind))
+            .and_then(|row| {
+                self.kinds
+                    .iter()
+                    .position(|k| k == &self.kind_rows[row].kind)
+            })
             .map_or(KindSlot::Unclassified, KindSlot::Kind);
         let share_row = self
             .share_rows
@@ -578,7 +592,10 @@ impl ClassAccount {
         let mut run_kinds: BTreeMap<Run, BTreeSet<KindSlot>> = BTreeMap::new();
         for call in calls.iter() {
             let class = classify(call);
-            run_kinds.entry(call.in_run()).or_default().insert(class.kind);
+            run_kinds
+                .entry(call.in_run())
+                .or_default()
+                .insert(class.kind);
             classified.insert(call.request_id().clone(), class);
         }
         let kind_of = |call: &Call| {
@@ -793,8 +810,7 @@ mod tests {
     fn each_row_gives_its_kind_and_the_first_that_holds_decides() {
         let rules = rules();
         let none = BTreeSet::new();
-        let explore: BTreeSet<AgentName> =
-            [AgentName::try_from("Explore").expect("valid")].into();
+        let explore: BTreeSet<AgentName> = [AgentName::try_from("Explore").expect("valid")].into();
         let fable = ModelId::try_from("claude-fable-5-2").expect("valid");
         let label = LabelText::try_from("fix").expect("valid");
 
@@ -809,8 +825,13 @@ mod tests {
         assert_eq!(by_model.kind, KindSlot::Kind(2));
         assert_eq!(by_model.share, ShareSlot::Share(Share::Direct));
 
-        let compact =
-            rules.classify(&traits(RunPlace::Main, &none, &fable, Some("compact"), None));
+        let compact = rules.classify(&traits(
+            RunPlace::Main,
+            &none,
+            &fable,
+            Some("compact"),
+            None,
+        ));
         assert_eq!(compact.share, ShareSlot::Share(Share::Indirect));
         assert_eq!(compact.share_row, Some(0));
     }
@@ -1001,9 +1022,7 @@ mod tests {
     #[test]
     fn changed_rules_give_a_changed_classification_of_the_same_calls() {
         let calls = calls_of(&[(
-            FactSpec::event("r1")
-                .session("s1")
-                .model("claude-opus-5-5"),
+            FactSpec::event("r1").session("s1").model("claude-opus-5-5"),
             None,
         )]);
         let before = ClassAccount::of(

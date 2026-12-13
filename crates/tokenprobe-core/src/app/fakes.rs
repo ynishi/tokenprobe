@@ -17,11 +17,11 @@ use crate::app::ports::{
     TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
 };
 use crate::domain::classify::AgentName;
-use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{ObservationId, RequestId};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
+use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;

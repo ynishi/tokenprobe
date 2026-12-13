@@ -158,15 +158,20 @@ mod tests {
             id: agent("a1"),
             parent: Parent::Main,
         };
-        store.insert(FactSpec::event("r1").run(run).observation(1), envelope.clone());
+        store.insert(
+            FactSpec::event("r1").run(run).observation(1),
+            envelope.clone(),
+        );
         store.insert(FactSpec::event("r2").observation(2), envelope);
         let differing = FakeDiffering::default();
         let kinds = FakeKinds::new(KindSource::new(
             adapter,
             ProviderVersion::new("fake-provider 1").expect("valid"),
         ));
-        let traits =
-            FakeTraits::default().naming(request("r1"), AgentName::try_from("Explore").expect("valid"));
+        let traits = FakeTraits::default().naming(
+            request("r1"),
+            AgentName::try_from("Explore").expect("valid"),
+        );
         let labels = FakeLabelStore::default();
         let ports = ClassPorts {
             store: &store,

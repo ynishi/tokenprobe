@@ -36,7 +36,9 @@ use crate::app::ports::{AdapterId, LabelStore, PutOutcome, StoreError};
 use crate::domain::ids::SessionId;
 use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 
-use super::{DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, io_at, label_dto, list, write_once};
+use super::{
+    DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, io_at, label_dto, list, write_once,
+};
 
 /// What the text of the name of a label begins with, so that it cannot be the
 /// text of the name of anything else.

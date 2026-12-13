@@ -66,7 +66,7 @@ fn document(run: &Run) -> Value {
     serde_json::from_str(&run.stdout).expect("standard output is one JSON document")
 }
 
-fn failure(run: &Run) -> &str {
+fn failure(run: &Run) -> String {
     assert_eq!(
         run.code,
         Some(2),
@@ -75,7 +75,7 @@ fn failure(run: &Run) -> &str {
         run.stderr
     );
     assert_eq!(run.stdout, "");
-    run.stderr.trim_end_matches('\n')
+    run.stderr.trim_end_matches('\n').to_owned()
 }
 
 fn imported(name: &str) -> (PathBuf, PathBuf) {
@@ -157,7 +157,13 @@ fn a_label_puts_the_calls_of_its_session_in_its_kind_and_the_last_label_counts()
     let only_a = document(&in_ledger(
         &ledger,
         true,
-        &["classes", "--template", "conventional", "--session", SESSION_A],
+        &[
+            "classes",
+            "--template",
+            "conventional",
+            "--session",
+            SESSION_A,
+        ],
     ));
     let calls_a = number(&only_a["totals"]["calls"]);
     assert_eq!(calls_of_kind(&doc, "fix"), calls_a);
@@ -219,7 +225,10 @@ fn the_text_names_the_rules_and_each_kind() {
     document(&in_ledger(&ledger, true, &["label", SESSION_B, "docs"]));
     let run = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert!(run.stdout.contains("rules: conventional version 1 (2026-12-13, sha256 "));
+    assert!(
+        run.stdout
+            .contains("rules: conventional version 1 (2026-12-13, sha256 ")
+    );
     assert!(run.stdout.contains("kind docs:"));
     assert!(run.stdout.contains("kind unclassified:"));
     assert!(run.stdout.contains("share direct:"));
@@ -247,13 +256,23 @@ fn a_template_is_printed_without_a_ledger() {
 #[test]
 fn what_is_refused_writes_nothing_and_says_why() {
     let (dir, ledger) = imported("refused");
-    let message = failure(&in_ledger(&ledger, true, &["label", "no-such-session", "fix"]));
+    let message = failure(&in_ledger(
+        &ledger,
+        true,
+        &["label", "no-such-session", "fix"],
+    ));
     assert!(message.contains("the label is not recorded"), "{message}");
     assert!(message.contains("no call of the session"), "{message}");
     let message = failure(&in_ledger(&ledger, true, &["label", SESSION_A, ""]));
-    assert!(message.contains("the label given is not valid"), "{message}");
+    assert!(
+        message.contains("the label given is not valid"),
+        "{message}"
+    );
     let message = failure(&in_ledger(&ledger, true, &["classes"]));
-    assert!(message.contains("--rules FILE and --template NAME"), "{message}");
+    assert!(
+        message.contains("--rules FILE and --template NAME"),
+        "{message}"
+    );
     let rules = dir.join("bad.json");
     fs::write(
         &rules,

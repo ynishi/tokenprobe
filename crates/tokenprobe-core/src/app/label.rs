@@ -38,7 +38,9 @@ use crate::app::ports::{
     Scope, StoreError,
 };
 use crate::domain::ids::SessionId;
-use crate::domain::label::{AdmittedLabel, BrokenLabels, KeptLabel, LabelRefused, LabelText, Labels};
+use crate::domain::label::{
+    AdmittedLabel, BrokenLabels, KeptLabel, LabelRefused, LabelText, Labels,
+};
 
 /// The ports a label is given through, and the adapter it is kept as.
 pub struct LabelPorts<'a> {
@@ -167,7 +169,10 @@ mod tests {
     fn store_with_session(session: &str) -> FakeStore {
         let store = FakeStore::default();
         let envelope = Envelope::new(Timestamp::from_unix_nanos(1), adapter());
-        store.insert(FactSpec::event("r1").session(session).observation(1), envelope);
+        store.insert(
+            FactSpec::event("r1").session(session).observation(1),
+            envelope,
+        );
         store
     }
 

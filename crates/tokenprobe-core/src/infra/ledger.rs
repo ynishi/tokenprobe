@@ -69,20 +69,22 @@ use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
 use crate::app::classes::{ClassPorts, ReadClassesError, classes};
-use crate::app::label::{LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels};
-use crate::domain::classify::{ClassAccount, ClassRules};
-use crate::domain::ids::SessionId;
-use crate::domain::label::{LabelText, Labels};
 use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
+use crate::app::label::{
+    LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels,
+};
 use crate::app::links::{ReadLinksError, links};
 use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, outcomes};
 use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
+use crate::domain::classify::{ClassAccount, ClassRules};
+use crate::domain::ids::SessionId;
+use crate::domain::label::{LabelText, Labels};
 use crate::domain::link::correction::Proposal;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;

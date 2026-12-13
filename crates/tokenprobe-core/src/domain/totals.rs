@@ -502,7 +502,10 @@ fn accumulate_calls<A: ScopeAccumulator, P: Ord + Copy>(
     let mut by_part: BTreeMap<P, A> = BTreeMap::new();
     for call in calls.iter() {
         all.add(call)?;
-        by_part.entry(part_of(call)).or_insert_with(&make).add(call)?;
+        by_part
+            .entry(part_of(call))
+            .or_insert_with(&make)
+            .add(call)?;
     }
     Ok(Sums {
         all,
@@ -591,8 +594,8 @@ impl Totals {
     ) -> Result<CallSplit<P>, TotalsError> {
         Ok(CallSplit(match *pricing {
             Pricing::NoTable => {
-                let sums = accumulate_calls(calls, PlainAcc::new, part_of)?
-                    .finish(PlainAcc::finish);
+                let sums =
+                    accumulate_calls(calls, PlainAcc::new, part_of)?.finish(PlainAcc::finish);
                 SplitInner::NotComputed(Box::new(Parted {
                     sums,
                     empty: PlainAcc::new().finish(),

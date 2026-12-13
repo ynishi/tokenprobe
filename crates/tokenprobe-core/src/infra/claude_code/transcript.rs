@@ -484,11 +484,7 @@ fn attributes_of(
 ) -> Result<Attributes, String> {
     let mut pairs = Pairs::default();
     if let Some(name) = agent_type {
-        pairs.text(
-            kept::AGENT_NAME,
-            "agentType",
-            &Member::Is(name.to_owned()),
-        )?;
+        pairs.text(kept::AGENT_NAME, "agentType", &Member::Is(name.to_owned()))?;
     }
     pairs.text(kept::VERSION, "version", &line.version)?;
     pairs.text(

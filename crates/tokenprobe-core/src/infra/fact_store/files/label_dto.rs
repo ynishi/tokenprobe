@@ -68,7 +68,10 @@ enum FollowsDto {
 }
 
 /// The bytes of the file that holds `label`, made by `adapter`.
-pub(super) fn encode_label(label: &SessionLabel, adapter: &AdapterId) -> Result<Vec<u8>, StoreError> {
+pub(super) fn encode_label(
+    label: &SessionLabel,
+    adapter: &AdapterId,
+) -> Result<Vec<u8>, StoreError> {
     let dto = LabelFileDto {
         v: VERSION,
         adapter: adapter_to_dto(adapter),
@@ -149,10 +152,9 @@ mod tests {
 
     #[test]
     fn a_member_that_is_missing_or_not_listed_or_not_valid_is_refused() {
-        let good = String::from_utf8(
-            encode_label(&label(None, "fix", 1), &adapter()).expect("encoded"),
-        )
-        .expect("text");
+        let good =
+            String::from_utf8(encode_label(&label(None, "fix", 1), &adapter()).expect("encoded"))
+                .expect("text");
         let cases = [
             ("no follows", good.replace(r#""follows":"first","#, "")),
             (
@@ -169,7 +171,10 @@ mod tests {
             ),
             ("another version", good.replace(r#""v":1"#, r#""v":2"#)),
             ("an empty session", good.replace("sess_01", "")),
-            ("an empty label", good.replace(r#""text":"fix""#, r#""text":"""#)),
+            (
+                "an empty label",
+                good.replace(r#""text":"fix""#, r#""text":"""#),
+            ),
         ];
         for (name, text) in cases {
             assert!(

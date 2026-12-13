@@ -248,7 +248,13 @@ pub fn rules_of(path: &Path, bytes: &[u8]) -> Result<ClassRules, ClassesFileErro
     })?;
     let mut kinds = Vec::with_capacity(dto.kinds.len());
     for (index, text) in dto.kinds.iter().enumerate() {
-        if [wire_names::UNCLASSIFIED, wire_names::MIXED, wire_names::NO_CALLS].contains(&text.as_str()) {
+        if [
+            wire_names::UNCLASSIFIED,
+            wire_names::MIXED,
+            wire_names::NO_CALLS,
+        ]
+        .contains(&text.as_str())
+        {
             return Err(refused(format!(
                 "`kinds[{index}]` is \"{text}\", which the output writes for what no kind is; \
                  give the kind another name"
@@ -278,7 +284,8 @@ pub fn rules_of(path: &Path, bytes: &[u8]) -> Result<ClassRules, ClassesFileErro
     }
     let digest: [u8; 32] = Sha256::digest(bytes).into();
     let reference = RulesRef::new(id, version, date, RulesDigest::from_sha256(&digest));
-    ClassRules::new(reference, kinds, kind_rows, share_rows).map_err(|error| refused(error.to_string()))
+    ClassRules::new(reference, kinds, kind_rows, share_rows)
+        .map_err(|error| refused(error.to_string()))
 }
 
 fn condition_of(
@@ -293,7 +300,11 @@ fn condition_of(
         path: path.to_path_buf(),
         reason: format!("`{at}`: {reason}"),
     };
-    if let Some((name, _)) = when.members().iter().find(|(_, member)| matches!(member, Some(None))) {
+    if let Some((name, _)) = when
+        .members()
+        .iter()
+        .find(|(_, member)| matches!(member, Some(None)))
+    {
         return Err(refused(format!("`{name}` is null, and it is a string")));
     }
     let text = |member: &Option<Option<String>>| member.clone().flatten();
@@ -442,7 +453,10 @@ mod tests {
             let rules = of(text).expect("read");
             assert_eq!(rules.reference().id().as_str(), name);
             let expected: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-            assert_eq!(rules.reference().digest(), &RulesDigest::from_sha256(&expected));
+            assert_eq!(
+                rules.reference().digest(),
+                &RulesDigest::from_sha256(&expected)
+            );
         }
         assert!(template("other").is_none());
     }
@@ -461,7 +475,10 @@ mod tests {
             purpose: None,
             label: Some(&fix),
         });
-        assert_eq!(rules.kind_name(in_fix.kind).map(KindName::as_str), Some("fix"));
+        assert_eq!(
+            rules.kind_name(in_fix.kind).map(KindName::as_str),
+            Some("fix")
+        );
         assert_eq!(in_fix.share, ShareSlot::Share(Share::Direct));
         let unlabelled = rules.classify(&CallTraits {
             run: RunPlace::Agent,
@@ -499,34 +516,69 @@ mod tests {
         assert!(reason(&with(r#""unclassified""#, "", "")).contains("kinds[0]"));
         assert!(reason(&with(r#""mixed""#, "", "")).contains("kinds[0]"));
         assert!(
-            reason(&with(r#""a""#, r#"{"when": {"run": "main"}, "kind": "b"}"#, ""))
-                .contains("kind_rules[0]")
-        );
-        assert!(reason(&with(r#""a""#, r#"{"when": {}, "kind": "a"}"#, "")).contains("names no member"));
-        assert!(
-            reason(&with(r#""a""#, r#"{"when": {"model_prefix": ""}, "kind": "a"}"#, ""))
-                .contains("model_prefix")
-        );
-        assert!(
-            reason(&with(r#""a""#, r#"{"when": {"run": "side"}, "kind": "a"}"#, ""))
-                .contains("\"main\" or \"agent\"")
+            reason(&with(
+                r#""a""#,
+                r#"{"when": {"run": "main"}, "kind": "b"}"#,
+                ""
+            ))
+            .contains("kind_rules[0]")
         );
         assert!(
-            reason(&with(r#""a""#, r#"{"when": {"label": null}, "kind": "a"}"#, ""))
-                .contains("null")
+            reason(&with(r#""a""#, r#"{"when": {}, "kind": "a"}"#, "")).contains("names no member")
         );
-        assert!(!reason(&with(r#""a""#, r#"{"when": {"text": "x"}, "kind": "a"}"#, "")).is_empty());
         assert!(
-            reason(&with(r#""a""#, "", r#"{"when": {"run": "main"}, "share": "half"}"#))
-                .contains("share_rules[0]")
+            reason(&with(
+                r#""a""#,
+                r#"{"when": {"model_prefix": ""}, "kind": "a"}"#,
+                ""
+            ))
+            .contains("model_prefix")
+        );
+        assert!(
+            reason(&with(
+                r#""a""#,
+                r#"{"when": {"run": "side"}, "kind": "a"}"#,
+                ""
+            ))
+            .contains("\"main\" or \"agent\"")
+        );
+        assert!(
+            reason(&with(
+                r#""a""#,
+                r#"{"when": {"label": null}, "kind": "a"}"#,
+                ""
+            ))
+            .contains("null")
+        );
+        assert!(
+            !reason(&with(
+                r#""a""#,
+                r#"{"when": {"text": "x"}, "kind": "a"}"#,
+                ""
+            ))
+            .is_empty()
+        );
+        assert!(
+            reason(&with(
+                r#""a""#,
+                "",
+                r#"{"when": {"run": "main"}, "share": "half"}"#
+            ))
+            .contains("share_rules[0]")
         );
         assert!(!reason(&with(r#""a""#, "", "").replace(r#", "share_rules": []"#, "")).is_empty());
     }
 
     #[test]
     fn an_id_the_ledger_refuses_is_named_where_it_is() {
-        match of(&with(r#""a""#, r#"{"when": {"agent": ""}, "kind": "a"}"#, "")) {
-            Err(ClassesFileError::Id { field, .. }) => assert_eq!(field, "kind_rules[0].when.agent"),
+        match of(&with(
+            r#""a""#,
+            r#"{"when": {"agent": ""}, "kind": "a"}"#,
+            "",
+        )) {
+            Err(ClassesFileError::Id { field, .. }) => {
+                assert_eq!(field, "kind_rules[0].when.agent")
+            }
             other => panic!("not an id error: {other:?}"),
         }
         match of(&with(r#""""#, "", "")) {
