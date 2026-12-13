@@ -85,6 +85,15 @@ paths = [
     "crates/tokenprobe-core/src/infra/claude_code/**",
 ]
 
+# The adapter that knows git's words.
+[[scopes]]
+name = "infra-git"
+paths = [
+    "crates/tokenprobe-core/src/infra/git.rs",
+    # The `/**` form, for the reason given under `domain-observed`.
+    "crates/tokenprobe-core/src/infra/git/**",
+]
+
 # Top layer first. infra may use app and domain, app may use domain, domain uses neither.
 # Set `adjacent_only = true` to also forbid infra reaching past app straight into domain.
 [[layering]]
@@ -108,8 +117,14 @@ message = "domain::journal holds the positions in git's journals only; which cal
 [[deny-scope-dep]]
 name = "store-knows-no-source"
 from = "infra-fact-store"
-to = ["infra-claude-code"]
-message = "the ledger's files know the domain's values only; an agent's words stay in its adapter."
+to = ["infra-claude-code", "infra-git"]
+message = "the ledger's files know the domain's values only; git's and an agent's words stay in their adapters."
+
+[[deny-scope-dep]]
+name = "git-knows-no-agent"
+from = "infra-git"
+to = ["infra-claude-code", "infra-fact-store"]
+message = "infra::git knows git's words only; the agent's reader calls it, never the other way, and the store knows neither."
 
 [[restrict-use]]
 name = "pure-domain"
