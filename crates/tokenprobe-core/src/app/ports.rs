@@ -94,6 +94,7 @@
 //!   documentation says what it takes.
 
 pub mod hook;
+pub mod outcome;
 
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::kind::EventKind;

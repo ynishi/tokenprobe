@@ -1,0 +1,544 @@
+//! The outcome definition as a file: what a user writes, read into the domain's
+//! [`Definition`], and the templates tokenprobe ships (REQ-15, REQ-16, REQ-19;
+//! ADR-11, ADR-81).
+//!
+//! A definition is the user's, as a price table is (TERM-7, ADR-81). [`read`]
+//! reads the file given to `--definition` in the price table's way: one object,
+//! every member checked, read whole or not at all, and the SHA-256 of its bytes
+//! carried with everything judged under it.
+//!
+//! ```text
+//! file bytes ──┬─ SHA-256 ─────────────────────────────────────────┐
+//!              │                                                    v
+//!              └─ serde_json ──> DTO ──(checked, in file order)──> Definition { DefinitionRef, .. }
+//!                    │                  ├─ id, version, date ──> the reference
+//!                    │                  ├─ estimates ──> the one switch (ADR-11)
+//!                    │                  ├─ per row: evidence, condition, state
+//!                    │                  └─ otherwise
+//!                    └─ not JSON, not an object, an unknown, a missing or a repeated
+//!                       member, another `v`, an unknown kind of evidence, a member of a
+//!                       condition its kind does not list, a state that is not one
+//!                               \_____ DefinitionFileError
+//! ```
+//!
+//! # File format, version 1
+//!
+//! A file is one UTF-8 JSON object, for example the template for work that ends
+//! in a merged pull request ([`MERGED_PULL_REQUEST`]):
+//!
+//! ```text
+//! {
+//!   "v": 1,
+//!   "id": "merged-pull-request",
+//!   "version": "1",
+//!   "date": "2026-12-13",
+//!   "estimates": "excluded",
+//!   "rules": [
+//!     { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+//!     { "evidence": "pull_request", "condition": { "state": "merged" }, "state": "yield" },
+//!     { "evidence": "pull_request", "condition": { "state": "closed" }, "state": "loss" },
+//!     { "evidence": "pull_request", "condition": { "state": "open" }, "state": "pending" }
+//!   ],
+//!   "otherwise": "pending"
+//! }
+//! ```
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `v` | the version of the format, 1; a file of another version is refused |
+//! | `id` | the name of the definition across its writings; the rules of an id: not empty, at most 256 bytes, no control character |
+//! | `version` | the name of this writing, with the rules of an id |
+//! | `date` | the day it was written, `YYYY-MM-DD` |
+//! | `estimates` | `excluded` (records only) or `counted`: the one switch of estimates for the links, the replacements followed and the evidence of outcomes. Always written |
+//! | `rules` | one row or more, read in the order of the file; the first that holds gives the state |
+//! | `otherwise` | the state when no row holds |
+//!
+//! A row has `evidence` (the kind), `condition` (an object whose members the
+//! kind lists) and `state` (`yield`, `loss`, `pending` or `unknown`). The kinds:
+//!
+//! | evidence | adapter | condition | holds when |
+//! |----------|---------|-----------|------------|
+//! | `reachable` | Git | `ref` (a ref in full, `refs/heads/main`) or `ref_prefix` (a beginning, `refs/tags/`), exactly one | the commit is reachable from the ref, or from a ref whose name starts with the beginning; a record |
+//! | `reverted` | Git | `ref` | a commit whose message says `This reverts commit <the commit>.` is reachable from the ref; an estimate, the words being a form nothing guarantees (REQ-21) |
+//! | `pull_request` | GitHub, off unless turned on | `state`: `merged`, `closed` or `open` | the pull request the commit belongs to, found as ADR-28 decides, is in the state; a record |
+//!
+//! What no definition changes comes before the rows (ADR-81): a commit whose
+//! replacements cannot be followed, or that the repository does not have, is
+//! `unknown`. A row whose evidence cannot be read, or whose adapter is off,
+//! gives `unknown` and ends the reading. Under `excluded`, a row only an
+//! estimate would make hold gives `unknown`. A row an earlier row covers (the
+//! same condition, or a `ref` under an earlier `ref_prefix`) never decides; the
+//! output says so, and the file is read all the same.
+//!
+//! The format is published here, in this table, and the reader refuses what the
+//! table does not list: no JSON Schema is published in this first form (ADR-81).
+//!
+//! # Templates
+//!
+//! [`template`] gives three, all `excluded` (ADR-11) and all naming
+//! `refs/heads/main` as the default branch; a repository whose default branch
+//! has another name changes the ref:
+//!
+//! - [`MERGED_PULL_REQUEST`]: work that ends in a merged pull request. Its rows
+//!   past the first ask GitHub, so without `--github` they give `unknown`.
+//! - [`DEFAULT_BRANCH`]: work that ends on the default branch with no pull
+//!   request (REQ-19).
+//! - [`TAG`]: work that ends in a tag.
+//!
+//! # Errors
+//!
+//! [`DefinitionFileError`] says what is wrong with the file, and where; a row is
+//! named as `rules[2]`, counted from 0.
+//!
+//! - `Io`: the file cannot be read. Check the path given to `--definition`.
+//! - `Format`: not JSON, not an object, a member missing, unknown or written
+//!   twice, a member of another type, another `v`, an unknown kind of evidence,
+//!   state or switch, or a condition that names a member its kind does not list
+//!   or lacks one it needs.
+//! - `Id`: `id` or `version` is not an id.
+//! - `Time`: `date` is not a day the calendar has.
+//! - `Ref`: a `ref` or `ref_prefix` is not a ref under `refs/`.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::domain::ids::IdError;
+use crate::domain::link::links::EvidencePolicy;
+use crate::domain::outcome::{
+    Condition, Definition, DefinitionDigest, DefinitionError, DefinitionId, DefinitionRef,
+    DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError, RefPrefix,
+    RefTarget, Rule,
+};
+use crate::infra::object::Obj;
+use crate::infra::rfc3339::{TimeTextError, parse_date};
+use crate::infra::wire_names;
+
+/// The version of the format this module reads.
+const VERSION: u64 = 1;
+
+/// The template for work that ends in a merged pull request.
+pub const MERGED_PULL_REQUEST: &str = r#"{
+  "v": 1,
+  "id": "merged-pull-request",
+  "version": "1",
+  "date": "2026-12-13",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "pull_request", "condition": { "state": "merged" }, "state": "yield" },
+    { "evidence": "pull_request", "condition": { "state": "closed" }, "state": "loss" },
+    { "evidence": "pull_request", "condition": { "state": "open" }, "state": "pending" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
+/// The template for work that ends on the default branch with no pull request.
+pub const DEFAULT_BRANCH: &str = r#"{
+  "v": 1,
+  "id": "default-branch",
+  "version": "1",
+  "date": "2026-12-13",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "reachable", "condition": { "ref": "refs/heads/main" }, "state": "yield" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
+/// The template for work that ends in a tag.
+pub const TAG: &str = r#"{
+  "v": 1,
+  "id": "tag",
+  "version": "1",
+  "date": "2026-12-13",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "reachable", "condition": { "ref_prefix": "refs/tags/" }, "state": "yield" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
+/// The names of the templates, in the order the help lists them.
+pub const TEMPLATE_NAMES: [&str; 3] = ["merged-pull-request", "default-branch", "tag"];
+
+/// The template named `name`, or `None` when there is none of that name.
+pub fn template(name: &str) -> Option<&'static str> {
+    match name {
+        "merged-pull-request" => Some(MERGED_PULL_REQUEST),
+        "default-branch" => Some(DEFAULT_BRANCH),
+        "tag" => Some(TAG),
+        _ => None,
+    }
+}
+
+/// What is wrong with a definition file, and where.
+#[derive(Debug, thiserror::Error)]
+pub enum DefinitionFileError {
+    /// The file cannot be read.
+    #[error("the outcome definition {} cannot be read", .path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The file is not a definition of the form this reader reads.
+    #[error("the outcome definition {} has the wrong form: {reason}", .path.display())]
+    Format {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong, with where.
+        reason: String,
+    },
+    /// `id` or `version` is not an id.
+    #[error("`{field}` of the outcome definition {} is not a name the ledger accepts", .path.display())]
+    Id {
+        /// The file.
+        path: PathBuf,
+        /// The member.
+        field: &'static str,
+        /// Why.
+        #[source]
+        source: IdError,
+    },
+    /// `date` is not a day.
+    #[error("`date` of the outcome definition {} {reason}", .path.display())]
+    Time {
+        /// The file.
+        path: PathBuf,
+        /// Why; the words continue the sentence.
+        reason: TimeTextError,
+    },
+    /// A ref is not one.
+    #[error("`rules[{index}].condition.{field}` of the outcome definition {} is not a ref", .path.display())]
+    Ref {
+        /// The file.
+        path: PathBuf,
+        /// The row, counted from 0.
+        index: usize,
+        /// The member.
+        field: &'static str,
+        /// Why.
+        #[source]
+        source: RefNameError,
+    },
+}
+
+/// Reads the definition in the file at `path`.
+///
+/// # Errors
+///
+/// [`DefinitionFileError`], the first thing wrong, as the module doc lists.
+pub fn read(path: &Path) -> Result<Definition, DefinitionFileError> {
+    let bytes = fs::read(path).map_err(|source| DefinitionFileError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    definition_of(path, &bytes)
+}
+
+/// Reads a definition from `bytes`, naming `path` in its errors: the reader of
+/// the templates and of a file alike.
+///
+/// # Errors
+///
+/// As [`read`], but never `Io`.
+pub fn definition_of(path: &Path, bytes: &[u8]) -> Result<Definition, DefinitionFileError> {
+    let refused = |reason: String| DefinitionFileError::Format {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let Obj(probe): Obj<VersionProbe> =
+        serde_json::from_slice(bytes).map_err(|error| refused(error.to_string()))?;
+    if probe.v != VERSION {
+        return Err(refused(format!(
+            "`v` is {}, and this reader reads only {VERSION}",
+            probe.v
+        )));
+    }
+    let Obj(dto): Obj<DefinitionDto> =
+        serde_json::from_slice(bytes).map_err(|error| refused(error.to_string()))?;
+    let id = DefinitionId::try_from(dto.id.as_str()).map_err(|source| DefinitionFileError::Id {
+        path: path.to_path_buf(),
+        field: "id",
+        source,
+    })?;
+    let version = DefinitionVersion::try_from(dto.version.as_str()).map_err(|source| {
+        DefinitionFileError::Id {
+            path: path.to_path_buf(),
+            field: "version",
+            source,
+        }
+    })?;
+    let date = parse_date(&dto.date).map_err(|reason| DefinitionFileError::Time {
+        path: path.to_path_buf(),
+        reason,
+    })?;
+    let Some(estimates) = [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates]
+        .into_iter()
+        .find(|policy| wire_names::estimates_switch(*policy) == dto.estimates)
+    else {
+        return Err(refused(
+            "`estimates` is \"excluded\" or \"counted\"".to_owned(),
+        ));
+    };
+    let otherwise = state_named(&dto.otherwise)
+        .ok_or_else(|| refused(format!("`otherwise` is not a state; {STATES}")))?;
+    let mut rules = Vec::with_capacity(dto.rules.len());
+    for (index, Obj(row)) in dto.rules.iter().enumerate() {
+        rules.push(rule_of(path, index, row)?);
+    }
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    let reference = DefinitionRef::new(id, version, date, DefinitionDigest::from_sha256(&digest));
+    Definition::new(reference, estimates, rules, otherwise).map_err(|error| match error {
+        DefinitionError::NoRule => refused("`rules` has no row; write one or more".to_owned()),
+    })
+}
+
+/// The states, as the file writes them, for the words of a refusal.
+const STATES: &str = "it is \"yield\", \"loss\", \"pending\" or \"unknown\"";
+
+/// The state written as `text`. Every state is named by
+/// [`wire_names::outcome_state`], so a state is not named a second time here.
+fn state_named(text: &str) -> Option<OutcomeState> {
+    OutcomeState::ALL
+        .into_iter()
+        .find(|state| wire_names::outcome_state(*state) == text)
+}
+
+fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionFileError> {
+    let refused = |reason: String| DefinitionFileError::Format {
+        path: path.to_path_buf(),
+        reason: format!("`rules[{index}]`: {reason}"),
+    };
+    let state =
+        state_named(&row.state).ok_or_else(|| refused(format!("`state` is not a state; {STATES}")))?;
+    let Obj(condition) = &row.condition;
+    let reference = |field: &'static str, text: &str| {
+        RefName::try_from(text).map_err(|source| DefinitionFileError::Ref {
+            path: path.to_path_buf(),
+            index,
+            field,
+            source,
+        })
+    };
+    let only = |allowed: &[&str]| -> Result<(), DefinitionFileError> {
+        let present = [
+            ("ref", condition.reference.is_some()),
+            ("ref_prefix", condition.ref_prefix.is_some()),
+            ("state", condition.state.is_some()),
+        ];
+        match present
+            .iter()
+            .find(|(name, there)| *there && !allowed.contains(name))
+        {
+            Some((name, _)) => Err(refused(format!(
+                "`condition.{name}` is not a member of the evidence `{}`",
+                row.evidence
+            ))),
+            None => Ok(()),
+        }
+    };
+    let condition = match row.evidence.as_str() {
+        "reachable" => {
+            only(&["ref", "ref_prefix"])?;
+            match (&condition.reference, &condition.ref_prefix) {
+                (Some(text), None) => Condition::Reachable(RefTarget::Exact(reference("ref", text)?)),
+                (None, Some(text)) => Condition::Reachable(RefTarget::Prefix(
+                    RefPrefix::try_from(text.as_str()).map_err(|source| DefinitionFileError::Ref {
+                        path: path.to_path_buf(),
+                        index,
+                        field: "ref_prefix",
+                        source,
+                    })?,
+                )),
+                _ => {
+                    return Err(refused(
+                        "`reachable` names exactly one of `ref` and `ref_prefix`".to_owned(),
+                    ));
+                }
+            }
+        }
+        "reverted" => {
+            only(&["ref"])?;
+            match &condition.reference {
+                Some(text) => Condition::Reverted(reference("ref", text)?),
+                None => return Err(refused("`reverted` names `ref`".to_owned())),
+            }
+        }
+        "pull_request" => {
+            only(&["state"])?;
+            let Some(state) = [
+                PullRequestState::Merged,
+                PullRequestState::Closed,
+                PullRequestState::Open,
+            ]
+            .into_iter()
+            .find(|state| condition.state.as_deref() == Some(wire_names::pull_request_state(*state)))
+            else {
+                return Err(refused(
+                    "`pull_request` names `state`: \"merged\", \"closed\" or \"open\"".to_owned(),
+                ));
+            };
+            Condition::PullRequest(state)
+        }
+        other => {
+            return Err(refused(format!(
+                "`evidence` \"{other}\" is not a kind this reader knows; it knows \"reachable\", \"reverted\" and \"pull_request\""
+            )));
+        }
+    };
+    Ok(Rule::new(condition, state))
+}
+
+// ---- the shape of the file --------------------------------------------------
+
+#[derive(Deserialize)]
+struct VersionProbe {
+    v: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefinitionDto {
+    #[serde(rename = "v")]
+    _v: u64,
+    id: String,
+    version: String,
+    date: String,
+    estimates: String,
+    rules: Vec<Obj<RuleDto>>,
+    otherwise: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleDto {
+    evidence: String,
+    condition: Obj<ConditionDto>,
+    state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionDto {
+    #[serde(rename = "ref", default)]
+    reference: Option<String>,
+    #[serde(default)]
+    ref_prefix: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(text: &str) -> Result<Definition, DefinitionFileError> {
+        definition_of(Path::new("d.json"), text.as_bytes())
+    }
+
+    fn reason(text: &str) -> String {
+        match of(text) {
+            Err(DefinitionFileError::Format { reason, .. }) => reason,
+            other => panic!("not a format error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_template_is_read_and_has_no_row_that_never_decides() {
+        for name in TEMPLATE_NAMES {
+            let text = template(name).expect("named");
+            let definition = of(text).expect("read");
+            assert_eq!(definition.reference().id().as_str(), name);
+            assert_eq!(definition.estimates(), EvidencePolicy::RecordsOnly);
+            assert!(definition.shadowed().is_empty(), "{name}");
+        }
+        assert!(template("other").is_none());
+    }
+
+    #[test]
+    fn the_digest_is_that_of_the_bytes_read() {
+        let a = of(DEFAULT_BRANCH).expect("read");
+        let b = of(&DEFAULT_BRANCH.replace("\n  ", "\n ")).expect("read");
+        assert_eq!(a.reference().id(), b.reference().id());
+        assert_ne!(a.reference().digest(), b.reference().digest());
+    }
+
+    #[test]
+    fn the_rows_are_read_in_the_order_of_the_file() {
+        let definition = of(MERGED_PULL_REQUEST).expect("read");
+        let states: Vec<_> = definition.rules().iter().map(Rule::state).collect();
+        assert_eq!(
+            states,
+            vec![
+                OutcomeState::Loss,
+                OutcomeState::Yield,
+                OutcomeState::Loss,
+                OutcomeState::Pending
+            ]
+        );
+        assert_eq!(definition.otherwise(), OutcomeState::Pending);
+    }
+
+    #[test]
+    fn what_the_format_does_not_list_is_refused() {
+        assert!(reason(&DEFAULT_BRANCH.replace("\"v\": 1", "\"v\": 2")).contains("reads only 1"));
+        assert!(reason(&DEFAULT_BRANCH.replace("\"otherwise\"", "\"other\"")).contains("unknown field"));
+        assert!(
+            reason(&DEFAULT_BRANCH.replace("\"estimates\": \"excluded\",", "")).contains("estimates")
+        );
+        assert!(reason(&DEFAULT_BRANCH.replace("excluded", "some")).contains("excluded"));
+        assert!(reason(&DEFAULT_BRANCH.replace("\"reachable\"", "\"merged\"")).contains("kind"));
+        assert!(
+            reason(&DEFAULT_BRANCH.replace(
+                "{ \"ref\": \"refs/heads/main\" }, \"state\": \"yield\"",
+                "{ \"state\": \"merged\" }, \"state\": \"yield\""
+            ))
+            .contains("not a member")
+        );
+        assert!(
+            reason(&DEFAULT_BRANCH.replace(
+                "{ \"ref\": \"refs/heads/main\" }, \"state\": \"yield\"",
+                "{ \"ref\": \"refs/heads/main\", \"ref_prefix\": \"refs/tags/\" }, \"state\": \"yield\""
+            ))
+            .contains("exactly one")
+        );
+        assert!(reason(&DEFAULT_BRANCH.replace("\"yield\"", "\"won\"")).contains("state"));
+        assert!(reason(&DEFAULT_BRANCH.replace("\"id\": \"default-branch\",", "\"id\": \"a\", \"id\": \"b\",")).contains("duplicate"));
+        assert!(reason("[1]").contains("JSON object"));
+    }
+
+    #[test]
+    fn a_ref_not_in_full_an_id_and_a_date_are_refused_with_their_member() {
+        assert!(matches!(
+            of(&DEFAULT_BRANCH.replace("\"ref\": \"refs/heads/main\" }, \"state\": \"yield\"", "\"ref\": \"main\" }, \"state\": \"yield\"")),
+            Err(DefinitionFileError::Ref { index: 1, field: "ref", .. })
+        ));
+        assert!(matches!(
+            of(&DEFAULT_BRANCH.replace("\"version\": \"1\"", "\"version\": \"\"")),
+            Err(DefinitionFileError::Id { field: "version", .. })
+        ));
+        assert!(matches!(
+            of(&DEFAULT_BRANCH.replace("2026-12-13", "2026-02-30")),
+            Err(DefinitionFileError::Time { .. })
+        ));
+        assert!(
+            reason(&DEFAULT_BRANCH.replace(
+                "\"rules\": [",
+                "\"rules\": [], \"x\": ["
+            ))
+            .contains("unknown field")
+        );
+    }
+}

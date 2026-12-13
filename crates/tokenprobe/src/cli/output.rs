@@ -81,6 +81,7 @@
 
 mod correct;
 mod links;
+mod outcomes;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -111,6 +112,7 @@ use super::location::{Location, Source};
 
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
+pub(crate) use outcomes::OutcomesOutput;
 
 /// The version of every document.
 const VERSION: u8 = 1;

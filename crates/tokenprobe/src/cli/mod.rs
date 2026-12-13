@@ -70,6 +70,7 @@ mod hook;
 mod links;
 mod listen;
 mod location;
+mod outcomes;
 mod output;
 mod reconcile;
 mod setup;
@@ -201,6 +202,28 @@ pub(crate) fn run(
                 &pricing_of(table.as_ref()),
             )
         }
+        Command::Outcomes {
+            definition,
+            template,
+            print,
+            session,
+            prices,
+            repository,
+            github,
+        } => outcomes::run(
+            args,
+            environment,
+            platform,
+            &outcomes::Asked {
+                definition: definition.as_deref(),
+                template: template.as_deref(),
+                print: *print,
+                session: session.as_deref(),
+                prices: prices.as_deref(),
+                repository: repository.as_deref(),
+                github: github.as_deref(),
+            },
+        ),
         Command::Correct { says } => {
             // The words are checked before the ledger is opened, so that a hash
             // or an id that is wrong touches no ledger.

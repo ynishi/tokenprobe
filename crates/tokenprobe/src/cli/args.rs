@@ -23,7 +23,8 @@ pub(crate) const PROGRAM: &str = env!("CARGO_BIN_NAME");
 pub(crate) const HOOK: &str = "hook";
 
 /// Reads the session records of coding agents into a ledger of what they
-/// spent, and reports what the ledger holds. Nothing is sent anywhere.
+/// spent, and reports what the ledger holds. Nothing is sent anywhere, but
+/// to GitHub by `outcomes --github`.
 #[derive(Debug, Parser)]
 #[command(name = PROGRAM, version)]
 pub(crate) struct Args {
@@ -98,6 +99,51 @@ pub(crate) enum Command {
         /// prices. Without it no cost is computed.
         #[arg(long, value_name = "FILE")]
         prices: Option<PathBuf>,
+    },
+    /// Judge each commit linked to a run under an outcome definition (yield,
+    /// loss, pending or unknown, with what each rests on and when it was
+    /// judged), and report the tokens and cost of the runs by the state of their
+    /// commits, with the runs whose commits differ in state and the runs with no
+    /// link apart, so that the parts add up to those of `report`. The evidence is
+    /// read from a local repository, and from GitHub only with --github. The
+    /// ledger must exist; import creates it.
+    Outcomes {
+        /// The outcome definition you wrote. Its form is described in the
+        /// documentation.
+        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        definition: Option<PathBuf>,
+
+        /// Judge under a template tokenprobe ships instead of a file:
+        /// merged-pull-request, default-branch or tag. With --print, print it.
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
+        template: Option<String>,
+
+        /// Print the template given to --template, to start a definition from,
+        /// and judge nothing. The ledger is not opened.
+        #[arg(long, requires = "template")]
+        print: bool,
+
+        /// Report one session only, by its id: the commits that a sighting of
+        /// that session claims, judged over the whole ledger.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+
+        /// A file of prices you wrote, to compute each call's cost from. Without
+        /// it no cost is computed.
+        #[arg(long, value_name = "FILE")]
+        prices: Option<PathBuf>,
+
+        /// The local repository the commits are looked for in. Without it, the
+        /// current directory.
+        #[arg(long, value_name = "DIR")]
+        repository: Option<PathBuf>,
+
+        /// Ask GitHub, through your own `gh`, about the pull request of each
+        /// commit a pull_request row reads, in the repository OWNER/NAME. What is
+        /// sent is the repository's name and those commits' hashes. Without it
+        /// nothing is sent, and such rows give unknown.
+        #[arg(long, value_name = "OWNER/NAME")]
+        github: Option<String>,
     },
     /// Record that a run made a commit, or that it did not, as a correction of
     /// what `links` says: a new fact that follows the last correction of the

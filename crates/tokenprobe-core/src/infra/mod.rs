@@ -39,8 +39,10 @@
 
 pub mod claude_code;
 pub mod clock;
+pub mod definition;
 pub mod fact_store;
 pub mod git;
+pub mod github;
 pub mod ids;
 pub mod ledger;
 mod object;

@@ -24,6 +24,10 @@
 //! run_part           RunPart         followed           Followed
 //! sighting_field     SightingField   seen_place         SeenPlace
 //! says               Says            corrected_reason   Unlinking
+//! outcome_state      OutcomeState    estimates_switch   EvidencePolicy
+//! outcome_part       OutcomePart     unknown_reason     UnknownReason
+//! basis              Basis           answer             Answer
+//! condition_kind     Condition       pull_request_state PullRequestState
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -54,6 +58,9 @@ use crate::domain::link::sighting::SightingField;
 use crate::domain::link_account::RunPart;
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
+use crate::domain::outcome::{
+    Answer, Basis, Condition, OutcomePart, OutcomeState, PullRequestState, UnknownReason,
+};
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
 
@@ -254,6 +261,89 @@ pub const fn unread(why: Unread) -> &'static str {
         Unread::NoPosition(NoPositionAtMark::Unreadable) => "no_position_unreadable",
         Unread::Unmarked(NowState::On) => "unmarked_on",
         Unread::Unmarked(NowState::Unreadable) => "unmarked_unreadable",
+    }
+}
+
+/// The name of an outcome state, in a definition's file and in the output.
+pub const fn outcome_state(state: OutcomeState) -> &'static str {
+    match state {
+        OutcomeState::Yield => "yield",
+        OutcomeState::Loss => "loss",
+        OutcomeState::Pending => "pending",
+        OutcomeState::Unknown => "unknown",
+    }
+}
+
+/// The name of a row's kind of evidence, as a definition's file writes it.
+pub const fn condition_kind(condition: &Condition) -> &'static str {
+    match condition {
+        Condition::Reachable(_) => "reachable",
+        Condition::Reverted(_) => "reverted",
+        Condition::PullRequest(_) => "pull_request",
+    }
+}
+
+/// The name of a pull request's state, as a definition's file writes it.
+pub const fn pull_request_state(state: PullRequestState) -> &'static str {
+    match state {
+        PullRequestState::Merged => "merged",
+        PullRequestState::Closed => "closed",
+        PullRequestState::Open => "open",
+    }
+}
+
+/// The name of the switch of estimates, as a definition's file writes it.
+pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
+    match policy {
+        EvidencePolicy::RecordsOnly => "excluded",
+        EvidencePolicy::WithEstimates => "counted",
+    }
+}
+
+/// The name of the part a run's calls go to by the state of its commits.
+pub const fn outcome_part(part: OutcomePart) -> &'static str {
+    match part {
+        OutcomePart::State(state) => outcome_state(state),
+        OutcomePart::Mixed => "mixed",
+        OutcomePart::NoLink => "no_link",
+    }
+}
+
+/// The name of why a commit is unknown.
+pub const fn unknown_reason(reason: UnknownReason) -> &'static str {
+    match reason {
+        UnknownReason::Forked => "forked",
+        UnknownReason::Uncounted => "uncounted",
+        UnknownReason::Returns => "returns",
+        UnknownReason::Missing => "not_in_repository",
+        UnknownReason::Unreadable => "evidence_unreadable",
+        UnknownReason::Off => "adapter_off",
+        UnknownReason::EstimateExcluded => "estimate_excluded",
+        UnknownReason::Defined => "defined",
+    }
+}
+
+/// The name of what decided a commit's state.
+pub const fn basis(basis: &Basis) -> &'static str {
+    match basis {
+        Basis::NotFollowed(_) => "not_followed",
+        Basis::Missing(_) => "not_in_repository",
+        Basis::PresenceUnreadable { .. } => "presence_unreadable",
+        Basis::Row { .. } => "row",
+        Basis::Unreadable { .. } => "evidence_unreadable",
+        Basis::Off { .. } => "adapter_off",
+        Basis::EstimateExcluded { .. } => "estimate_excluded",
+        Basis::Otherwise => "otherwise",
+    }
+}
+
+/// The name of what an adapter answered of a row.
+pub const fn answer(answer: &Answer) -> &'static str {
+    match answer {
+        Answer::Holds(_) => "holds",
+        Answer::DoesNotHold => "does_not_hold",
+        Answer::Unreadable(_) => "unreadable",
+        Answer::Off => "off",
     }
 }
 

@@ -102,6 +102,7 @@ pub mod link_account;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;
+pub mod outcome;
 pub mod price;
 pub mod reconcile;
 pub mod time;

@@ -477,7 +477,7 @@ const fn says_phrase(says: Says) -> &'static str {
 
 /// `the main run of session s1`, `agent a1 of session s1`: how the command says
 /// a run, as the core's refusals do.
-fn run_in_session(run: &SeenRun) -> String {
+pub(super) fn run_in_session(run: &SeenRun) -> String {
     match run.place() {
         SeenPlace::Main => format!("the main run of session {}", run.session().as_str()),
         SeenPlace::Agent(id) => {
@@ -721,7 +721,7 @@ impl Serialize for LinkBody {
 
 /// What the text says of a strength. The match is exhaustive, so a strength the
 /// core adds does not compile until it has a phrase here.
-const fn strength_phrase(strength: Strength) -> &'static str {
+pub(super) const fn strength_phrase(strength: Strength) -> &'static str {
     match strength {
         Strength::Record => "a record",
         Strength::Estimate => "an estimate",
@@ -1383,16 +1383,16 @@ impl ReadingsOutput {
 /// The figures of a scope of calls: the whole range, or the runs with a link, or
 /// the runs without: what `report` writes of its whole range, in one object.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct ScopeOutput {
+pub(super) struct ScopeOutput {
     calls: u64,
     without_prompt: u64,
     #[serde(flatten)]
-    figures: Figures,
+    pub(super) figures: Figures,
     findings: FindingsOutput,
 }
 
 impl ScopeOutput {
-    fn of(view: ScopeView<'_>) -> Result<Self, TotalsError> {
+    pub(super) fn of(view: ScopeView<'_>) -> Result<Self, TotalsError> {
         let totals = view.totals();
         Ok(Self {
             calls: totals.calls(),
@@ -1404,7 +1404,7 @@ impl ScopeOutput {
 
     /// `calls: 2`, the figures, the findings and the calls without a prompt id,
     /// each line starting with `indent`.
-    fn lines(&self, lines: &mut Vec<String>, indent: &str) {
+    pub(super) fn lines(&self, lines: &mut Vec<String>, indent: &str) {
         lines.push(format!("{indent}calls: {}", self.calls));
         figure_lines(lines, &self.figures, indent);
         let findings = self.findings.nonzero();

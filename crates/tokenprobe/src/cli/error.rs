@@ -37,6 +37,14 @@
 //!   corrections that are not one chain), or a sum of the calls that does not
 //!   fit. The source says which, as the module doc of `tokenprobe::app::links`
 //!   does.
+//! - `Outcomes`: the same of what `outcomes` reads, as `Links`, or the clock
+//!   that gives the time of the judgement. Evidence that cannot be read is not
+//!   an error: the commit is `unknown`, with the reason.
+//! - `Definition`: the file given to `--definition` cannot be read, or is not an
+//!   outcome definition. The message names the file and the member.
+//! - `DefinitionChoice`: `outcomes` was given neither `--definition` nor
+//!   `--template`, or both.
+//! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
 //! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
 //!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
 //!   accepts. They are found before the ledger is opened. An id given to
@@ -94,6 +102,9 @@ use tokenprobe::app::correction::CorrectError;
 use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::links::ReadLinksError;
+use tokenprobe::app::outcomes::ReadOutcomesError;
+use tokenprobe::infra::definition::DefinitionFileError;
+use tokenprobe::infra::github::RepositoryNameError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::domain::commit::ObjectHashError;
@@ -157,6 +168,19 @@ pub(crate) enum CliError {
     /// The links cannot be read from the ledger.
     #[error("the ledger's links cannot be read")]
     Links(#[source] ReadLinksError),
+    /// The outcomes cannot be worked out from the ledger.
+    #[error("the ledger's outcomes cannot be worked out")]
+    Outcomes(#[source] ReadOutcomesError),
+    /// The outcome definition cannot be read or is not valid. The error says it
+    /// whole.
+    #[error(transparent)]
+    Definition(#[from] DefinitionFileError),
+    /// Neither `--definition` nor `--template` was given, or both were.
+    #[error("give one of --definition FILE and --template NAME")]
+    DefinitionChoice,
+    /// The repository given to `--github` is not `OWNER/NAME`.
+    #[error("the repository given to --github is not valid")]
+    GitHubRepository(#[source] RepositoryNameError),
     /// The commit given to `correct` is not a full hash.
     #[error("the commit given is not a full hash")]
     Commit(#[source] ObjectHashError),

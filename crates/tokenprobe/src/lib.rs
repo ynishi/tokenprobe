@@ -90,7 +90,7 @@
 //! path.
 //!
 //! `import`, `listen` and `hook` create the directory when it does not exist.
-//! `report`, `reconcile`, `links`, `correct` and `export` do not: a directory that does not exist is an error
+//! `report`, `reconcile`, `links`, `outcomes`, `correct` and `export` do not: a directory that does not exist is an error
 //! that says there is no ledger there, and nothing is created. A directory that
 //! exists is a ledger, and one that holds nothing is a ledger with nothing in it
 //! (a report of it has no calls); opening it lays out the ledger's own
@@ -739,6 +739,70 @@
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
 //! `without_link`.
 //!
+//! ## `outcomes --definition <FILE> | --template <NAME> [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>]`
+//!
+//! Judges each commit linked to a run under an outcome definition, one of four
+//! states (`yield`, `loss`, `pending`, `unknown`), with what decided it and when
+//! (REQ-20, REQ-27), and splits the calls of the range by the state of their
+//! run (REQ-13). The definition is a file you write, or a template tokenprobe
+//! ships (`--template`); its form, its kinds of evidence and the templates are
+//! described in `tokenprobe::infra::definition`. `--template <NAME> --print`
+//! prints a template to start from, and opens no ledger.
+//!
+//! The links are worked out as `links` works them out, under the definition's
+//! `estimates` (`excluded` is `links` without `--estimates`), and each linked
+//! commit is followed through its replacements to the commit that stands now.
+//! A commit that cannot be followed (a fork, a replacement not counted, a chain
+//! that comes back), or that the repository does not have, is `unknown` before
+//! any row is read. Then the rows are read in order and the first that holds
+//! gives the state; a row whose evidence cannot be read, or whose adapter is off,
+//! gives `unknown` and ends the reading; under `excluded` a row only an estimate
+//! would make hold gives `unknown`; no row holding gives `otherwise`. Nothing
+//! judged is kept: the same facts under a changed definition give changed states
+//! (REQ-17).
+//!
+//! The evidence is read from the local repository `--repository` (the current
+//! directory without it), with `git`, and from GitHub only with `--github`
+//! (below, under Security). A run whose linked commits are all in one state
+//! carries its calls in that state; a run whose commits differ in state carries
+//! them in `mixed`, not split, since nothing says which commit a call's tokens
+//! went to; a run with no linked commit carries them in `no_link`. The six parts
+//! add up to `totals`, which are those of `report` for the same range.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger outcomes --template default-branch
+//! ledger: ledger (from option)
+//! session: all
+//! definition: default-branch version 1 (2026-12-13, sha256 <64 hex digits>)
+//! estimates: excluded (records only)
+//! judged at: 2026-12-13T10:00:00Z
+//! github: off (nothing sent)
+//! yield: 1
+//! loss: 0
+//! pending: 1
+//! unknown: 0
+//! unknown by reason: none
+//! commit <40 hex digits>: yield, linked to main (session <id>) by a record
+//!   decided by: row (row 1)
+//!   row 0: reverted on refs/heads/main: does not hold
+//!   row 1: reachable from refs/heads/main: holds, on record
+//! ...
+//! ```
+//!
+//! With `--json` it is one object (`v` 1), its shape fixed in
+//! `src/cli/output/outcomes.rs`: `ledger`, `session`, `definition` (`id`,
+//! `version`, `date`, `sha256`), `estimates`, `judged_at`, `github` (`null`
+//! when off), `states` (a count of each state), `unknown_reasons` (a count of
+//! each reason there is one of: `forked`, `uncounted`, `returns`,
+//! `not_in_repository`, `evidence_unreadable`, `adapter_off`,
+//! `estimate_excluded`, `defined`), `shadowed_rows` (a row an earlier row covers,
+//! which never decides), `commits` (each with its `commit`, `run`, `link`,
+//! `followed`, `now`, `state`, `basis` and the `rows` read with their `answer`),
+//! `totals`, `parts` (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`),
+//! `runs`, `unreadable_records` and `cost`, the figures written as in `links`.
+//! Figures under definitions of another `id`, `version` or `sha256` are not to be
+//! put against each other (REQ-32). The exit code is 0 whatever is found.
+//!
 //! ## `correct made|not-made <HASH> --session <ID> [--agent <ID>]`
 //!
 //! Records that a run made a commit (`made`), or that it did not (`not-made`),
@@ -1378,9 +1442,21 @@
 //! the path given to `report --prices`, `links --prices` or `export --prices` (and nowhere else: no
 //! environment variable or setting names a table), and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
-//! connection, sends nothing anywhere and checks for no update (REQ-35). The
+//! connection, sends nothing anywhere and checks for no update (REQ-35), but
+//! for `outcomes --github`, below. The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
 //! option can change: nothing outside the machine can reach it.
+//!
+//! `outcomes` reads the definition at the path given to `--definition`, and
+//! starts the `git` found on the `PATH` in the directory given to
+//! `--repository`, which reads that repository and writes nothing: whether it has
+//! a commit, whether a ref reaches it, and the full hashes of commits whose
+//! message names it as reverted. It reads no message, author or path into what
+//! it prints. Only with `--github OWNER/NAME` does anything leave the machine: it
+//! starts your own `gh` (its login, its host) for two kinds of read request, the
+//! repository `OWNER/NAME` once and, for each commit a `pull_request` row reads,
+//! that commit's full hash. Without `--github` no process of `gh` is started and
+//! no connection is attempted.
 //!
 //! `hook` reads the JSON that Claude Code writes on its standard input, and of it
 //! only the members that `infra::claude_code` lists as read: the event, the tool,
