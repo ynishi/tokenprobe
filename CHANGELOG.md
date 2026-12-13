@@ -127,6 +127,12 @@ and this project adheres to
   removed. `tokenprobe links` counts after the corrections, marks a link a
   correction made or checked, and shows each commit's corrections and the
   judgement they replaced.
+- `tokenprobe outcomes`: judges each linked commit yield, loss, pending or
+  unknown under an outcome definition you write or a template it ships, with
+  what decided it and when, and splits the cost of the runs by those states,
+  runs whose commits differ in state apart; the parts add up to `report`'s.
+  Evidence is read from the local repository with git, and from GitHub through
+  your own `gh` only with `--github`.
 
 ### Changed
 
