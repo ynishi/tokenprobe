@@ -1546,11 +1546,23 @@
 //!   process on the machine that is not a browser page can still send events.
 //! - Nothing is written to the settings of Claude Code or the shell: `setup`
 //!   only prints, the settings of the hooks as well.
-//! - The names of the members of a hook's input, and of its events, are those of
-//!   a summary of the provider's documentation, and have not been checked against
-//!   an input a hook received (#61). If one the reader needs is named otherwise,
-//!   every input is recorded as unreadable, and `hook` exits with 0 all the same.
-//!   The time a hook adds to a tool call has not been measured either.
+//! - The names of the members of a hook's input, and of its events, are those the
+//!   inputs of Claude Code v2.1.346 carried, as measured (ADR-64). If a later
+//!   version names one the reader needs otherwise, every input is recorded as
+//!   unreadable, and `hook` exits with 0 all the same.
+//! - A hook adds its own time to every Bash call. Run directly, the release build
+//!   took, at the median, about 47 ms before a call in a repository, and after it
+//!   about 44 ms when the output named no commit, about 68 ms when it named one,
+//!   and about 72 ms when the call made a commit (121 ms at most); about 12 ms
+//!   outside a repository (ADR-64). What Claude Code takes to start the hook comes
+//!   on top, and a busy machine makes all of it longer, since each hook starts
+//!   several `git` processes.
+//! - An entry added to a journal of HEAD while another Bash call of the same
+//!   repository is between its two hooks lies in the spans of both calls, and its
+//!   commit is linked to neither (ADR-61); an entry that only moved HEAD is not
+//!   counted (ADR-70). This holds whatever worktree each call works in, because a
+//!   call's span covers the journals of every worktree of its repository, and so
+//!   two subagents committing at once leave both their commits unlinked.
 //! - The exit code 0 of `hook` holds for an error after its name. An error before
 //!   it that hides it (`tokenprobe --ledgr /x hook`, `tokenprobe --ledger hook`)
 //!   is the parser's usage error with exit code 2, which stops the tool call the
@@ -1563,8 +1575,9 @@
 //! - What a hook waits for is bounded in two ways only: git by its deadline
 //!   (`infra::git::GitRepositories::DEFAULT_BUDGET`), and the rest (reading the
 //!   input, writing the ledger) by the `timeout` of the settings, which Claude
-//!   Code enforces. A hook that is killed by it leaves what it had written, and
-//!   its input is lost.
+//!   Code enforces: it ends a hook that runs past it, and the tool call goes on,
+//!   as measured for PreToolUse with Claude Code v2.1.346 (ADR-64). A hook that is
+//!   killed by it leaves what it had written, and its input is lost.
 //! - A hook whose settings give no `--ledger` and where `TOKENPROBE_LEDGER` is
 //!   not set creates the default ledger on its first call, and says nothing about
 //!   it.

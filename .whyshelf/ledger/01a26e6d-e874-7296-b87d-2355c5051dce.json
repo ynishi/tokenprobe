@@ -1,0 +1,17 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797149025945,
+  "from": [
+    "sha256:df5bd14357e5e89778c7a2dc57207ada666d7675e2905847deeb9f503811975c"
+  ],
+  "id": "01a26e6d-e874-7296-b87d-2355c5051dce",
+  "kind": "same_meaning",
+  "ran_by": "claude",
+  "reason": "Only measured counts were added to the materials; the decision TERM-24 rests on is unchanged",
+  "subject": {
+    "id": "01a23f1a-3432-7779-bf32-1ee0da555d4c",
+    "kind": "doc"
+  },
+  "to": "sha256:b371593a137e872950966fffb6290bd621d142ca4153c46e5181ba265b74ca50",
+  "v": 1
+}

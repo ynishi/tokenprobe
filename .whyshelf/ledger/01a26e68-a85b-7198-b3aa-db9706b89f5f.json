@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797148682264,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    }
+  ],
+  "id": "01a26e68-a85b-7198-b3aa-db9706b89f5f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Delegated by the maintainer's policy (MGR AI): measured counts of #61 added to the materials and reviewed; ADR-80 enters bounds the code already chose",
+  "revision": "6fe376ffccbbb2dcb7de785f7beb305f742e1136",
+  "seen": "sha256:16aae9158727280b15b4c7602e6b1b0263ab66bb18dc292e808e7a660723fe34",
+  "seen_address": "c19438a32b3af89602c7515cc72d288ff9064ff9",
+  "subject": "01a26d18-b8a1-71a3-bc46-3d1aadf8bebb",
+  "v": 1,
+  "verb": "approve"
+}
