@@ -14,8 +14,12 @@
 //! price per million tokens --scaled_down(6)--> price per token
 //! price per token --checked_mul_count(tokens)--> amount
 //!
-//! a --checked_mul(b)--> a × b        exact; the scales add
-//! a --checked_cmp(b)--> Ordering     the digits lined up as for a sum
+//! a --checked_cmp(b)--> Ordering     the digits lined up as for a sum, or the
+//!                                    integer parts first when they do not fit
+//! compare_ratios(a, b, c, d)         a/b against c/d: each pair lined up at
+//!   --> Ordering                     its own scale, then the integer quotients
+//!                                    compared, then the remainders turned over
+//!                                    (Euclid); no two digit counts multiplied
 //! ```
 //!
 //! Invariants: a [`Decimal`] is unsigned and held as an integer count of
@@ -53,12 +57,14 @@
 //! - `TooManyDigits`: a price per token would have more than
 //!   [`PRICE_SCALE_LIMIT`] digits after the point. Prices are refused, never
 //!   rounded; write the price with fewer digits.
+//! - `OverZero`: a ratio given to [`compare_ratios`] is over zero, which has
+//!   no value. A caller holds the whole as non-zero before it asks.
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
-/// Why a text is not a decimal, or why a sum cannot be formed.
+/// Why a text is not a decimal, or why a sum or a comparison cannot be formed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DecimalError {
     /// The text is empty.
@@ -74,6 +80,9 @@ pub enum DecimalError {
     /// [`PRICE_SCALE_LIMIT`] allows.
     #[error("a price has too many digits after the point")]
     TooManyDigits,
+    /// A ratio to compare is over zero, which has no value.
+    #[error("a ratio over zero has no value")]
+    OverZero,
 }
 
 /// The most digits after the point a price per token may have.
@@ -174,26 +183,102 @@ impl Decimal {
         Ok(Self::normalized(mantissa, self.scale))
     }
 
-    /// Multiplies two decimals exactly: the digits multiplied, the scales
-    /// added. A share of one cost in another is compared through it, never
-    /// through a division (see [`crate::domain::measure`]).
-    pub fn checked_mul(&self, other: &Decimal) -> Result<Decimal, DecimalError> {
-        let mantissa = self
-            .mantissa
-            .checked_mul(other.mantissa)
-            .ok_or(DecimalError::Overflow)?;
-        let scale = self
-            .scale
-            .checked_add(other.scale)
-            .ok_or(DecimalError::Overflow)?;
-        Ok(Self::normalized(mantissa, scale))
-    }
-
     /// How the two values compare, after lining up their digits as a sum does.
-    /// It is an error only when the digits do not fit at the larger scale.
+    ///
+    /// When the digits do not fit at the larger scale, the integer parts
+    /// decide, and only when they are equal are the fractions lined up. It is
+    /// an error only when even the fractions do not fit at the larger scale.
     pub fn checked_cmp(&self, other: &Decimal) -> Result<Ordering, DecimalError> {
         let scale = self.scale.max(other.scale);
-        Ok(self.at_scale(scale)?.cmp(&other.at_scale(scale)?))
+        if let (Ok(left), Ok(right)) = (self.at_scale(scale), other.at_scale(scale)) {
+            return Ok(left.cmp(&right));
+        }
+        let (left_integer, left_fraction) = self.split();
+        let (right_integer, right_fraction) = other.split();
+        match left_integer.cmp(&right_integer) {
+            Ordering::Equal => {
+                let left = left_fraction.at_scale(scale)?;
+                let right = right_fraction.at_scale(scale)?;
+                Ok(left.cmp(&right))
+            }
+            unequal => Ok(unequal),
+        }
+    }
+
+    /// The integer part and the fraction, the fraction at the value's scale.
+    /// A scale beyond what the type holds leaves no integer part.
+    fn split(&self) -> (u128, Decimal) {
+        let unit = u32::try_from(self.scale)
+            .ok()
+            .and_then(|exponent| 10u128.checked_pow(exponent));
+        match unit {
+            Some(unit) => (
+                self.mantissa / unit,
+                Decimal {
+                    mantissa: self.mantissa % unit,
+                    scale: self.scale,
+                },
+            ),
+            None => (0, self.clone()),
+        }
+    }
+}
+
+/// How `a / b` compares with `c / d`, exactly and without a division into a
+/// decimal or a float.
+///
+/// `b` and `d` are not zero. Each pair is lined up at its own larger scale, as
+/// a sum lines up its terms, so the two ratios become two fractions of
+/// integers; amounts that add without overflow line up here too. The two
+/// fractions are then compared by their continued fractions (Euclid): the
+/// integer quotients decide when they differ, and when they are equal the
+/// remainders are compared, each over its divisor, by turning both over and
+/// swapping their sides. No digit count is ever multiplied by another, so two
+/// ratios of costs with twenty digits after the point compare whatever their
+/// size.
+///
+/// # Errors
+///
+/// - [`DecimalError::OverZero`]: `b` or `d` is zero.
+/// - [`DecimalError::Overflow`]: a pair does not fit at its larger scale.
+pub fn compare_ratios(
+    a: &Decimal,
+    b: &Decimal,
+    c: &Decimal,
+    d: &Decimal,
+) -> Result<Ordering, DecimalError> {
+    if b.mantissa == 0 || d.mantissa == 0 {
+        return Err(DecimalError::OverZero);
+    }
+    let left = a.scale.max(b.scale);
+    let right = c.scale.max(d.scale);
+    Ok(compare_fractions(
+        a.at_scale(left)?,
+        b.at_scale(left)?,
+        c.at_scale(right)?,
+        d.at_scale(right)?,
+    ))
+}
+
+/// How `p / q` compares with `r / s`, for `q` and `s` above zero.
+///
+/// The integer quotients decide when they differ. When they are equal, the
+/// remainders `m / q` and `n / s` are what is left to compare, and `m / q` is
+/// below `n / s` exactly when `s / n` is below `q / m`: the same question one
+/// step down, with smaller divisors, so the loop ends as Euclid's does.
+fn compare_fractions(mut p: u128, mut q: u128, mut r: u128, mut s: u128) -> Ordering {
+    loop {
+        let (left, right) = (p / q, r / s);
+        if left != right {
+            return left.cmp(&right);
+        }
+        let (m, n) = (p % q, r % s);
+        match (m == 0, n == 0) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => (p, q, r, s) = (s, n, q, m),
+        }
     }
 }
 
@@ -610,12 +695,96 @@ mod tests {
     }
 
     #[test]
-    fn two_decimals_multiply_exactly_with_their_scales_added() {
-        assert_eq!(dec("0.5").checked_mul(&dec("0.25")), Ok(dec("0.125")));
-        assert_eq!(dec("2.5").checked_mul(&dec("4")), Ok(dec("10")));
-        assert_eq!(dec("0").checked_mul(&dec("0.001")), Ok(Decimal::zero()));
-        let wide = "9".repeat(38).parse::<Decimal>().expect("fits");
-        assert_eq!(wide.checked_mul(&dec("10")), Err(DecimalError::Overflow));
+    fn values_whose_digits_do_not_line_up_compare_by_their_integer_parts() {
+        // 10^30 at the scale 20 of the other would be 10^50 digits long.
+        let large = format!("1{}", "0".repeat(30));
+        let small = format!("1.{}1", "0".repeat(19));
+        assert_eq!(dec(&large).checked_cmp(&dec(&small)), Ok(Ordering::Greater));
+        assert_eq!(dec(&small).checked_cmp(&dec(&large)), Ok(Ordering::Less));
+    }
+
+    /// A whole number of dollars at scale 20: `whole` and then twenty digits
+    /// after the point, the last one `last`.
+    fn dollars(whole: u64, last: u8) -> Decimal {
+        dec(&format!("{whole}.{}{last}", "0".repeat(19)))
+    }
+
+    #[test]
+    fn ratios_of_whole_dollars_at_scale_20_compare_without_overflow() {
+        // Each digit count is about 10^23; a product of two would be 10^46.
+        let a = dollars(1_000, 1);
+        let b = dollars(4_000, 3);
+        let c = dollars(2_000, 7);
+        let d = dollars(5_000, 9);
+        // About 1/4 against about 2/5.
+        assert_eq!(compare_ratios(&a, &b, &c, &d), Ok(Ordering::Less));
+        assert_eq!(compare_ratios(&c, &d, &a, &b), Ok(Ordering::Greater));
+        assert_eq!(compare_ratios(&a, &b, &a, &b), Ok(Ordering::Equal));
+        // A million dollars over itself and over twice itself.
+        let million = dollars(1_000_000, 1);
+        let two_million = dollars(2_000_000, 2);
+        assert_eq!(
+            compare_ratios(&million, &two_million, &dec("1"), &dec("2")),
+            Ok(Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn equal_ratios_at_different_scales_are_equal() {
+        assert_eq!(
+            compare_ratios(&dec("1"), &dec("4"), &dec("0.25"), &dec("1")),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_ratios(&dec("0.5"), &dec("1.5"), &dec("3"), &dec("9")),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_ratios(&Decimal::zero(), &dec("3"), &Decimal::zero(), &dec("0.7")),
+            Ok(Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn when_the_integer_quotients_tie_the_remainders_decide() {
+        // 7/3 and 9/4 are both 2 and a rest: 1/3 against 1/4, so 7/3 is above.
+        assert_eq!(
+            compare_ratios(&dec("7"), &dec("3"), &dec("9"), &dec("4")),
+            Ok(Ordering::Greater)
+        );
+        // 0.7/0.3 and 0.9/0.4, the same ratios at scale 1.
+        assert_eq!(
+            compare_ratios(&dec("0.7"), &dec("0.3"), &dec("0.9"), &dec("0.4")),
+            Ok(Ordering::Greater)
+        );
+        // 5/8 and 3/5 tie at 0, the rests turned over (5/3 and 8/5) tie at 1,
+        // and so do the next (5/3 and 3/2); the step after decides: 5/8 is
+        // above 3/5.
+        assert_eq!(
+            compare_ratios(&dec("5"), &dec("8"), &dec("3"), &dec("5")),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_ratios(&dec("3"), &dec("5"), &dec("5"), &dec("8")),
+            Ok(Ordering::Less)
+        );
+        // One rest runs out first: 2/1 against 5/2.
+        assert_eq!(
+            compare_ratios(&dec("2"), &dec("1"), &dec("5"), &dec("2")),
+            Ok(Ordering::Less)
+        );
+    }
+
+    #[test]
+    fn a_ratio_over_zero_is_refused() {
+        assert_eq!(
+            compare_ratios(&dec("1"), &Decimal::zero(), &dec("1"), &dec("2")),
+            Err(DecimalError::OverZero)
+        );
+        assert_eq!(
+            compare_ratios(&dec("1"), &dec("2"), &dec("1"), &Decimal::zero()),
+            Err(DecimalError::OverZero)
+        );
     }
 
     #[test]
@@ -623,6 +792,9 @@ mod tests {
         assert_eq!(dec("0.1").checked_cmp(&dec("0.10")), Ok(Ordering::Equal));
         assert_eq!(dec("0.1").checked_cmp(&dec("0.09")), Ok(Ordering::Greater));
         assert_eq!(dec("2").checked_cmp(&dec("10.5")), Ok(Ordering::Less));
-        assert_eq!(Decimal::zero().checked_cmp(&dec("0.0001")), Ok(Ordering::Less));
+        assert_eq!(
+            Decimal::zero().checked_cmp(&dec("0.0001")),
+            Ok(Ordering::Less)
+        );
     }
 }

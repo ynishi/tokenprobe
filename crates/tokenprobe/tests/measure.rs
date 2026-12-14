@@ -45,8 +45,11 @@ const MAIN_COST: &str = "{\"key\":\"cost_usd_micros\",\"value\":{\"intValue\":10
 // ---- the program ------------------------------------------------------------------
 
 fn core_fixture(path: &str) -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tokenprobe-core/tests/fixtures"))
-        .join(path)
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tokenprobe-core/tests/fixtures"
+    ))
+    .join(path)
 }
 
 fn fresh_dir(name: &str) -> PathBuf {
@@ -308,6 +311,17 @@ fn built(name: &str, events: Events, grandchild: Grandchild) -> (PathBuf, Repo, 
     (ledger, repo, definition)
 }
 
+/// The definition of `built` with `"estimates": "counted"`, written beside it.
+fn counting_estimates(definition: &Path) -> PathBuf {
+    let text = fs::read_to_string(definition).expect("the definition is read");
+    let excluded = "\"estimates\": \"excluded\"";
+    assert!(text.contains(excluded), "the definition excludes estimates");
+    let counting = definition.with_file_name("definition-counting-estimates.json");
+    let text = text.replace(excluded, "\"estimates\": \"counted\"");
+    fs::write(&counting, text).expect("written");
+    counting
+}
+
 fn measured(ledger: &Path, repo: &Repo, definition: &Path, json: bool, extra: &[&str]) -> Run {
     let mut arguments = vec![
         "measure",
@@ -368,8 +382,16 @@ fn a_ledger_that_can_be_trusted_gives_the_measure_as_a_set_with_no_baseline() {
     assert_eq!(set["yield"]["part"], "0.005");
     assert_eq!(set["yield"]["whole"], "0.01");
     assert_eq!(set["yield"]["value"], 0.5);
-    assert!(set["four_summed"]["whole"].as_u64().is_some_and(|whole| whole > 0));
-    assert!(set["output_only"]["whole"].as_u64().is_some_and(|whole| whole > 0));
+    assert!(
+        set["four_summed"]["whole"]
+            .as_u64()
+            .is_some_and(|whole| whole > 0)
+    );
+    assert!(
+        set["output_only"]["whole"]
+            .as_u64()
+            .is_some_and(|whole| whole > 0)
+    );
     assert_eq!(set["baseline"], "not_kept");
     assert_eq!(set["spread"]["sessions_with_share"], 1);
     assert_eq!(set["spread"]["lowest"], set["spread"]["highest"]);
@@ -399,15 +421,18 @@ fn the_text_says_it_is_trusted_and_writes_the_set() {
 fn a_transcript_with_no_events_cannot_be_trusted_for_the_paths_and_the_cost() {
     let (ledger, repo, definition) = built("no-events", Events::None, Grandchild::OnMain);
     let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
-    assert_eq!(reason_kinds(&doc), ["paths_disagree", "cost_absent"]);
+    // A transcript carries no cost, so the range's reported cost is zero too.
+    assert_eq!(
+        reason_kinds(&doc),
+        ["paths_disagree", "cost_absent", "no_cost"]
+    );
     assert_eq!(doc["reasons"][0]["calls"], 4);
     assert_eq!(doc["checks"]["disagreeing"], 4);
 }
 
 #[test]
 fn a_call_with_no_reported_cost_withholds_the_measure() {
-    let (ledger, repo, definition) =
-        built("no-cost", Events::WithoutMainCost, Grandchild::OnMain);
+    let (ledger, repo, definition) = built("no-cost", Events::WithoutMainCost, Grandchild::OnMain);
     let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
     assert_eq!(reason_kinds(&doc), ["cost_absent"]);
     assert_eq!(doc["reasons"][0]["calls"], 1);
@@ -428,8 +453,7 @@ fn an_unreadable_record_withholds_the_measure() {
 
 #[test]
 fn a_ledger_with_no_link_cannot_be_trusted() {
-    let (ledger, repo, definition) =
-        built("no-link", Events::AsTheyAre, Grandchild::NoSightings);
+    let (ledger, repo, definition) = built("no-link", Events::AsTheyAre, Grandchild::NoSightings);
     let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
     assert_eq!(reason_kinds(&doc), ["nothing_judged", "unsettled"]);
     assert_eq!(doc["reasons"][1]["share"]["part"], "0.01");
@@ -452,6 +476,40 @@ fn cost_not_settled_above_a_tenth_withholds_the_measure() {
             .any(|line| line == "measure: none offered, as the figures cannot be trusted")
     );
     assert!(!run.stdout.contains("yield over the reported cost"));
+}
+
+#[test]
+fn links_on_an_estimate_above_a_tenth_withhold_the_measure() {
+    // The commit on main, which the sightings say the main run made, is
+    // corrected to have been made by the grandchild agent instead: a correction
+    // is made after the work, so the link it makes is an estimate, and the
+    // definition counts estimates, so the commit is still judged, now on an
+    // estimate. The three commits stay judged, 1 of them on an estimate, above
+    // a tenth. Every run that has a commit stays settled: the grandchild has two
+    // commits on main, both a yield, and the agent its loss. The main run is
+    // left with no link, but its 0.001 of the 0.01 is a tenth, not above it, so
+    // the cost not settled gives no reason.
+    let (ledger, repo, definition) = built("estimates", Events::AsTheyAre, Grandchild::OnMain);
+    let definition = counting_estimates(&definition);
+    let correction = [
+        "correct",
+        "made",
+        repo.on_main.as_str(),
+        "--session",
+        SESSION,
+        "--agent",
+        GRANDCHILD,
+    ];
+    let said = document(&in_ledger(&ledger, true, &correction), 0);
+    assert_eq!(said["kept"], "new");
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(doc["estimates"], "counted");
+    assert_eq!(reason_kinds(&doc), ["estimate_links"]);
+    assert_eq!(doc["reasons"][0]["links"], 1);
+    assert_eq!(doc["reasons"][0]["judged"], 3);
+    assert_eq!(doc["checks"]["commits_judged"], 3);
+    assert_eq!(doc["checks"]["estimate_links"], 1);
+    assert_eq!(doc["checks"]["unsettled_cost"], "0.001");
 }
 
 #[test]

@@ -1,12 +1,12 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
-//! [`Ledger::hook`], [`Ledger::calls`], [`Ledger::links`],
-//! [`Ledger::outcomes`], [`Ledger::measure`], [`Ledger::correct`], [`Ledger::label`] and [`Ledger::classes`]; it never
-//! builds the
-//! parts or passes
-//! ports itself, so the wiring is written in one place.
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`],
+//! [`Ledger::receive_events`], [`Ledger::hook`], [`Ledger::calls`],
+//! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::measure`],
+//! [`Ledger::correct`], [`Ledger::label`] and [`Ledger::classes`]; it never
+//! builds the parts or passes ports itself, so the wiring is written in one
+//! place.
 //!
 //! ```text
 //! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,

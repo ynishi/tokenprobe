@@ -204,7 +204,6 @@ impl ReasonOutput {
         }
         out
     }
-
 }
 
 /// What the text says of a reason.
@@ -346,7 +345,7 @@ impl SetOutput {
 }
 
 impl MeasureOutput {
-    /// The output of `report`, the measure of a range.
+    /// The output of `measure`, the measure of a range.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
@@ -406,7 +405,9 @@ impl MeasureOutput {
             },
             format!(
                 "bounds: version {}: no call the paths disagree on, nothing absent or unreadable, a commit judged, and at most {} of {} of the commits judged on an estimate and of the reported cost not settled",
-                self.bounds.version, self.bounds.share_at_most.part, self.bounds.share_at_most.whole
+                self.bounds.version,
+                self.bounds.share_at_most.part,
+                self.bounds.share_at_most.whole
             ),
         ];
         self.checks.lines(&mut lines);

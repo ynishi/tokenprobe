@@ -69,10 +69,10 @@ const CLASSES_OPTIONS: RulesOptions = RulesOptions {
 /// named by `--template`, read by the one reader of definitions. `measure`
 /// reads its definition here too.
 pub(super) fn definition_of(
-    definition: Option<&Path>,
-    template: Option<&str>,
+    file: Option<&Path>,
+    template_name: Option<&str>,
 ) -> Result<Definition, CliError> {
-    match (definition, template) {
+    match (file, template_name) {
         (Some(path), None) => Ok(definition_file::read(path)?),
         (None, Some(name)) => {
             let text = template(name).ok_or(CliError::DefinitionChoice)?;

@@ -1,6 +1,6 @@
 //! Measures: whether the figures of a range can be trusted, judged first, and
 //! only then the yield as a set (REQ-28, REQ-29, REQ-31, REQ-32; ADR-25,
-//! ADR-26, ADR-30).
+//! ADR-26, ADR-30, ADR-82).
 //!
 //! ```text
 //! MeasureReport::of(account, reconciliation, unreadable_records)
@@ -9,16 +9,18 @@
 //!   |     tokens or a reported cost absent, unreadable records, commits judged,
 //!   |     links on an estimate, reported cost of the range and of the runs not
 //!   |     settled (unknown + mixed + no link)
-//!   |-- TrustChecks::judge(bounds)  Ok, or every reason it fails, in one order:
+//!   |-- TrustChecks::judge(bounds)  Trusted (the cost of the range, above
+//!   |     zero), or every reason it fails, in one order:
 //!   |     no calls                                  -> no_calls (alone)
 //!   |     a call the paths disagree on              -> paths_disagree
 //!   |     tokens absent / cost absent               -> tokens_absent / cost_absent
 //!   |     an unreadable record                      -> unreadable_records
-//!   |     no commit judged                          -> nothing_judged
+//!   |     no commit of the range judged             -> nothing_judged
 //!   |     links on an estimate above the share      -> estimate_links
 //!   |     reported cost of the range is zero        -> no_cost
 //!   |     cost not settled above the share          -> unsettled
-//!   `-- Offered = Measure(MeasureSet)               when the checks pass
+//!   `-- Offered = Measure(MeasureSet)               Trusted: the yield over
+//!               |                                   the cost it holds
 //!               | Withheld(NonEmpty<Distrust>)      otherwise: no value at all
 //!
 //! MeasureSet: yield over the reported cost (ADR-26), the yield over the four
@@ -38,7 +40,8 @@
 //! - A share is never a float and never divides: a share of a cost is the two
 //!   decimals ([`CostShare`]), a share of a count the two counts ([`Ratio`]),
 //!   and a share over nothing has no value (REQ-31). A bound is compared by
-//!   multiplying across.
+//!   multiplying across; two shares of a cost by
+//!   [`crate::domain::cost::compare_ratios`], which multiplies no two costs.
 //! - One report is of one definition (REQ-32), named by its id, version, day
 //!   and digest; no baseline of another is read, and none is kept (ADR-25).
 //! - The checks are of the same range as the account: the caller gives the
@@ -47,13 +50,15 @@
 //!
 //! # The bounds
 //!
+//! The bounds are decided in ADR-82, version 1 first.
+//!
 //! [`TrustBounds::V1`]: no call where the two paths disagree, no token count or
 //! reported cost absent, no unreadable record, at least one commit judged, and
 //! at most one tenth of the commits judged linked on an estimate and of the
 //! reported cost in runs not settled. One tenth is the most what the checks
 //! cannot vouch for may move a yield, the width ADR-25 asks of a baseline. A
-//! run whose commits are pending is settled for this: the state is what the
-//! definition says of it now.
+//! run whose commits are pending is settled for this (ADR-82): the state is
+//! what the definition says of it now.
 //!
 //! # Errors
 //!
@@ -65,7 +70,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::domain::call::{Standing, Verdict};
-use crate::domain::cost::{Decimal, DecimalError};
+use crate::domain::cost::{Decimal, DecimalError, compare_ratios};
 use crate::domain::ids::SessionId;
 use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::EvidencePolicy;
@@ -125,11 +130,11 @@ impl CostShare {
         &self.whole
     }
 
-    /// How two shares compare, by multiplying across.
+    /// How two shares compare, exactly and with no product of two costs
+    /// ([`compare_ratios`]): a cost with twenty digits after the point times
+    /// another would not fit.
     fn checked_cmp(&self, other: &CostShare) -> Result<Ordering, DecimalError> {
-        let left = self.part.checked_mul(&other.whole)?;
-        let right = other.part.checked_mul(&self.whole)?;
-        left.checked_cmp(&right)
+        compare_ratios(&self.part, &self.whole, &other.part, &other.whole)
     }
 }
 
@@ -159,7 +164,8 @@ impl Fraction {
     }
 
     /// Whether `part` over `whole` is above this fraction, by multiplying
-    /// across.
+    /// across. Each cost is multiplied by a count only, never by another cost,
+    /// so a million dollars with twenty digits after the point fits.
     fn exceeded_by_costs(&self, part: &Decimal, whole: &Decimal) -> Result<bool, DecimalError> {
         let left = part.checked_mul_count(self.denominator)?;
         let right = whole.checked_mul_count(self.numerator)?;
@@ -227,7 +233,8 @@ pub enum Distrust {
         /// The records.
         count: u64,
     },
-    /// No commit is linked to a run of the range, so no cost is attributed.
+    /// No commit of the range is judged. A commit linked to a run with no call
+    /// counts as judged; its cost, being none, changes nothing.
     NothingJudged,
     /// More of the commits judged than the bounds allow are linked on an
     /// estimate.
@@ -245,6 +252,32 @@ pub enum Distrust {
         /// The cost not settled, over the cost of the range.
         share: CostShare,
     },
+}
+
+/// The checks of a range passed: what [`TrustChecks::judge`] gives when no
+/// reason is found, holding the reported cost of the range, which the
+/// judgement found above zero.
+///
+/// It is only made by the judgement, so a share over its cost needs no second
+/// test of zero ([`Trusted::share_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trusted {
+    cost: Decimal,
+}
+
+impl Trusted {
+    /// The reported cost of the range; never zero.
+    pub fn cost(&self) -> &Decimal {
+        &self.cost
+    }
+
+    /// `part` over the reported cost of the range.
+    pub fn share_of(&self, part: Decimal) -> CostShare {
+        CostShare {
+            part,
+            whole: self.cost.clone(),
+        }
+    }
 }
 
 /// What the measurement itself shows over a range (REQ-28).
@@ -325,15 +358,24 @@ impl TrustChecks {
         })
     }
 
-    /// Every reason the checks fail the bounds, in the order of the module
-    /// doc, or nothing when they pass.
+    /// Judges the checks under `bounds`: [`Trusted`], holding the reported
+    /// cost of the range, when they pass, or every reason they fail, in the
+    /// order of the module doc.
+    ///
+    /// This is the one place the cost of the range is tested for zero: a cost
+    /// of zero is [`Distrust::NoCost`], and any other is what [`Trusted`]
+    /// holds.
     ///
     /// # Errors
     ///
-    /// [`MeasureError::Cost`]: a product of the costs does not fit.
-    pub fn judge(&self, bounds: &TrustBounds) -> Result<Option<NonEmpty<Distrust>>, MeasureError> {
+    /// [`MeasureError::Cost`]: a cost multiplied by a count of the bounds does
+    /// not fit.
+    pub fn judge(
+        &self,
+        bounds: &TrustBounds,
+    ) -> Result<Result<Trusted, NonEmpty<Distrust>>, MeasureError> {
         if self.calls == 0 {
-            return Ok(Some(NonEmpty::with_head(Distrust::NoCalls, vec![])));
+            return Ok(Err(NonEmpty::with_head(Distrust::NoCalls, vec![])));
         }
         let mut reasons = Vec::new();
         if self.disagreeing > 0 {
@@ -367,15 +409,28 @@ impl TrustChecks {
                 judged: self.judged,
             });
         }
-        match CostShare::of(self.unsettled_cost.clone(), self.cost.clone()) {
-            None => reasons.push(Distrust::NoCost),
+        // The cost is asked last: its answer is the last reason, or what the
+        // checks hold when no reason is found.
+        let cost = match CostShare::of(self.unsettled_cost.clone(), self.cost.clone()) {
+            None => Err(Distrust::NoCost),
             Some(share) => {
-                if bounds.share.exceeded_by_costs(share.part(), share.whole())? {
-                    reasons.push(Distrust::Unsettled { share });
+                if bounds
+                    .share
+                    .exceeded_by_costs(share.part(), share.whole())?
+                {
+                    Err(Distrust::Unsettled { share })
+                } else {
+                    Ok(Trusted { cost: share.whole })
                 }
             }
-        }
-        Ok(NonEmpty::new(reasons))
+        };
+        Ok(match cost {
+            Ok(trusted) => match NonEmpty::new(reasons) {
+                None => Ok(trusted),
+                Some(reasons) => Err(reasons),
+            },
+            Err(last) => Err(ending_with(reasons, last)),
+        })
     }
 
     /// The calls of the range.
@@ -430,6 +485,19 @@ impl TrustChecks {
     }
 }
 
+/// `reasons` with `last` after them, which is never empty.
+fn ending_with(reasons: Vec<Distrust>, last: Distrust) -> NonEmpty<Distrust> {
+    let mut items = reasons.into_iter();
+    match items.next() {
+        None => NonEmpty::with_head(last, Vec::new()),
+        Some(head) => {
+            let mut tail: Vec<Distrust> = items.collect();
+            tail.push(last);
+            NonEmpty::with_head(head, tail)
+        }
+    }
+}
+
 /// A count of items in memory as a `u64`.
 fn count(items: usize) -> u64 {
     u64::try_from(items).unwrap_or(u64::MAX)
@@ -470,6 +538,14 @@ impl SessionSpread {
         self.range.as_ref()
     }
 
+    /// The sessions with a run in the range, with a share or without: each
+    /// counted once, by the session its runs are summed under.
+    fn sessions(&self) -> u64 {
+        self.with_share.saturating_add(self.without_share)
+    }
+
+    /// The share of each session, its runs summed: the reported cost of its
+    /// runs whose commits are a yield over that of all its runs.
     fn of(account: &OutcomeAccount) -> Result<SessionSpread, MeasureError> {
         let yield_part = OutcomePart::State(OutcomeState::Yield);
         let mut sessions: BTreeMap<&SessionId, (Decimal, Decimal)> = BTreeMap::new();
@@ -595,20 +671,20 @@ impl MeasureSet {
         let all = split.all().totals();
         let yields = split.part(OutcomePart::State(OutcomeState::Yield));
         let yields = yields.totals();
-        let sessions = {
-            let mut seen: Vec<&SessionId> = split.runs().map(|(run, _, _)| run.session()).collect();
-            seen.dedup();
-            count(seen.len())
-        };
+        let spread = SessionSpread::of(account)?;
+        let sessions = spread.sessions();
         Ok(MeasureSet {
             cost_yield,
-            four_summed: Ratio::of(yields.tokens().value().total()?, all.tokens().value().total()?),
+            four_summed: Ratio::of(
+                yields.tokens().value().total()?,
+                all.tokens().value().total()?,
+            ),
             output_only: Ratio::of(
                 yields.tokens().value().output(),
                 all.tokens().value().output(),
             ),
             baseline: Baseline::NotKept,
-            spread: SessionSpread::of(account)?,
+            spread,
             counts: MeasureCounts {
                 commits: checks.judged,
                 sessions,
@@ -623,8 +699,9 @@ impl MeasureSet {
 /// What is offered of a range: the set, or why none is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Offered {
-    /// The checks passed.
-    Measure(MeasureSet),
+    /// The checks passed. The set is boxed: it is many times the size of the
+    /// reasons.
+    Measure(Box<MeasureSet>),
     /// The checks failed, for these reasons; no value is shown.
     Withheld(NonEmpty<Distrust>),
 }
@@ -659,15 +736,14 @@ impl MeasureReport {
     ) -> Result<MeasureReport, MeasureError> {
         let bounds = TrustBounds::V1;
         let checks = TrustChecks::of(account, reconciliation, unreadable_records)?;
-        let yield_cost = cost_of(account.runs().part(OutcomePart::State(OutcomeState::Yield)));
         let offered = match checks.judge(&bounds)? {
-            Some(reasons) => Offered::Withheld(reasons),
-            // The checks refuse a range whose cost is zero, so the share has a
-            // whole; were it ever made without one, it is withheld for that.
-            None => match CostShare::of(yield_cost, checks.cost.clone()) {
-                Some(share) => Offered::Measure(MeasureSet::of(account, &checks, share)?),
-                None => Offered::Withheld(NonEmpty::with_head(Distrust::NoCost, vec![])),
-            },
+            Err(reasons) => Offered::Withheld(reasons),
+            Ok(trusted) => {
+                let yield_cost =
+                    cost_of(account.runs().part(OutcomePart::State(OutcomeState::Yield)));
+                let share = trusted.share_of(yield_cost);
+                Offered::Measure(Box::new(MeasureSet::of(account, &checks, share)?))
+            }
         };
         Ok(MeasureReport {
             definition: account.definition().clone(),
@@ -713,6 +789,22 @@ impl MeasureReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::call::{Calls, Received};
+    use crate::domain::commit::CommitHash;
+    use crate::domain::commit::fixtures::{commit, made};
+    use crate::domain::kind::{EventKind, KindLabel};
+    use crate::domain::link::correction::Corrections;
+    use crate::domain::link::links::fixtures::{
+        adding, agent_run, identified, kept_sightings, seen, succeeded,
+    };
+    use crate::domain::link::sighting::SightingContent;
+    use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::observation::{RunRef, SeenRun};
+    use crate::domain::outcome::{
+        Answer, Condition, Definition, DefinitionDigest, DefinitionId, DefinitionVersion, Presence,
+        PullRequestState, RefName, Rule,
+    };
+    use crate::domain::price::{Pricing, TableDate};
 
     fn dec(text: &str) -> Decimal {
         text.parse().expect("a decimal")
@@ -736,16 +828,28 @@ mod tests {
     }
 
     fn reasons(checks: &TrustChecks) -> Vec<Distrust> {
-        checks
-            .judge(&TrustBounds::V1)
-            .expect("fits")
-            .map(|reasons| reasons.as_slice().to_vec())
-            .unwrap_or_default()
+        match checks.judge(&TrustBounds::V1).expect("fits") {
+            Ok(_) => vec![],
+            Err(reasons) => reasons.as_slice().to_vec(),
+        }
     }
 
     #[test]
     fn checks_within_the_bounds_give_no_reason() {
         assert_eq!(reasons(&passing()), vec![]);
+    }
+
+    #[test]
+    fn checks_that_pass_hold_the_cost_of_the_range_and_share_over_it() {
+        let trusted = passing()
+            .judge(&TrustBounds::V1)
+            .expect("fits")
+            .expect("the checks pass");
+        assert_eq!(trusted.cost(), &dec("1"));
+        assert_eq!(
+            trusted.share_of(dec("0.4")),
+            CostShare::of(dec("0.4"), dec("1")).expect("a whole")
+        );
     }
 
     #[test]
@@ -781,14 +885,24 @@ mod tests {
     }
 
     #[test]
-    fn no_commit_judged_is_a_reason_and_the_estimate_share_is_not_asked() {
+    fn no_commit_judged_leaves_all_the_cost_unsettled_and_the_estimate_share_is_not_asked() {
+        // With nothing judged every run has no link, so all the cost of the
+        // range is not settled.
         let checks = TrustChecks {
             judged: 0,
             estimate_links: 0,
-            unsettled_cost: dec("0"),
+            unsettled_cost: dec("1"),
             ..passing()
         };
-        assert_eq!(reasons(&checks), vec![Distrust::NothingJudged]);
+        assert_eq!(
+            reasons(&checks),
+            vec![
+                Distrust::NothingJudged,
+                Distrust::Unsettled {
+                    share: CostShare::of(dec("1"), dec("1")).expect("a whole")
+                },
+            ]
+        );
     }
 
     #[test]
@@ -846,13 +960,72 @@ mod tests {
     }
 
     #[test]
-    fn shares_compare_by_multiplying_across() {
+    fn shares_compare_by_value() {
         let quarter = CostShare::of(dec("1"), dec("4")).expect("a whole");
         let third = CostShare::of(dec("0.5"), dec("1.5")).expect("a whole");
         let also_quarter = CostShare::of(dec("0.25"), dec("1")).expect("a whole");
         assert_eq!(quarter.checked_cmp(&third), Ok(Ordering::Less));
         assert_eq!(third.checked_cmp(&quarter), Ok(Ordering::Greater));
         assert_eq!(quarter.checked_cmp(&also_quarter), Ok(Ordering::Equal));
+    }
+
+    /// A whole number of dollars at scale 20, as `cost_usd` reports them:
+    /// `whole`, then twenty digits after the point, the last one `last`.
+    fn dollars(whole: u64, last: u8) -> Decimal {
+        dec(&format!("{whole}.{}{last}", "0".repeat(19)))
+    }
+
+    #[test]
+    fn shares_of_whole_dollars_at_scale_20_compare_without_overflow() {
+        // A product of two of these costs would be about 10^46.
+        let quarter = CostShare::of(dollars(1_000, 1), dollars(4_000, 3)).expect("a whole");
+        let two_fifths = CostShare::of(dollars(2_000, 7), dollars(5_000, 9)).expect("a whole");
+        assert_eq!(quarter.checked_cmp(&two_fifths), Ok(Ordering::Less));
+        assert_eq!(two_fifths.checked_cmp(&quarter), Ok(Ordering::Greater));
+        assert_eq!(quarter.checked_cmp(&quarter), Ok(Ordering::Equal));
+    }
+
+    #[test]
+    fn equal_shares_at_different_scales_compare_equal() {
+        let tiny = format!("0.{}", "0".repeat(19));
+        let quarter = CostShare::of(dec("1"), dec("4")).expect("a whole");
+        let tiny_quarter =
+            CostShare::of(dec(&format!("{tiny}1")), dec(&format!("{tiny}4"))).expect("a whole");
+        assert_eq!(quarter.checked_cmp(&tiny_quarter), Ok(Ordering::Equal));
+        assert_eq!(tiny_quarter.checked_cmp(&quarter), Ok(Ordering::Equal));
+    }
+
+    #[test]
+    fn shares_whose_integer_quotients_tie_are_told_apart_by_the_rests() {
+        // 7/3 and 9/4 are both 2 and a rest; 1/3 is above 1/4.
+        let seven_thirds = CostShare::of(dollars(7, 7), dollars(3, 3)).expect("a whole");
+        let nine_quarters = CostShare::of(dec("9"), dec("4")).expect("a whole");
+        assert_eq!(
+            seven_thirds.checked_cmp(&nine_quarters),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(nine_quarters.checked_cmp(&seven_thirds), Ok(Ordering::Less));
+    }
+
+    #[test]
+    fn a_bound_on_costs_of_a_million_dollars_at_scale_20_fits() {
+        let share = TrustBounds::V1.share();
+        let whole = dec(&format!("1000000.{}1", "0".repeat(18)));
+        // Exactly a tenth of the whole, and a little above it.
+        assert_eq!(
+            share.exceeded_by_costs(&dollars(100_000, 1), &whole),
+            Ok(false)
+        );
+        assert_eq!(
+            share.exceeded_by_costs(&dollars(100_000, 2), &whole),
+            Ok(true)
+        );
+        let checks = TrustChecks {
+            cost: whole.clone(),
+            unsettled_cost: dollars(100_000, 1),
+            ..passing()
+        };
+        assert_eq!(reasons(&checks), vec![]);
     }
 
     #[test]
@@ -863,5 +1036,225 @@ mod tests {
             (bounds.share().numerator(), bounds.share().denominator()),
             (1, 10)
         );
+    }
+
+    // ---- from the facts ---------------------------------------------------
+
+    /// A ledger with one call seen by the events in each run, `(session,
+    /// place, reported cost)`.
+    fn costed(calls: &[(&str, RunRef, &str)]) -> Calls {
+        let stored = calls.iter().zip(1u128..).map(|((session, run, cost), n)| {
+            let spec = FactSpec::event(&format!("r{n}"))
+                .session(session)
+                .run(run.clone())
+                .cost(cost);
+            Received::new(spec.observation(n), |_| EventKind::NotStated)
+        });
+        Calls::from_evidence(stored, Vec::new()).expect("no duplicate key")
+    }
+
+    /// A sighting that records commit `byte` for `run`.
+    fn record(byte: u8, run: &SeenRun, id: &str) -> SightingContent {
+        identified(
+            run,
+            id,
+            succeeded(&[byte]),
+            adding(vec![made(Some(2), byte)]),
+        )
+    }
+
+    /// A revert of main is a loss, a merged pull request a yield, an open one
+    /// pending, and pending otherwise.
+    fn by_pull_request() -> Definition {
+        Definition::new(
+            DefinitionRef::new(
+                DefinitionId::try_from("test").expect("valid"),
+                DefinitionVersion::try_from("1").expect("valid"),
+                TableDate::new(20_800).expect("in range"),
+                DefinitionDigest::from_sha256(&[7; 32]),
+            ),
+            EvidencePolicy::RecordsOnly,
+            vec![
+                Rule::new(
+                    Condition::Reverted(RefName::try_from("refs/heads/main").expect("valid")),
+                    OutcomeState::Loss,
+                ),
+                Rule::new(
+                    Condition::PullRequest(PullRequestState::Merged),
+                    OutcomeState::Yield,
+                ),
+                Rule::new(
+                    Condition::PullRequest(PullRequestState::Open),
+                    OutcomeState::Pending,
+                ),
+            ],
+            OutcomeState::Pending,
+        )
+        .expect("rows")
+    }
+
+    fn present(_: &CommitHash) -> Presence {
+        Presence::Present
+    }
+
+    fn account_of(
+        calls: Calls,
+        sightings: Vec<SightingContent>,
+        ask: impl FnMut(&CommitHash, &Condition) -> Answer,
+    ) -> OutcomeAccount {
+        OutcomeAccount::of(
+            calls,
+            &kept_sightings(sightings),
+            &Corrections::default(),
+            &by_pull_request(),
+            None,
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(9),
+            present,
+            ask,
+        )
+        .expect("fits")
+    }
+
+    #[test]
+    fn a_reconciliation_of_another_number_of_calls_is_refused() {
+        let calls = costed(&[("s1", RunRef::Main, "1"), ("s2", RunRef::Main, "1")]);
+        let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
+        let other = costed(&[("s1", RunRef::Main, "1")]);
+        assert_eq!(
+            TrustChecks::of(&account, &Reconciliation::of(&other), 0),
+            Err(MeasureError::Range {
+                reconciled: 1,
+                split: 2
+            })
+        );
+    }
+
+    #[test]
+    fn the_calls_that_disagree_are_those_missing_from_a_path_or_disagreeing() {
+        let both = FactSpec::event("r1");
+        let both_seen = FactSpec::transcript("m1", "r1");
+        let events_only = FactSpec::event("r2");
+        let record_only = FactSpec::transcript("m3", "r3");
+        let differing = FactSpec::event("r4");
+        let differing_seen = FactSpec::transcript("m4", "r4").tokens(11, 5, 3, 2);
+        let outside = FactSpec::event("r5");
+        let stored = vec![
+            Received::new(both.observation(1), |_| EventKind::NotStated),
+            Received::new(both_seen.observation(2), |_| EventKind::NotStated),
+            Received::new(events_only.observation(3), |_| EventKind::NotStated),
+            Received::new(record_only.observation(4), |_| EventKind::NotStated),
+            Received::new(differing.observation(5), |_| EventKind::NotStated),
+            Received::new(differing_seen.observation(6), |_| EventKind::NotStated),
+            Received::new(outside.observation(7), |_| {
+                EventKind::Unrecorded(KindLabel::new("outside"))
+            }),
+        ];
+        let calls = Calls::from_evidence(stored, Vec::new()).expect("no duplicate key");
+        let reconciliation = Reconciliation::of(&calls);
+        let standings = reconciliation.standings();
+        for standing in [
+            Standing::Agrees,
+            Standing::MissingFromRecord,
+            Standing::MissingFromEvents,
+            Standing::Disagrees,
+            Standing::OutsideRecord,
+        ] {
+            assert_eq!(standings.get(standing), 1, "{standing:?}");
+        }
+        let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
+        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        assert_eq!(checks.calls(), 5);
+        // Missing from the record, missing from the events and disagreeing;
+        // the call outside the record is not counted.
+        assert_eq!(checks.disagreeing(), 3);
+    }
+
+    #[test]
+    fn unsettled_cost_is_unknown_mixed_and_unlinked_and_not_pending_or_loss() {
+        let calls = costed(&[
+            ("s1", RunRef::Main, "1"),
+            ("s2", RunRef::Main, "2"),
+            ("s3", RunRef::Main, "4"),
+            ("s4", RunRef::Main, "8"),
+            ("s5", RunRef::Main, "16"),
+            ("s6", RunRef::Main, "32"),
+        ]);
+        let sightings = vec![
+            record(3, &seen("s1"), "t1"),
+            record(4, &seen("s2"), "t2"),
+            record(5, &seen("s3"), "t3"),
+            record(6, &seen("s4"), "t4"),
+            record(7, &seen("s5"), "t5"),
+            record(8, &seen("s5"), "t6"),
+        ];
+        let merged = Condition::PullRequest(PullRequestState::Merged);
+        let open = Condition::PullRequest(PullRequestState::Open);
+        let reconciliation = Reconciliation::of(&calls);
+        let account = account_of(calls, sightings, |hash, condition| {
+            let is = |byte: u8| *hash == commit(byte);
+            if is(6) {
+                return Answer::Unreadable("not read".to_owned());
+            }
+            let holds = ((is(3) || is(7)) && *condition == merged)
+                || ((is(4) || is(8)) && matches!(condition, Condition::Reverted(_)))
+                || (is(5) && *condition == open);
+            if holds {
+                Answer::Holds(Strength::Record)
+            } else {
+                Answer::DoesNotHold
+            }
+        });
+        let parts: Vec<OutcomePart> = account.runs().runs().map(|(_, part, _)| part).collect();
+        assert_eq!(
+            parts,
+            vec![
+                OutcomePart::State(OutcomeState::Yield),
+                OutcomePart::State(OutcomeState::Loss),
+                OutcomePart::State(OutcomeState::Pending),
+                OutcomePart::State(OutcomeState::Unknown),
+                OutcomePart::Mixed,
+                OutcomePart::NoLink,
+            ]
+        );
+        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        assert_eq!(checks.cost(), &dec("63"));
+        // Unknown 8, mixed 16 and no link 32; pending (ADR-82) and loss are
+        // settled.
+        assert_eq!(checks.unsettled_cost(), &dec("56"));
+    }
+
+    #[test]
+    fn the_spread_sums_the_runs_of_a_session_and_counts_each_session_once() {
+        let calls = costed(&[
+            ("s1", RunRef::Main, "1"),
+            ("s1", agent_run("a1", None), "3"),
+            ("s2", RunRef::Main, "2"),
+            ("s3", RunRef::Main, "0"),
+        ]);
+        let sightings = vec![record(3, &seen("s1"), "t1"), record(4, &seen("s2"), "t2")];
+        let merged = Condition::PullRequest(PullRequestState::Merged);
+        let reconciliation = Reconciliation::of(&calls);
+        let account = account_of(calls, sightings, |_, condition| {
+            if *condition == merged {
+                Answer::Holds(Strength::Record)
+            } else {
+                Answer::DoesNotHold
+            }
+        });
+        let spread = SessionSpread::of(&account).expect("fits");
+        // s1: its main run a yield of 1, its agent's run not linked, 3: 1 of 4.
+        // s2: 2 of 2. s3: a cost of zero, so no share.
+        assert_eq!(spread.with_share(), 2);
+        assert_eq!(spread.without_share(), 1);
+        let lowest = CostShare::of(dec("1"), dec("4")).expect("a whole");
+        let highest = CostShare::of(dec("2"), dec("2")).expect("a whole");
+        assert_eq!(spread.range(), Some(&(lowest, highest)));
+        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        let share = CostShare::of(dec("3"), dec("6")).expect("a whole");
+        let set = MeasureSet::of(&account, &checks, share).expect("fits");
+        assert_eq!(set.counts().sessions(), 3);
+        assert_eq!(set.counts().calls(), 4);
+        assert_eq!(set.spread(), &spread);
     }
 }

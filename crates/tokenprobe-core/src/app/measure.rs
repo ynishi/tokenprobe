@@ -22,7 +22,10 @@
 //!   [`Calls::of_session`] chooses it, which is the range the account splits.
 //! - No price table is read: the yield is over the reported cost (ADR-26), and
 //!   a cost computed from a table is not a figure of the measure.
-//! - Nothing is judged here and nothing is written (REQ-17).
+//! - No decision is made here: the commits are judged by
+//!   [`OutcomeAccount::of`](crate::domain::outcome::OutcomeAccount::of)
+//!   (through `outcomes::judge`) and trust by [`MeasureReport::of`]; nothing
+//!   is written (REQ-17).
 //!
 //! # Errors
 //!
@@ -69,17 +72,16 @@ pub fn measure(
     definition: &Definition,
 ) -> Result<MeasureReport, ReadMeasureError> {
     let outcomes = &ports.outcomes;
-    let every_call = calls(outcomes.store, outcomes.differing, outcomes.kinds, &Scope::All)
-        .map_err(ReadOutcomesError::from)?
-        .into_calls();
+    let every_call = calls(
+        outcomes.store,
+        outcomes.differing,
+        outcomes.kinds,
+        &Scope::All,
+    )
+    .map_err(ReadOutcomesError::from)?
+    .into_calls();
     let reconciliation = reconciled(&every_call, scope);
-    let account = judge(
-        outcomes,
-        every_call,
-        scope,
-        definition,
-        &Pricing::NoTable,
-    )?;
+    let account = judge(outcomes, every_call, scope, definition, &Pricing::NoTable)?;
     let unreadable = ports
         .unreadable
         .count()
@@ -104,7 +106,9 @@ mod tests {
     };
     use crate::app::ports::hook::SightingRecord;
     use crate::app::ports::outcome::RepositoryEvidence;
-    use crate::app::ports::{AdapterId, Envelope, KindSource, ProviderVersion};
+    use crate::app::ports::{
+        AdapterId, ClockError, Envelope, InputDigest, KindSource, ProviderVersion, UnreadableInput,
+    };
     use crate::domain::commit::CommitHash;
     use crate::domain::commit::fixtures::made;
     use crate::domain::ids::SessionId;
@@ -205,6 +209,16 @@ mod tests {
         unreadable: &FakeUnreadable,
         scope: &Scope,
     ) -> Result<MeasureReport, ReadMeasureError> {
+        let clock = FixedClock(Ok(Timestamp::from_unix_nanos(42)));
+        read_at(store, unreadable, scope, &clock)
+    }
+
+    fn read_at(
+        store: &FakeStore,
+        unreadable: &FakeUnreadable,
+        scope: &Scope,
+        clock: &FixedClock,
+    ) -> Result<MeasureReport, ReadMeasureError> {
         let kinds = FakeKinds::new(KindSource::new(
             AdapterId::new("fake-kinds", "1").expect("valid"),
             ProviderVersion::new("fake-provider 1").expect("valid"),
@@ -217,7 +231,7 @@ mod tests {
                 kinds: &kinds,
                 sightings: &sightings,
                 corrections: &FakeCorrectionStore::default(),
-                clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
+                clock,
                 repository: &OnMain,
                 pull_requests: None,
             },
@@ -228,8 +242,8 @@ mod tests {
 
     #[test]
     fn a_call_both_paths_agree_on_gives_the_measure_as_a_set() {
-        let report = read(&store(true, false), &FakeUnreadable::default(), &Scope::All)
-            .expect("measured");
+        let report =
+            read(&store(true, false), &FakeUnreadable::default(), &Scope::All).expect("measured");
         assert_eq!(report.definition().id().as_str(), "t");
         assert_eq!(report.judged_at(), Timestamp::from_unix_nanos(42));
         assert_eq!(report.checks().agreement(), Ratio::of(1, 1));
@@ -250,8 +264,8 @@ mod tests {
 
     #[test]
     fn a_call_the_events_did_not_see_withholds_the_measure() {
-        let report = read(&store(true, true), &FakeUnreadable::default(), &Scope::All)
-            .expect("measured");
+        let report =
+            read(&store(true, true), &FakeUnreadable::default(), &Scope::All).expect("measured");
         let Offered::Withheld(reasons) = report.offered() else {
             panic!("the checks fail: {:?}", report.offered());
         };
@@ -286,5 +300,42 @@ mod tests {
         let error = read(&store(true, false), &FakeUnreadable::failing(), &Scope::All)
             .expect_err("the count fails");
         assert!(matches!(error, ReadMeasureError::Unreadable(_)));
+    }
+
+    #[test]
+    fn an_unreadable_record_in_the_ledger_withholds_the_measure() {
+        let unreadable = FakeUnreadable::default();
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        unreadable
+            .record(
+                &UnreadableInput::new(digest, 12, "why".to_owned()),
+                &envelope(),
+            )
+            .expect("recorded");
+        let report = read(&store(true, false), &unreadable, &Scope::All).expect("measured");
+        let Offered::Withheld(reasons) = report.offered() else {
+            panic!("the checks fail: {:?}", report.offered());
+        };
+        assert!(
+            reasons
+                .as_slice()
+                .contains(&Distrust::UnreadableRecords { count: 1 })
+        );
+    }
+
+    #[test]
+    fn a_read_of_outcomes_that_fails_is_an_error() {
+        let clock = FixedClock(Err(ClockError::BeforeEpoch));
+        let error = read_at(
+            &store(true, false),
+            &FakeUnreadable::default(),
+            &Scope::All,
+            &clock,
+        )
+        .expect_err("the clock fails");
+        assert!(matches!(
+            error,
+            ReadMeasureError::Outcomes(ReadOutcomesError::Clock(_))
+        ));
     }
 }

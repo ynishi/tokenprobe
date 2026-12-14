@@ -18,7 +18,7 @@
 //!                             │            --template NAME --print ─> the template (no ledger)
 //!                             │            --classes FILE | --classes-template NAME
 //!                             │              ─> Ledger::classes ─> KindStates::of(classes, outcomes)
-//!                             ├─ measure: --definition FILE | --template NAME, --github, --repository
+//!                             ├─ measure: --definition FILE | --template NAME, --session, --github, --repository
 //!                             │            ─> Ledger::measure ─> MeasureReport ─> MeasureOutput
 //!                             │            (exit 1 when the figures cannot be trusted)
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
