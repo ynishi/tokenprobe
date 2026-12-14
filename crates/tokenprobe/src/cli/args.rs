@@ -155,6 +155,39 @@ pub(crate) enum Command {
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
         classes_template: Option<String>,
     },
+    /// Judge first whether the figures can be trusted (how the two paths
+    /// agree, what is missing, how the commits are linked, how much cost is not
+    /// settled), and only when they can, report the yield over the reported cost
+    /// as a set: beside it the yield over tokens, the baseline, the spread over
+    /// sessions, the counts, and the definition and bounds it was judged under.
+    /// When they cannot, it says why and gives no yield. The commits are judged
+    /// as `outcomes` judges them. The ledger must exist; import creates it.
+    Measure {
+        /// The outcome definition you wrote. Its form is described in the
+        /// documentation.
+        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        definition: Option<PathBuf>,
+
+        /// Judge under a template tokenprobe ships instead of a file:
+        /// merged-pull-request, default-branch or tag.
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
+        template: Option<String>,
+
+        /// Measure one session only, by its id: its calls, and the commits that
+        /// a sighting of that session claims, judged over the whole ledger.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+
+        /// The local repository the commits are looked for in. Without it, the
+        /// current directory.
+        #[arg(long, value_name = "DIR")]
+        repository: Option<PathBuf>,
+
+        /// Ask GitHub, through your own `gh`, as `outcomes --github` does.
+        /// Without it nothing is sent.
+        #[arg(long, value_name = "OWNER/NAME")]
+        github: Option<String>,
+    },
     /// Give a session a word for its kind of work, such as fix or research,
     /// which the rules of `classes` can read. It is a new fact that follows the
     /// last label of the session, which is the one that counts; nothing is

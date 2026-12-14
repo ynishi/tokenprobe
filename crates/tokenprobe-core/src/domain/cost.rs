@@ -13,6 +13,9 @@
 //!
 //! price per million tokens --scaled_down(6)--> price per token
 //! price per token --checked_mul_count(tokens)--> amount
+//!
+//! a --checked_mul(b)--> a × b        exact; the scales add
+//! a --checked_cmp(b)--> Ordering     the digits lined up as for a sum
 //! ```
 //!
 //! Invariants: a [`Decimal`] is unsigned and held as an integer count of
@@ -51,6 +54,7 @@
 //!   [`PRICE_SCALE_LIMIT`] digits after the point. Prices are refused, never
 //!   rounded; write the price with fewer digits.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
@@ -168,6 +172,28 @@ impl Decimal {
             .checked_mul(u128::from(count))
             .ok_or(DecimalError::Overflow)?;
         Ok(Self::normalized(mantissa, self.scale))
+    }
+
+    /// Multiplies two decimals exactly: the digits multiplied, the scales
+    /// added. A share of one cost in another is compared through it, never
+    /// through a division (see [`crate::domain::measure`]).
+    pub fn checked_mul(&self, other: &Decimal) -> Result<Decimal, DecimalError> {
+        let mantissa = self
+            .mantissa
+            .checked_mul(other.mantissa)
+            .ok_or(DecimalError::Overflow)?;
+        let scale = self
+            .scale
+            .checked_add(other.scale)
+            .ok_or(DecimalError::Overflow)?;
+        Ok(Self::normalized(mantissa, scale))
+    }
+
+    /// How the two values compare, after lining up their digits as a sum does.
+    /// It is an error only when the digits do not fit at the larger scale.
+    pub fn checked_cmp(&self, other: &Decimal) -> Result<Ordering, DecimalError> {
+        let scale = self.scale.max(other.scale);
+        Ok(self.at_scale(scale)?.cmp(&other.at_scale(scale)?))
     }
 }
 
@@ -581,5 +607,22 @@ mod tests {
         let wide = "9".repeat(38).parse::<Decimal>().expect("fits");
         assert_eq!(wide.checked_mul_count(10), Err(DecimalError::Overflow));
         assert!(wide.checked_mul_count(3).is_ok());
+    }
+
+    #[test]
+    fn two_decimals_multiply_exactly_with_their_scales_added() {
+        assert_eq!(dec("0.5").checked_mul(&dec("0.25")), Ok(dec("0.125")));
+        assert_eq!(dec("2.5").checked_mul(&dec("4")), Ok(dec("10")));
+        assert_eq!(dec("0").checked_mul(&dec("0.001")), Ok(Decimal::zero()));
+        let wide = "9".repeat(38).parse::<Decimal>().expect("fits");
+        assert_eq!(wide.checked_mul(&dec("10")), Err(DecimalError::Overflow));
+    }
+
+    #[test]
+    fn decimals_compare_by_value_whatever_their_scales() {
+        assert_eq!(dec("0.1").checked_cmp(&dec("0.10")), Ok(Ordering::Equal));
+        assert_eq!(dec("0.1").checked_cmp(&dec("0.09")), Ok(Ordering::Greater));
+        assert_eq!(dec("2").checked_cmp(&dec("10.5")), Ok(Ordering::Less));
+        assert_eq!(Decimal::zero().checked_cmp(&dec("0.0001")), Ok(Ordering::Less));
     }
 }

@@ -39,6 +39,7 @@ use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{
     Clock, ClockError, CorrectionStore, DifferingLog, FactStore, KindReader, Scope,
 };
+use crate::domain::call::Calls;
 use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount};
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
@@ -91,6 +92,19 @@ pub fn outcomes(
     pricing: &Pricing<'_>,
 ) -> Result<OutcomeAccount, ReadOutcomesError> {
     let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
+    judge(ports, every_call, scope, definition, pricing)
+}
+
+/// What [`outcomes`] gives, from `every_call` the caller has read already (the
+/// ledger's whole, as for `outcomes`), so that `measure` reads the calls once
+/// and reconciles the same calls the account splits.
+pub(crate) fn judge(
+    ports: &OutcomePorts<'_>,
+    every_call: Calls,
+    scope: &Scope,
+    definition: &Definition,
+    pricing: &Pricing<'_>,
+) -> Result<OutcomeAccount, ReadOutcomesError> {
     let every_sighting = read_sightings(ports.sightings)?;
     let every_correction = read_corrections(ports.corrections)?;
     let judged_at = ports.clock.now()?;

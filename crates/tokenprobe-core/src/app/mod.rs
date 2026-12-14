@@ -48,6 +48,10 @@
 //!   definition, to [`crate::domain::outcome::OutcomeAccount::of`], routing
 //!   each row's question to the repository or the pull request evidence
 //!   ([`ports::outcome`]); a row whose reader is not given is off.
+//! - [`measure`]: read the calls once, reconcile those of the range, judge
+//!   them as [`outcomes`] does, count the unreadable records
+//!   ([`ports::UnreadableLog`]), and hand the three to
+//!   [`crate::domain::measure::MeasureReport::of`].
 //! - [`label`]: give a session a word for its kind of work, as a label that
 //!   follows the last label of the session, and read the labels back as one
 //!   chain for each session ([`ports::LabelStore`]).
@@ -68,6 +72,7 @@ pub mod ingest;
 mod intake;
 pub mod label;
 pub mod links;
+pub mod measure;
 pub mod outcomes;
 pub mod ports;
 pub mod receive;

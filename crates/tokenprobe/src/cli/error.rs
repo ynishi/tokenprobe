@@ -16,8 +16,8 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `correct`,
-//!   `label`, `classes` or `export` was pointed at a directory that does not
+//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `measure`,
+//!   `correct`, `label`, `classes` or `export` was pointed at a directory that does not
 //!   exist. Run `import`,
 //!   which creates the ledger, or check the path.
 //! - `Check`: whether the directory exists could not be told (permissions on
@@ -41,9 +41,13 @@
 //! - `Outcomes`: the same of what `outcomes` reads, as `Links`, or the clock
 //!   that gives the time of the judgement. Evidence that cannot be read is not
 //!   an error: the commit is `unknown`, with the reason.
+//! - `Measure`: the same of what `measure` reads, as `Outcomes`, or the count
+//!   of unreadable records, or a sum of the measure that does not fit. Figures
+//!   that cannot be trusted are not an error: the answer is no, with the
+//!   reasons, and the code is 1.
 //! - `Definition`: the file given to `--definition` cannot be read, or is not an
 //!   outcome definition. The message names the file and the member.
-//! - `DefinitionChoice`: `outcomes` was given neither `--definition` nor
+//! - `DefinitionChoice`: `outcomes` or `measure` was given neither `--definition` nor
 //!   `--template`, or both.
 //! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
 //! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
@@ -127,6 +131,7 @@ use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::label::LabelError;
 use tokenprobe::app::links::ReadLinksError;
+use tokenprobe::app::measure::ReadMeasureError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
@@ -197,6 +202,9 @@ pub(crate) enum CliError {
     /// The outcomes cannot be worked out from the ledger.
     #[error("the ledger's outcomes cannot be worked out")]
     Outcomes(#[source] ReadOutcomesError),
+    /// The measure cannot be worked out from the ledger.
+    #[error("the ledger's measure cannot be worked out")]
+    Measure(#[source] ReadMeasureError),
     /// The outcome definition cannot be read or is not valid. The error says it
     /// whole.
     #[error(transparent)]

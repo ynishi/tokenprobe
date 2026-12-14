@@ -47,6 +47,9 @@
 //!    `-- classify                  rules of classification, each call's kind and
 //!                                  share, the calls split by each, and the states
 //!                                  of commits by the kind of their run
+//! outcome reconcile cost
+//!    `-- measure                   whether the figures of a range can be
+//!                                  trusted, judged first, and the yield as a set
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -92,7 +95,8 @@
 //! ([`totals::Totals::split_calls`]), whether the labels of a session are one
 //! chain ([`label::Labels::new`]), whether a label is accepted
 //! ([`label::AdmittedLabel::of`]), and which kind and share a call has
-//! ([`classify::ClassRules::classify`]). The totals and the
+//! ([`classify::ClassRules::classify`]), and whether the figures of a range can
+//! be trusted ([`measure::TrustChecks::judge`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -111,6 +115,7 @@ pub mod kind;
 pub mod label;
 pub mod link;
 pub mod link_account;
+pub mod measure;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;

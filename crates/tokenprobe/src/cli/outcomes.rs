@@ -66,9 +66,13 @@ const CLASSES_OPTIONS: RulesOptions = RulesOptions {
 };
 
 /// The definition asked for: the file given to `--definition`, or the template
-/// named by `--template`, read by the one reader of definitions.
-fn definition_of(asked: &Asked<'_>) -> Result<Definition, CliError> {
-    match (asked.definition, asked.template) {
+/// named by `--template`, read by the one reader of definitions. `measure`
+/// reads its definition here too.
+pub(super) fn definition_of(
+    definition: Option<&Path>,
+    template: Option<&str>,
+) -> Result<Definition, CliError> {
+    match (definition, template) {
         (Some(path), None) => Ok(definition_file::read(path)?),
         (None, Some(name)) => {
             let text = template(name).ok_or(CliError::DefinitionChoice)?;
@@ -95,7 +99,7 @@ pub(super) fn run(
         return Ok(Finished::done(text.to_owned()));
     }
     let session = parse_session(asked.session)?;
-    let definition = definition_of(asked)?;
+    let definition = definition_of(asked.definition, asked.template)?;
     let rules = rules_of(
         asked.classes,
         asked.classes_template,

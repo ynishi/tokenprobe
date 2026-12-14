@@ -1,0 +1,480 @@
+//! `tokenprobe measure`, run as a program over a ledger and a repository the
+//! test builds: the session record of the core's synthetic case `nested`
+//! imported with the command itself, its events received into the ledger by
+//! the core called from the test (so that no `listen` has to run), a repository
+//! made with the real `git` in a temporary directory, and the commit sightings
+//! a hook keeps, naming that repository's commits, written by the core from
+//! the test (#74).
+//!
+//! The case has one session of three runs: the main run (one call, a reported
+//! cost of 0.001), an agent (two calls, 0.005) and the agent that agent started
+//! (one call, 0.004).
+#![cfg(feature = "cli")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use serde_json::Value;
+use tokenprobe::app::ports::AdapterId;
+use tokenprobe::app::ports::hook::SightingStore;
+use tokenprobe::domain::commit::{
+    Candidate, CommitHash, EntryKind, HashLookup, JournalEntry, ObjectHash, ShortHash,
+};
+use tokenprobe::domain::ids::{AgentId, SessionId, ToolCallId};
+use tokenprobe::domain::journal::{
+    HeadMarks, JournalId, JournalMark, JournalPlace, JournalsNow, Position, Tail,
+};
+use tokenprobe::domain::link::sighting::{
+    CallEnd, CallSpan, CommitSighting, Printed, SightedCall, SightingContent,
+};
+use tokenprobe::domain::nonempty::NonEmpty;
+use tokenprobe::domain::observation::{SeenPlace, SeenRun};
+use tokenprobe::domain::time::Timestamp;
+use tokenprobe::infra::fact_store::files::FileLedger;
+use tokenprobe::infra::ledger::open;
+
+const SESSION: &str = "e1000000-0000-4000-8000-000000000000";
+const AGENT: &str = "a0123456789abcdef";
+const GRANDCHILD: &str = "a1111111111111111";
+
+/// The cost attribute of the main run's call in the events of the case.
+const MAIN_COST: &str = "{\"key\":\"cost_usd_micros\",\"value\":{\"intValue\":1000}},\n";
+
+// ---- the program ------------------------------------------------------------------
+
+fn core_fixture(path: &str) -> PathBuf {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tokenprobe-core/tests/fixtures"))
+        .join(path)
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("measure")
+        .join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("the directory is created");
+    fs::canonicalize(&dir).expect("the directory has a path")
+}
+
+fn text_of(path: &Path) -> &str {
+    path.to_str().expect("a text path")
+}
+
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn in_ledger(ledger: &Path, json: bool, arguments: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+        .arg("--ledger")
+        .arg(ledger)
+        .args(if json { &["--json"][..] } else { &[][..] })
+        .args(arguments)
+        .env_remove("TOKENPROBE_LEDGER")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("HOME")
+        .env_remove("APPDATA")
+        .output()
+        .expect("the program runs");
+    Run {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("standard output is text"),
+        stderr: String::from_utf8(output.stderr).expect("standard error is text"),
+    }
+}
+
+/// The JSON document of a run that answered with `code`.
+fn document(run: &Run, code: i32) -> Value {
+    assert_eq!(run.code, Some(code), "stderr: {}", run.stderr);
+    assert_eq!(run.stderr, "");
+    serde_json::from_str(&run.stdout).expect("standard output is one JSON document")
+}
+
+// ---- the repository -----------------------------------------------------------------
+
+/// `git args` in `dir`, isolated from the settings of the user and the system.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| name.starts_with("GIT_")) {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-12-14T00:00:00+0000")
+        .env("GIT_COMMITTER_DATE", "2026-12-14T00:00:00+0000")
+        .args(args);
+    let output = command.output().expect("git is started");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned()
+}
+
+fn commit_on(dir: &Path, message: &str) -> String {
+    git(dir, &["commit", "--allow-empty", "-m", message]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// The commits of the repository: one on main, one on the branch `dropped`,
+/// and a second on main.
+struct Repo {
+    dir: PathBuf,
+    on_main: String,
+    dropped: String,
+    also_main: String,
+}
+
+fn repository(dir: &Path) -> Repo {
+    let repo = dir.join("repo");
+    fs::create_dir_all(&repo).expect("made");
+    git(&repo, &["init", "-b", "main"]);
+    let on_main = commit_on(&repo, "on main");
+    git(&repo, &["switch", "-c", "dropped"]);
+    let dropped = commit_on(&repo, "dropped");
+    git(&repo, &["switch", "main"]);
+    let also_main = commit_on(&repo, "also on main");
+    Repo {
+        dir: repo,
+        on_main,
+        dropped,
+        also_main,
+    }
+}
+
+// ---- what a hook keeps ----------------------------------------------------------------
+
+fn hash_of(text: &str) -> CommitHash {
+    CommitHash::from_object(ObjectHash::try_from(text).expect("a full hash"))
+}
+
+fn run_of(agent: Option<&str>) -> SeenRun {
+    let place = match agent {
+        None => SeenPlace::Main,
+        Some(id) => SeenPlace::Agent(AgentId::try_from(id).expect("valid")),
+    };
+    SeenRun::new(SessionId::try_from(SESSION).expect("valid"), place)
+}
+
+/// A call of `run` that printed `commit`'s short hash and added it to journal 1:
+/// a record.
+fn made_by(run: &SeenRun, id: &str, commit: &str) -> SightingContent {
+    let hash = hash_of(commit);
+    let short = ShortHash::try_from(&commit[..7]).expect("7 hex digits");
+    let printed = Printed::Answered(
+        HashLookup::new(short, vec![Candidate::Commit(hash.clone())]).expect("a prefix"),
+    );
+    let place = JournalPlace::new(std::num::NonZeroU64::new(3).expect("1 or more"));
+    let journal = JournalId::from_sha256(&[1; 32]);
+    let newest = JournalEntry::new(hash_of(&"0".repeat(40)), EntryKind::Other { old: None });
+    let mark = JournalMark::Kept(Position::new(place, newest.clone()));
+    let marks = HeadMarks::new(NonEmpty::with_head((journal, mark), vec![])).expect("one journal");
+    let now = JournalsNow::new(vec![]).expect("none listed");
+    let entry = JournalEntry::new(hash, EntryKind::Other { old: None });
+    let spans = marks.since(&now, |_| Tail::Entries(vec![newest.clone(), entry.clone()]));
+    SightingContent::new(
+        run.clone(),
+        SightedCall::Identified {
+            id: ToolCallId::try_from(id).expect("valid"),
+            end: CallEnd::Succeeded(vec![printed]),
+            span: CallSpan::Journals(spans),
+        },
+    )
+}
+
+fn keep(ledger: &Path, contents: Vec<SightingContent>) {
+    let files = FileLedger::open(ledger).expect("opened");
+    let adapter = AdapterId::new("test-hook", "1").expect("valid");
+    let clock = AtomicI64::new(1_700_000_000_000_000_000);
+    for content in contents {
+        let at = clock.fetch_add(1, Ordering::SeqCst);
+        files
+            .put_sighting(
+                &CommitSighting::new(Timestamp::from_unix_nanos(at), content),
+                &adapter,
+            )
+            .expect("kept");
+    }
+}
+
+// ---- the ledgers ----------------------------------------------------------------------
+
+/// What the events of the ledger are.
+enum Events {
+    /// None: the transcript alone.
+    None,
+    /// The events of the case, as they are.
+    AsTheyAre,
+    /// The events of the case, the main run's call without its reported cost.
+    WithoutMainCost,
+}
+
+/// Which commit the grandchild agent made.
+enum Grandchild {
+    /// The second commit on main.
+    OnMain,
+    /// A commit the repository does not have.
+    Absent,
+    /// None: no sighting is kept at all, of any run.
+    NoSightings,
+}
+
+/// A ledger of the case and a repository, with: the main run made the commit
+/// on main, the agent the commit on `dropped`, and the grandchild as `grandchild`
+/// says; and the definition: reachable from main is a yield, from `dropped` a
+/// loss, otherwise pending.
+fn built(name: &str, events: Events, grandchild: Grandchild) -> (PathBuf, Repo, PathBuf) {
+    let dir = fresh_dir(name);
+    let ledger = dir.join("ledger");
+    document(
+        &in_ledger(
+            &ledger,
+            true,
+            &["import", text_of(&core_fixture("claude_code/nested"))],
+        ),
+        0,
+    );
+    let body = fs::read_to_string(core_fixture("claude_code_events/nested_events.json"))
+        .expect("the events are read");
+    let body = match events {
+        Events::None => None,
+        Events::AsTheyAre => Some(body),
+        Events::WithoutMainCost => {
+            assert!(body.contains(MAIN_COST), "the fixture has the cost");
+            Some(body.replace(MAIN_COST, ""))
+        }
+    };
+    if let Some(body) = body {
+        let opened = open(&ledger).expect("the ledger is opened");
+        let report = opened
+            .receive_events(body.as_bytes())
+            .expect("the events are received");
+        assert_eq!(report.ingest().created(), 4);
+    }
+    let repo = repository(&dir);
+    let absent = "9".repeat(40);
+    let third = match grandchild {
+        Grandchild::OnMain => Some(repo.also_main.as_str()),
+        Grandchild::Absent => Some(absent.as_str()),
+        Grandchild::NoSightings => None,
+    };
+    if let Some(third) = third {
+        keep(
+            &ledger,
+            vec![
+                made_by(&run_of(None), "t1", &repo.on_main),
+                made_by(&run_of(Some(AGENT)), "t2", &repo.dropped),
+                made_by(&run_of(Some(GRANDCHILD)), "t3", third),
+            ],
+        );
+    }
+    let definition = dir.join("definition.json");
+    fs::write(
+        &definition,
+        r#"{
+  "v": 1,
+  "id": "test-measure",
+  "version": "1",
+  "date": "2026-12-14",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reachable", "condition": { "ref": "refs/heads/main" }, "state": "yield" },
+    { "evidence": "reachable", "condition": { "ref": "refs/heads/dropped" }, "state": "loss" }
+  ],
+  "otherwise": "pending"
+}
+"#,
+    )
+    .expect("written");
+    (ledger, repo, definition)
+}
+
+fn measured(ledger: &Path, repo: &Repo, definition: &Path, json: bool, extra: &[&str]) -> Run {
+    let mut arguments = vec![
+        "measure",
+        "--definition",
+        text_of(definition),
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    arguments.extend_from_slice(extra);
+    in_ledger(ledger, json, &arguments)
+}
+
+fn reason_kinds(doc: &Value) -> Vec<&str> {
+    doc["reasons"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|reason| reason["kind"].as_str().expect("a kind"))
+        .collect()
+}
+
+/// The document of a run whose figures cannot be trusted: code 1, no measure.
+fn withheld(run: &Run) -> Value {
+    let doc = document(run, 1);
+    assert_eq!(doc["trusted"], false);
+    assert_eq!(doc["measure"], Value::Null);
+    doc
+}
+
+// ---- the tests ----------------------------------------------------------------------------
+
+#[test]
+fn a_ledger_that_can_be_trusted_gives_the_measure_as_a_set_with_no_baseline() {
+    let (ledger, repo, definition) = built("trusted", Events::AsTheyAre, Grandchild::OnMain);
+    let doc = document(&measured(&ledger, &repo, &definition, true, &[]), 0);
+    assert_eq!(doc["v"], 1);
+    assert_eq!(doc["definition"]["id"], "test-measure");
+    assert_eq!(doc["definition"]["version"], "1");
+    assert_eq!(doc["definition"]["sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(doc["bounds"]["version"], "1");
+    assert_eq!(doc["bounds"]["share_at_most"]["part"], 1);
+    assert_eq!(doc["bounds"]["share_at_most"]["whole"], 10);
+    assert_eq!(doc["trusted"], true);
+    assert_eq!(doc["reasons"], serde_json::json!([]));
+    let checks = &doc["checks"];
+    assert_eq!(checks["calls"], 4);
+    assert_eq!(checks["disagreeing"], 0);
+    assert_eq!(checks["agreement"]["part"], 4);
+    assert_eq!(checks["agreement"]["whole"], 4);
+    assert_eq!(checks["cost_absent"], 0);
+    assert_eq!(checks["commits_judged"], 3);
+    assert_eq!(checks["cost"], "0.01");
+    assert_eq!(checks["unsettled_cost"], "0");
+
+    let set = &doc["measure"];
+    // The main run (0.001) and the grandchild (0.004) are a yield; the agent
+    // (0.005) a loss.
+    assert_eq!(set["yield"]["part"], "0.005");
+    assert_eq!(set["yield"]["whole"], "0.01");
+    assert_eq!(set["yield"]["value"], 0.5);
+    assert!(set["four_summed"]["whole"].as_u64().is_some_and(|whole| whole > 0));
+    assert!(set["output_only"]["whole"].as_u64().is_some_and(|whole| whole > 0));
+    assert_eq!(set["baseline"], "not_kept");
+    assert_eq!(set["spread"]["sessions_with_share"], 1);
+    assert_eq!(set["spread"]["lowest"], set["spread"]["highest"]);
+    assert_eq!(set["counts"]["commits"], 3);
+    assert_eq!(set["counts"]["sessions"], 1);
+    assert_eq!(set["counts"]["calls"], 4);
+}
+
+#[test]
+fn the_text_says_it_is_trusted_and_writes_the_set() {
+    let (ledger, repo, definition) = built("text", Events::AsTheyAre, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines.contains(&"trusted: yes"), "{}", run.stdout);
+    assert!(lines.contains(&"yield over the reported cost: 0.5000 (0.005 of 0.01)"));
+    assert!(lines.contains(&"baseline: none kept"));
+    assert!(lines.contains(&"counts: commits 3, sessions 1, calls 4"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("definition: test-measure version 1 (2026-12-14"))
+    );
+}
+
+#[test]
+fn a_transcript_with_no_events_cannot_be_trusted_for_the_paths_and_the_cost() {
+    let (ledger, repo, definition) = built("no-events", Events::None, Grandchild::OnMain);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["paths_disagree", "cost_absent"]);
+    assert_eq!(doc["reasons"][0]["calls"], 4);
+    assert_eq!(doc["checks"]["disagreeing"], 4);
+}
+
+#[test]
+fn a_call_with_no_reported_cost_withholds_the_measure() {
+    let (ledger, repo, definition) =
+        built("no-cost", Events::WithoutMainCost, Grandchild::OnMain);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["cost_absent"]);
+    assert_eq!(doc["reasons"][0]["calls"], 1);
+}
+
+#[test]
+fn an_unreadable_record_withholds_the_measure() {
+    let (ledger, repo, definition) = built("unreadable", Events::AsTheyAre, Grandchild::OnMain);
+    // A body that is not events is kept as an unreadable input, whatever the
+    // receiving answers.
+    let opened = open(&ledger).expect("the ledger is opened");
+    let _answered = opened.receive_events(b"not events");
+    assert_eq!(opened.unreadable_count().expect("counted"), 1);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["unreadable_records"]);
+    assert_eq!(doc["reasons"][0]["count"], 1);
+}
+
+#[test]
+fn a_ledger_with_no_link_cannot_be_trusted() {
+    let (ledger, repo, definition) =
+        built("no-link", Events::AsTheyAre, Grandchild::NoSightings);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["nothing_judged", "unsettled"]);
+    assert_eq!(doc["reasons"][1]["share"]["part"], "0.01");
+}
+
+#[test]
+fn cost_not_settled_above_a_tenth_withholds_the_measure() {
+    let (ledger, repo, definition) = built("unsettled", Events::AsTheyAre, Grandchild::Absent);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["unsettled"]);
+    // The grandchild's 0.004 of the 0.01 is in a run whose commit is unknown.
+    assert_eq!(doc["reasons"][0]["share"]["part"], "0.004");
+    assert_eq!(doc["reasons"][0]["share"]["whole"], "0.01");
+    let run = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.lines().any(|line| line == "trusted: no"));
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| line == "measure: none offered, as the figures cannot be trusted")
+    );
+    assert!(!run.stdout.contains("yield over the reported cost"));
+}
+
+#[test]
+fn a_session_with_no_call_has_nothing_to_measure() {
+    let (ledger, repo, definition) = built("no-calls", Events::AsTheyAre, Grandchild::OnMain);
+    let doc = withheld(&measured(
+        &ledger,
+        &repo,
+        &definition,
+        true,
+        &["--session", "f1000000-0000-4000-8000-000000000000"],
+    ));
+    assert_eq!(reason_kinds(&doc), ["no_calls"]);
+}
+
+#[test]
+fn a_definition_must_be_given_before_the_ledger_is_looked_for() {
+    let dir = fresh_dir("no-definition");
+    let run = in_ledger(&dir.join("absent"), false, &["measure"]);
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr.trim_end(),
+        "tokenprobe: give one of --definition FILE and --template NAME"
+    );
+}
