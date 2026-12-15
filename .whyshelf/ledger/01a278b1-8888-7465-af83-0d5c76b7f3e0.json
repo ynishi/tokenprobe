@@ -1,0 +1,102 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797321230344,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+      "hash": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9"
+    },
+    {
+      "address": "b9095a2290184948a48c4eff7891b3ba08930bab",
+      "hash": "sha256:dcc181953318a8971367bd15d2e36bacd2634412f7f6c47542d8c6be8e8629ab",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab08d498646"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "b23504b507651fbdb2b73317b4e1e9989f888549",
+      "hash": "sha256:4ea00fcda84449c83ae114aa47b22914b3e5c9d31ef7070eb2c9aa39be30e8c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "35"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac29f37b550"
+    }
+  ],
+  "id": "01a278b1-8888-7465-af83-0d5c76b7f3e0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "MGR AI decided ADR-39 from the ledger-size measurement of 2026-12-15 (#76), under the delegation of policy.md",
+  "revision": "fe755677c86b03a7e8220b1c4a87849b37e52d9b",
+  "seen": "sha256:e3c89b4062f43dfc4ef0bb462350cc0ded1ae998db4e04426f0993f8d5539b77",
+  "seen_address": "be5e729059401d83237099f9c8a665e5cfb0d445",
+  "subject": "01a2344f-95d6-7105-94c7-a068ef4769a5",
+  "v": 1,
+  "verb": "approve"
+}

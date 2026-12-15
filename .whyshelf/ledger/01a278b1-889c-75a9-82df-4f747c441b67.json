@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797321230344,
+  "expires": null,
+  "frame": [],
+  "id": "01a278b1-889c-75a9-82df-4f747c441b67",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "MGR AI decided ADR-39 from the ledger-size measurement of 2026-12-15 (#76), under the delegation of policy.md",
+  "revision": "fe755677c86b03a7e8220b1c4a87849b37e52d9b",
+  "seen": "sha256:f3b4788670ce93d3c485b4f4bb3d2901416ec44fab6119383a01eab1853f9d9f",
+  "seen_address": "44eb135b3eb6e5ee7c99c07eadba31596e0fb4d6",
+  "subject": "01a23452-7e2f-776b-96ed-8bbe234c5ad7",
+  "v": 1,
+  "verb": "approve"
+}
