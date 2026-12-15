@@ -143,6 +143,12 @@ and this project adheres to
 - `tokenprobe outcomes --classes`: also counts the commits of each state by the
   kind of work of their run, and gives the tokens and cost of each kind in each
   state, so the yield of a kind can be read.
+- `tokenprobe measure`: judges first whether the figures can be trusted (the
+  two paths agree, nothing is absent or unreadable, a commit is judged, and at
+  most a tenth rests on an estimate or is not settled), and only then reports
+  the yield over the reported cost as a set, with the yields over tokens, the
+  baseline (none kept), the spread over sessions and the counts. When the
+  figures cannot be trusted it gives the reasons, no yield, and exit code 1.
 
 ### Changed
 
