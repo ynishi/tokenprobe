@@ -24,7 +24,7 @@ pub(crate) const HOOK: &str = "hook";
 
 /// Reads the session records of coding agents into a ledger of what they
 /// spent, and reports what the ledger holds. Nothing is sent anywhere, but
-/// to GitHub by `outcomes --github`.
+/// to GitHub by `outcomes --github` and `measure --github`.
 #[derive(Debug, Parser)]
 #[command(name = PROGRAM, version)]
 pub(crate) struct Args {
@@ -266,7 +266,7 @@ pub(crate) enum Command {
         prices: Option<PathBuf>,
     },
     /// Wait on this machine for the events Claude Code sends, and keep the
-    /// calls in them in the ledger. Stops on Ctrl-C or SIGTERM and prints what
+    /// calls in them in the ledger. Stops on Ctrl-C or, on Unix, SIGTERM and prints what
     /// it received.
     Listen {
         /// The port to listen on, at 127.0.0.1 only. 0 lets the system pick a

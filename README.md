@@ -2,6 +2,90 @@
 
 Trace what agent work cost to what it produced, with every number carrying its evidence
 
+tokenprobe reads the records a coding agent keeps of its work into a ledger on
+your machine, links the commits the agent made to the run that made them, and
+reports the cost against what came of each commit: kept on the default branch,
+reverted, still pending. Nothing is sent anywhere, except to GitHub when you
+give `--github`. Version 0.1.0 reads Claude Code only.
+
+## Install
+
+You need `git`, and Rust 1.95, the version this project is built and tested
+with (`rustup` installs it; an older one is not checked).
+
+```sh
+cargo install --locked tokenprobe
+```
+
+From a checkout of this repository: `cargo install --locked --path crates/tokenprobe`.
+`tokenprobe --help` lists the commands.
+
+## From nothing to a report of cost against outcomes
+
+1. Let tokenprobe see the commits the agent makes. Print the settings:
+
+   ```sh
+   tokenprobe setup --print
+   ```
+
+   Merge the `{"hooks": …}` part it prints into the Claude Code settings of
+   your project (`.claude/settings.json` or `.claude/settings.local.json`), as
+   the line above it says. The command changes nothing itself.
+
+2. Work in Claude Code in that project as you always do, and let it commit
+   with its Bash tool. Each commit it makes is kept in the ledger as it happens.
+
+3. Read the session records into the ledger. Claude Code keeps them under
+   `$HOME/.claude/projects/`, one directory for each project, named after the
+   project's absolute path with every character other than a letter or a digit
+   written as `-` (`ls $HOME/.claude/projects/` shows them):
+
+   ```sh
+   tokenprobe import $HOME/.claude/projects/<the directory of your project>
+   ```
+
+4. See what was spent, in total and run by run:
+
+   ```sh
+   tokenprobe report
+   ```
+
+5. In the repository, see the spending against what came of each commit,
+   under the template that counts a commit reachable from `main` as a yield:
+
+   ```sh
+   tokenprobe outcomes --template default-branch
+   ```
+
+   It names each commit's state (`yield`, `loss`, `pending`, `unknown`), what
+   decided it, and splits the tokens and the cost by the state of the run that
+   spent them.
+
+   The templates name the branch `main`. When your default branch has another
+   name, print the template, change `refs/heads/main` in it to your branch, and
+   give the file instead; otherwise every commit is `unknown`:
+
+   ```sh
+   tokenprobe outcomes --template default-branch --print > definition.json
+   tokenprobe outcomes --definition definition.json
+   ```
+
+The session records carry the tokens of each call, not its cost. The cost
+comes in one of two ways:
+
+- The cost Claude Code reports for each call, which it sends in its events:
+  run `tokenprobe listen` while you work, and start Claude Code from a shell
+  with the `export` lines `setup --print` shows. Each call is then seen by two
+  paths that check each other (`tokenprobe reconcile`), which `tokenprobe
+  measure` needs before it reports a yield as a set.
+- A cost computed from a price table you write: `--prices <FILE>` on `report`,
+  `outcomes` and the other commands that give a cost. tokenprobe ships no
+  prices.
+
+The documentation of every command, every file format and the known limits is
+the crate documentation (`cargo doc --open -p tokenprobe`, or docs.rs once
+published).
+
 ## Crates
 
 | crate | role |

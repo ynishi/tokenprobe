@@ -89,7 +89,8 @@
 //! [`ClassesFileError`] says what is wrong with the file, and where; a row is
 //! named as `kind_rules[2]`, counted from 0.
 //!
-//! - `Io`: the file cannot be read. Check the path given to `--rules`.
+//! - `Io`: the file cannot be read. Check the path given to `classes --rules` or
+//!   `outcomes --classes`.
 //! - `Format`: not JSON, not an object, a member missing, unknown, written as
 //!   `null` or of another type, another `v`, a `run` or a `share` that is not
 //!   one, a condition that names nothing, an empty `model_prefix` or the agent
