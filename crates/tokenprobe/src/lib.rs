@@ -32,7 +32,8 @@
 //!
 //! `domain` holds the ledger's types and the rules over them, `app` the use
 //! cases and the ports they need, `infra` the ledger's file store, which keeps
-//! the observations as files in one local directory, with the id source and the
+//! the observations as files in one local directory
+//! (`infra::fact_store::files`), with the id source and the
 //! clock it needs (`infra::ledger::open` opens it), and the adapter that reads
 //! Claude Code's session records into it (`infra::claude_code`, used through
 //! `infra::ledger::Ledger::import_transcripts`), and the events it exports
@@ -44,6 +45,10 @@
 //! read with git (`infra::git::GitRepositories`), and the price table a user writes
 //! (`infra::prices::read`, which makes the table the domain prices calls with,
 //! and `infra::rfc3339`, the one place a date or a time is read from text), and
+//! the outcome definition a user writes, with the templates tokenprobe ships
+//! (`infra::definition`), and the evidence of an outcome that GitHub holds, read
+//! through `gh` when the user turns it on (`infra::github`), and the rules of
+//! classification a user writes, with their template (`infra::classes`), and
 //! the translation of calls into the spans of the OpenTelemetry GenAI
 //! conventions (`infra::otel_genai::export`), with the names under which the
 //! core's kinds are written to the outside (`infra::wire_names`).
@@ -57,8 +62,11 @@
 //! `--ledger` and `--json` apply to every command and may be given before or
 //! after the command's name (`setup` has no ledger and ignores `--ledger`;
 //! `export` is always JSON and ignores `--json`; `hook` prints nothing and
-//! ignores `--json`; the settings that `setup` shows put `--ledger` after `hook`,
-//! see its section). The parser's definition (`src/cli/args.rs`) is
+//! ignores `--json`; `outcomes --template <NAME> --print` and `classes --template
+//! <NAME> --print` open no ledger, ignore `--ledger`, `--json` and the values
+//! of the other options (the parser still checks them), and print the
+//! template's JSON; the settings that `setup` shows put
+//! `--ledger` after `hook`, see its section). The parser's definition (`src/cli/args.rs`) is
 //! the description of the arguments, and `tokenprobe --help` prints it; this
 //! section adds what the help cannot say.
 //!
@@ -100,7 +108,11 @@
 //!
 //! Reads the session transcripts of Claude Code at `PATH` (one `.jsonl` file,
 //! or a directory searched for them, subagents' files included) into the
-//! ledger. A call already in the ledger is kept once, so importing the same
+//! ledger. Claude Code writes its session records under `$HOME/.claude/projects/`,
+//! one directory for each project, named after the project's absolute path with
+//! every character other than a letter or a digit written as `-`; `PATH` may be
+//! such a directory or one
+//! `.jsonl` file of it. A call already in the ledger is kept once, so importing the same
 //! transcripts again stores nothing new; a call that arrives with different
 //! values than the one stored is set apart and counted as `differing`, and the
 //! one received first is used (see [`infra::claude_code`]).
@@ -325,6 +337,20 @@
 //! member, every check and every error, is defined in the module doc of
 //! [`infra::prices`] and nowhere else.
 //!
+//! ## Files
+//!
+//! The files tokenprobe reads or writes, and where each is described:
+//!
+//! | file | who writes it | described in |
+//! |------|---------------|--------------|
+//! | the price table | you | [`infra::prices`] |
+//! | the outcome definition | you, or a template tokenprobe ships | [`infra::definition`] |
+//! | the rules of classification | you, or a template tokenprobe ships | [`infra::classes`] |
+//! | the ledger's directory | tokenprobe | [`infra::fact_store::files`] |
+//! | the session records and the events of Claude Code, which are read | Claude Code | [`infra::claude_code`] |
+//! | the settings of the hooks | you, from what `setup --print` shows | the section `setup --print` below |
+//! | the export forms | tokenprobe, on standard output | the section `export` below |
+//!
 //! ## `reconcile [--session <ID>]`
 //!
 //! Matches the calls the two paths received, the events of the provider and the
@@ -348,7 +374,7 @@
 //! $ tokenprobe --ledger ledger reconcile
 //! ledger: ledger (from argument)
 //! session: all
-//! call kinds read by: claude-code-events 0.0.0 (measured with claude-code 2.1.334)
+//! call kinds read by: claude-code-events <the version of tokenprobe> (measured with claude-code 2.1.334)
 //! calls: 6
 //! agreeing: 3
 //! agreeing with marks: 1
@@ -393,7 +419,7 @@
 //!
 //! ```text
 //! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
-//!  "kind_sources":[{"adapter":{"name":"claude-code-events","version":"0.0.0"},
+//!  "kind_sources":[{"adapter":{"name":"claude-code-events","version":"<the version of tokenprobe>"},
 //!                   "measured_with":"claude-code 2.1.334"}],
 //!  "calls":6,"agreeing":3,"agreeing_marked":1,"outside_record":1,
 //!  "missing_from_record":0,"missing_from_events":0,"in_disagreement":1,
@@ -739,15 +765,15 @@
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
 //! `without_link`.
 //!
-//! ## `outcomes --definition <FILE> | --template <NAME> [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>]`
+//! ## `outcomes --definition <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>] [--classes <FILE> | --classes-template <NAME>]`
 //!
 //! Judges each commit linked to a run under an outcome definition, one of four
 //! states (`yield`, `loss`, `pending`, `unknown`), with what decided it and when
 //! (REQ-20, REQ-27), and splits the calls of the range by the state of their
 //! run (REQ-13). The definition is a file you write, or a template tokenprobe
 //! ships (`--template`); its form, its kinds of evidence and the templates are
-//! described in `tokenprobe::infra::definition`. `--template <NAME> --print`
-//! prints a template to start from, and opens no ledger.
+//! described in [`infra::definition`]. `--template <NAME> --print` prints a
+//! template to start from, and opens no ledger.
 //!
 //! The links are worked out as `links` works them out, under the definition's
 //! `estimates` (`excluded` is `links` without `--estimates`), and each linked
@@ -771,7 +797,7 @@
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger outcomes --template default-branch
-//! ledger: ledger (from option)
+//! ledger: ledger (from argument)
 //! session: all
 //! definition: default-branch version 1 (2026-12-13, sha256 <64 hex digits>)
 //! estimates: excluded (records only)
@@ -830,7 +856,8 @@
 //! when they can, reports the yield as a set (REQ-28, REQ-29). The commits are
 //! judged as `outcomes` judges them, under the same definition, repository and
 //! `--github`; no price table is read, because the yield is over the cost the
-//! provider reported (ADR-26).
+//! provider reported (ADR-26). A definition to start from is printed with
+//! `outcomes --template <NAME> --print`.
 //!
 //! The checks come first, and the output always holds them: the calls of the
 //! range, the calls the two paths disagree on (what `reconcile` answers no
@@ -861,7 +888,7 @@
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger measure --template default-branch
-//! ledger: ledger (from option)
+//! ledger: ledger (from argument)
 //! session: all
 //! definition: default-branch version 1 (2026-12-13, sha256 <64 hex digits>)
 //! estimates: excluded (records only)
@@ -893,22 +920,23 @@
 //! follows the last label of the session, which is the one the session has;
 //! nothing is changed or removed. The session must be one the ledger has a call
 //! of, and the word follows the rules of an id. Labels are kept as corrections
-//! are (see `tokenprobe_core::infra::fact_store::files`): one chain for each
+//! are (see [`infra::fact_store::files`]): one chain for each
 //! session, and two commands that label one session at once are told `already`
 //! when they say the same and are refused otherwise.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger label sess_01 fix
-//! ledger: ledger (from option)
+//! ledger: ledger (from argument)
 //! label kept: the session sess_01 is labelled fix
 //! made at: 2026-12-13T10:00:00Z
 //! ```
 //!
-//! With `--json`: `{"v":1,"ledger":…,"kept":"new" | "already","label":{"key",
+//! With `--json` the output is one document, `LabelOutput` in
+//! `src/cli/output/classes.rs`: `{"v":1,"ledger":…,"kept":"new" | "already","label":{"key",
 //! "session","label","follows","made_at"}}`, `follows` being the key of the
 //! label it follows, or `null` for the first.
 //!
-//! ## `classes --rules <FILE> | --template <NAME> [--session <ID>] [--prices <FILE>]`
+//! ## `classes --rules <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>]`
 //!
 //! Puts each call of the range in a kind of work and in `direct` or `indirect`,
 //! under rules of classification you write or a template tokenprobe ships, and
@@ -916,7 +944,7 @@
 //! holds that is not content of the work: where the run sits, the type of the
 //! agent, the model, what the call's event says it was for, and the session's
 //! label; their form and the template are described in
-//! `tokenprobe::infra::classes`. A call no rule of an axis covers is
+//! [`infra::classes`]. A call no rule of an axis covers is
 //! `unclassified` on that axis, counted apart and never folded into a kind
 //! (REQ-25). Nothing classified is kept: the same calls under changed rules give
 //! a changed classification. `--template <NAME> --print` prints a template to
@@ -924,7 +952,7 @@
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger classes --template conventional
-//! ledger: ledger (from option)
+//! ledger: ledger (from argument)
 //! session: all
 //! rules: conventional version 1 (2026-12-13, sha256 <64 hex digits>)
 //! calls: 12
@@ -1018,7 +1046,7 @@
 //! The corrections of a commit are one chain, which is their order, and the time
 //! is not: a correction is named by its commit and the correction it follows, so
 //! only one correction can follow another (see
-//! `tokenprobe_core::infra::fact_store::files` for the file, the name and an
+//! [`infra::fact_store::files`] for the file, the name and an
 //! example of each form). When two commands correct the same commit at once, the
 //! file system lets one write the correction; the other, when it says the same,
 //! is told `already`, and when it says otherwise is refused, with what the first
@@ -1307,7 +1335,7 @@
 //! | any other path or method | 404 or 405 |
 //!
 //! Sending the same body again stores nothing new. It stops on Ctrl-C (SIGINT)
-//! or SIGTERM: it stops taking requests, waits for the ones it has, prints what
+//! or, on Unix, SIGTERM: it stops taking requests, waits for the ones it has, prints what
 //! it received while it ran and exits with 0. A second signal, or 10 seconds
 //! after the first, ends the wait and cuts the connections still open (the
 //! output says so). With `--json` the line that says where it listens and the
@@ -1497,7 +1525,7 @@
 //! |------|---------|
 //! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `measure` whose figures can be trusted and that gives the measure, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified is no answer of no), and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no; or `measure` found that the figures cannot be trusted, and gives the reasons and no measure. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` finds no ledger at the location, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --classes` cannot be read or are not valid, `classes` is given neither or both of `--rules` and `--template`, a label file cannot be read back or labels follow one that is not kept, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, `outcomes` or `measure` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` finds no ledger at the location, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --classes` cannot be read or are not valid, `classes` is given neither or both of `--rules` and `--template`, a label file cannot be read back or labels follow one that is not kept, the ledger cannot be opened or read (a damaged or foreign file in it, a commit sighting that cannot be read back or two of one identity included, a correction file that cannot be read back, and corrections that follow one that is not kept), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices`, `classes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, `outcomes` or `measure` is given neither or both of `--definition` and `--template`, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1591,9 +1619,10 @@
 //! The command reads four environment variables, in one place: `TOKENPROBE_LEDGER`,
 //! `XDG_DATA_HOME`, `HOME` and `APPDATA`, only to decide where the ledger is.
 //! It reads the transcripts at the path given to `import`, the price table at
-//! the path given to `report --prices`, `links --prices`, `outcomes --prices` or
-//! `export --prices` (and nowhere else: no
-//! environment variable or setting names a table), and reads and
+//! the path given to `report --prices`, `links --prices`, `outcomes --prices`,
+//! `classes --prices` or `export --prices` (and nowhere else: no
+//! environment variable or setting names a table), the rules of classification
+//! at the path given to `classes --rules` or `outcomes --classes`, and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
 //! connection, sends nothing anywhere and checks for no update (REQ-35), but
 //! for `outcomes --github` and `measure --github`, below. The
@@ -1686,6 +1715,15 @@
 //!   unclassified, and a label on the session is what covers the main run and
 //!   the agents of the general types. A run whose calls are of several kinds is
 //!   `mixed` when its commits are counted by kind, not split.
+//! - 0.1.0 classifies by rules only (see [`infra::classes`]): a rule reads the
+//!   run, the agent, the model, the purpose of the call and the label of the
+//!   session. There is no classification by a model reading the content of the
+//!   work, none by the stages of a workflow, and none by command, path or prompt.
+//!   A label belongs to a whole session, not to a part of it. The `purpose` of a
+//!   call is read from its event only, so a ledger made from the session records
+//!   alone has no indirect call under the template `conventional`, whose indirect
+//!   rows all name a purpose. One template ships, `conventional`. `measure` gives
+//!   no yield for each kind of work; the split by kind is in `outcomes --classes`.
 //! - The report carries the cost the provider reported, summed exactly, and,
 //!   when it is given a price table, a cost computed from it. Neither is a
 //!   bill; the computed cost is an estimate that is as good as the table.
@@ -1748,6 +1786,15 @@
 //!   --print`) have written to: over a ledger that only `import` and `listen`
 //!   wrote, it has no commit, every ratio is `null` and every run is in
 //!   `without_link`.
+//! - Only a commit made in a Bash call of the agent is seen, because the hooks
+//!   are those of Bash calls. A commit made by another tool, by a person, in an
+//!   IDE or by CI is not sighted, so it cannot be linked to a run.
+//! - The evidence of an outcome is read from a local git repository and, with
+//!   `--github`, from GitHub through `gh`, and from nothing else: no other
+//!   hosting service, no result of CI and no push (what the provider's events
+//!   carry for a push is open, ADR-29). The templates name `refs/heads/main` as
+//!   the default branch, so a repository whose default branch has another name
+//!   needs a definition of your own.
 //! - A commit sighting is not written with the version of the reader that made
 //!   it, and `links` does not say which reader a link was drawn by. This falls
 //!   short of REQ-27 and ADR-68, which ask that every figure say what it rests
@@ -1782,8 +1829,16 @@
 //!   corrections again.
 //! - A correction keeps the name and version of the command that made it and no
 //!   name of a person, and no sentence of why (ADR-64, ADR-78).
-//! - Only the session transcripts and the events of one provider, Claude Code,
-//!   are read.
+//! - 0.1.0 reads one provider, Claude Code: its session records, its OTLP log
+//!   events over HTTP with JSON at `/v1/logs` (no gRPC, no protobuf, no
+//!   compression; its metrics are not read), and the input of its hooks of Bash
+//!   calls. No other coding agent is read, and neither is a direct use of a
+//!   model's API outside Claude Code. Which adapters come next is open (ADR-32).
+//! - CI builds and tests on Linux only (`.github/workflows/check.yml`); macOS and
+//!   Windows are not checked. SIGTERM stops `listen` on Unix only, where Windows
+//!   has Ctrl-C alone. The ledger syncs the directory a file was written in on
+//!   Unix only, so elsewhere a file just written has less protection against a
+//!   crash of the machine.
 //! - The list of kinds the record does not carry (see "Calls the record does not
 //!   carry") is what was measured with Claude Code v2.1.334, in the cases
 //!   measured, which did not include the values of the calls an interactive
