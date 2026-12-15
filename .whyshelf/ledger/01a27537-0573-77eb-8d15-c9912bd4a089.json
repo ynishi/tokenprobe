@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797262869728,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "f0e19a94b93da36871f4ef26228020c8a5364dd5",
+      "hash": "sha256:1441116b09e9396d0a5a70fceb32b5a6a8d73883b6517a27974db11958782a10",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "3462d40282a9cb5c4299a7f642ac83cac3242c9b",
+      "hash": "sha256:62306c07c7d2e4c1fcdf57f2d00b14d57bfb20ef903f801225641dd49180a34e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abc7bae7d79"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a27537-0573-77eb-8d15-c9912bd4a089",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The standard analysis decided from the measurements of 2026-12-13 (Claude Code 2.1.346): ADR-26 yield over the reported cost with the token yields beside it, ADR-25 no baseline kept, ADR-30 the two paths agree for a call retried and answered and for a long session; ADR-82 the versioned bounds of trust under which measure offers a measure, as implemented for #74",
+  "revision": "ebdc83acd5dc47e8334bdcee5b8c3f30d80862d1",
+  "seen": "sha256:a520bb90150e99c4f23ccbda64034920bcf8a57b48a02afa32a79263e5517d08",
+  "seen_address": "98945bd8cc6dd2a84b0af85f79a7e0dfeef948fe",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec598c003334",
+  "v": 1,
+  "verb": "approve"
+}
