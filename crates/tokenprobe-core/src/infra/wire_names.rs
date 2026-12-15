@@ -29,7 +29,8 @@
 //! basis              Basis           answer             Answer
 //! condition_kind     Condition       pull_request_state PullRequestState
 //! run_place          RunPlace        share              Share
-//! share_slot         ShareSlot
+//! share_slot         ShareSlot       distrust           Distrust
+//! baseline           Baseline
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -59,6 +60,7 @@ use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
 use crate::domain::link::replacement::Followed;
 use crate::domain::link::sighting::SightingField;
 use crate::domain::link_account::RunPart;
+use crate::domain::measure::{Baseline, Distrust};
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
@@ -374,6 +376,28 @@ pub const fn unknown_reason(reason: UnknownReason) -> &'static str {
     }
 }
 
+/// The name of why the figures of a range are not trusted.
+pub const fn distrust(reason: &Distrust) -> &'static str {
+    match reason {
+        Distrust::NoCalls => "no_calls",
+        Distrust::PathsDisagree { .. } => "paths_disagree",
+        Distrust::TokensAbsent { .. } => "tokens_absent",
+        Distrust::CostAbsent { .. } => "cost_absent",
+        Distrust::UnreadableRecords { .. } => "unreadable_records",
+        Distrust::NothingJudged => "nothing_judged",
+        Distrust::EstimateLinks { .. } => "estimate_links",
+        Distrust::NoCost => "no_cost",
+        Distrust::Unsettled { .. } => "unsettled",
+    }
+}
+
+/// The name of the baseline a measure is reported with.
+pub const fn baseline(baseline: Baseline) -> &'static str {
+    match baseline {
+        Baseline::NotKept => "not_kept",
+    }
+}
+
 /// The name of what decided a commit's state.
 pub const fn basis(basis: &Basis) -> &'static str {
     match basis {
@@ -539,6 +563,46 @@ mod tests {
 
     fn all_distinct(names: &[&str]) -> bool {
         names.iter().collect::<BTreeSet<_>>().len() == names.len()
+    }
+
+    #[test]
+    fn each_reason_a_measure_is_withheld_has_its_own_name() {
+        let share = crate::domain::measure::CostShare::of(
+            "1".parse().expect("a decimal"),
+            "2".parse().expect("a decimal"),
+        )
+        .expect("a whole");
+        let reasons = [
+            Distrust::NoCalls,
+            Distrust::PathsDisagree { calls: 1 },
+            Distrust::TokensAbsent { calls: 1 },
+            Distrust::CostAbsent { calls: 1 },
+            Distrust::UnreadableRecords { count: 1 },
+            Distrust::NothingJudged,
+            Distrust::EstimateLinks {
+                links: 1,
+                judged: 1,
+            },
+            Distrust::NoCost,
+            Distrust::Unsettled { share },
+        ];
+        let names: Vec<&str> = reasons.iter().map(distrust).collect();
+        assert_eq!(
+            names,
+            [
+                "no_calls",
+                "paths_disagree",
+                "tokens_absent",
+                "cost_absent",
+                "unreadable_records",
+                "nothing_judged",
+                "estimate_links",
+                "no_cost",
+                "unsettled",
+            ]
+        );
+        assert!(all_distinct(&names));
+        assert_eq!(baseline(Baseline::NotKept), "not_kept");
     }
 
     #[test]

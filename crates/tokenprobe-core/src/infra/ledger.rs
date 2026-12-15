@@ -1,12 +1,12 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
 //! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
-//! [`Ledger::ingest`], [`Ledger::import_transcripts`], [`Ledger::receive_events`],
-//! [`Ledger::hook`], [`Ledger::calls`], [`Ledger::links`],
+//! [`Ledger::ingest`], [`Ledger::import_transcripts`],
+//! [`Ledger::receive_events`], [`Ledger::hook`], [`Ledger::calls`],
+//! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::measure`],
 //! [`Ledger::correct`], [`Ledger::label`] and [`Ledger::classes`]; it never
-//! builds the
-//! parts or passes
-//! ports itself, so the wiring is written in one place.
+//! builds the parts or passes ports itself, so the wiring is written in one
+//! place.
 //!
 //! ```text
 //! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
@@ -29,6 +29,10 @@
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
 //!              Ledger::links      ──> app::links::links(files, files, kinds, files, files,
 //!                                                       scope, policy, pricing)
+//!              Ledger::outcomes   ──> app::outcomes::outcomes(files, files, kinds, files,
+//!                                       files, clock, repository, pull requests, ..)
+//!              Ledger::measure    ──> app::measure::measure(the ports of outcomes, files,
+//!                                                           scope, definition)
 //! correction   Ledger::correct(proposal)
 //!                ──> app::correction::correct(proposal, files, files, kinds, files, files,
 //!                                             clock, the correction adapter's id)
@@ -77,6 +81,7 @@ use crate::app::label::{
     LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels,
 };
 use crate::app::links::{ReadLinksError, links};
+use crate::app::measure::{MeasurePorts, ReadMeasureError, measure};
 use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, outcomes};
 use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
@@ -88,6 +93,7 @@ use crate::domain::label::{LabelText, Labels};
 use crate::domain::link::correction::Proposal;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
+use crate::domain::measure::MeasureReport;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::{Definition, OutcomeAccount};
 use crate::domain::price::Pricing;
@@ -289,6 +295,33 @@ impl Ledger {
             pull_requests,
         };
         outcomes(&ports, scope, definition, pricing)
+    }
+
+    /// The measure of `scope` under `definition`: whether the figures of the
+    /// range can be trusted, judged first, and the yield as a set when they can,
+    /// with the commits judged as [`Ledger::outcomes`] judges them. Nothing is
+    /// written.
+    pub fn measure(
+        &self,
+        scope: &Scope,
+        definition: &Definition,
+        repository: &dyn RepositoryEvidence,
+        pull_requests: Option<&dyn PullRequestEvidence>,
+    ) -> Result<MeasureReport, ReadMeasureError> {
+        let ports = MeasurePorts {
+            outcomes: OutcomePorts {
+                store: &self.files,
+                differing: &self.files,
+                kinds: &self.kinds,
+                sightings: &self.files,
+                corrections: &self.files,
+                clock: &self.clock,
+                repository,
+                pull_requests,
+            },
+            unreadable: &self.files,
+        };
+        measure(&ports, scope, definition)
     }
 
     /// Records the correction `proposal` makes: that a run made a commit, or did

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797262869728,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f0e19a94b93da36871f4ef26228020c8a5364dd5",
+      "hash": "sha256:1441116b09e9396d0a5a70fceb32b5a6a8d73883b6517a27974db11958782a10",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a27537-0581-7371-af74-2bbaa109de1c",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The standard analysis decided from the measurements of 2026-12-13 (Claude Code 2.1.346): ADR-26 yield over the reported cost with the token yields beside it, ADR-25 no baseline kept, ADR-30 the two paths agree for a call retried and answered and for a long session; ADR-82 the versioned bounds of trust under which measure offers a measure, as implemented for #74",
+  "revision": "ebdc83acd5dc47e8334bdcee5b8c3f30d80862d1",
+  "seen": "sha256:a31c2e006dc190e85e517c0862d4d1cf691e6c9791e13a5c9eef2ffdd3cff83d",
+  "seen_address": "9f08079be60f0a48f6d464a480d8520facc870ce",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec5df04c48d6",
+  "v": 1,
+  "verb": "approve"
+}

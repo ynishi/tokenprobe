@@ -18,6 +18,9 @@
 //!                             │            --template NAME --print ─> the template (no ledger)
 //!                             │            --classes FILE | --classes-template NAME
 //!                             │              ─> Ledger::classes ─> KindStates::of(classes, outcomes)
+//!                             ├─ measure: --definition FILE | --template NAME, --session, --github, --repository
+//!                             │            ─> Ledger::measure ─> MeasureReport ─> MeasureOutput
+//!                             │            (exit 1 when the figures cannot be trusted)
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ label: SESSION LABEL ─> Ledger::label ─> LabelOutput
@@ -39,8 +42,8 @@
 //! ```
 //!
 //! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile`, `links`, `outcomes`, `correct`, `label`,
-//! `classes` and `export` do not, and fail when the directory does not exist. A
+//! missing; `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`,
+//! `label`, `classes` and `export` do not, and fail when the directory does not exist. A
 //! directory that exists is a ledger, empty when it holds nothing; opening it
 //! lays out the ledger's own directories in it. `setup`, `outcomes --print` and
 //! `classes --print` do not touch a ledger.
@@ -86,6 +89,7 @@ mod label;
 mod links;
 mod listen;
 mod location;
+mod measure;
 mod outcomes;
 mod output;
 mod reconcile;
@@ -242,6 +246,24 @@ pub(crate) fn run(
                 github: github.as_deref(),
                 classes: classes.as_deref(),
                 classes_template: classes_template.as_deref(),
+            },
+        ),
+        Command::Measure {
+            definition,
+            template,
+            session,
+            repository,
+            github,
+        } => measure::run(
+            args,
+            environment,
+            platform,
+            &measure::Asked {
+                definition: definition.as_deref(),
+                template: template.as_deref(),
+                session: session.as_deref(),
+                repository: repository.as_deref(),
+                github: github.as_deref(),
             },
         ),
         Command::Label { session, label } => {

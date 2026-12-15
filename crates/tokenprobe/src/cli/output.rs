@@ -82,6 +82,7 @@
 mod classes;
 mod correct;
 mod links;
+mod measure;
 mod outcomes;
 
 use serde::ser::SerializeMap;
@@ -114,6 +115,7 @@ use super::location::{Location, Source};
 pub(crate) use classes::{ClassesOutput, LabelOutput};
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
+pub(crate) use measure::MeasureOutput;
 pub(crate) use outcomes::OutcomesOutput;
 
 /// The version of every document.

@@ -51,9 +51,10 @@ pub(crate) struct OutcomesOutput {
     cost: CostOutput,
 }
 
-/// What names the definition (REQ-32).
+/// What names the definition (REQ-32); `measure` names its definition the
+/// same way.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct DefinitionOutput {
+pub(super) struct DefinitionOutput {
     id: String,
     version: String,
     date: String,
@@ -61,7 +62,7 @@ struct DefinitionOutput {
 }
 
 impl DefinitionOutput {
-    fn of(reference: &DefinitionRef) -> Self {
+    pub(super) fn of(reference: &DefinitionRef) -> Self {
         Self {
             id: reference.id().as_str().to_owned(),
             version: reference.version().as_str().to_owned(),
@@ -69,6 +70,26 @@ impl DefinitionOutput {
             sha256: reference.digest().to_hex(),
         }
     }
+
+    /// `definition: <id> version <version> (<date>, sha256 <digest>)`.
+    pub(super) fn line(&self) -> String {
+        format!(
+            "definition: {} version {} ({}, sha256 {})",
+            self.id, self.version, self.date, self.sha256
+        )
+    }
+}
+
+/// `estimates: excluded (records only)` or `estimates: counted`, from the
+/// name `wire_names::estimates_switch` gives.
+pub(super) fn estimates_line(estimates: &str) -> String {
+    format!(
+        "estimates: {}",
+        match estimates {
+            "excluded" => "excluded (records only)",
+            _ => "counted",
+        }
+    )
 }
 
 /// How many commits are in each state, every state written.
@@ -469,20 +490,8 @@ impl OutcomesOutput {
                 None => "session: all".to_owned(),
                 Some(id) => format!("session: {id}"),
             },
-            format!(
-                "definition: {} version {} ({}, sha256 {})",
-                self.definition.id,
-                self.definition.version,
-                self.definition.date,
-                self.definition.sha256
-            ),
-            format!(
-                "estimates: {}",
-                match self.estimates {
-                    "excluded" => "excluded (records only)",
-                    _ => "counted",
-                }
-            ),
+            self.definition.line(),
+            estimates_line(self.estimates),
             format!("judged at: {}", self.judged_at),
             match &self.github {
                 None => "github: off (nothing sent)".to_owned(),
