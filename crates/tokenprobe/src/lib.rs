@@ -1700,8 +1700,19 @@
 //!   a difference in time is not marked: a call whose two paths give times on
 //!   either side of the end of a period is priced in the event's period, without
 //!   a mark.
+//! - The ledger keeps one file per fact, and every command that reads the calls
+//!   reads all of them (ADR-39). The time grows in step with the number of
+//!   files, about 19 microseconds each: measured on a release build with the
+//!   files cached by the system, `report`, `reconcile` and `links` each took
+//!   about 0.07 seconds at 2,000 calls observed by both paths (4,000 files) and
+//!   about 1.9 seconds at 50,000 calls (100,000 files, 69 MB). That size is the
+//!   limit of this release; a larger ledger is read, more slowly. A cold cache
+//!   and a ledger holding many link facts were not measured. Writing a fact
+//!   syncs its file to the disk, about 4 milliseconds a file, so taking in many
+//!   sessions at once takes minutes: 50,000 calls took about 3.6 to 3.7 minutes
+//!   by each path.
 //! - The calls `export` writes are read from the ledger whole first, as
-//!   `report`'s are (ADR-39 leaves how fast and how large open). The spans of
+//!   `report`'s are. The spans of
 //!   `--format otel-genai` are also made whole before the first line is written,
 //!   so that the number of calls left out is known; they are held in memory with
 //!   the calls.

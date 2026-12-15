@@ -19,4 +19,4 @@ title: "The ledger's facts are kept as files, one JSON document per fact, and a 
 
 Because storage is behind a port, a database as the main store changes the implementation of that port, not the use cases. A server for several users is a separate product (`tokenprobe-server`) and is decided on its own.
 
-Whether reading the files is fast enough, and when the shape counts as settled, is left open in ADR-39.
+Whether reading the files is fast enough, and when the shape counts as settled, is decided in ADR-39.
