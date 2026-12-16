@@ -3,12 +3,15 @@ name = "tokenprobe-core"
 description = "Core (SDK) of tokenprobe: Trace what agent work cost to what it produced, with every number carrying its evidence"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
+documentation = "https://docs.rs/tokenprobe-core"
 readme.workspace = true
+# The layer rules are checked against the workspace's arch-lint.toml, which is not in this package.
+exclude = ["tests/architecture.rs"]
 
 [dependencies]
 serde.workspace = true

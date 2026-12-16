@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797388572662,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a98bf4d5ce82c8427e15409615e1f06bbe417352",
+      "hash": "sha256:3f59573adbfa718a403675400c0cf35d7178d088a82bb69fdcb93b1b11aa56d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "36"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac3c23936a7"
+    }
+  ],
+  "id": "01a27cb5-1835-756f-8350-5cd03c828eff",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer decision 2026-12-15: once the review before 0.1.0 is dealt with, the release is prepared; ADR-37 decided on the names being free and the dry run passing (#78)",
+  "revision": "633fa955d338eac189b0a26d16d190aa1a2da841",
+  "seen": "sha256:c81b1cbbaffdfb85ac1a51a4d56f9cd180e04d5085e052eb0f33c2a899d53f1e",
+  "seen_address": "3816013176c3acd457204afc988128bf42c04f01",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec61e6d71f83",
+  "v": 1,
+  "verb": "approve"
+}
