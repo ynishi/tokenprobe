@@ -281,8 +281,11 @@ fn the_document_is_a_header_a_line_for_each_call_and_an_end() {
     let sorted = sorted(&run);
 
     assert_eq!(sorted.header["kind"], "header");
-    assert_eq!(sorted.header["v"], 1);
+    assert_eq!(sorted.header["v"], 2);
     assert_eq!(sorted.header["format"], "tokenprobe.sorted_entries");
+    // The sentence on the commits of a run is in this header too: the document
+    // is one form, though no line of `classes` has an `outcome`.
+    assert!(sorted.header["conventions"]["links"].is_string());
     assert_eq!(sorted.header["session"], Value::Null);
     assert_eq!(sorted.header["definition"], Value::Null);
     assert_eq!(sorted.header["rules"]["id"], "sorted-test");

@@ -1,7 +1,8 @@
 //! The calls as they were sorted: one entry for each call of an account's range,
 //! with the place it was given on each axis and the row that gave it, the kind
-//! of its run and, from an account that judges outcomes, the outcome part of its
-//! run (REQ-22, REQ-23, REQ-26, REQ-31; ADR-88, TERM-26).
+//! of its run and, from an account that judges outcomes, what became of its run:
+//! its outcome part and the commits counted as linked to it (REQ-22, REQ-23,
+//! REQ-26, REQ-31; ADR-88, ADR-91, TERM-26).
 //!
 //! ```text
 //! SortedEntries::of(&ClassAccount)
@@ -12,13 +13,14 @@
 //!     outcome = ()
 //! SortedEntries::of_outcomes(&ClassedOutcomes)
 //!   the calls of the range the outcomes chose, each with the same, and
-//!     outcome = OutcomeAccount::part_of_call(call)
+//!     outcome = OutcomeAccount::outcome_of_call(call)     a RunOutcome: the
+//!                                 commits of the run, and its part
 //! ```
 //!
-//! Nothing is worked out here: every place, every kind of a run and every part
-//! of a run is read from the value the account already holds, the one that the
-//! totals of the same account are made from. A line therefore cannot disagree
-//! with a total.
+//! Nothing is worked out here: every place, every kind of a run and every
+//! outcome of a run is read from the value the account already holds, the one
+//! that the totals of the same account are made from. A line therefore cannot
+//! disagree with a total.
 //!
 //! Invariants:
 //!
@@ -26,7 +28,8 @@
 //!   account: the lines of each place on each axis (not observed included) are
 //!   the calls of the figure of that place, and the lines of each part of the
 //!   outcomes are the calls of that part. Each entry reads the same map the
-//!   totals were split by (REQ-13).
+//!   totals were split by (REQ-13), and the part of an entry is the part of the
+//!   commits it names, or of no commits: it is read from one value.
 //! - An entry is made from an account that holds the calls, so the entries of an
 //!   account are of its calls and no other: [`SortedEntries`] cannot be made
 //!   from calls and a classification put together by hand.
@@ -37,10 +40,11 @@ use std::collections::BTreeSet;
 use crate::domain::call::{Call, Calls};
 use crate::domain::classed::ClassedOutcomes;
 use crate::domain::classify::{AgentName, ClassAccount, Classification, Classified, RunKind};
-use crate::domain::outcome::OutcomePart;
+use crate::domain::outcome::RunOutcome;
 
 /// One call as it was sorted (TERM-26). `O` is what the account it came from
-/// adds: `()` from `classes`, the run's [`OutcomePart`] from `outcomes --rules`.
+/// adds: `()` from `classes`, what became of the run ([`RunOutcome`]) from
+/// `outcomes --rules`.
 #[derive(Debug, Clone, Copy)]
 pub struct SortedEntry<'a, O> {
     call: &'a Call,
@@ -72,7 +76,7 @@ impl<'a, O: Copy> SortedEntry<'a, O> {
         self.run_kind
     }
 
-    /// What the account adds: the outcome part of the call's run, or nothing.
+    /// What the account adds: what became of the call's run, or nothing.
     pub fn outcome(&self) -> O {
         self.outcome
     }
@@ -116,13 +120,13 @@ impl<'a> SortedEntries<'a, ()> {
     }
 }
 
-impl<'a> SortedEntries<'a, OutcomePart> {
-    /// The entries of the calls of the range the outcomes chose, each with the
-    /// outcome part of its run.
+impl<'a> SortedEntries<'a, RunOutcome<'a>> {
+    /// The entries of the calls of the range the outcomes chose, each with what
+    /// became of its run: the commits it is linked to and its outcome part.
     pub fn of_outcomes(account: &'a ClassedOutcomes) -> Self {
         let outcomes = account.outcomes();
         Self::read(outcomes.range_calls(), account.classified(), |call| {
-            outcomes.part_of_call(call)
+            outcomes.outcome_of_call(call)
         })
     }
 }
@@ -149,6 +153,7 @@ mod tests {
         AgentNames, Axis, ClassRules, Condition, ConditionParts, KindName, KindRule, KindSlot,
         RulesDigest, RulesId, RulesRef, RulesVersion, RunPlace, Share, ShareRule, ShareSlot,
     };
+    use crate::domain::commit::CommitHash;
     use crate::domain::commit::fixtures::{commit, made};
     use crate::domain::kind::{EventKind, KindLabel};
     use crate::domain::label::{KeptLabel, LabelKey, LabelText, Labels, SessionLabel};
@@ -164,7 +169,7 @@ mod tests {
     use crate::domain::observation::{Fact, Parent, RunRef};
     use crate::domain::outcome::{
         self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
-        OutcomeAccount, OutcomeState, Presence, RefName, RefTarget, Rule,
+        OutcomeAccount, OutcomePart, OutcomeState, Presence, RefName, RefTarget, Rule,
     };
     use crate::domain::price::{Pricing, TableDate};
     use crate::domain::time::Timestamp;
@@ -573,12 +578,13 @@ mod tests {
             &Pricing::NoTable,
         )
         .expect("sums");
-        let entries: Vec<SortedEntry<'_, OutcomePart>> =
+        let entries: Vec<SortedEntry<'_, RunOutcome<'_>>> =
             SortedEntries::of_outcomes(&classed).collect();
         assert_eq!(entries.len(), 5);
 
         // Both the run that is not observed and the run with no link are here.
-        let parts: BTreeSet<OutcomePart> = entries.iter().map(|entry| entry.outcome()).collect();
+        let parts: BTreeSet<OutcomePart> =
+            entries.iter().map(|entry| entry.outcome().part()).collect();
         assert!(parts.contains(&OutcomePart::NoLink));
         assert!(parts.contains(&OutcomePart::NotObserved));
         assert!(parts.contains(&OutcomePart::State(OutcomeState::Yield)));
@@ -588,7 +594,7 @@ mod tests {
                 entries
                     .iter()
                     .copied()
-                    .filter(|entry| entry.outcome() == part),
+                    .filter(|entry| entry.outcome().part() == part),
             );
             assert_eq!(
                 of_part,
@@ -598,12 +604,9 @@ mod tests {
         }
         for slot in classed.rules().kind_slots() {
             for part in OutcomePart::ALL {
-                let of_pair = sum_of(
-                    entries
-                        .iter()
-                        .copied()
-                        .filter(|entry| entry.class().kind() == slot && entry.outcome() == part),
-                );
+                let of_pair = sum_of(entries.iter().copied().filter(|entry| {
+                    entry.class().kind() == slot && entry.outcome().part() == part
+                }));
                 assert_eq!(
                     of_pair,
                     figure_of(classed.states().figure(slot, part)),
@@ -611,12 +614,24 @@ mod tests {
                 );
             }
         }
-        // Each line names the part of its run, as the outcomes do.
+        // Each line names the part of its run, as the outcomes do, and the
+        // commits its part rests on: the run that reached main names commit 3,
+        // and a run with no link names none.
         for entry in &entries {
             assert_eq!(
-                Some(entry.outcome()),
+                Some(entry.outcome().part()),
                 classed.outcomes().part_of(&entry.call().in_run())
             );
+            let commits: Vec<CommitHash> = match entry.outcome() {
+                RunOutcome::Linked(run) => run.commits().cloned().collect(),
+                RunOutcome::Unlinked(_) => Vec::new(),
+            };
+            let wanted = if entry.call().session().as_str() == "s1" {
+                vec![commit(3)]
+            } else {
+                vec![]
+            };
+            assert_eq!(commits, wanted, "{}", entry.call().request_id().as_str());
             assert_eq!(
                 Some(entry.run_kind()),
                 classed.classified().run_kind(&entry.call().in_run())

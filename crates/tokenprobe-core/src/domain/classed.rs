@@ -10,7 +10,7 @@
 //!   KindStates::of(classified, outcomes, pricing)
 //!     each judged commit counted under the kind of its run
 //!     Totals::split_calls by (Classified::kind_of(call),
-//!                             OutcomeAccount::part_of_call(call))
+//!                             OutcomeAccount::outcome_of_call(call).part())
 //!                                             (adds up to the whole)
 //! ```
 //!
@@ -91,7 +91,10 @@ impl KindStates {
         pricing: &Pricing<'_>,
     ) -> Result<KindStates, TotalsError> {
         let figures = Totals::split_calls(outcomes.range_calls(), pricing, |call| {
-            (classified.kind_of(call), outcomes.part_of_call(call))
+            (
+                classified.kind_of(call),
+                outcomes.outcome_of_call(call).part(),
+            )
         })?;
         let mut counts: BTreeMap<UnitKind, BTreeMap<OutcomeState, u64>> = BTreeMap::new();
         for unit in outcomes.units() {
@@ -370,7 +373,7 @@ mod tests {
             let part = outcomes
                 .part_of(&call.in_run())
                 .expect("a run of the range has a part");
-            assert_eq!(outcomes.part_of_call(call), part);
+            assert_eq!(outcomes.outcome_of_call(call).part(), part);
             assert!(calls_in(classified.kind_of(call), part) >= 1);
         }
         // The commit counts are kept beside the figures.

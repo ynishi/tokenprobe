@@ -21,8 +21,9 @@
 //!     |-- Replacements::follow(commit, policy)       for each commit of the range
 //!     `-- Totals::split(range's calls, pricing, part_of)
 //!           part_of(run) = WithLink    when the run has a counted link
-//!                          WithoutLink when it has none and the ledger holds a
-//!                                      commit sighting of its session
+//!                          else Linkage::unlinked(run):
+//!                          WithoutLink when the ledger holds a commit sighting
+//!                                      of its session
 //!                          NotObserved otherwise: no link, and no sighting of
 //!                                      the session, so whether the run made a
 //!                                      commit was not observed
@@ -30,7 +31,8 @@
 //! LinkAccount::run_part(run)             the same split, read for one run
 //! LinkAccount::split(pricing, part_of)   the same range's calls, split by the
 //!                                        caller's parts (outcomes); the caller
-//!                                        is given each run with its RunPart
+//!                                        is given each run, and asks
+//!                                        Linkage::unlinked where it has no link
 //! ```
 //!
 //! This module puts together what [`crate::domain::link`] decides about links
@@ -59,8 +61,9 @@
 //!   whatever else the run claimed: all of the run's cost is the cost of a run
 //!   with a link. The run that made no commit, and the run that only claimed
 //!   what is not counted, have none.
-//! - A run with no link is told apart by [`LinkAccount::of`] alone: it is
-//!   without a link when the ledger holds a commit sighting of its session
+//! - A run with no link is told apart by `Linkage::unlinked` alone, from the
+//!   sessions [`LinkAccount::of`] found a sighting for: it is without a link
+//!   when the ledger holds a commit sighting of its session
 //!   ([`KeptSightings::has_session`], over the whole ledger, so a session looked
 //!   at alone is told the same), and not observed when it holds none. A run
 //!   linked only by a correction has a link, so it is observed. A session the
@@ -106,6 +109,27 @@ pub enum RunPart {
     NotObserved,
 }
 
+/// The part of a run with no counted link (ADR-89): whether the ledger holds a
+/// commit sighting of its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnlinkedRun {
+    /// A commit sighting of the run's session is kept: the hook was at work and
+    /// the run made no counted commit.
+    WithoutLink,
+    /// No commit sighting of its session is kept: whether it made a commit was
+    /// not observed.
+    NotObserved,
+}
+
+impl From<UnlinkedRun> for RunPart {
+    fn from(unlinked: UnlinkedRun) -> RunPart {
+        match unlinked {
+            UnlinkedRun::WithoutLink => RunPart::WithoutLink,
+            UnlinkedRun::NotObserved => RunPart::NotObserved,
+        }
+    }
+}
+
 /// What `links` reports, worked out once from every call and every sighting of
 /// one ledger: the links of the range, each commit's judgement with where its
 /// replacements lead, and the calls of the range split by whether their run has
@@ -121,8 +145,8 @@ pub struct LinkAccount {
     unclaimed: u64,
     share: LinkShare,
     short_counts: ShortCounts,
-    /// What gives a run of the range its part, kept so that [`LinkAccount::split`]
-    /// can hand the part to a caller.
+    /// What gives a run of the range its part, kept so that a caller that
+    /// splits the range itself can ask how a run with no link is told apart.
     linkage: Linkage,
     /// The part of each run with a call in the range: the one answer, read
     /// through [`LinkAccount::run_part`].
@@ -150,10 +174,20 @@ impl Linkage {
     pub(crate) fn part(&self, run: &Run) -> RunPart {
         if self.linked.contains(run) {
             RunPart::WithLink
-        } else if self.sighted.contains(run.session()) {
-            RunPart::WithoutLink
         } else {
-            RunPart::NotObserved
+            self.unlinked(run).into()
+        }
+    }
+
+    /// The part of `run` when it has no counted link: the one owner of the rule
+    /// that tells a run the hook saw at work from one nothing was observed of
+    /// (ADR-89). It is asked only of a run the caller has no counted link for;
+    /// it does not say whether the run has one.
+    pub(crate) fn unlinked(&self, run: &Run) -> UnlinkedRun {
+        if self.sighted.contains(run.session()) {
+            UnlinkedRun::WithoutLink
+        } else {
+            UnlinkedRun::NotObserved
         }
     }
 }
@@ -244,9 +278,11 @@ impl LinkAccount {
     /// The calls of the range split by `part_of`, as [`Totals::split`] splits
     /// them: the same calls [`LinkAccount::runs`] is split from, so that a use
     /// case that puts runs in parts of its own never chooses the range again
-    /// (ADR-77). `part_of` is given each run with the part of links the account
-    /// put it in, so a caller builds its part from that answer and has no run to
-    /// look up, and no run of which the account has no part to guess at.
+    /// (ADR-77). `part_of` is given each run alone, with no reading of whether
+    /// it has a link: a caller that judges the links itself asks the account's
+    /// linkage how a run with none is told apart, and only for a run it has no
+    /// link for, so that it has no second answer to "has a link" to fold into
+    /// its own.
     ///
     /// # Errors
     ///
@@ -254,11 +290,9 @@ impl LinkAccount {
     pub fn split<P: Ord + Copy>(
         &self,
         pricing: &Pricing<'_>,
-        part_of: impl Fn(&Run, RunPart) -> P,
+        part_of: impl Fn(&Run) -> P,
     ) -> Result<Split<P>, TotalsError> {
-        Totals::split(&self.range_calls, pricing, |run| {
-            part_of(run, self.linkage.part(run))
-        })
+        Totals::split(&self.range_calls, pricing, part_of)
     }
 
     /// The calls of the range, the ones [`LinkAccount::runs`] and
@@ -773,5 +807,42 @@ mod tests {
             assert_eq!(account.run_part(&main(&session)), Some(part), "{session}");
         }
         assert_eq!(account.run_part(&main("s9")), None);
+    }
+
+    #[test]
+    fn a_run_with_no_link_is_told_apart_by_unlinked_and_part_and_split_agree_with_it() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        // Run s1 made commit 3; run s2 only claimed what records leave out, and
+        // the hook was seen in its session; run s3 was never seen.
+        let account = account(
+            three_runs(),
+            vec![record(3, &s1, "t1"), estimate(5, &s2, "t2")],
+            EvidencePolicy::RecordsOnly,
+            None,
+        );
+        let main = |session: &str| {
+            Run::new(
+                SessionId::try_from(session).expect("a valid session id"),
+                RunRef::Main,
+            )
+        };
+        let linkage = account.linkage();
+        assert_eq!(linkage.unlinked(&main("s2")), UnlinkedRun::WithoutLink);
+        assert_eq!(linkage.unlinked(&main("s3")), UnlinkedRun::NotObserved);
+        assert_eq!(linkage.part(&main("s1")), RunPart::WithLink);
+        for session in ["s2", "s3"] {
+            let run = main(session);
+            assert_eq!(linkage.part(&run), RunPart::from(linkage.unlinked(&run)));
+        }
+        let by_split = account
+            .split(&Pricing::NoTable, |run| linkage.part(run))
+            .expect("fits");
+        let runs_of = |split: &Split<RunPart>| -> Vec<(Run, RunPart)> {
+            split
+                .runs()
+                .map(|(run, part, _)| (run.clone(), part))
+                .collect()
+        };
+        assert_eq!(runs_of(&by_split), runs_of(account.runs()));
     }
 }

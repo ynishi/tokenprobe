@@ -20,8 +20,9 @@
 //!   and flushes it before it returns. The global `--json` changes nothing: the
 //!   output is always JSON lines.
 //! - It decides nothing: the entries, in their order, with the place of each on
-//!   each axis, the kind and the outcome part of its run and what the pricing
-//!   made of its call, are the core's values
+//!   each axis, the kind of its run, and what the pricing made of its call, and
+//!   for `outcomes` the outcome part of its run and the commits counted as
+//!   linked to it, are the core's values
 //!   ([`tokenprobe::domain::sorted::SortedEntries`],
 //!   [`tokenprobe::domain::price::Pricing::price`]). They are made from the same
 //!   map the totals of the same command are made from, so the lines add up to
@@ -81,8 +82,9 @@ pub(super) fn run_classes(
 }
 
 /// Writes the entries of what `outcomes` read with rules to `out`: one line for
-/// each call of the range, with the outcome part of its run, between a header
-/// that names the definition and an end line.
+/// each call of the range, with the outcome part of its run and the commits
+/// counted as linked to it, between a header that names the definition and an
+/// end line.
 ///
 /// `github` is the repository `--github` was given, which the header repeats.
 pub(super) fn run_outcomes(

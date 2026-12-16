@@ -50,6 +50,11 @@ impl<T> NonEmpty<T> {
     pub fn as_slice(&self) -> &[T] {
         &self.0
     }
+
+    /// The first element. It always exists, so there is no `Option` to handle.
+    pub fn first(&self) -> &T {
+        &self.0[0]
+    }
 }
 
 #[cfg(test)]
@@ -81,5 +86,12 @@ mod tests {
     #[test]
     fn with_head_and_an_empty_tail_is_one_element() {
         assert_eq!(NonEmpty::with_head("a", vec![]).as_slice(), &["a"]);
+    }
+
+    #[test]
+    fn first_is_the_head_whatever_follows_it() {
+        assert_eq!(NonEmpty::with_head(1, vec![2, 3]).first(), &1);
+        assert_eq!(NonEmpty::with_head("a", vec![]).first(), &"a");
+        assert_eq!(NonEmpty::new(vec![3, 1, 2]).expect("three").first(), &3);
     }
 }
