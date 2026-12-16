@@ -13,9 +13,10 @@
 //!     └─ calls_of(.., &Scope::All) ───────────────> every call, kind sources
 //! sightings, corrections ──outcomes::judge──────────> OutcomeAccount  (range_calls)
 //! labels ──read_labels──> Labels
-//!                 ClassAccount::of(account.range_calls(), names, labels, rules, pricing)
-//!                 ReadClassedOutcomes { outcomes, classes, kind_sources, damaged }
-//!                 .states(pricing) ─> KindStates::of(classes, outcomes, range calls)
+//!                 ClassedOutcomes::of(account, names, labels, rules, pricing)
+//!                       (classifies the range the account chose, and puts the
+//!                        kinds and the states of the runs together)
+//!                 ReadClassedOutcomes { classed, kind_sources, damaged }
 //! ```
 //!
 //! Invariants:
@@ -26,8 +27,8 @@
 //!   ([`OutcomeAccount::range_calls`](crate::domain::outcome::OutcomeAccount::range_calls)),
 //!   and the classes are of that range.
 //! - Nothing is decided here: the commits are judged by `outcomes::judge`, the
-//!   calls classified by [`ClassAccount::of`] and put together by
-//!   [`KindStates::of`]; nothing is written (REQ-17, REQ-23).
+//!   calls classified and put together with the outcomes by [`ClassedOutcomes::of`];
+//!   nothing is written (REQ-17, REQ-23).
 //! - The files of the ledger that could not be read, of whichever read met them,
 //!   are told beside ([`ReadClassedOutcomes::damaged`]), once each (ADR-85).
 //!
@@ -42,11 +43,10 @@ use crate::app::classes::{ReadClassesError, observed};
 use crate::app::label::read_labels;
 use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge};
 use crate::app::ports::{KindSource, LabelStore, Scope, TraitReader};
-use crate::domain::call::Calls;
-use crate::domain::classify::{ClassAccount, ClassRules, KindStates};
-use crate::domain::outcome::{Definition, OutcomeAccount};
+use crate::domain::classed::ClassedOutcomes;
+use crate::domain::classify::ClassRules;
+use crate::domain::outcome::Definition;
 use crate::domain::price::Pricing;
-use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
 
 /// Why the outcomes and the classes could not be worked out.
@@ -74,27 +74,17 @@ pub struct ClassedPorts<'a> {
 /// The outcomes and the classes of a range, over the same calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadClassedOutcomes {
-    outcomes: OutcomeAccount,
-    classes: ClassAccount,
+    classed: ClassedOutcomes,
     kind_sources: Vec<KindSource>,
     damaged: Damaged,
 }
 
 impl ReadClassedOutcomes {
-    /// The outcomes: each commit linked to a run judged, and the calls of the
-    /// range split by the state of their run.
-    pub fn outcomes(&self) -> &OutcomeAccount {
-        &self.outcomes
-    }
-
-    /// The calls of the range classified under the rules.
-    pub fn classes(&self) -> &ClassAccount {
-        &self.classes
-    }
-
-    /// The calls of the range both accounts were made from.
-    pub fn calls(&self) -> &Calls {
-        self.outcomes.range_calls()
+    /// The outcomes of the range (each commit linked to a run judged, and the
+    /// calls of the range split by the state of their run), the calls of the
+    /// same range sorted under the rules, and the figures by kind and state.
+    pub fn classed(&self) -> &ClassedOutcomes {
+        &self.classed
     }
 
     /// What the kinds of the calls were read with: one for each list that was
@@ -107,15 +97,6 @@ impl ReadClassedOutcomes {
     /// cost what it held, and which session that was cannot be told (ADR-85).
     pub fn damaged(&self) -> &Damaged {
         &self.damaged
-    }
-
-    /// The counts and figures by kind and state, priced as `pricing` says.
-    ///
-    /// # Errors
-    ///
-    /// [`TotalsError`]: a sum does not fit, as for [`KindStates::of`].
-    pub fn states(&self, pricing: &Pricing<'_>) -> Result<KindStates, TotalsError> {
-        KindStates::of(&self.classes, &self.outcomes, self.calls(), pricing)
     }
 }
 
@@ -152,17 +133,10 @@ pub fn classed_outcomes(
     .into_parts();
     let (labels, damaged_labels) = read_labels(ports.labels).map_err(ReadClassesError::from)?;
     damaged.absorb(damaged_labels);
-    let classes = ClassAccount::of(
-        outcomes.range_calls(),
-        &observed.names,
-        &labels,
-        rules,
-        pricing,
-    )
-    .map_err(ReadClassesError::from)?;
+    let classed = ClassedOutcomes::of(outcomes, &observed.names, &labels, rules, pricing)
+        .map_err(ReadClassesError::from)?;
     Ok(ReadClassedOutcomes {
-        outcomes,
-        classes,
+        classed,
         kind_sources,
         damaged,
     })
@@ -334,9 +308,10 @@ mod tests {
         assert_eq!(differing.reads(), 1);
         // One question of the kind for each of the two events, not two.
         assert_eq!(kinds.asked(), 2);
-        assert_eq!(read.calls().len(), 2);
-        assert_eq!(read.classes().kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(read.classes().kind_count(KindSlot::Unclassified), 1);
+        let classified = read.classed().classified();
+        assert_eq!(read.classed().outcomes().range_calls().len(), 2);
+        assert_eq!(classified.kind_count(KindSlot::Kind(0)), 1);
+        assert_eq!(classified.kind_count(KindSlot::Unclassified), 1);
         assert_eq!(read.kind_sources().len(), 1);
     }
 
@@ -345,11 +320,16 @@ mod tests {
         let session = SessionId::try_from("s1").expect("valid");
         let read =
             read_with(&FakeStore::default(), &kinds(), &Scope::Session(session)).expect("read");
-        assert_eq!(read.calls().len(), 1);
-        assert_eq!(read.calls(), read.outcomes().range_calls());
-        assert_eq!(read.classes().kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(read.classes().kind_count(KindSlot::Unclassified), 0);
-        read.states(&Pricing::NoTable).expect("sums");
+        let classed = read.classed();
+        let classified = classed.classified();
+        assert_eq!(classed.outcomes().range_calls().len(), 1);
+        assert_eq!(classified.totals().totals().calls(), 1);
+        assert_eq!(classified.kind_count(KindSlot::Kind(0)), 1);
+        assert_eq!(classified.kind_count(KindSlot::Unclassified), 0);
+        // The figures by kind and part are of the same one call; no sighting or
+        // correction was given, so no commit was judged.
+        assert_eq!(classed.states().figures().all().totals().calls(), 1);
+        assert_eq!(classed.states().kinds().count(), 0);
     }
 
     #[test]

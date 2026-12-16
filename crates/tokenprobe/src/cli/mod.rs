@@ -18,7 +18,8 @@
 //!                             │              Ledger::outcomes ─> OutcomesOutput <─────────────┘
 //!                             │            --template NAME --print ─> the template (no ledger)
 //!                             │            --rules FILE | --rules-template NAME
-//!                             │              ─> Ledger::classed_outcomes (one read) ─> KindStates
+//!                             │              ─> Ledger::classed_outcomes (one read) ─> ClassedOutcomes
+//!                             │            --sorted (with rules) ─> SortedEntries::of_outcomes ─> out, a line each
 //!                             ├─ measure: --definition FILE | --template NAME, --session, --github, --repository
 //!                             │            ─> Ledger::measure ─> ReadMeasure ─> MeasureOutput
 //!                             │            (exit 1 when the figures cannot be trusted)
@@ -28,6 +29,7 @@
 //!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
 //!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
 //!                             │             Ledger::classes ─> ClassesOutput <────────────┘
+//!                             │           --sorted ─> SortedEntries::of ─> out, a line each
 //!                             │           --template NAME --print ─> the template (no ledger)
 //!                             ├─ export: Ledger::read_calls ─> Pricing ─┬─ json: one line per call ─> out
 //!                             │                                         └─ otel-genai: otel_genai::export
@@ -63,10 +65,11 @@
 //!   environment once and hands it in, and [`run`] returns the text to print,
 //!   the notices for standard error and the code to exit with ([`Finished`]).
 //!   Three exceptions go through what `main` hands in: the line `listen` prints
-//!   when it starts to listen goes to `announce`, the lines of `export` go to the
-//!   writer of standard output, so that the lines of an export are not formed
-//!   into one text, and `hook` reads its one input from `input`, which is
-//!   standard input.
+//!   when it starts to listen goes to `announce`, the lines of `export` (and of
+//!   `classes --sorted` and `outcomes --sorted`, which write their lines as
+//!   `export` does) go to the writer of standard output, so that the lines are
+//!   not formed into one text, and `hook` reads its one input from `input`,
+//!   which is standard input.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -104,6 +107,7 @@ mod outcomes;
 mod output;
 mod reconcile;
 mod setup;
+mod sorted;
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -255,10 +259,12 @@ pub(crate) fn run(
             github,
             rules,
             rules_template,
+            sorted,
         } => outcomes::run(
             args,
             environment,
             platform,
+            out,
             &outcomes::Asked {
                 definition: definition.as_deref(),
                 template: template.as_deref(),
@@ -269,6 +275,7 @@ pub(crate) fn run(
                 github: github.as_deref(),
                 rules: rules.as_deref(),
                 rules_template: rules_template.as_deref(),
+                sorted: *sorted,
             },
         ),
         Command::Measure {
@@ -302,16 +309,19 @@ pub(crate) fn run(
             print,
             session,
             prices,
+            sorted,
         } => classes::run(
             args,
             environment,
             platform,
+            out,
             &classes::Asked {
                 rules: rules.as_deref(),
                 template: template.as_deref(),
                 print: *print,
                 session: session.as_deref(),
                 prices: prices.as_deref(),
+                sorted: *sorted,
             },
         ),
         Command::Correct { says } => {

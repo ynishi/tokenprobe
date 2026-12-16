@@ -21,10 +21,16 @@
 //!     |-- Replacements::follow(commit, policy)       for each commit of the range
 //!     `-- Totals::split(range's calls, pricing, part_of)
 //!           part_of(run) = WithLink    when the run has a counted link
-//!                          WithoutLink otherwise
+//!                          WithoutLink when it has none and the ledger holds a
+//!                                      commit sighting of its session
+//!                          NotObserved otherwise: no link, and no sighting of
+//!                                      the session, so whether the run made a
+//!                                      commit was not observed
 //!
+//! LinkAccount::run_part(run)             the same split, read for one run
 //! LinkAccount::split(pricing, part_of)   the same range's calls, split by the
-//!                                        caller's parts (outcomes)
+//!                                        caller's parts (outcomes); the caller
+//!                                        is given each run with its RunPart
 //! ```
 //!
 //! This module puts together what [`crate::domain::link`] decides about links
@@ -53,6 +59,13 @@
 //!   whatever else the run claimed: all of the run's cost is the cost of a run
 //!   with a link. The run that made no commit, and the run that only claimed
 //!   what is not counted, have none.
+//! - A run with no link is told apart by [`LinkAccount::of`] alone: it is
+//!   without a link when the ledger holds a commit sighting of its session
+//!   ([`KeptSightings::has_session`], over the whole ledger, so a session looked
+//!   at alone is told the same), and not observed when it holds none. A run
+//!   linked only by a correction has a link, so it is observed. A session the
+//!   hook saw but in which no commit was made and no short hash named leaves no
+//!   sighting (ADR-75), so it is not observed too: the safe side.
 //! - The parts of the calls add up to the whole range's calls, in everything
 //!   [`Totals`] sums, because one loop puts each call in the whole and in its
 //!   part ([`Totals::split`]).
@@ -65,9 +78,9 @@
 //! [`TotalsError`]: a sum of the calls does not fit its type; see
 //! [`crate::domain::totals`] for what each kind means and how to fix it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::call::Calls;
+use crate::domain::call::{Call, Calls};
 use crate::domain::commit::CommitHash;
 use crate::domain::ids::SessionId;
 use crate::domain::link::correction::{Corrections, Settled};
@@ -79,13 +92,18 @@ use crate::domain::price::Pricing;
 use crate::domain::totals::{Split, Totals, TotalsError};
 
 /// Whether a run has a link, as the calls of the range are split (REQ-12,
-/// REQ-13).
+/// REQ-13), and whether the lack of one was observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunPart {
     /// A commit counted under the policy is linked to the run.
     WithLink,
-    /// No counted commit is linked to the run.
+    /// No counted commit is linked to the run, and the ledger holds a commit
+    /// sighting of the run's session: the hook was seen at work there.
     WithoutLink,
+    /// No counted commit is linked to the run, and the ledger holds no commit
+    /// sighting of the run's session: whether the run made a commit was not
+    /// observed (REQ-25, REQ-31).
+    NotObserved,
 }
 
 /// What `links` reports, worked out once from every call and every sighting of
@@ -103,10 +121,41 @@ pub struct LinkAccount {
     unclaimed: u64,
     share: LinkShare,
     short_counts: ShortCounts,
+    /// What gives a run of the range its part, kept so that [`LinkAccount::split`]
+    /// can hand the part to a caller.
+    linkage: Linkage,
+    /// The part of each run with a call in the range: the one answer, read
+    /// through [`LinkAccount::run_part`].
     runs: Split<RunPart>,
     /// The calls of the range, chosen once in [`LinkAccount::of`] and split
     /// from here alone, by [`LinkAccount::split`].
     range_calls: Calls,
+}
+
+/// What puts a run of the range in a part: the runs a counted link names and the
+/// sessions of the range in which a commit sighting is kept. Made by
+/// [`LinkAccount::of`] alone, from the range's own calls, and asked of the runs
+/// of those calls alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Linkage {
+    linked: BTreeSet<Run>,
+    sighted: BTreeSet<SessionId>,
+}
+
+impl Linkage {
+    /// The part of `run`, a run of the range: the one rule, for the split of the
+    /// account and for the parts its callers build on it. It answers for any
+    /// run, and a run of no call in the range is read as not observed, the
+    /// place of what the account has not seen.
+    pub(crate) fn part(&self, run: &Run) -> RunPart {
+        if self.linked.contains(run) {
+            RunPart::WithLink
+        } else if self.sighted.contains(run.session()) {
+            RunPart::WithoutLink
+        } else {
+            RunPart::NotObserved
+        }
+    }
 }
 
 /// What is held of one commit of the range.
@@ -158,16 +207,19 @@ impl LinkAccount {
                 (commit.clone(), entry)
             })
             .collect();
-        let runs = {
-            let linked = links.linked_runs();
-            Totals::split(&calls, pricing, |run| {
-                if linked.contains(run) {
-                    RunPart::WithLink
-                } else {
-                    RunPart::WithoutLink
-                }
-            })?
+        // The one place a run is given its part: a counted link says it made a
+        // commit; no link and a sighting of its session says the hook was at
+        // work and the run made none; neither says nothing was observed.
+        let linkage = Linkage {
+            linked: links.linked_runs().into_iter().cloned().collect(),
+            sighted: calls
+                .iter()
+                .map(Call::session)
+                .filter(|session| sightings.has_session(session))
+                .cloned()
+                .collect(),
         };
+        let runs = Totals::split(&calls, pricing, |run| linkage.part(run))?;
         Ok(LinkAccount {
             policy: links.policy(),
             judged,
@@ -176,15 +228,25 @@ impl LinkAccount {
             unclaimed: links.unclaimed(),
             share,
             short_counts,
+            linkage,
             runs,
             range_calls: calls,
         })
     }
 
+    /// The part [`LinkAccount::runs`] put `run` in, none when the run has no
+    /// call in the range. Read from the split itself, so there is no second
+    /// answer to keep in step with it.
+    pub fn run_part(&self, run: &Run) -> Option<RunPart> {
+        self.runs.run_part(run)
+    }
+
     /// The calls of the range split by `part_of`, as [`Totals::split`] splits
     /// them: the same calls [`LinkAccount::runs`] is split from, so that a use
     /// case that puts runs in parts of its own never chooses the range again
-    /// (ADR-77).
+    /// (ADR-77). `part_of` is given each run with the part of links the account
+    /// put it in, so a caller builds its part from that answer and has no run to
+    /// look up, and no run of which the account has no part to guess at.
     ///
     /// # Errors
     ///
@@ -192,9 +254,11 @@ impl LinkAccount {
     pub fn split<P: Ord + Copy>(
         &self,
         pricing: &Pricing<'_>,
-        part_of: impl Fn(&Run) -> P,
+        part_of: impl Fn(&Run, RunPart) -> P,
     ) -> Result<Split<P>, TotalsError> {
-        Totals::split(&self.range_calls, pricing, part_of)
+        Totals::split(&self.range_calls, pricing, |run| {
+            part_of(run, self.linkage.part(run))
+        })
     }
 
     /// The calls of the range, the ones [`LinkAccount::runs`] and
@@ -203,6 +267,12 @@ impl LinkAccount {
     /// work) takes, so that the range is chosen once (ADR-77).
     pub fn range_calls(&self) -> &Calls {
         &self.range_calls
+    }
+
+    /// What gives each run of the range its part: kept by a use case that puts
+    /// the calls of the range in parts of its own, call by call.
+    pub(crate) fn linkage(&self) -> &Linkage {
+        &self.linkage
     }
 
     /// The calls of the range, given up by the account.
@@ -297,13 +367,16 @@ mod tests {
     use super::*;
     use crate::domain::commit::HashLookup;
     use crate::domain::commit::fixtures::{amended, commit, made, object, short_of};
-    use crate::domain::link::correction::Decision;
+    use crate::domain::link::correction::{
+        Correction, CorrectionKey, Decision, KeptCorrection, Says,
+    };
     use crate::domain::link::links::fixtures::{
         adding, identified, kept_sightings, ledger, seen, succeeded, unidentified,
     };
     use crate::domain::link::links::{Judgement, LinkedRun};
     use crate::domain::link::sighting::{CallEnd, CallSpan, Printed, SightingContent};
     use crate::domain::observation::{RunRef, SeenRun};
+    use crate::domain::time::Timestamp;
     use crate::domain::totals::{RunTotals, ScopeView};
 
     /// A claim that is a record: commit `byte` named and added by `run`'s call
@@ -377,8 +450,11 @@ mod tests {
             parts(&account),
             vec![
                 ("s1".to_owned(), RunPart::WithLink),
+                // Run s2 claimed a commit and lost it: the hook was seen in its
+                // session.
                 ("s2".to_owned(), RunPart::WithoutLink),
-                ("s3".to_owned(), RunPart::WithoutLink),
+                // No sighting of s3: it made no commit that was observed.
+                ("s3".to_owned(), RunPart::NotObserved),
             ]
         );
         assert_eq!(account.linked_without_calls(), 1);
@@ -399,21 +475,42 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_are_the_calls_of_the_runs_with_and_without_a_link_and_add_up_to_the_whole() {
-        let (s1, s3) = (seen("s1"), seen("s3"));
-        let contents = vec![record(3, &s1, "t1"), record(4, &s3, "t2")];
-        let account = account(three_runs(), contents, EvidencePolicy::RecordsOnly, None);
+    fn the_parts_are_the_calls_of_the_runs_with_without_and_not_observed_and_add_up_to_the_whole() {
+        let (s1, s2, s3) = (seen("s1"), seen("s2"), seen("s3"));
+        // Run s2 only names a commit that run s3 also names, so neither has a
+        // link; the hook was seen in both sessions.
+        let contents = vec![
+            record(3, &s1, "t1"),
+            estimate(5, &s2, "t2"),
+            estimate(5, &s3, "t3"),
+        ];
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s2", RunRef::Main),
+            ("s3", RunRef::Main),
+            ("s4", RunRef::Main),
+        ]);
+        let account = account(calls, contents, EvidencePolicy::RecordsOnly, None);
         let split = account.runs();
         let calls_of = |view: ScopeView<'_>| view.totals().calls();
-        assert_eq!(calls_of(split.part(RunPart::WithLink)), 2);
-        assert_eq!(calls_of(split.part(RunPart::WithoutLink)), 1);
-        assert_eq!(calls_of(split.all()), 3);
+        assert_eq!(calls_of(split.part(RunPart::WithLink)), 1);
+        assert_eq!(calls_of(split.part(RunPart::WithoutLink)), 2);
+        assert_eq!(calls_of(split.part(RunPart::NotObserved)), 1);
+        assert_eq!(calls_of(split.all()), 4);
         let tokens = |totals: &RunTotals| *totals.tokens().value();
         let with = tokens(split.part(RunPart::WithLink).totals());
         let without = tokens(split.part(RunPart::WithoutLink).totals());
+        let unseen = tokens(split.part(RunPart::NotObserved).totals());
         let whole = tokens(split.all().totals());
-        assert_eq!(with.checked_add(&without), Ok(whole));
-        for wanted in [RunPart::WithLink, RunPart::WithoutLink] {
+        let sum = with
+            .checked_add(&without)
+            .and_then(|sum| sum.checked_add(&unseen));
+        assert_eq!(sum, Ok(whole));
+        for wanted in [
+            RunPart::WithLink,
+            RunPart::WithoutLink,
+            RunPart::NotObserved,
+        ] {
             let of_runs: u64 = split
                 .runs()
                 .filter(|(_, part, _)| *part == wanted)
@@ -579,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ledger_with_no_sighting_has_every_run_without_a_link_and_no_commit() {
+    fn a_ledger_with_no_sighting_has_every_run_not_observed_and_no_commit() {
         let account = account(three_runs(), vec![], EvidencePolicy::RecordsOnly, None);
         assert_eq!(account.commits().count(), 0);
         assert_eq!(account.share().total(), 0);
@@ -587,7 +684,94 @@ mod tests {
         assert_eq!(account.runs().part(RunPart::WithLink).totals().calls(), 0);
         assert_eq!(
             account.runs().part(RunPart::WithoutLink).totals().calls(),
+            0
+        );
+        assert_eq!(
+            account.runs().part(RunPart::NotObserved).totals().calls(),
             3
         );
+    }
+
+    #[test]
+    fn a_session_looked_at_alone_is_told_by_the_sightings_of_the_whole_ledger() {
+        let (s1, s2) = (seen("s1"), seen("s2"));
+        // Run s1 made a commit, so the hook was seen in s1 and not in s2.
+        let contents = vec![record(3, &s1, "t1"), estimate(4, &s1, "t2")];
+        for (session, expected) in [
+            ("s1", RunPart::WithLink),
+            ("s2", RunPart::NotObserved),
+            ("s3", RunPart::NotObserved),
+        ] {
+            let account = account(
+                three_runs(),
+                contents.clone(),
+                EvidencePolicy::RecordsOnly,
+                Some(session),
+            );
+            assert_eq!(
+                parts(&account),
+                vec![(session.to_owned(), expected)],
+                "{session}"
+            );
+        }
+        // A sighting that links nothing still shows the hook at work in its
+        // session: s2 is seen only by an estimate that records only leaves out.
+        let account = account(
+            three_runs(),
+            vec![estimate(5, &s2, "t3")],
+            EvidencePolicy::RecordsOnly,
+            Some("s2"),
+        );
+        assert_eq!(
+            parts(&account),
+            vec![("s2".to_owned(), RunPart::WithoutLink)]
+        );
+    }
+
+    #[test]
+    fn a_run_linked_only_by_a_correction_is_observed_and_run_part_reads_the_same_map() {
+        // Run s1 only names commit 4, and a person says run s2 made it. The
+        // hook was never seen in s2, but the link is the observation.
+        let s1 = seen("s1");
+        let sightings = kept_sightings(vec![estimate(4, &s1, "t1")]);
+        let correction = Correction::new(
+            commit(4),
+            None,
+            seen("s2"),
+            Says::Made,
+            Timestamp::from_unix_nanos(1),
+        );
+        let corrections = Corrections::new(vec![KeptCorrection::new(
+            CorrectionKey::from_sha256(&[1; 32]),
+            correction,
+        )])
+        .expect("one chain");
+        let account = LinkAccount::of(
+            three_runs(),
+            &sightings,
+            &corrections,
+            EvidencePolicy::WithEstimates,
+            None,
+            &Pricing::NoTable,
+        )
+        .expect("fits");
+        assert_eq!(
+            parts(&account),
+            vec![
+                ("s1".to_owned(), RunPart::WithoutLink),
+                ("s2".to_owned(), RunPart::WithLink),
+                ("s3".to_owned(), RunPart::NotObserved),
+            ]
+        );
+        let main = |session: &str| {
+            Run::new(
+                SessionId::try_from(session).expect("a valid session id"),
+                RunRef::Main,
+            )
+        };
+        for (session, part) in parts(&account) {
+            assert_eq!(account.run_part(&main(&session)), Some(part), "{session}");
+        }
+        assert_eq!(account.run_part(&main("s9")), None);
     }
 }

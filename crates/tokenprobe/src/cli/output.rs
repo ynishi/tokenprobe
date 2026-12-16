@@ -17,13 +17,17 @@
 //! [`ExportHeader`], one [`ExportCall`] for each call and [`ExportEnd`], each
 //! written as one JSON line whatever `--json` says, and it has no text. The
 //! lines of `export --format otel-genai` are not made here: they are the core's
-//! ([`tokenprobe::infra::otel_genai`]), written as they are.
+//! ([`tokenprobe::infra::otel_genai`]), written as they are. The document of
+//! `classes --sorted` and `outcomes --sorted` is a sequence of lines too
+//! (`output/sorted.rs`): [`SortedHeader`], one [`SortedEntryLine`] for each
+//! call and [`SortedEnd`], written as `export` writes its lines.
 //!
 //! ```text
 //! core values ──new──> an output type (one per kind of output) ──┬─ serde_json ──> one JSON document
 //!                                                                 └─ text()      ──> labelled lines
 //!
 //! a call ──ExportCall::of──> one line, written as soon as it is made
+//! a SortedEntry ──SortedEntryLine::of_classes | of_outcomes──> one line, likewise
 //! ```
 //!
 //! Invariants:
@@ -84,6 +88,7 @@ mod correct;
 mod links;
 mod measure;
 mod outcomes;
+mod sorted;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -118,8 +123,11 @@ pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
 pub(crate) use measure::MeasureOutput;
 pub(crate) use outcomes::OutcomesOutput;
+pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
 
-/// The version of every document.
+/// The version of every document that has not a version of its own: `classes`,
+/// `outcomes` and `links` are version 2 (each in its own module), and the
+/// sorted entries have theirs.
 const VERSION: u8 = 1;
 
 /// The sentence every report carries about cost.

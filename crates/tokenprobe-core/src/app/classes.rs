@@ -11,7 +11,8 @@
 //!                                       (the one path of crate::app::calls)
 //! labels ──read_labels──> Labels
 //!                 ClassAccount::of(calls, names, labels, rules, pricing)
-//!                 ReadClasses { account, calls, kind_sources }
+//!                                       (the account keeps the calls)
+//!                 ReadClasses { account, kind_sources, damaged }
 //! ```
 //!
 //! Invariants:
@@ -38,7 +39,7 @@ use crate::app::label::{ReadLabelsError, read_labels};
 use crate::app::ports::{
     DifferingLog, FactStore, KindReader, KindSource, LabelStore, Scope, StoreError, TraitReader,
 };
-use crate::domain::call::{Calls, CallsError};
+use crate::domain::call::CallsError;
 use crate::domain::classify::{AgentNames, ClassAccount, ClassRules};
 use crate::domain::observation::Observation;
 use crate::domain::price::Pricing;
@@ -76,25 +77,19 @@ pub struct ClassPorts<'a> {
     pub labels: &'a dyn LabelStore,
 }
 
-/// The calls of a range classified, with the calls the account was made from
-/// and what their kinds were read with.
+/// The calls of a range classified, and what their kinds were read with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadClasses {
     account: ClassAccount,
-    calls: Calls,
     kind_sources: Vec<KindSource>,
     damaged: Damaged,
 }
 
 impl ReadClasses {
-    /// The calls of the range classified under the rules.
+    /// The calls of the range classified under the rules: the account holds the
+    /// calls ([`ClassAccount::calls`]) it was made from.
     pub fn account(&self) -> &ClassAccount {
         &self.account
-    }
-
-    /// The calls of the range the account was made from.
-    pub fn calls(&self) -> &Calls {
-        &self.calls
     }
 
     /// What the kinds of the calls were read with: one for each list that was
@@ -157,10 +152,9 @@ pub fn classes(
         calls_of(stored, set_apart, damaged, ports.kinds, scope)?.into_parts();
     let (labels, damaged_labels) = read_labels(ports.labels)?;
     damaged.absorb(damaged_labels);
-    let account = ClassAccount::of(&calls, &names, &labels, rules, pricing)?;
+    let account = ClassAccount::of(calls, &names, &labels, rules, pricing)?;
     Ok(ReadClasses {
         account,
-        calls,
         kind_sources,
         damaged,
     })
@@ -281,7 +275,7 @@ mod tests {
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
         assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 1);
         assert_eq!(read.account().kind_count(KindSlot::Unclassified), 1);
-        assert_eq!(read.calls().len(), 2);
+        assert_eq!(read.account().calls().len(), 2);
         let source = kinds().source().clone();
         assert_eq!(read.kind_sources(), std::slice::from_ref(&source));
     }
@@ -305,7 +299,7 @@ mod tests {
             .expect("recorded");
         let traits = FakeTraits::default().naming(later.build(), explore());
         let read = classes_of(&store, &differing, &traits);
-        assert_eq!(read.calls().len(), 1);
+        assert_eq!(read.account().calls().len(), 1);
         assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 1);
         assert_eq!(read.account().kind_count(KindSlot::Unclassified), 0);
     }
@@ -324,7 +318,7 @@ mod tests {
             .naming(event.build(), explore())
             .naming(record.build(), AgentName::try_from("Plan").expect("valid"));
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
-        assert_eq!(read.calls().len(), 1);
+        assert_eq!(read.account().calls().len(), 1);
         assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 0);
         assert_eq!(read.account().kind_count(KindSlot::Unclassified), 1);
     }

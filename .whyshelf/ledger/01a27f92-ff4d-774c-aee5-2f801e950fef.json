@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797436669711,
+  "expires": null,
+  "frame": [
+    {
+      "address": "639b07109bab6c6ee8d7a6d788fcd7f1ce9d65b0",
+      "hash": "sha256:e9174550efba9c3b45511319821e883822fc62d6fe2c6dff305b76c56656aefc",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "88"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27e66-854e-70bf-827f-4aaf877c279c"
+    }
+  ],
+  "id": "01a27f92-ff4d-774c-aee5-2f801e950fef",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The word ADR-88 decides, named apart from the entries of a journal.",
+  "revision": "e978aacb1740a88f48c122387e5b0d289a1e9991",
+  "seen": "sha256:40e31a2c3e8b93ab534a2bf9997829ef359ba7d2632b1f306ba48d5df1302e0a",
+  "seen_address": "3bd075affa048e202774d60220453cd15857d318",
+  "subject": "01a27e66-854e-70bf-827f-4ab1d5a9fd86",
+  "v": 1,
+  "verb": "approve"
+}

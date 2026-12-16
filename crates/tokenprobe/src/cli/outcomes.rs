@@ -16,17 +16,21 @@
 //!                                                              ─> OutcomesOutput ─> text | JSON
 //! with rules (one read of the ledger):
 //!   Ledger::classed_outcomes(scope, definition, rules, pricing, git, github)
-//!     ─> ReadClassedOutcomes { outcomes, classes, damaged }
-//!        .states(pricing) ─> KindStates ─> counts and figures by kind
-//!                                        ─> OutcomesOutput ─> text | JSON
+//!     ─> ReadClassedOutcomes { classed, damaged }
+//!        classed(): ClassedOutcomes { outcomes, rules, classified, states }
+//!          ─> OutcomesOutput(outcomes, states, rules) ─> text | JSON
+//!          ─> --sorted: SortedEntries::of_outcomes ─> one line a call ─> out
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
 //!
 //! - It decides nothing: the one call of [`Ledger::outcomes`] (or, with rules,
 //!   [`Ledger::classed_outcomes`]) gives every value the output writes. Which
-//!   state a commit gets, which part a run's calls go to and what the parts add
-//!   up to are the core's ([`tokenprobe::domain::outcome::OutcomeAccount`]).
+//!   state a commit gets, which part a run's calls go to (or that the part was
+//!   not observed) and what the parts add up to are the core's
+//!   ([`tokenprobe::domain::outcome::OutcomeAccount`]). `--sorted` writes the
+//!   entries of the same account the totals are made from, through
+//!   [`super::sorted`], and needs the rules: the kind of a call is theirs.
 //! - With rules the ledger is read once: the commits and the classes are of the
 //!   same calls, so a write between two reads cannot move one and not the other.
 //! - Everything the user wrote (the definition, the rules, the table, the name
@@ -36,6 +40,7 @@
 //!   `gh` (REQ-35). Evidence that cannot be read is not an error: the commit is
 //!   unknown, with the reason, and the exit code is 0.
 
+use std::io::Write;
 use std::path::Path;
 
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
@@ -46,6 +51,7 @@ use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 use super::args::Args;
 use super::files::{self, DefinitionAsked, Given, RulesAsked, Wanted, pricing_of};
 use super::output::OutcomesOutput;
+use super::sorted;
 use super::{
     CliError, Environment, Finished, Platform, open_existing, parse_session, render, scope,
     unreadable,
@@ -62,13 +68,17 @@ pub(super) struct Asked<'a> {
     pub(super) github: Option<&'a str>,
     pub(super) rules: Option<&'a Path>,
     pub(super) rules_template: Option<&'a str>,
+    /// `--sorted`: the entries instead of the totals; it needs rules.
+    pub(super) sorted: bool,
 }
 
-/// Runs `outcomes`.
+/// Runs `outcomes`. `out` is the writer of standard output, which only
+/// `--sorted` writes to.
 pub(super) fn run(
     args: &Args,
     environment: &Environment,
     platform: Platform,
+    out: &mut dyn Write,
     asked: &Asked<'_>,
 ) -> Result<Finished, CliError> {
     if asked.print {
@@ -88,7 +98,10 @@ pub(super) fn run(
             template: asked.rules_template,
             file_option: "--rules",
             template_option: "--rules-template",
-            required: false,
+            // The entries are sorted by rules: the argument parser refuses
+            // `--sorted` without them first, and this is what is left should it
+            // ever get through.
+            required: asked.sorted,
         }),
     })?;
     let Given {
@@ -141,13 +154,26 @@ pub(super) fn run(
                     pull_requests,
                 )
                 .map_err(CliError::ClassedOutcomes)?;
-            let states = read.states(&pricing)?;
             let uncounted = unreadable(&ledger, read.damaged())?;
+            if asked.sorted {
+                // The entries of the account the totals are made from, one
+                // line each; `--json` changes nothing.
+                return sorted::run_outcomes(
+                    out,
+                    &read,
+                    location.from,
+                    session.as_ref(),
+                    asked.github,
+                    &pricing,
+                    uncounted,
+                );
+            }
+            let classed = read.classed();
             OutcomesOutput::new(
                 location,
                 session.as_ref(),
-                read.outcomes(),
-                Some((&states, read.classes().rules())),
+                classed.outcomes(),
+                Some((classed.states(), classed.rules())),
                 asked.github,
                 uncounted,
             )?

@@ -1,0 +1,135 @@
+//! `classes --sorted` and `outcomes --sorted`: writes the calls as they were
+//! sorted, one JSON line each, for another tool to read (REQ-22, REQ-23,
+//! REQ-26, REQ-35, REQ-39; ADR-88).
+//!
+//! ```text
+//! classes:  ReadClasses ─ account ─> SortedEntries::of
+//! outcomes: ReadClassedOutcomes ─ classed ─> SortedEntries::of_outcomes
+//!
+//!   SortedHeader (the rule that located the ledger, the rules, what the kinds
+//!                 were read with, the definition for outcomes, the pricing)  ─┐
+//!   for each entry, in the order of Calls::iter:                               ├─> out, a line each
+//!       Pricing::price(call) ─> SortedEntryLine::of_classes | of_outcomes     │
+//!   SortedEnd (ExactSizeIterator::len, what could not be read)               ─┘
+//!   damaged files ─> a notice on standard error as well
+//! ```
+//!
+//! What this module adds to the rules of [`super`]:
+//!
+//! - It writes to the writer `main` handed to [`super::run`], as `export` does,
+//!   and flushes it before it returns. The global `--json` changes nothing: the
+//!   output is always JSON lines.
+//! - It decides nothing: the entries, in their order, with the place of each on
+//!   each axis, the kind and the outcome part of its run and what the pricing
+//!   made of its call, are the core's values
+//!   ([`tokenprobe::domain::sorted::SortedEntries`],
+//!   [`tokenprobe::domain::price::Pricing::price`]). They are made from the same
+//!   map the totals of the same command are made from, so the lines add up to
+//!   what `classes` and `outcomes` print. The number on the end line is the
+//!   count the core's entries give, never one made here.
+//! - The rules and the definition the entries were made under are read, and the
+//!   ledger is read once, by the commands that call this
+//!   ([`super::classes`], [`super::outcomes`]).
+//!
+//! What the lines promise a reader is the "`--sorted`" part of the crate doc.
+//!
+//! # Errors
+//!
+//! Those of `classes` and `outcomes` ([`super::error`]), `Totals` for a sum or a
+//! computed cost that does not fit, and `Write`: a line could not be written;
+//! look at where the standard output goes. A line is written as soon as it is
+//! made, so an error that comes after the first line leaves a document without
+//! its end line, which tells the reader it was cut.
+
+use std::io::Write;
+
+use tokenprobe::app::classed_outcomes::ReadClassedOutcomes;
+use tokenprobe::app::classes::ReadClasses;
+use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::price::Pricing;
+use tokenprobe::domain::sorted::SortedEntries;
+
+use super::export::{damaged_notice, priced, write_line};
+use super::location::Source;
+use super::output::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader, Unreadable};
+use super::{CliError, Finished};
+
+/// Writes the entries of what `classes` read to `out`: one line for each call,
+/// between a header and an end line.
+///
+/// `from` is the rule that decided where the ledger is; the ledger's path is
+/// not part of the output.
+pub(super) fn run_classes(
+    out: &mut dyn Write,
+    read: &ReadClasses,
+    from: Source,
+    session: Option<&SessionId>,
+    pricing: &Pricing<'_>,
+    unreadable: Unreadable<'_>,
+) -> Result<Finished, CliError> {
+    let account = read.account();
+    let rules = account.rules();
+    let entries = SortedEntries::of(account);
+    let count = entries.len();
+    let header = SortedHeader::of_classes(from, session, rules, read.kind_sources(), pricing);
+    write_line(out, &header)?;
+    for entry in entries {
+        let cost = priced(pricing, entry.call())?;
+        write_line(out, &SortedEntryLine::of_classes(&entry, rules, &cost)?)?;
+    }
+    finish(out, count, unreadable)
+}
+
+/// Writes the entries of what `outcomes` read with rules to `out`: one line for
+/// each call of the range, with the outcome part of its run, between a header
+/// that names the definition and an end line.
+///
+/// `github` is the repository `--github` was given, which the header repeats.
+pub(super) fn run_outcomes(
+    out: &mut dyn Write,
+    read: &ReadClassedOutcomes,
+    from: Source,
+    session: Option<&SessionId>,
+    github: Option<&str>,
+    pricing: &Pricing<'_>,
+    unreadable: Unreadable<'_>,
+) -> Result<Finished, CliError> {
+    let classed = read.classed();
+    let rules = classed.rules();
+    let entries = SortedEntries::of_outcomes(classed);
+    let count = entries.len();
+    let definition = DefinitionHeader::of(classed.outcomes(), github);
+    let header = SortedHeader::of_outcomes(
+        from,
+        session,
+        rules,
+        read.kind_sources(),
+        definition,
+        pricing,
+    );
+    write_line(out, &header)?;
+    for entry in entries {
+        let cost = priced(pricing, entry.call())?;
+        write_line(out, &SortedEntryLine::of_outcomes(&entry, rules, &cost)?)?;
+    }
+    finish(out, count, unreadable)
+}
+
+/// Writes the end line, which counts the `entries` written and says what could
+/// not be read, flushes `out`, and gives the notice of the damaged files.
+fn finish(
+    out: &mut dyn Write,
+    entries: usize,
+    unreadable: Unreadable<'_>,
+) -> Result<Finished, CliError> {
+    // A count of entries in memory fits a `u64`; the saturation only keeps the
+    // conversion total.
+    let number = u64::try_from(entries).unwrap_or(u64::MAX);
+    write_line(out, &SortedEnd::new(number, unreadable))?;
+    out.flush().map_err(CliError::Write)?;
+    let mut finished = Finished::done(String::new());
+    finished
+        .notices
+        .extend(damaged_notice(unreadable.damaged.count()));
+    Ok(finished)
+}

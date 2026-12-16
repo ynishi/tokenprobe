@@ -99,7 +99,9 @@
 //!   `--rules` nor `--template`. Neither or both of them for `classes`, and both
 //!   `--rules` and `--rules-template` of `outcomes`, never reach it: the argument
 //!   parser refuses them first, as a usage error (exit code 2). `outcomes`
-//!   without either option classifies nothing.
+//!   without either option classifies nothing, but for `outcomes --sorted`, which
+//!   the parser also refuses without one (and the reading of the rules, asked for
+//!   by `--sorted`, would fail with this error too).
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it

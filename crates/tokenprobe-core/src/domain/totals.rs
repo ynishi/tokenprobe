@@ -759,6 +759,17 @@ impl<P: Ord + Copy> Split<P> {
             },
         })
     }
+
+    /// The part `part_of` put `run` in: the part [`Split::runs`] gives it. None
+    /// when the run has no call in the range.
+    pub fn run_part(&self, run: &Run) -> Option<P> {
+        match &self.0 {
+            SplitInner::NotComputed(parted) => parted.sums.by_run.get(run).map(|(part, _)| *part),
+            SplitInner::Computed { parted, .. } => {
+                parted.sums.by_run.get(run).map(|(part, _)| *part)
+            }
+        }
+    }
 }
 
 /// The totals of a range of calls put in parts call by call (see

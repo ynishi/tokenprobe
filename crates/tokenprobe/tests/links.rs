@@ -427,7 +427,7 @@ fn raw_items(stdout: &str, list: &str) -> Vec<String> {
 fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
     let ledger = reasons_ledger("record");
     let doc = links(&ledger, &[]);
-    assert_eq!(doc["v"], 1);
+    assert_eq!(doc["v"], 2);
     assert_eq!(doc["session"], Value::Null);
     assert_eq!(doc["evidence"], "records_only");
 
@@ -1003,7 +1003,11 @@ fn amounts(value: &Value, path: &str, found: &mut BTreeMap<String, Decimal>) {
 /// The parts add up to the whole, in everything the whole holds.
 fn assert_the_parts_add_up(doc: &Value, what: &str) {
     let whole = &doc["totals"];
-    let parts = [&doc["parts"]["with_link"], &doc["parts"]["without_link"]];
+    let parts = [
+        &doc["parts"]["with_link"],
+        &doc["parts"]["without_link"],
+        &doc["parts"]["not_observed"],
+    ];
 
     let mut expected = BTreeMap::new();
     integers(whole, "", &mut expected);
@@ -1045,7 +1049,7 @@ fn assert_the_parts_add_up(doc: &Value, what: &str) {
         let part = run["part"].as_str().expect("a part").to_owned();
         *by_part.entry(part).or_default() += number(&run["calls"]);
     }
-    for name in ["with_link", "without_link"] {
+    for name in ["with_link", "without_link", "not_observed"] {
         let calls = by_part.get(name).copied().unwrap_or(0);
         assert_eq!(
             calls,
@@ -1119,7 +1123,7 @@ fn the_cost_of_the_runs_with_and_without_a_link_adds_up_to_the_report() {
 }
 
 #[test]
-fn a_ledger_with_no_sighting_has_no_commit_and_every_run_without_a_link() {
+fn a_ledger_with_no_sighting_has_no_commit_and_every_run_not_observed() {
     let ledger = imported("no_sightings", "two_sessions");
     let doc = links(&ledger, &[]);
     assert_eq!(doc["share"]["commits"], 0);
@@ -1132,8 +1136,11 @@ fn a_ledger_with_no_sighting_has_no_commit_and_every_run_without_a_link() {
     assert_eq!(doc["linked_without_calls"], 0);
     let parts = parts_of(&doc);
     assert_eq!(parts.len(), 4);
-    assert!(parts.iter().all(|found| found.3 == "without_link"));
+    // No sighting of any session exists, so no run can be said to have no link.
+    assert!(parts.iter().all(|found| found.3 == "not_observed"));
     assert_eq!(doc["parts"]["with_link"]["calls"], 0);
+    assert_eq!(doc["parts"]["without_link"]["calls"], 0);
+    assert!(doc["parts"]["not_observed"]["calls"].as_u64().unwrap_or(0) > 0);
     assert_the_parts_add_up(&doc, "no sighting");
     assert_the_whole_is_the_report(&doc, &report(&ledger, &[]), "no sighting");
 
@@ -1205,10 +1212,11 @@ fn the_text_says_what_the_json_says() {
     );
     // Every run has its part, in words.
     for run in doc["runs"].as_array().expect("runs") {
-        let part = if run["part"] == "with_link" {
-            "with a link"
-        } else {
-            "without a link"
+        let part = match run["part"].as_str().expect("a part") {
+            "with_link" => "with a link",
+            "without_link" => "without a link",
+            "not_observed" => "not observed",
+            other => panic!("a part this test does not know: {other}"),
         };
         let session = run["session"].as_str().expect("a session");
         assert!(
@@ -1249,6 +1257,7 @@ fn the_text_says_what_the_json_says() {
     for (heading, part) in [
         ("runs with a link (records only):", "with_link"),
         ("runs without a link (records only):", "without_link"),
+        ("runs not observed (records only):", "not_observed"),
     ] {
         let at = lines
             .iter()

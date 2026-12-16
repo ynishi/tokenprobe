@@ -79,8 +79,13 @@ use tokenprobe::infra::wire_names;
 
 use super::{
     ComputedStatus, CostOutput, DamagedFilesOutput, Figures, FindingsOutput, Location, NOTICE,
-    ParentName, RatioOutput, RunName, Unreadable, VERSION, figure_lines, ledger_line,
+    ParentName, RatioOutput, RunName, Unreadable, figure_lines, ledger_line,
 };
+
+/// The version of the document of `links`: 2, since the part of a run may be
+/// `not_observed`, and `without_link` no longer holds a run of a session the
+/// ledger holds no commit sighting of (ADR-89).
+const LINKS_VERSION: u8 = 2;
 
 /// The result of `links`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -1424,21 +1429,26 @@ impl ScopeOutput {
     }
 }
 
-/// The calls of the runs with a link and of the runs without, named as
-/// `wire_names::run_part` names the two.
+/// The calls of the runs with a link, of the runs without and of the runs not
+/// observed, named as `wire_names::run_part` names the three.
 #[derive(Debug, PartialEq, Eq)]
 struct PartsOutput {
     with_link: ScopeOutput,
     without_link: ScopeOutput,
+    not_observed: ScopeOutput,
 }
 
 impl Serialize for PartsOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
+        let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry(wire_names::run_part(RunPart::WithLink), &self.with_link)?;
         map.serialize_entry(
             wire_names::run_part(RunPart::WithoutLink),
             &self.without_link,
+        )?;
+        map.serialize_entry(
+            wire_names::run_part(RunPart::NotObserved),
+            &self.not_observed,
         )?;
         map.end()
     }
@@ -1464,6 +1474,7 @@ const fn part_label(part: RunPart) -> &'static str {
     match part {
         RunPart::WithLink => "with a link",
         RunPart::WithoutLink => "without a link",
+        RunPart::NotObserved => "not observed",
     }
 }
 
@@ -1507,7 +1518,7 @@ impl LinksOutput {
         }
         let all = split.all();
         Ok(Self {
-            v: VERSION,
+            v: LINKS_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             evidence: wire_names::evidence_policy(policy),
@@ -1522,6 +1533,7 @@ impl LinksOutput {
             parts: PartsOutput {
                 with_link: ScopeOutput::of(split.part(RunPart::WithLink))?,
                 without_link: ScopeOutput::of(split.part(RunPart::WithoutLink))?,
+                not_observed: ScopeOutput::of(split.part(RunPart::NotObserved))?,
             },
             runs,
             unreadable_records: unreadable.records,
@@ -1577,6 +1589,7 @@ impl LinksOutput {
         for (part, scope) in [
             (RunPart::WithLink, &self.parts.with_link),
             (RunPart::WithoutLink, &self.parts.without_link),
+            (RunPart::NotObserved, &self.parts.not_observed),
         ] {
             lines.push(format!(
                 "runs {} ({}):",

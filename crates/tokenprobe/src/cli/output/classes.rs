@@ -13,14 +13,17 @@
 //!
 //! It writes what the core holds and decides nothing; every kind of the core is
 //! named by [`wire_names`], and every kind of work by the name the rules give it.
+//! A place `not_observed` is written like any other place, with its figures,
+//! 0 included: whether a call is in it is the core's
+//! ([`tokenprobe::domain::classify::ClassAccount`]), and the text says why it is
+//! there only when a call is.
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::app::label::LabelOutcome;
-use tokenprobe::domain::classify::{
-    ClassRules, KindSlot, KindStates, RulesRef, RunKind, ShareSlot, UnitKind,
-};
+use tokenprobe::domain::classed::{KindStates, UnitKind};
+use tokenprobe::domain::classify::{ClassRules, KindSlot, RulesRef, RunKind, ShareSlot};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::label::KeptLabel;
 use tokenprobe::domain::outcome::{OutcomePart, OutcomeState};
@@ -63,16 +66,26 @@ impl RulesOutput {
     }
 }
 
-/// The name of a place on the axis of kinds: the kind's, or `unclassified`.
-fn kind_name(rules: &ClassRules, slot: KindSlot) -> String {
-    rules
-        .kind_name(slot)
-        .map_or(wire_names::UNCLASSIFIED, |kind| kind.as_str())
-        .to_owned()
+/// The version of the document of `classes`: 2, since the places of a call and
+/// of a run may be `not_observed`, and `direct` no longer holds a call whose
+/// purpose no event observed (ADR-89).
+const CLASSES_VERSION: u8 = 2;
+
+/// The name of a place on the axis of kinds: the kind's, `unclassified` or
+/// `not_observed`. The sorted entries write a place the same way.
+pub(super) fn kind_name(rules: &ClassRules, slot: KindSlot) -> String {
+    let name = match slot {
+        KindSlot::NotObserved => wire_names::NOT_OBSERVED,
+        KindSlot::Kind(_) | KindSlot::Unclassified => rules
+            .kind_name(slot)
+            .map_or(wire_names::UNCLASSIFIED, |kind| kind.as_str()),
+    };
+    name.to_owned()
 }
 
-/// The name of the kind of a run: its one kind, or `mixed`.
-fn run_kind_name(rules: &ClassRules, kind: RunKind) -> String {
+/// The name of the kind of a run: its one kind (`not_observed` included), or
+/// `mixed`. The sorted entries write the kind of a run the same way.
+pub(super) fn run_kind_name(rules: &ClassRules, kind: RunKind) -> String {
     match kind {
         RunKind::One(slot) => kind_name(rules, slot),
         RunKind::Mixed => wire_names::MIXED.to_owned(),
@@ -143,7 +156,15 @@ pub(crate) struct ClassesOutput {
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
     cost: CostOutput,
+    /// Whether the account has a call in a place `not_observed`, on either axis,
+    /// as the core counts it: what the text says a line for. Not a member.
+    #[serde(skip)]
+    has_not_observed: bool,
 }
+
+/// What the text says where a call is `not_observed`: why it is, and how to give
+/// it what it lacks.
+const NOT_OBSERVED_LINE: &str = "not observed: the purpose of a call, which only its event carries (tokenprobe setup --print shows how to send the events)";
 
 impl ClassesOutput {
     /// The output of what `read` holds, with what could not be counted beside
@@ -175,9 +196,9 @@ impl ClassesOutput {
                 kind: run_kind_name(rules, kind),
             })
             .collect();
-        let all = account.by_kind().all();
+        let all = account.totals();
         Ok(Self {
-            v: VERSION,
+            v: CLASSES_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             rules: RulesOutput::of(rules.reference()),
@@ -204,6 +225,8 @@ impl ClassesOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
+            has_not_observed: account.kind_count(KindSlot::NotObserved) > 0
+                || account.share_count(ShareSlot::NotObserved) > 0,
         })
     }
 
@@ -228,6 +251,9 @@ impl ClassesOutput {
         for (slot, scope) in &self.shares.0 {
             lines.push(format!("share {}:", wire_names::share_slot(*slot)));
             scope.lines(&mut lines, "  ");
+        }
+        if self.has_not_observed {
+            lines.push(NOT_OBSERVED_LINE.to_owned());
         }
         match &self.totals.figures.computed_cost {
             Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
@@ -332,7 +358,7 @@ impl Serialize for StateCounts {
 }
 
 /// The commits of each state by the kind of their run, every kind of the rules
-/// written, then `mixed` and `no_calls` (REQ-26).
+/// written, then `unclassified`, `not_observed`, `mixed` and `no_calls` (REQ-26).
 #[derive(Debug, PartialEq, Eq)]
 struct ByKind(Vec<(String, StateCounts)>);
 
@@ -362,7 +388,7 @@ impl Serialize for PartFigures {
 }
 
 /// The calls of each kind of work by the outcome part of their run, every kind
-/// of the rules written, then `unclassified` (REQ-26).
+/// of the rules written, then `unclassified` and `not_observed` (REQ-26).
 #[derive(Debug, PartialEq, Eq)]
 struct CallsByKind(Vec<(String, PartFigures)>);
 

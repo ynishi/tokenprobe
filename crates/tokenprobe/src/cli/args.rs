@@ -106,8 +106,9 @@ pub(crate) enum Command {
     /// commits, with the runs whose commits differ in state and the runs with no
     /// link apart, so that the parts add up to those of `report`. The evidence is
     /// read from a local repository, and from GitHub only with --github. Give
-    /// one of --definition and --template. The ledger must exist; import creates
-    /// it.
+    /// one of --definition and --template. With rules, --sorted writes the
+    /// calls themselves as JSON lines instead. The ledger must exist; import
+    /// creates it.
     #[command(group(
         ArgGroup::new("definition_choice")
             .required(true)
@@ -167,6 +168,14 @@ pub(crate) enum Command {
         /// The same under a template of rules tokenprobe ships: conventional.
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
         rules_template: Option<String>,
+
+        /// Write the calls as they were sorted, one JSON line for each, in
+        /// place of the totals: the kind and the share of each call, the kind
+        /// and the outcome part of its run, its tokens and its cost. Needs
+        /// --rules or --rules-template. The global --json changes nothing
+        /// here: the output is always JSON lines.
+        #[arg(long, requires = "rules_choice", conflicts_with = "print")]
+        sorted: bool,
     },
     /// Judge first whether the figures can be trusted (how the two paths
     /// agree, what is missing, how the commits are linked, how much cost is not
@@ -227,7 +236,9 @@ pub(crate) enum Command {
     /// of classification, and report the tokens and cost of each kind and of
     /// each, with what no rule covers apart as unclassified, so that the parts
     /// add up to those of `report`. The rules read no content of the work. Give
-    /// one of --rules and --template. The ledger must exist; import creates it.
+    /// one of --rules and --template. With --sorted, it writes the calls
+    /// themselves as JSON lines instead. The ledger must exist; import creates
+    /// it.
     #[command(group(
         ArgGroup::new("rules_choice")
             .required(true)
@@ -258,6 +269,13 @@ pub(crate) enum Command {
         /// it no cost is computed.
         #[arg(long, value_name = "FILE")]
         prices: Option<PathBuf>,
+
+        /// Write the calls as they were sorted, one JSON line for each, in
+        /// place of the totals: the kind and the share of each call, the kind
+        /// of its run, its tokens and its cost. The global --json changes
+        /// nothing here: the output is always JSON lines.
+        #[arg(long, conflicts_with = "print")]
+        sorted: bool,
     },
     /// Record that a run made a commit, or that it did not, as a correction of
     /// what `links` says: a new fact that follows the last correction of the
@@ -883,6 +901,85 @@ mod tests {
                     .expect_err("refused");
             assert!(error.use_stderr(), "{old}");
         }
+    }
+
+    #[test]
+    fn classes_takes_sorted_and_it_does_not_go_with_print() {
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "classes",
+            "--template",
+            "conventional",
+            "--sorted",
+        ])
+        .expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Classes { sorted: true, .. }
+        ));
+        let args =
+            Args::try_parse_from(["tokenprobe", "classes", "--rules", "r.json"]).expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Classes { sorted: false, .. }
+        ));
+        let error = Args::try_parse_from([
+            "tokenprobe",
+            "classes",
+            "--template",
+            "conventional",
+            "--print",
+            "--sorted",
+        ])
+        .expect_err("refused");
+        assert!(error.use_stderr());
+        // The rules are still needed: --sorted does not stand for them.
+        let error =
+            Args::try_parse_from(["tokenprobe", "classes", "--sorted"]).expect_err("refused");
+        assert!(error.use_stderr());
+    }
+
+    #[test]
+    fn outcomes_takes_sorted_only_with_rules_and_not_with_print() {
+        for rules in [["--rules", "r.json"], ["--rules-template", "conventional"]] {
+            let args = Args::try_parse_from([
+                "tokenprobe",
+                "outcomes",
+                "--template",
+                "tag",
+                rules[0],
+                rules[1],
+                "--sorted",
+            ])
+            .expect("parsed");
+            assert!(matches!(
+                args.command,
+                Command::Outcomes { sorted: true, .. }
+            ));
+        }
+        // Without rules there is no kind to sort by: a usage error, exit code 2.
+        let error =
+            Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag", "--sorted"])
+                .expect_err("refused");
+        assert!(error.use_stderr());
+        let error = Args::try_parse_from([
+            "tokenprobe",
+            "outcomes",
+            "--template",
+            "tag",
+            "--print",
+            "--rules-template",
+            "conventional",
+            "--sorted",
+        ])
+        .expect_err("refused");
+        assert!(error.use_stderr());
+        let args =
+            Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag"]).expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Outcomes { sorted: false, .. }
+        ));
     }
 
     #[test]

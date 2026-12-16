@@ -50,7 +50,7 @@
 //! | `id` | the name of the rules across their writings; the rules of an id: not empty, at most 256 bytes, no control character |
 //! | `version` | the name of this writing, with the rules of an id |
 //! | `date` | the day it was written, `YYYY-MM-DD` |
-//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified`, `mixed` and `no_calls` are refused, being what the output writes for a call no row covers, a run of several kinds and a commit whose run has no call in range |
+//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified`, `not_observed`, `mixed` and `no_calls` are refused, being what the output writes for a call no row covers, a call a row could not be read against, a run of several kinds and a commit whose run has no call in range |
 //! | `kind_rules` | rows read in the order of the file; the first that holds gives the call its kind |
 //! | `share_rules` | rows read in the order of the file; the first that holds gives the call `direct` or `indirect` |
 //!
@@ -64,7 +64,7 @@
 //! | `agent` | the call's observations name exactly this agent (its type, such as `Explore`); a call whose observations name two is covered by no row with `agent`; `custom` is refused, being what Claude Code's events say of every agent the user defined, which is read as no name on an event |
 //! | `model` | the call's model is exactly this |
 //! | `model_prefix` | the call's model starts with this, not empty |
-//! | `purpose` | the call's event says it was for exactly this (such as `compact`); a call no event observed says nothing |
+//! | `purpose` | the call's event says it was for exactly this (such as `compact`); a call whose event says nothing of its purpose does not hold it; a call no event observed is not told either way, and the row is not read for it (it is placed as not observed on that axis) |
 //! | `label` | the session's label, given with `tokenprobe label`, is exactly this |
 //!
 //! Nothing a rule reads is content of the work: no prompt, message, command or
@@ -253,6 +253,7 @@ pub fn rules_of(path: &Path, bytes: &[u8]) -> Result<ClassRules, ClassesFileErro
     for (index, text) in dto.kinds.iter().enumerate() {
         if [
             wire_names::UNCLASSIFIED,
+            wire_names::NOT_OBSERVED,
             wire_names::MIXED,
             wire_names::NO_CALLS,
         ]
@@ -442,7 +443,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::classify::{CallTraits, KindSlot, ShareSlot};
+    use crate::domain::classify::{CallTraits, KindSlot, Purpose, ShareSlot};
     use std::collections::BTreeSet;
 
     fn of(text: &str) -> Result<ClassRules, ClassesFileError> {
@@ -482,7 +483,7 @@ mod tests {
             run: RunPlace::Agent,
             agents: &explore,
             model: &model,
-            purpose: None,
+            purpose: Purpose::NotStated,
             label: Some(&fix),
         });
         assert_eq!(
@@ -494,7 +495,7 @@ mod tests {
             run: RunPlace::Agent,
             agents: &explore,
             model: &model,
-            purpose: None,
+            purpose: Purpose::NotStated,
             label: None,
         });
         assert_eq!(
@@ -505,11 +506,30 @@ mod tests {
             run: RunPlace::Main,
             agents: &none,
             model: &model,
-            purpose: Some("compact"),
+            purpose: Purpose::Stated("compact"),
             label: None,
         });
         assert_eq!(main.kind(), KindSlot::Unclassified);
         assert_eq!(main.share(), ShareSlot::Share(Share::Indirect));
+    }
+
+    #[test]
+    fn the_template_places_a_call_no_event_observed_as_not_observed_on_the_axis_that_reads_the_purpose()
+     {
+        let rules = of(CONVENTIONAL).expect("read");
+        let none = BTreeSet::new();
+        let model = ModelId::try_from("claude-sonnet-5-5").expect("valid");
+        let transcript_only = rules.classify(&CallTraits {
+            run: RunPlace::Main,
+            agents: &none,
+            model: &model,
+            purpose: Purpose::NotObserved,
+            label: None,
+        });
+        // The kind rows read no purpose, so the axis of kinds is told as ever.
+        assert_eq!(transcript_only.kind(), KindSlot::Unclassified);
+        // The first share row reads the purpose, which nothing observed.
+        assert_eq!(transcript_only.share(), ShareSlot::NotObserved);
     }
 
     fn with(kinds: &str, kind_rules: &str, share_rules: &str) -> String {
@@ -525,6 +545,8 @@ mod tests {
         assert!(reason(&with(r#""a", "a""#, "", "")).contains("twice"));
         assert!(reason(&with(r#""unclassified""#, "", "")).contains("kinds[0]"));
         assert!(reason(&with(r#""mixed""#, "", "")).contains("kinds[0]"));
+        assert!(reason(&with(r#""not_observed""#, "", "")).contains("kinds[0]"));
+        assert!(reason(&with(r#""no_calls""#, "", "")).contains("kinds[0]"));
         assert!(
             reason(&with(
                 r#""a""#,

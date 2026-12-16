@@ -436,8 +436,8 @@ impl Ledger {
     }
 
     /// The calls of `scope` classified under `rules`, priced as `pricing` says,
-    /// with the calls the account was made from and what their kinds were read
-    /// with (REQ-27). Nothing is written.
+    /// the account holding the calls it was made from, and what their kinds were
+    /// read with (REQ-27). Nothing is written.
     pub fn classes(
         &self,
         scope: &Scope,
