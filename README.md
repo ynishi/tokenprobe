@@ -78,6 +78,22 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    tokenprobe outcomes --definition definition.json
    ```
 
+To hand the sorted spending to another tool, ask for the entries themselves
+instead of the totals. With rules (`--rules <FILE>` or `--rules-template`), the
+command writes one JSON line for each call, with the kind and the share it was
+put under and the state of its run, and the lines add up to the totals the same
+command prints:
+
+```sh
+tokenprobe outcomes --template default-branch --rules-template conventional --sorted
+```
+
+A call or a run whose place depends on something the ledger never saw, such as
+the purpose of a call when no event reached it, or a commit sighting when the
+hook did not run, is written `not_observed`; it is not counted as direct, and it
+is not shown as 0. The lines hold no prompt text and no path of your machine.
+`classes --sorted` does the same for the kinds and shares alone.
+
 The session records carry the tokens of each call, not its cost. The cost
 comes in one of two ways:
 

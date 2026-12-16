@@ -8,6 +8,56 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `tokenprobe classes --sorted` and `tokenprobe outcomes --sorted` (with
+  `--rules` or `--rules-template`): the sorted entries as JSON Lines, the
+  document `tokenprobe.sorted_entries`. One line for each call, with the kind and
+  the share it was put under, the kind of its run, the outcome part of its run,
+  its tokens and its cost, in RFC 3339 time. The lines add up, place by place,
+  to the totals the same command prints. No prompt text and no path is written.
+- `tokenprobe-core` (the public API of the library):
+  - `domain::classed`: `ClassedOutcomes`, the outcomes of a range with the same
+    range's calls sorted under rules, and `KindStates` and `UnitKind`, the
+    judged commits and the figures of the calls by kind of work.
+  - `domain::sorted`: `SortedEntries` and `SortedEntry`, the calls as they were
+    sorted, one entry for each call, read from the map the totals are made from.
+  - `Purpose`, `Truth` and `AxisPlace`: what a call's purpose is, whether a
+    condition holds, fails or rests on what no event observed, and the place a
+    call has on one axis, with the row that gave it.
+  - `LinkAccount::run_part` and `Split::run_part`: the part of one run, read from
+    the split itself (none for a run with no call in the range).
+  - `KeptSightings::has_session`: whether a commit sighting of a session is kept.
+
+### Changed
+
+- The JSON of `classes`, `outcomes` and `links` is version 2. A call whose
+  purpose no event observed, and a run with no counted link in a session the
+  ledger holds no commit sighting of, are put in a place of their own,
+  `not_observed`, and are no longer counted as `direct`, `no_link` or
+  `without_link`. These three keep their names and mean less than they did, so a
+  reader that ignores members it does not know must read them again. The text of
+  the three commands says when a place is not observed.
+- Rules file: `not_observed` is a reserved name, as `unclassified`, `mixed` and
+  `no_calls` are. A rules file with a kind of that name is refused when it is
+  read; give the kind another name.
+- `tokenprobe-core` (the public API of the library):
+  - `ClassAccount::of` takes `Calls` by value; `ClassAccount` gains `totals()`
+    and `calls()`, and `by_kind` and `by_share` gain a `NotObserved` place.
+  - `CallTraits::purpose` is a `Purpose`, and `Condition::holds` returns a
+    `Truth`.
+  - `KindSlot`, `ShareSlot`, `OutcomePart` and `RunPart` gain a `NotObserved`
+    variant, so an exhaustive `match` needs a new arm.
+  - `ReadClasses::calls` is `ReadClasses::account().calls()`.
+    `ReadClassedOutcomes::{classes, calls, states}` are replaced by `classed()`,
+    which gives a `ClassedOutcomes`.
+  - `KindStates::of` is `pub(crate)`, and `KindStates` and `UnitKind` move to
+    `domain::classed`.
+  - `OutcomeAccount::part_of` returns an `Option`: none for a run with no call
+    in the range, which it no longer reads as `OutcomePart::NoLink`.
+    `LinkAccount::split` gives its closure each run with the `RunPart` the
+    account put it in.
+
 ## [0.1.0] - 2026-12-16
 
 The first release: a ledger of what agent work in Claude Code cost, traced to
