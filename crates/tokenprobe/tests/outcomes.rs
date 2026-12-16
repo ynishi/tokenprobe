@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokenprobe::app::ports::AdapterId;
 use tokenprobe::app::ports::hook::SightingStore;
 use tokenprobe::domain::commit::{
@@ -1177,7 +1177,7 @@ fn each_call_says_the_part_of_its_run_and_the_parts_are_those_of_the_summary() {
     let summary = judged(&ledger, &repo, &["--rules-template", "conventional"]);
 
     assert_eq!(header["kind"], "header");
-    assert_eq!(header["v"], 1);
+    assert_eq!(header["v"], 2);
     assert_eq!(header["format"], "tokenprobe.sorted_entries");
     assert_eq!(header["rules"]["id"], "conventional");
     // The definition the parts were judged under, and when.
@@ -1414,4 +1414,247 @@ fn the_lines_of_outcomes_name_no_path_and_are_the_same_with_json() {
     // The rules are needed: the parts alone are not a document of sorted calls.
     arguments.retain(|argument| *argument != "--rules-template" && *argument != "conventional");
     failure(&in_ledger(&ledger, false, &arguments));
+}
+
+// ---- the commits of the run of each call ---------------------------------------------
+
+/// The name of a run in a document: its session, its kind and its agent id.
+fn run_name(session: &Value, run: &Value) -> String {
+    format!(
+        "{} {} {}",
+        session.as_str().expect("a session"),
+        run["kind"].as_str().expect("a kind"),
+        run["id"].as_str().unwrap_or("")
+    )
+}
+
+/// The commits `links` names for each run that has calls in the ledger: the
+/// `commit` of each link, under the run the link names.
+fn commits_of_runs(links: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for link in links["links"].as_array().expect("links") {
+        let run = &link["run"];
+        if run["in_ledger"] != true {
+            continue;
+        }
+        found
+            .entry(run_name(&run["session"], run))
+            .or_default()
+            .insert(link["commit"].as_str().expect("a commit").to_owned());
+    }
+    found
+}
+
+/// The commits on the lines of `outcomes --sorted` are the ones `links` names
+/// for the same runs, for the same ledger and `--session` (the definition counts
+/// no estimate, as `links` without `--estimates` does): a run `links` shows with
+/// a link has them on every line, and any other run says it has none as its
+/// part does. Returns the lines.
+fn assert_the_lines_name_what_links_names(
+    ledger: &Path,
+    repo: &Repo,
+    session: Option<&str>,
+) -> Vec<Value> {
+    let further: Vec<&str> = session.map_or_else(Vec::new, |session| vec!["--session", session]);
+    let (_, entries, _) = sorted_lines(&sorted_run(ledger, repo, &further));
+    assert!(!entries.is_empty());
+    let mut arguments = vec!["links"];
+    arguments.extend_from_slice(&further);
+    let links = document(&in_ledger(ledger, true, &arguments));
+    let commits = commits_of_runs(&links);
+    let parts_by_run: BTreeMap<String, String> = links["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .map(|run| {
+            (
+                run_name(&run["session"], &run["run"]),
+                run["part"].as_str().expect("a part").to_owned(),
+            )
+        })
+        .collect();
+    let mut on_lines: BTreeMap<String, Value> = BTreeMap::new();
+    for entry in &entries {
+        let name = run_name(&entry["session"], &entry["run"]);
+        let found = &entry["outcome"]["links"];
+        let part = entry["outcome"]["part"].as_str().expect("a part");
+        // Every line of a run carries the same links.
+        let first = on_lines
+            .entry(name.clone())
+            .or_insert_with(|| found.clone());
+        assert_eq!(&*first, found, "{name}");
+        match parts_by_run.get(&name).map(String::as_str) {
+            Some("with_link") => {
+                assert_eq!(found["kind"], "linked", "{name}");
+                assert!(!["no_link", "not_observed"].contains(&part), "{name}");
+                let named: Vec<&str> = found["commits"]
+                    .as_array()
+                    .expect("commits")
+                    .iter()
+                    .map(|commit| commit.as_str().expect("a commit"))
+                    .collect();
+                assert!(!named.is_empty(), "{name}");
+                // In the order of the hashes, each once, as `links` lists them.
+                let mut ordered = named.clone();
+                ordered.sort_unstable();
+                ordered.dedup();
+                assert_eq!(named, ordered, "{name}");
+                let named: BTreeSet<String> = named.into_iter().map(str::to_owned).collect();
+                assert_eq!(Some(&named), commits.get(&name), "{name}");
+            }
+            Some(unlinked @ ("without_link" | "not_observed")) => {
+                let kind = if unlinked == "without_link" {
+                    "no_link"
+                } else {
+                    "not_observed"
+                };
+                // No `commits` and no empty list, and the part says the same.
+                assert_eq!(found, &json!({ "kind": kind }), "{name}");
+                assert_eq!(part, kind, "{name}");
+                assert!(!commits.contains_key(&name), "{name}");
+            }
+            other => panic!("{name} is a run of `links` with the part {other:?}"),
+        }
+    }
+    assert_eq!(
+        on_lines.keys().collect::<BTreeSet<_>>(),
+        parts_by_run.keys().collect::<BTreeSet<_>>()
+    );
+    entries
+}
+
+/// The `links` member on the lines of the run of `session` (the main run, or the
+/// agent `agent`): the one value every line of that run has.
+fn links_of_lines(entries: &[Value], session: &str, agent: Option<&str>) -> Value {
+    let found: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| {
+            entry["session"] == session
+                && match agent {
+                    None => entry["run"]["kind"] == "main",
+                    Some(id) => entry["run"]["id"] == id,
+                }
+        })
+        .map(|entry| &entry["outcome"]["links"])
+        .collect();
+    let first = found.first().expect("the run has a line");
+    assert!(found.iter().all(|links| links == first), "{found:?}");
+    (*first).clone()
+}
+
+#[test]
+fn each_call_names_the_commits_its_run_is_linked_to_as_links_does() {
+    let (ledger, repo, _) = built("sorted_links");
+    for session in [None, Some(SESSION_A), Some(SESSION_B)] {
+        assert_the_lines_name_what_links_names(&ledger, &repo, session);
+    }
+    let entries = assert_the_lines_name_what_links_names(&ledger, &repo, None);
+    assert_eq!(
+        links_of_lines(&entries, SESSION_A, None),
+        json!({ "kind": "linked", "commits": [repo.on_main] })
+    );
+    assert_eq!(
+        links_of_lines(&entries, SESSION_A, Some(AGENT_A)),
+        json!({ "kind": "linked", "commits": [repo.dropped] })
+    );
+    // A run linked to two commits has both on each of its lines, in the order
+    // of the hashes, and the tokens of a call are not split between them.
+    let mut both = [repo.wip.clone(), repo.also_main.clone()];
+    both.sort();
+    assert_eq!(
+        links_of_lines(&entries, SESSION_B, None),
+        json!({ "kind": "linked", "commits": both })
+    );
+    // A commit the repository does not have is still a link the run has.
+    let absent = "9".repeat(40);
+    assert_eq!(
+        links_of_lines(&entries, SESSION_B, Some(AGENT_B)),
+        json!({ "kind": "linked", "commits": [absent] })
+    );
+    let summary = judged(&ledger, &repo, &["--rules-template", "conventional"]);
+    let run_of_b = summary["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|run| run["session"] == SESSION_B && run["run"]["kind"] == "main")
+        .expect("the main run of B is listed");
+    assert_eq!(run_of_b["part"], "mixed");
+    let b_tokens = tokens_in(&run_of_b["tokens"]);
+    assert!(b_tokens > 0);
+    // The lines of each of its commits are the calls of the run, whole: the
+    // spending of a commit is the spending of the runs linked to it.
+    for commit in &both {
+        let on_lines: u64 = entries
+            .iter()
+            .filter(|entry| {
+                entry["outcome"]["links"]["commits"]
+                    .as_array()
+                    .is_some_and(|named| named.iter().any(|named| named == commit))
+            })
+            .filter_map(|entry| entry["tokens"]["value"]["total"].as_u64())
+            .sum();
+        assert_eq!(on_lines, b_tokens, "{commit}");
+    }
+    let on_main: u64 = entries
+        .iter()
+        .filter(|entry| entry["outcome"]["links"]["commits"] == json!([repo.on_main]))
+        .filter_map(|entry| entry["tokens"]["value"]["total"].as_u64())
+        .sum();
+    let run_of_a = summary["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|run| run["session"] == SESSION_A && run["run"]["kind"] == "main")
+        .expect("the main run of A is listed");
+    assert_eq!(on_main, tokens_in(&run_of_a["tokens"]));
+}
+
+#[test]
+fn a_run_with_no_link_and_a_run_not_observed_say_so_and_name_no_commit() {
+    // Session A's main run made a commit, its agent made none, and the hook
+    // was never seen in session B.
+    let (ledger, repo) = seen_in_a_only("sorted_links_none");
+    for session in [None, Some(SESSION_A), Some(SESSION_B)] {
+        assert_the_lines_name_what_links_names(&ledger, &repo, session);
+    }
+    let entries = assert_the_lines_name_what_links_names(&ledger, &repo, None);
+    assert_eq!(
+        links_of_lines(&entries, SESSION_A, None),
+        json!({ "kind": "linked", "commits": [repo.on_main] })
+    );
+    assert_eq!(
+        links_of_lines(&entries, SESSION_A, Some(AGENT_A)),
+        json!({ "kind": "no_link" })
+    );
+    assert_eq!(
+        links_of_lines(&entries, SESSION_B, None),
+        json!({ "kind": "not_observed" })
+    );
+    assert_eq!(
+        links_of_lines(&entries, SESSION_B, Some(AGENT_B)),
+        json!({ "kind": "not_observed" })
+    );
+
+    // In a ledger with no sighting every line is not observed.
+    let dir = fresh_dir("sorted_links_no_sighting");
+    let ledger = imported(&dir);
+    let repo = repository(&dir);
+    let entries = assert_the_lines_name_what_links_names(&ledger, &repo, None);
+    for entry in &entries {
+        assert_eq!(
+            entry["outcome"],
+            json!({ "part": "not_observed", "links": { "kind": "not_observed" } }),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn the_header_says_how_the_commits_of_a_run_add_up() {
+    let (ledger, repo) = seen_in_a_only("sorted_links_header");
+    let (header, _, _) = sorted_lines(&sorted_run(&ledger, &repo, &[]));
+    assert_eq!(header["v"], 2);
+    let said = header["conventions"]["links"].as_str().expect("a sentence");
+    assert!(said.contains("links[].commit"), "{said}");
+    assert!(said.contains("once for each"), "{said}");
 }

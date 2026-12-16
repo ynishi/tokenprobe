@@ -26,7 +26,8 @@
 //! says               Says            corrected_reason   Unlinking
 //! outcome_state      OutcomeState    estimates_switch   EvidencePolicy
 //! outcome_part       OutcomePart     unknown_reason     UnknownReason
-//! basis              Basis           answer             Answer
+//! run_links          RunOutcome      answer             Answer
+//! basis              Basis
 //! condition_kind     Condition       pull_request_state PullRequestState
 //! run_place          RunPlace        share              Share
 //! share_slot         ShareSlot       distrust           Distrust
@@ -59,12 +60,13 @@ use crate::domain::link::evidence::{Evidence, Strength};
 use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
 use crate::domain::link::replacement::Followed;
 use crate::domain::link::sighting::SightingField;
-use crate::domain::link_account::RunPart;
+use crate::domain::link_account::{RunPart, UnlinkedRun};
 use crate::domain::measure::{Baseline, Distrust};
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
-    Answer, Basis, Condition, OutcomePart, OutcomeState, PullRequestState, UnknownReason,
+    Answer, Basis, Condition, OutcomePart, OutcomeState, PullRequestState, RunOutcome,
+    UnknownReason,
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
@@ -362,13 +364,35 @@ pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
     }
 }
 
+/// What the output writes for the part of a run with no counted link, when the
+/// ledger holds a commit sighting of its session (the part
+/// [`OutcomePart::NoLink`]), and for the kind of the links of such a run
+/// ([`run_links`]).
+pub const NO_LINK: &str = "no_link";
+
+/// What the output writes for the kind of the links of a run with one or more
+/// counted links ([`RunOutcome::Linked`]).
+pub const LINKED: &str = "linked";
+
 /// The name of the part a run's calls go to by the state of its commits.
 pub const fn outcome_part(part: OutcomePart) -> &'static str {
     match part {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
-        OutcomePart::NoLink => "no_link",
+        OutcomePart::NoLink => NO_LINK,
         OutcomePart::NotObserved => NOT_OBSERVED,
+    }
+}
+
+/// The name of the kind of the links of a run, as an entry of the sorted
+/// outcomes writes it: `linked` when a counted link names the run, `no_link`
+/// when none does and the ledger holds a commit sighting of its session, and
+/// `not_observed` when none does and it holds none.
+pub const fn run_links(outcome: RunOutcome<'_>) -> &'static str {
+    match outcome {
+        RunOutcome::Linked(_) => LINKED,
+        RunOutcome::Unlinked(UnlinkedRun::WithoutLink) => NO_LINK,
+        RunOutcome::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
     }
 }
 

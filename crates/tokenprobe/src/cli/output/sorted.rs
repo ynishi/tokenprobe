@@ -1,6 +1,6 @@
 //! The lines of `classes --sorted` and `outcomes --sorted`: the document
 //! `tokenprobe.sorted_entries`, the calls as they were sorted (REQ-22, REQ-23,
-//! REQ-26, REQ-31, REQ-35; ADR-88, ADR-89).
+//! REQ-26, REQ-31, REQ-35; ADR-88, ADR-89, ADR-91).
 //!
 //! ```text
 //! SortedHeader   (the rule that located the ledger, the rules, what the kinds
@@ -12,10 +12,14 @@
 //! ```
 //!
 //! It writes what the core holds and decides nothing: the place of a call on
-//! each axis and the row that gave it, the kind of its run and the outcome part
-//! of its run are the core's values of the [`SortedEntry`], named as
+//! each axis and the row that gave it, the kind of its run and what became of
+//! its run (its outcome part and the commits counted as linked to it, a
+//! `RunOutcome`) are the core's values of the [`SortedEntry`], named as
 //! [`wire_names`] and the rules name them (the same names `classes` and
-//! `outcomes` write). The values of a call are written as `export` writes them
+//! `outcomes` write): the `kind` of the links of a run is
+//! [`wire_names::run_links`], and the output only writes the commits of the
+//! variant that has them, as `links` writes where following a commit's
+//! replacements ended. The values of a call are written as `export` writes them
 //! (`Observed`), the time included: RFC 3339 in UTC
 //! ([`tokenprobe::infra::rfc3339::time_text`]), by the one function both
 //! documents call.
@@ -31,12 +35,18 @@
 //!   definition for `outcomes` and `null` for `classes`: each is told by the
 //!   type of the line and of the header, which each command makes with its own
 //!   constructor, and not by a member that may or may not be there.
+//! - The `commits` of `outcome.links` are there on the kind `linked` and on no
+//!   other, and are never empty: a run with no counted link is `no_link` or
+//!   `not_observed`, not an empty list, and the kind is the core's variant, so
+//!   that no line names a commit for a run its `part` says has none.
 
 use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::classify::{ClassRules, Classification, RunKind};
+use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::outcome::{OutcomeAccount, OutcomePart};
+use tokenprobe::domain::outcome::{OutcomeAccount, RunOutcome};
 use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
@@ -52,7 +62,7 @@ use super::{
 };
 
 /// The version of the document `tokenprobe.sorted_entries`.
-const SORTED_VERSION: u8 = 1;
+const SORTED_VERSION: u8 = 2;
 
 /// The name of the form of the lines, which the header carries.
 const SORTED_FORMAT: &str = "tokenprobe.sorted_entries";
@@ -63,14 +73,19 @@ const ENTRY_KIND: &str = "sorted_entry";
 /// What the header says `not_observed` means, on each axis it is a place of.
 const NOT_OBSERVED_CONVENTION: &str = "class: what a row read was the purpose of the call, and no event observed the call; outcome: the run has no counted link and the ledger holds no commit sighting of its session";
 
+/// What the header says the commits of `outcome.links` are, and how lines of
+/// several commits add up.
+const LINKS_CONVENTION: &str = "outcome.links: the commits counted as linked to the call's run, each by its full hash as links writes it in links[].commit, in the order of the hashes; no_link and not_observed when the run has no counted link, as part says. A call is under every commit its run is linked to, and its tokens are not split among them: the lines of one commit are the calls of the runs linked to it, and lines summed over several commits count a run linked to more than one of them once for each";
+
 /// What the lines mean: the tokens and the times, which are the members of an
-/// export's header (flattened first, so `input` and `time` come first), and the
-/// place `not_observed`.
+/// export's header (flattened first, so `input` and `time` come first), the
+/// place `not_observed` and the commits of a run (`links`).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SortedConventions {
     #[serde(flatten)]
     calls: Conventions,
     not_observed: &'static str,
+    links: &'static str,
 }
 
 /// The outcome definition the parts of the runs were judged under, as the header
@@ -170,6 +185,7 @@ impl<D> SortedHeader<D> {
             conventions: SortedConventions {
                 calls: Conventions::of_calls(),
                 not_observed: NOT_OBSERVED_CONVENTION,
+                links: LINKS_CONVENTION,
             },
             cost: CostOutput {
                 computed: ComputedStatus::of_pricing(pricing),
@@ -203,10 +219,38 @@ impl ClassPlaces {
     }
 }
 
-/// The outcome part of the run of a call, as `outcomes` names it.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct OutcomePlace {
-    part: &'static str,
+/// What became of the run of a call, as `outcomes` names it: its outcome part
+/// and the links it has, both read from the one value of the core.
+#[derive(Debug, PartialEq, Eq)]
+struct OutcomePlace<'a>(RunOutcome<'a>);
+
+impl Serialize for OutcomePlace<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("part", wire_names::outcome_part(self.0.part()))?;
+        map.serialize_entry("links", &RunLinks(self.0))?;
+        map.end()
+    }
+}
+
+/// The links of the run of a call: the kind from [`wire_names::run_links`], and
+/// the commits where the run has some.
+#[derive(Debug, PartialEq, Eq)]
+struct RunLinks<'a>(RunOutcome<'a>);
+
+impl Serialize for RunLinks<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", wire_names::run_links(self.0))?;
+        match self.0 {
+            RunOutcome::Linked(run) => {
+                let commits: Vec<&str> = run.commits().map(CommitHash::as_str).collect();
+                map.serialize_entry("commits", &commits)?;
+            }
+            RunOutcome::Unlinked(_) => {}
+        }
+        map.end()
+    }
 }
 
 /// What a line of `classes` adds to the members every line has: nothing. It is
@@ -217,12 +261,13 @@ pub(crate) struct NoOutcome {}
 /// What a line of `outcomes` adds: the `outcome` member. It is flattened into
 /// the line, so the member is written where the line holds it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct WithOutcome {
-    outcome: OutcomePlace,
+pub(crate) struct WithOutcome<'a> {
+    outcome: OutcomePlace<'a>,
 }
 
 /// One call, sorted: its values as an export writes them, the places it was
-/// given, and, from `outcomes`, the part of its run.
+/// given, and, from `outcomes`, the outcome part of its run and the commits
+/// counted as linked to it.
 ///
 /// `O` is what the command adds after the `class` member: [`NoOutcome`] for
 /// `classes` and [`WithOutcome`] for `outcomes`, as the core's `SortedEntry` is
@@ -261,18 +306,17 @@ impl SortedEntryLine<NoOutcome> {
     }
 }
 
-impl SortedEntryLine<WithOutcome> {
-    /// The line of an entry of `outcomes`, with the part of its run and what the
-    /// run's [`Pricing`] made of its call.
+impl<'a> SortedEntryLine<WithOutcome<'a>> {
+    /// The line of an entry of `outcomes`, with what became of its run (the part
+    /// and the commits it is linked to) and what the run's [`Pricing`] made of
+    /// its call.
     pub(crate) fn of_outcomes(
-        entry: &SortedEntry<'_, OutcomePart>,
+        entry: &SortedEntry<'a, RunOutcome<'a>>,
         rules: &ClassRules,
         cost: &CallCost<'_>,
     ) -> Result<Self, TotalsError> {
         let outcome = WithOutcome {
-            outcome: OutcomePlace {
-                part: wire_names::outcome_part(entry.outcome()),
-            },
+            outcome: OutcomePlace(entry.outcome()),
         };
         Self::of(entry, rules, outcome, cost)
     }
@@ -349,6 +393,7 @@ mod tests {
 
     use serde_json::{Value, json};
     use tokenprobe::domain::ids::AgentId;
+    use tokenprobe::domain::link_account::UnlinkedRun;
     use tokenprobe::domain::measured::{AbsentReason, Measured};
     use tokenprobe::domain::observation::{Parent, RunRef};
     use tokenprobe::domain::outcome::{
@@ -406,12 +451,17 @@ mod tests {
         .expect("a value")
     }
 
-    /// The `outcome` member of a line of `outcomes`, in `part`.
-    fn outcome(part: &'static str) -> WithOutcome {
+    /// The `outcome` member of a line of `outcomes`, of a run that became
+    /// `outcome`. A run with a link is made by the program tests, since the
+    /// core gives no way to make one without the ledger it is linked in.
+    fn outcome(outcome: RunOutcome<'_>) -> WithOutcome<'_> {
         WithOutcome {
-            outcome: OutcomePlace { part },
+            outcome: OutcomePlace(outcome),
         }
     }
+
+    const WITHOUT_LINK: RunOutcome<'static> = RunOutcome::Unlinked(UnlinkedRun::WithoutLink);
+    const NOT_OBSERVED: RunOutcome<'static> = RunOutcome::Unlinked(UnlinkedRun::NotObserved);
 
     /// The names of the members of an object. `serde_json` keeps them sorted,
     /// so what is compared is the set of the names; the order the structs write
@@ -490,7 +540,7 @@ mod tests {
                 "cost"
             ])
         );
-        assert_eq!(value["v"], 1);
+        assert_eq!(value["v"], 2);
         assert_eq!(value["kind"], "header");
         assert_eq!(value["format"], "tokenprobe.sorted_entries");
         // The ledger is the rule that found it, and nothing else of it.
@@ -509,15 +559,15 @@ mod tests {
         let text = serde_json::to_string(&header).expect("text");
         assert!(
             text.starts_with(
-                r#"{"v":1,"kind":"header","format":"tokenprobe.sorted_entries","ledger":{"from":"argument"},"session":null,"rules":{"id":"conventional","#
+                r#"{"v":2,"kind":"header","format":"tokenprobe.sorted_entries","ledger":{"from":"argument"},"session":null,"rules":{"id":"conventional","#
             ),
             "{text}"
         );
-        let text = serde_json::to_string(&line(RunName(RunRef::Main), &[], outcome("yield")))
+        let text = serde_json::to_string(&line(RunName(RunRef::Main), &[], outcome(WITHOUT_LINK)))
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"yield"},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
             ),
             "{text}"
         );
@@ -552,7 +602,10 @@ mod tests {
     fn the_header_says_how_a_time_is_written_and_what_not_observed_is() {
         let value = header_value(None);
         let conventions = &value["conventions"];
-        assert_eq!(names(conventions), set(["input", "time", "not_observed"]));
+        assert_eq!(
+            names(conventions),
+            set(["input", "time", "not_observed", "links"])
+        );
         assert_eq!(
             conventions["input"],
             "excludes cache reads and cache writes"
@@ -565,21 +618,39 @@ mod tests {
         assert!(said.contains("purpose"), "{said}");
         assert!(said.contains("commit sighting"), "{said}");
         assert_eq!(value["cost"]["computed"]["state"], "not_computed");
+        // Both headers carry the sentence on the commits of a run, which names
+        // where `links` writes them and says a run under several commits is
+        // counted once for each.
+        let outcomes = header_value(Some(DefinitionHeader {
+            named: DefinitionOutput::of(&reference()),
+            estimates: "excluded",
+            judged_at: "2026-12-16T10:00:00Z".to_owned(),
+            github: None,
+        }));
+        for value in [&value, &outcomes] {
+            assert_eq!(value["v"], 2);
+            let said = value["conventions"]["links"].as_str().expect("a sentence");
+            assert!(said.contains("links[].commit"), "{said}");
+            assert!(said.contains("once for each"), "{said}");
+            assert!(said.contains("not split"), "{said}");
+        }
     }
 
     #[test]
-    fn the_conventions_are_written_input_then_time_then_not_observed() {
+    fn the_conventions_are_written_input_then_time_then_not_observed_then_links() {
         let text = serde_json::to_string(&classes_header()).expect("text");
         let at = text.find(r#""conventions":"#).expect("conventions");
         let conventions = &text[at..];
-        assert!(
-            conventions.starts_with(concat!(
-                r#""conventions":{"input":"excludes cache reads and cache writes","#,
+        let expected = format!(
+            concat!(
+                r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-                r#""not_observed":"class: what a row read was the purpose of the call"#,
-            )),
-            "{conventions}"
+                r#""not_observed":"{not_observed}","links":"{links}"}},"#,
+            ),
+            not_observed = NOT_OBSERVED_CONVENTION,
+            links = LINKS_CONVENTION,
         );
+        assert!(conventions.starts_with(&expected), "{conventions}");
     }
 
     #[test]
@@ -636,7 +707,7 @@ mod tests {
         let classes =
             serde_json::to_value(line(RunName(RunRef::Main), &[], NoOutcome {})).expect("value");
         let outcomes =
-            serde_json::to_value(line(RunName(RunRef::Main), &[], outcome("not_observed")))
+            serde_json::to_value(line(RunName(RunRef::Main), &[], outcome(NOT_OBSERVED)))
                 .expect("value");
         let common = [
             "kind",
@@ -666,7 +737,22 @@ mod tests {
             names(&classes["class"]),
             set(["kind", "kind_row", "share", "share_row", "run_kind"])
         );
-        assert_eq!(outcomes["outcome"], json!({ "part": "not_observed" }));
+        // The member `outcome` holds the part, then the links; a run with no
+        // counted link has no `commits`, not an empty list, and says which of
+        // the two it is as its part does.
+        assert_eq!(
+            outcomes["outcome"],
+            json!({ "part": "not_observed", "links": { "kind": "not_observed" } })
+        );
+        let without = serde_json::to_value(line(RunName(RunRef::Main), &[], outcome(WITHOUT_LINK)))
+            .expect("value");
+        assert_eq!(
+            without["outcome"],
+            json!({ "part": "no_link", "links": { "kind": "no_link" } })
+        );
+        for value in [&outcomes, &without] {
+            assert!(value["outcome"]["links"].get("commits").is_none());
+        }
         // A place no row gave has no row, and is not a kind.
         assert_eq!(classes["class"]["share"], "not_observed");
         assert_eq!(classes["class"]["share_row"], Value::Null);

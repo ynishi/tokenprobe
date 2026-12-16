@@ -142,7 +142,7 @@ pub(super) fn run(
         // With rules the kind of each run is worked out over the same calls as
         // the outcomes, in one read, so that every commit judged is counted
         // under the kind of its run, and every call of the range under its kind
-        // and the part of its run.
+        // and what became of its run (its part and its commits).
         Some(rules) => {
             let read = ledger
                 .classed_outcomes(

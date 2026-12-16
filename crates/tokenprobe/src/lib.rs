@@ -937,7 +937,7 @@
 //! for each part (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`,
 //! `not_observed`), each the figures of those calls written as in `links`.
 //! With `--sorted` the calls themselves are written, one line each, with the
-//! part of their run (see "`--sorted`").
+//! part of their run and the commits it is linked to (see "`--sorted`").
 //!
 //! ## `measure --definition <FILE> | --template <NAME> [--session <ID>] [--repository <DIR>] [--github <OWNER/NAME>]`
 //!
@@ -1142,11 +1142,13 @@
 //! `classes --sorted` and `outcomes --rules <FILE> --sorted` (`--rules-template
 //! <NAME>` does as well) write the calls themselves, each with the place the
 //! rules gave it, where `classes` and `outcomes` write the sums of the places
-//! (REQ-22, REQ-23, REQ-26; ADR-88, ADR-89). The place of each call and the
-//! figures the other output gives are one value of the core, so the lines add up
-//! to them: the lines of a place on an axis are the calls of its `<scope>` in
+//! (REQ-22, REQ-23, REQ-26; ADR-88, ADR-89, ADR-91). The place of each call and
+//! the figures the other output gives are one value of the core, so the lines add
+//! up to them: the lines of a place on an axis are the calls of its `<scope>` in
 //! `classes`, and the lines of a part of the outcomes are the calls of that part
-//! in `outcomes`, for the same ledger, `--session` and rules. The document is
+//! in `outcomes`, for the same ledger, `--session` and rules. The lines of
+//! `outcomes` also name the commits their run is linked to, so that the spending
+//! of a commit is taken from them without joining them to `links`. The document is
 //! the one of an export: JSON Lines, the header, the lines of the calls in the
 //! order of their request ids, and the end line, written to standard output as
 //! they are made. The global `--json` changes nothing. `--sorted` takes the
@@ -1161,7 +1163,7 @@
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger outcomes --template default-branch --rules-template conventional --sorted
-//! {"v":1,"kind":"header","format":"tokenprobe.sorted_entries",…}
+//! {"v":2,"kind":"header","format":"tokenprobe.sorted_entries",…}
 //! {"kind":"sorted_entry","request_id":"req_ex01",…}
 //! {"kind":"sorted_entry","request_id":"req_ex02",…}
 //! {"kind":"end","entries":2,"unreadable_records":0,"damaged_files":{"count":0,"files":[]}}
@@ -1173,14 +1175,15 @@
 //! written on one):
 //!
 //! ```text
-//! {"v":1,"kind":"header","format":"tokenprobe.sorted_entries",
+//! {"v":2,"kind":"header","format":"tokenprobe.sorted_entries",
 //!  "ledger":{"from":"argument"},"session":null,
 //!  "rules":{"id":"conventional","version":"1","date":"2026-12-13","sha256":"<64 hex digits>"},
 //!  "kind_sources":[{"adapter":{"name":"…","version":"…"},"measured_with":"…"}],
 //!  "definition":{"id":"default-branch","version":"1","date":"2026-12-13","sha256":"<64 hex digits>",
 //!                "estimates":"excluded","judged_at":"2026-12-13T10:00:00Z","github":null},
 //!  "conventions":{"input":"excludes cache reads and cache writes",
-//!                 "time":"RFC 3339 in UTC: …","not_observed":"class: …; outcome: …"},
+//!                 "time":"RFC 3339 in UTC: …","not_observed":"class: …; outcome: …",
+//!                 "links":"outcome.links: …"},
 //!  "cost":{"computed":{"state":"not_computed","reason":"no price table"},
 //!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
 //! {"kind":"sorted_entry","request_id":"req_ex01","session":"e1000000-0000-4000-8000-000000000000",
@@ -1188,32 +1191,32 @@
 //!  "prompt":{"value":"p1","absent_reason":null},"model":"example-model-small",
 //!  "occurred_at":{"value":"2026-12-13T10:00:00Z","absent_reason":null},"presence":"both",
 //!  "class":{"kind":"fix","kind_row":1,"share":"direct","share_row":3,"run_kind":"fix"},
-//!  "outcome":{"part":"yield"},
+//!  "outcome":{"part":"yield","links":{"kind":"linked","commits":["<40 hex digits>"]}},
 //!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"computed_cost":{…},"marks":[]}
 //! {"kind":"sorted_entry","request_id":"req_ex02","session":"e1000000-0000-4000-8000-000000000000",
 //!  "run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"agent_types":["Explore"],
 //!  "prompt":{"value":null,"absent_reason":"not_carried"},"model":"example-model-other",
 //!  "occurred_at":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only",
 //!  "class":{"kind":"research","kind_row":8,"share":"not_observed","share_row":null,"run_kind":"mixed"},
-//!  "outcome":{"part":"not_observed"},
+//!  "outcome":{"part":"not_observed","links":{"kind":"not_observed"}},
 //!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"computed_cost":{…},"marks":[]}
 //! {"kind":"end","entries":2,"unreadable_records":0,"damaged_files":{"count":0,"files":[]}}
 //! ```
 //!
 //! The members are written in the order shown, and the document has its own
-//! version, 1, in the header only (see Compatibility):
+//! version, 2, in the header only (see Compatibility):
 //!
 //! | line and member | meaning |
 //! |-----------------|---------|
 //! | `kind` | what the line is: `header` first, `sorted_entry` for each call, `end` last |
-//! | `v` (header) | the version of the whole document, 1 |
+//! | `v` (header) | the version of the whole document, 2 |
 //! | `format` (header) | the form of the lines, `tokenprobe.sorted_entries` |
 //! | `ledger` (header) | the rule that decided where the ledger was (`from`: `argument`, `environment` or `default`); its path is never written |
 //! | `session` (header) | the session asked for, or `null` for all |
 //! | `rules` (header) | the rules the calls were sorted under: `id`, `version`, `date` and `sha256` |
 //! | `kind_sources` (header) | what the kinds of the calls were read with, as `reconcile` writes it |
 //! | `definition` (header) | `null` from `classes`. From `outcomes`, the definition the parts of the runs were judged under (`id`, `version`, `date`, `sha256`), the switch `estimates` (`excluded` or `counted`), `judged_at` (the time of the judgement, RFC 3339 in UTC) and the `github` asked of, `null` when off |
-//! | `conventions` (header) | what the members mean: `input` and `time` are those of an export, the same sentences, written first; `not_observed` says what the place `not_observed` is on each axis |
+//! | `conventions` (header) | what the members mean: `input` and `time` are those of an export, the same sentences, written first; `not_observed` says what the place `not_observed` is on each axis; `links` says what `outcome.links` holds and how the lines of several commits add up |
 //! | `cost` (header) | as in an export: whether a cost is computed, and the notice |
 //! | `request_id`, `session`, `run`, `model`, `prompt`, `occurred_at`, `presence`, `tokens`, `cache_write_split`, `reported_cost`, `computed_cost`, `marks` | the call, as an export writes it (see `--format json`), its time included: the same text for the same call |
 //! | `agent_types` | the types of the agent the call's observations name (such as `Explore`, which a rule's `agent` reads): none for a call of the main run, one, or more than one when the observations do not agree (a rule that reads `agent` covers no such call) |
@@ -1222,7 +1225,8 @@
 //! | `kind_row` | the index in `kind_rules` of the row that gave the kind; `null` when the kind is `unclassified` or `not_observed`, no row having given it |
 //! | `share`, `share_row` | the same for the share: `direct`, `indirect`, `unclassified` or `not_observed`, and the index in `share_rules` |
 //! | `run_kind` | the kind of the call's run, as `runs` of `classes` writes it: a kind, `unclassified`, `mixed` or `not_observed` |
-//! | `outcome` | from `outcomes` only, and left out of the lines of `classes`: `part`, the outcome part of the call's run, as `parts` of `outcomes` names them (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`, `not_observed`) |
+//! | `outcome` | from `outcomes` only, and left out of the lines of `classes`: `part`, the outcome part of the call's run, as `parts` of `outcomes` names them (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`, `not_observed`), and `links` |
+//! | `links` (of `outcome`) | the commits counted as linked to the call's run, under the switch of estimates of the definition. `kind` is `linked`, with `commits`, each commit by its full hash as `links` writes it in `links[].commit`, in the order of the hashes and never empty; `no_link`, when no commit is counted and the ledger holds a commit sighting of the run's session; or `not_observed`, when none is counted and it holds none, as `part` says. The last two have no `commits`: a run with no counted link is not an empty list. A call is under every commit its run is linked to, and its tokens are not split among them, so the lines of one commit are the calls of the runs linked to it, and lines summed over several commits count a run linked to more than one of them once for each. A commit whose claim the definition does not count is not named: `links` lists it among the commits not linked. The state of a commit is not written here: the `part` is its state when the commits of the run share one and `mixed` otherwise, and `outcomes` writes the state of each commit |
 //! | `entries` (end) | how many lines of calls the document holds, as the core counts the calls |
 //! | `unreadable_records`, `damaged_files` (end) | what could not be read, as in `report`: a reader that finds no end line was given a cut document, and one that finds a damaged file knows the calls it held are not among the lines. The command also says on standard error how many files were damaged, when any were; the exit code is 0 as without them |
 //!
@@ -1802,11 +1806,12 @@
 //! ## Compatibility
 //!
 //! The `v` member of each JSON document is its version: 1, but for the documents
-//! of `classes`, `outcomes`, `links` and `export --format json`, whose version
-//! is 2. A member may be added without raising `v` only when a reader that
-//! ignores members it does not know stays correct. A member's meaning or type
-//! changes only with `v` raised. The text output is for a person and carries no
-//! such promise: read the JSON.
+//! of `classes`, `outcomes`, `links`, `export --format json` and the sorted
+//! entries of `classes` and `outcomes`, whose version is 2. A member may be
+//! added without raising `v` only when a reader that ignores members it does
+//! not know stays correct. A member's meaning or type changes only with `v`
+//! raised. The text output is for a person and carries no such promise: read
+//! the JSON.
 //!
 //! The version of `classes`, `outcomes` and `links` was raised from 1 to 2
 //! because a place was added that the figures of 1 did not have, and a reader of
@@ -1830,12 +1835,17 @@
 //! its times are still the nanoseconds in a string.
 //!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
-//! as the stream of `export` is, made of all its lines: its version, 1, is the
+//! as the stream of `export` is, made of all its lines: its version, 2, is the
 //! `v` of the header line, and it is its own: a change of `export` does not
 //! raise it. A line is read by its `kind`; a reader that ignores a member it
 //! does not know stays correct, and the meaning or the type of a member changes
 //! only with `v` raised. That `outcome` is on the lines of `outcomes` and on
 //! none of `classes` is part of the form, not a member that comes and goes.
+//! Version 2 only adds members, `outcome.links` on the lines of `outcomes` and
+//! `conventions.links` in the header, so a reader of 1 that ignores the members
+//! it does not know stays correct; `v` is raised to mark that the lines
+//! changed. The header of `classes --sorted` reads 2 as well, with its lines
+//! unchanged. Version 1 was in no release.
 //!
 //! The stream of `export` is one document, made of all its lines, and its version, 2,
 //! is the `v` of the header line; a line of a call or the end has none, and a
@@ -1954,10 +1964,11 @@
 //! `classes --sorted` and `outcomes --sorted` write what an export writes of each
 //! call, and with it the place the rules gave the call, the rows that gave it
 //! (indexes into the rules the user wrote), the kind of its run, the types of the
-//! agent its observations name and, from `outcomes`, the outcome part of its run
-//! and the definition judged under. The ledger is named by the rule that found
+//! agent its observations name and, from `outcomes`, the outcome part of its run,
+//! the full hashes of the commits it is linked to (as `links` writes them) and
+//! the definition judged under. The ledger is named by the rule that found
 //! it and its path is not written; no path of a repository is, no text of a
-//! prompt or a message, no commit, no ref and no name or address of a
+//! prompt or a message, no ref and no name or address of a
 //! repository (`github` is the `OWNER/NAME` the user gave, as `outcomes` echoes
 //! it). The rules and the definition are named by their `id`, `version`, `date`
 //! and the digest of their text, not by the path they were read from. Reading
