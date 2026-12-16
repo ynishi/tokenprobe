@@ -16,8 +16,9 @@
 //! of its run are the core's values of the [`SortedEntry`], named as
 //! [`wire_names`] and the rules name them (the same names `classes` and
 //! `outcomes` write). The values of a call are written as `export` writes them
-//! (`Observed`), but for the time, which is RFC 3339 in UTC
-//! ([`tokenprobe::infra::rfc3339::time_text`]).
+//! (`Observed`), the time included: RFC 3339 in UTC
+//! ([`tokenprobe::infra::rfc3339::time_text`]), by the one function both
+//! documents call.
 //!
 //! Invariants:
 //!
@@ -35,11 +36,9 @@ use serde::Serialize;
 use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::classify::{ClassRules, Classification, RunKind};
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::measured::Measured;
 use tokenprobe::domain::outcome::{OutcomeAccount, OutcomePart};
 use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
-use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
@@ -47,9 +46,9 @@ use tokenprobe::infra::wire_names;
 use super::classes::{RulesOutput, kind_name, run_kind_name};
 use super::outcomes::DefinitionOutput;
 use super::{
-    CallCostOutput, ComputedStatus, CostOutput, CostValue, DamagedFilesOutput, END_KIND,
-    FindingOutput, HEADER_KIND, INPUT_CONVENTION, KindSourceOutput, LedgerRule, NOTICE, Observed,
-    PresenceName, RunName, Source, SplitValue, TokenValue, Unreadable,
+    CallCostOutput, ComputedStatus, Conventions, CostOutput, CostValue, DamagedFilesOutput,
+    END_KIND, FindingOutput, HEADER_KIND, KindSourceOutput, LedgerRule, NOTICE, Observed,
+    PresenceName, RunName, Source, SplitValue, TokenValue, Unreadable, time_observed,
 };
 
 /// The version of the document `tokenprobe.sorted_entries`.
@@ -61,17 +60,16 @@ const SORTED_FORMAT: &str = "tokenprobe.sorted_entries";
 /// The `kind` of the line of one call.
 const ENTRY_KIND: &str = "sorted_entry";
 
-/// What the header says of every time that follows.
-const TIME_CONVENTION: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
-
 /// What the header says `not_observed` means, on each axis it is a place of.
 const NOT_OBSERVED_CONVENTION: &str = "class: what a row read was the purpose of the call, and no event observed the call; outcome: the run has no counted link and the ledger holds no commit sighting of its session";
 
-/// What the lines mean: the tokens, the times and the place `not_observed`.
+/// What the lines mean: the tokens and the times, which are the members of an
+/// export's header (flattened first, so `input` and `time` come first), and the
+/// place `not_observed`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SortedConventions {
-    input: &'static str,
-    time: &'static str,
+    #[serde(flatten)]
+    calls: Conventions,
     not_observed: &'static str,
 }
 
@@ -170,8 +168,7 @@ impl<D> SortedHeader<D> {
             kind_sources: kind_sources.iter().map(KindSourceOutput::of).collect(),
             definition,
             conventions: SortedConventions {
-                input: INPUT_CONVENTION,
-                time: TIME_CONVENTION,
+                calls: Conventions::of_calls(),
                 not_observed: NOT_OBSERVED_CONVENTION,
             },
             cost: CostOutput {
@@ -222,11 +219,6 @@ pub(crate) struct NoOutcome {}
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WithOutcome {
     outcome: OutcomePlace,
-}
-
-/// A time as the lines write it: RFC 3339 in UTC, or why it is absent.
-fn time_observed(time: &Measured<Timestamp>) -> Result<Observed<String>, TotalsError> {
-    Observed::of(time, |at| Ok(time_text(*at)))
 }
 
 /// One call, sorted: its values as an export writes them, the places it was
@@ -306,7 +298,7 @@ impl<O> SortedEntryLine<O> {
                 .collect(),
             prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
             model: call.model().as_str().to_owned(),
-            occurred_at: time_observed(call.occurred_at())?,
+            occurred_at: time_observed(call.occurred_at()),
             presence: PresenceName::of(call.presence()),
             class: ClassPlaces::of(entry.class(), entry.run_kind(), rules),
             outcome,
@@ -357,12 +349,13 @@ mod tests {
 
     use serde_json::{Value, json};
     use tokenprobe::domain::ids::AgentId;
-    use tokenprobe::domain::measured::AbsentReason;
+    use tokenprobe::domain::measured::{AbsentReason, Measured};
     use tokenprobe::domain::observation::{Parent, RunRef};
     use tokenprobe::domain::outcome::{
         DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
     };
     use tokenprobe::domain::price::TableDate;
+    use tokenprobe::domain::time::Timestamp;
     use tokenprobe::domain::uncounted::Damaged;
     use tokenprobe::infra::classes::{rules_of, template};
 
@@ -450,8 +443,7 @@ mod tests {
             model: "m".to_owned(),
             occurred_at: time_observed(&Measured::Present(Timestamp::from_unix_nanos(
                 1_767_225_600_000_000_000,
-            )))
-            .expect("a time"),
+            ))),
             presence: PresenceName::of(tokenprobe::domain::call::Presence::Both),
             class: ClassPlaces {
                 kind: "fix".to_owned(),
@@ -576,23 +568,35 @@ mod tests {
     }
 
     #[test]
+    fn the_conventions_are_written_input_then_time_then_not_observed() {
+        let text = serde_json::to_string(&classes_header()).expect("text");
+        let at = text.find(r#""conventions":"#).expect("conventions");
+        let conventions = &text[at..];
+        assert!(
+            conventions.starts_with(concat!(
+                r#""conventions":{"input":"excludes cache reads and cache writes","#,
+                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+                r#""not_observed":"class: what a row read was the purpose of the call"#,
+            )),
+            "{conventions}"
+        );
+    }
+
+    #[test]
     fn a_time_with_a_fraction_and_one_without_are_written_as_the_header_says() {
         let at = |nanos| time_observed(&Measured::Present(Timestamp::from_unix_nanos(nanos)));
-        let whole =
-            serde_json::to_value(at(1_767_225_600_000_000_000).expect("a time")).expect("a value");
+        let whole = serde_json::to_value(at(1_767_225_600_000_000_000)).expect("a value");
         assert_eq!(whole["value"], "2026-01-01T00:00:00Z");
         assert_eq!(whole["absent_reason"], Value::Null);
-        let part =
-            serde_json::to_value(at(1_767_225_603_500_000_000).expect("a time")).expect("a value");
+        let part = serde_json::to_value(at(1_767_225_603_500_000_000)).expect("a value");
         assert_eq!(part["value"], "2026-01-01T00:00:03.5Z");
-        let nine =
-            serde_json::to_value(at(1_767_225_600_000_000_001).expect("a time")).expect("a value");
+        let nine = serde_json::to_value(at(1_767_225_600_000_000_001)).expect("a value");
         assert_eq!(nine["value"], "2026-01-01T00:00:00.000000001Z");
     }
 
     #[test]
     fn a_time_that_is_absent_is_null_with_its_reason() {
-        let absent = time_observed(&Measured::Absent(AbsentReason::NotCarried)).expect("absent");
+        let absent = time_observed(&Measured::Absent(AbsentReason::NotCarried));
         assert_eq!(
             serde_json::to_value(absent).expect("a value"),
             json!({ "value": null, "absent_reason": "not_carried" })

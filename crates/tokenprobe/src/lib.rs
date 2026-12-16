@@ -1213,11 +1213,10 @@
 //! | `rules` (header) | the rules the calls were sorted under: `id`, `version`, `date` and `sha256` |
 //! | `kind_sources` (header) | what the kinds of the calls were read with, as `reconcile` writes it |
 //! | `definition` (header) | `null` from `classes`. From `outcomes`, the definition the parts of the runs were judged under (`id`, `version`, `date`, `sha256`), the switch `estimates` (`excluded` or `counted`), `judged_at` (the time of the judgement, RFC 3339 in UTC) and the `github` asked of, `null` when off |
-//! | `conventions` (header) | what the members mean: `input` is the one of an export; `time` says how a time is written; `not_observed` says what the place `not_observed` is on each axis |
+//! | `conventions` (header) | what the members mean: `input` and `time` are those of an export, the same sentences, written first; `not_observed` says what the place `not_observed` is on each axis |
 //! | `cost` (header) | as in an export: whether a cost is computed, and the notice |
-//! | `request_id`, `session`, `run`, `model`, `prompt`, `presence`, `tokens`, `cache_write_split`, `reported_cost`, `computed_cost`, `marks` | the call, as an export writes it (see `--format json`) |
+//! | `request_id`, `session`, `run`, `model`, `prompt`, `occurred_at`, `presence`, `tokens`, `cache_write_split`, `reported_cost`, `computed_cost`, `marks` | the call, as an export writes it (see `--format json`), its time included: the same text for the same call |
 //! | `agent_types` | the types of the agent the call's observations name (such as `Explore`, which a rule's `agent` reads): none for a call of the main run, one, or more than one when the observations do not agree (a rule that reads `agent` covers no such call) |
-//! | `occurred_at` | the time, as a pair like the other values that may be absent: `value` is RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, the fraction of up to 9 digits written only when there is one), `null` with an `absent_reason` when the call carries none. The time of an export is nanoseconds in a string; the two are one instant |
 //! | `class` | where the call is on each axis, the row that gave it and the kind of its run, all as the core holds them |
 //! | `kind` (of `class`) | the kind of work: a kind the rules list, `unclassified` (no row covers the call) or `not_observed` (a row read the purpose of the call, and no event observed it) |
 //! | `kind_row` | the index in `kind_rules` of the row that gave the kind; `null` when the kind is `unclassified` or `not_observed`, no row having given it |
@@ -1331,7 +1330,7 @@
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger export --format json --prices prices.json
-//! {"v":1,"kind":"header",…}
+//! {"v":2,"kind":"header",…}
 //! {"kind":"call",…,"request_id":"req_ex01",…}
 //! {"kind":"call",…,"request_id":"req_ex02",…}
 //! {"kind":"end","calls":2,"damaged_files":{"count":0,"files":[]}}
@@ -1344,13 +1343,14 @@
 //! lines of the calls in the order of their request ids, and the end:
 //!
 //! ```text
-//! {"v":1,"kind":"header","format":"tokenprobe.calls","ledger":{"from":"argument"},"session":null,
-//!  "conventions":{"input":"excludes cache reads and cache writes"},
+//! {"v":2,"kind":"header","format":"tokenprobe.calls","ledger":{"from":"argument"},"session":null,
+//!  "conventions":{"input":"excludes cache reads and cache writes",
+//!                 "time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},
 //!  "cost":{"computed":{"state":"computed"},
 //!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
 //! {"kind":"call","request_id":"req_ex01","session":"e1000000-0000-4000-8000-000000000000",
 //!  "run":{"kind":"main"},"model":"example-model-small",
-//!  "occurred_at":{"value":"1767225600000000000","absent_reason":null},
+//!  "occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},
 //!  "prompt":{"value":"p1","absent_reason":null},"presence":"both",
 //!  "tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},
 //!  "cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},
@@ -1379,15 +1379,15 @@
 //! | line and member | meaning |
 //! |-----------------|---------|
 //! | `kind` | what the line is: `header` first, `call` for each call, `end` last |
-//! | `v` (header) | the version of the whole document, 1: it is in the header only, and a line of a call has none (see Compatibility) |
+//! | `v` (header) | the version of the whole document, 2: it is in the header only, and a line of a call has none (see Compatibility) |
 //! | `format` (header) | the form of the lines, `tokenprobe.calls` |
 //! | `ledger` (header) | where the ledger was, as the rule that decided it only (`from`: `argument`, `environment` or `default`); its path is never written |
 //! | `session` (header) | the session asked for, or `null` for all |
-//! | `conventions` (header) | what the numbers of every call mean: `input` excludes the cache reads and the cache writes, which are `cache_read` and `cache_write`, so a tool that wants the input including the cache adds them (REQ-5) |
+//! | `conventions` (header) | what the numbers and the times of every call mean: `input` excludes the cache reads and the cache writes, which are `cache_read` and `cache_write`, so a tool that wants the input including the cache adds them (REQ-5); `time` says how a time is written, the sentence the header of `classes --sorted` and `outcomes --sorted` carries too |
 //! | `cost` (header) | `computed` says whether a cost is computed for the calls (`state`: `computed`, or `not_computed` with a `reason`, as in `report`), and `notice` is the sentence every report carries |
 //! | `request_id`, `session`, `model` | the call's request id, its session and the model it used |
 //! | `run` | the call's run, written as the `run` of an entry of the `runs` of `report`: `kind` `main`, or `agent` with its `id` and its `parent` |
-//! | `occurred_at`, `prompt`, `tokens`, `cache_write_split`, `reported_cost` | a value of the call that may be absent, written as a pair: `value` and `absent_reason`. When the value is there, `absent_reason` is `null`. When it is not, `value` is `null` and `absent_reason` says why (`not_carried`, or `ambiguous_transcript` when several transcript observations disagree and no event chose between them); it is never written as 0 or left out. `occurred_at` is the time as the nanoseconds since the Unix epoch, in a string, so that a reader whose numbers are floats loses none of them; `tokens` and `cache_write_split` are written as in `report` (`tokens` with its `total`) and `reported_cost` as there, from the provider's report only |
+//! | `occurred_at`, `prompt`, `tokens`, `cache_write_split`, `reported_cost` | a value of the call that may be absent, written as a pair: `value` and `absent_reason`. When the value is there, `absent_reason` is `null`. When it is not, `value` is `null` and `absent_reason` says why (`not_carried`, or `ambiguous_transcript` when several transcript observations disagree and no event chose between them); it is never written as 0 or left out. `occurred_at` is the time, RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), as `conventions.time` of the header says, and the text `classes --sorted` and `outcomes --sorted` write for the same call; the fraction, of up to 9 digits and written only when there is one, holds every nanosecond the ledger has, and a time is read as a moment and not ordered as text, since two times whose fractions differ in length do not sort as their texts do (`…:00Z` sorts after `…:00.5Z`); `tokens` and `cache_write_split` are written as in `report` (`tokens` with its `total`) and `reported_cost` as there, from the provider's report only |
 //! | `presence` | which paths observed the call: `event_only`, `transcript_only` or `both` |
 //! | `computed_cost` | what the price table made of the call; see below |
 //! | `marks` | what was found about the call, in the order of the kinds: a list of the same form as the `reasons` of an entry of `reconcile` (each with its `kind` and the values the finding carries, both paths' values included); empty when nothing was found. It is not the `findings` of `report`, which counts calls by kind. A mark marks a value of the call and never removes one. A response written in the records of several sessions is one call, with the mark `copied` and its `direction` and `sessions` (see `reconcile`); a mark that is only a note does not mean the call's values are not sure |
@@ -1802,11 +1802,11 @@
 //! ## Compatibility
 //!
 //! The `v` member of each JSON document is its version: 1, but for the documents
-//! of `classes`, `outcomes` and `links`, whose version is 2. A member may be
-//! added without raising `v` only when a reader that ignores members it does
-//! not know stays correct. A member's meaning or type changes only with `v`
-//! raised. The text output is for a person and carries no such promise: read
-//! the JSON.
+//! of `classes`, `outcomes`, `links` and `export --format json`, whose version
+//! is 2. A member may be added without raising `v` only when a reader that
+//! ignores members it does not know stays correct. A member's meaning or type
+//! changes only with `v` raised. The text output is for a person and carries no
+//! such promise: read the JSON.
 //!
 //! The version of `classes`, `outcomes` and `links` was raised from 1 to 2
 //! because a place was added that the figures of 1 did not have, and a reader of
@@ -1818,7 +1818,16 @@
 //! no event said what they were for, and in `no_link` or `without_link` because
 //! no sighting of their session exists, are in `not_observed` in 2. A call that
 //! an event observed, and a run of a session a sighting was seen in, are where
-//! they were. The other documents keep their version.
+//! they were. No other document changed its version for that reason.
+//!
+//! The version of `export --format json` was raised from 1 to 2 for another
+//! reason: the meaning of a member changed. `occurred_at.value` of a call was the
+//! nanoseconds since the Unix epoch in a string, and is RFC 3339 in UTC (ADR-90).
+//! Both are strings, so a reader of 1 that is given 2 reads it without an error
+//! and misreads it, and only `v` tells them apart. To get the nanoseconds of 1
+//! back, parse the text: the seconds since the epoch times 10^9, plus the
+//! fraction written out to 9 digits. `export --format otel-genai` is not changed:
+//! its times are still the nanoseconds in a string.
 //!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
 //! as the stream of `export` is, made of all its lines: its version, 1, is the
@@ -1828,7 +1837,7 @@
 //! only with `v` raised. That `outcome` is on the lines of `outcomes` and on
 //! none of `classes` is part of the form, not a member that comes and goes.
 //!
-//! The stream of `export` is one document, made of all its lines, and its version, 1,
+//! The stream of `export` is one document, made of all its lines, and its version, 2,
 //! is the `v` of the header line; a line of a call or the end has none, and a
 //! line is read by its `kind`. The promise about members is the same as for the
 //! other documents: a reader that ignores a member of a line it does not know
