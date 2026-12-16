@@ -1,0 +1,204 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797436669551,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2fd7d0854181c4340140efbebc3f40c5a9b9fff1",
+      "hash": "sha256:e9934b4fe0dc6ed9e392b28dd2c7956a7ed5fc74814a27bec2dc677e6cdbb3fa",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa293e0a5b5"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "46f42816e4b62d064b036a53d9a5728af7d76b26",
+      "hash": "sha256:b17d61a648a92b6cc52593b5ffcb197ec5f3f15c3c4f017851909c1444037710",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab5673b0d59"
+    },
+    {
+      "address": "c2c715c76f9415ca1632ab4c18e748f85f9182f6",
+      "hash": "sha256:678a1f77d5ebb63534d90db554bb6962b8b49b4132bf6774a04af51bc62ede21",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab69ad6c6f3"
+    },
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "a456a157795209acf7b05b384768c2c478500267",
+      "hash": "sha256:87e9c90e629e8ac04e82543ed97f1494e06965532cbdcf2796b6cff9dee66f3d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab9d27ef016"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "7b7046e7cbe55abccb027d0959c4699e09638788",
+      "hash": "sha256:e3f51857bd58b827bb9b51561cdf410afa4dbfde6559e5da92f387d40af83a0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac0982a1b44"
+    },
+    {
+      "address": "b23504b507651fbdb2b73317b4e1e9989f888549",
+      "hash": "sha256:4ea00fcda84449c83ae114aa47b22914b3e5c9d31ef7070eb2c9aa39be30e8c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "35"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac29f37b550"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a27f92-feaf-77a5-afe5-533f8b85e603",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is what issue #121 asks for: the sorted entries are written by the commands that sort, one line for each call, from the value the totals are made from. Reviewed against the design and the code; just check passes.",
+  "revision": "e978aacb1740a88f48c122387e5b0d289a1e9991",
+  "seen": "sha256:e9174550efba9c3b45511319821e883822fc62d6fe2c6dff305b76c56656aefc",
+  "seen_address": "639b07109bab6c6ee8d7a6d788fcd7f1ce9d65b0",
+  "subject": "01a27e66-854e-70bf-827f-4aaf877c279c",
+  "v": 1,
+  "verb": "approve"
+}

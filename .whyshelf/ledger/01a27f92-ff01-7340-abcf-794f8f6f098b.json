@@ -1,0 +1,119 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797436669633,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "f0e19a94b93da36871f4ef26228020c8a5364dd5",
+      "hash": "sha256:1441116b09e9396d0a5a70fceb32b5a6a8d73883b6517a27974db11958782a10",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a27f92-ff01-7340-abcf-794f8f6f098b",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is what issue #121 asks for: what was not observed is put in a place of its own and is not offered as direct, without a link or mixed. It amends ADR-27, ADR-77 and ADR-81 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "e978aacb1740a88f48c122387e5b0d289a1e9991",
+  "seen": "sha256:0a2fbfb6813e3ec2b5f9ef1e350434dbb5da8cff6b3126bfd87815ae0c450797",
+  "seen_address": "76934fb05cca1bc2f33f04e18c94320d9f4a7883",
+  "subject": "01a27e66-854e-70bf-827f-4ab0948dcaad",
+  "v": 1,
+  "verb": "approve"
+}
