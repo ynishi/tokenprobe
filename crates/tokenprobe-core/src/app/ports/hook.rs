@@ -63,7 +63,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::app::ports::{AdapterId, PutOutcome, StoreError, UnreadableInput};
+use crate::app::ports::{AdapterId, Found, PutOutcome, StoreError, UnreadableInput};
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{AgentId, SessionId, ToolCallId};
 use crate::domain::journal::{HeadMarks, JournalId, JournalsNow, Tail, TailQuestion};
@@ -377,6 +377,10 @@ pub trait MarkStore {
     ) -> Result<(), StoreError>;
 
     /// The mark stored under `key`, if there is one.
+    ///
+    /// A mark is looked for by its name and never walked, so one that cannot be
+    /// read is an error and not a damaged file: taking it for no mark would give
+    /// a sighting a span it did not have.
     fn mark(&self, key: &CallKey) -> Result<Option<HeadMark>, StoreError>;
 }
 
@@ -417,8 +421,13 @@ pub trait SightingStore {
         fields: &NonEmpty<SightingField>,
     ) -> Result<(), StoreError>;
 
-    /// Every first sighting with the later ones of its identity.
-    fn sightings(&self) -> Result<Vec<SightingRecord>, StoreError>;
+    /// Every first sighting with the later ones of its identity, and the files
+    /// that could not be read.
+    ///
+    /// A first sighting that cannot be read costs itself, and the later ones of
+    /// its identity are then damaged too: there is no first one to set them
+    /// apart from (ADR-85).
+    fn sightings(&self) -> Result<Found<SightingRecord>, StoreError>;
 }
 
 /// A first sighting and the later ones of its identity, as

@@ -20,6 +20,9 @@
 //!
 //! - The calls, sightings and corrections are always the whole ledger's, as the
 //!   links ask (ADR-77); the range of a session is chosen by the domain.
+//! - The files of the ledger that could not be read, whichever of the three reads
+//!   met them, are told beside the account ([`ReadOutcomes::damaged`]); each cost
+//!   what it held and is counted with the unreadable inputs (ADR-85).
 //! - Nothing is judged here: this function only says which reader answers which
 //!   kind of evidence. A pull request is never asked about when no reader of
 //!   pull requests is given; its rows answer [`Answer::Off`] (REQ-35).
@@ -43,6 +46,7 @@ use crate::domain::call::Calls;
 use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount};
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
+use crate::domain::uncounted::Damaged;
 
 /// Why what `outcomes` reports could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -84,29 +88,62 @@ pub struct OutcomePorts<'a> {
     pub pull_requests: Option<&'a dyn PullRequestEvidence>,
 }
 
+/// The outcomes of a range, with the files of the ledger that could not be read
+/// while they were worked out (ADR-85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOutcomes {
+    account: OutcomeAccount,
+    damaged: Damaged,
+}
+
+impl ReadOutcomes {
+    /// The account: each commit linked to a run judged, and the calls of the
+    /// range split by the state of their run.
+    pub fn account(&self) -> &OutcomeAccount {
+        &self.account
+    }
+
+    /// The files that could not be read, of the calls, the sightings and the
+    /// corrections the account was made from. Each cost what it held, and which
+    /// session that was cannot be told.
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// The account and the damaged files, apart.
+    pub fn into_parts(self) -> (OutcomeAccount, Damaged) {
+        (self.account, self.damaged)
+    }
+}
+
 /// The outcomes of `scope` under `definition`, priced as `pricing` says.
 pub fn outcomes(
     ports: &OutcomePorts<'_>,
     scope: &Scope,
     definition: &Definition,
     pricing: &Pricing<'_>,
-) -> Result<OutcomeAccount, ReadOutcomesError> {
-    let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
-    judge(ports, every_call, scope, definition, pricing)
+) -> Result<ReadOutcomes, ReadOutcomesError> {
+    let (every_call, _, damaged) =
+        calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_parts();
+    judge(ports, every_call, damaged, scope, definition, pricing)
 }
 
 /// What [`outcomes`] gives, from `every_call` the caller has read already (the
-/// ledger's whole, as for `outcomes`), so that `measure` reads the calls once
-/// and reconciles the same calls the account splits.
+/// ledger's whole, as for `outcomes`) with the `damaged` files of that read, so
+/// that a use case that needs the same calls for more than the outcomes (the
+/// classes of a kind of work) reads them once.
 pub(crate) fn judge(
     ports: &OutcomePorts<'_>,
     every_call: Calls,
+    mut damaged: Damaged,
     scope: &Scope,
     definition: &Definition,
     pricing: &Pricing<'_>,
-) -> Result<OutcomeAccount, ReadOutcomesError> {
-    let every_sighting = read_sightings(ports.sightings)?;
-    let every_correction = read_corrections(ports.corrections)?;
+) -> Result<ReadOutcomes, ReadOutcomesError> {
+    let (every_sighting, damaged_sightings) = read_sightings(ports.sightings)?;
+    let (every_correction, damaged_corrections) = read_corrections(ports.corrections)?;
+    damaged.absorb(damaged_sightings);
+    damaged.absorb(damaged_corrections);
     let judged_at = ports.clock.now()?;
     let session = match scope {
         Scope::All => None,
@@ -114,7 +151,7 @@ pub(crate) fn judge(
     };
     let repository = ports.repository;
     let pull_requests = ports.pull_requests;
-    Ok(OutcomeAccount::of(
+    let account = OutcomeAccount::of(
         every_call,
         &every_sighting,
         &every_correction,
@@ -131,7 +168,8 @@ pub(crate) fn judge(
                 None => Answer::Off,
             },
         },
-    )?)
+    )?;
+    Ok(ReadOutcomes { account, damaged })
 }
 
 #[cfg(test)]
@@ -262,8 +300,9 @@ mod tests {
         .expect("rows")
     }
 
+    /// One call, and one file of the store that could not be read.
     fn store() -> FakeStore {
-        let store = FakeStore::default();
+        let store = FakeStore::with_damaged(&["facts/v1/event/ab/ab.json"]);
         let spec = FactSpec::event("r1").session("s1").run(RunRef::Main);
         store.insert(
             spec.observation(1),
@@ -286,6 +325,13 @@ mod tests {
     }
 
     fn read(repository: &Repo, pull_requests: Option<&dyn PullRequestEvidence>) -> OutcomeAccount {
+        read_with_damage(repository, pull_requests).0
+    }
+
+    fn read_with_damage(
+        repository: &Repo,
+        pull_requests: Option<&dyn PullRequestEvidence>,
+    ) -> (OutcomeAccount, Damaged) {
         let kinds = FakeKinds::new(KindSource::new(
             AdapterId::new("fake-kinds", "1").expect("valid"),
             ProviderVersion::new("fake-provider 1").expect("valid"),
@@ -301,7 +347,17 @@ mod tests {
             repository,
             pull_requests,
         };
-        outcomes(&ports, &Scope::All, &definition(), &Pricing::NoTable).expect("read")
+        outcomes(&ports, &Scope::All, &definition(), &Pricing::NoTable)
+            .expect("read")
+            .into_parts()
+    }
+
+    #[test]
+    fn the_files_that_could_not_be_read_are_told_beside_the_account() {
+        let (account, damaged) = read_with_damage(&neither(), None);
+        assert_eq!(account.units().len(), 1);
+        assert_eq!(damaged.count(), 1);
+        assert_eq!(damaged.files()[0].location(), "facts/v1/event/ab/ab.json");
     }
 
     /// A repository that has the commit and where neither row of Git holds.

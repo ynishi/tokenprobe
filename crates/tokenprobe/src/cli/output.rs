@@ -103,6 +103,7 @@ use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
     ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
+use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
@@ -133,6 +134,60 @@ fn calls_phrase(number: u64) -> String {
     }
 }
 
+/// What could not be counted, as a command that reads facts tells it beside its
+/// figures: the records of unreadable input the ledger holds, and the files of
+/// the ledger the read met that could not be read (ADR-85).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unreadable<'a> {
+    /// The records of unreadable input the ledger holds, whatever their session.
+    pub(crate) records: u64,
+    /// The damaged files the read met.
+    pub(crate) damaged: &'a Damaged,
+}
+
+/// A file of the ledger that could not be read, with where it is and why.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct DamagedFileOutput {
+    /// Where it is, relative to the directory of the ledger.
+    path: String,
+    /// Why it cannot be read.
+    reason: String,
+}
+
+/// The damaged files of a read, as one member `damaged_files` of every document
+/// that reads facts: how many, and each one. The count is 0 and the list empty
+/// when none is damaged, and the member stays.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DamagedFilesOutput {
+    count: u64,
+    files: Vec<DamagedFileOutput>,
+}
+
+impl DamagedFilesOutput {
+    /// What `damaged` holds.
+    pub(crate) fn of(damaged: &Damaged) -> Self {
+        Self {
+            count: damaged.count(),
+            files: damaged
+                .files()
+                .iter()
+                .map(|file| DamagedFileOutput {
+                    path: file.location().to_owned(),
+                    reason: file.reason().to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The lines of the text: the count, then each file with its reason.
+    pub(crate) fn lines(&self, lines: &mut Vec<String>) {
+        lines.push(format!("damaged files: {}", self.count));
+        for file in &self.files {
+            lines.push(format!("  {}: {}", file.path, file.reason));
+        }
+    }
+}
+
 // ---- import -----------------------------------------------------------------
 
 /// The result of `import`.
@@ -145,7 +200,17 @@ pub(crate) struct ImportOutput {
     differing: u64,
     unreadable: u64,
     unreadable_records: u64,
-    without_prompt: u64,
+    /// The last pieces of transcript files with no line break after them: not
+    /// whole yet, so skipped and not unreadable, and read whole by a later
+    /// import (ADR-84).
+    incomplete_lines: u64,
+    /// The transcript files that were listed and were gone when they were read
+    /// (ADR-84).
+    files_gone: u64,
+    /// The facts this import handed to the ledger that have no prompt id; the
+    /// report's `without_prompt` counts calls, and the two are not the same
+    /// number (ADR-44).
+    facts_without_prompt: u64,
     lines_not_about_a_call: LinesNotAboutACall,
 }
 
@@ -170,7 +235,9 @@ impl ImportOutput {
             differing: report.ingest().differing(),
             unreadable: report.unreadable(),
             unreadable_records,
-            without_prompt: report.without_prompt(),
+            incomplete_lines: report.incomplete_lines(),
+            files_gone: report.files_gone(),
+            facts_without_prompt: report.without_prompt(),
             lines_not_about_a_call: LinesNotAboutACall {
                 other_kinds: report.ignored().other_kinds(),
                 without_call_key: report.ignored().without_call_key(),
@@ -193,7 +260,12 @@ impl ImportOutput {
                 "unreadable records in the ledger: {}",
                 self.unreadable_records
             ),
-            format!("calls without a prompt id: {}", self.without_prompt),
+            format!(
+                "last lines without a line break, left for a later import: {}",
+                self.incomplete_lines
+            ),
+            format!("files gone before they were read: {}", self.files_gone),
+            format!("facts without a prompt id: {}", self.facts_without_prompt),
             format!(
                 "lines not about a call: {} of other kinds, {} without a call key, {} error responses, {} repeated",
                 self.lines_not_about_a_call.other_kinds,
@@ -228,6 +300,7 @@ pub(crate) struct ReportOutput {
     findings: FindingsOutput,
     without_prompt: u64,
     unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
     cost: CostOutput,
 }
 
@@ -680,12 +753,12 @@ impl FindingsOutput {
 
 impl ReportOutput {
     /// The output for the calls of one session (or of all) that `totals` sum,
-    /// with the number of unreadable-input records the ledger holds.
+    /// with what could not be counted beside them.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         totals: &Totals,
-        unreadable_records: u64,
+        unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
         let mut runs = Vec::new();
         for (run, view) in totals.runs() {
@@ -709,7 +782,8 @@ impl ReportOutput {
             runs,
             findings: FindingsOutput::of(all_totals.tokens().findings()),
             without_prompt: all_totals.without_prompt(),
-            unreadable_records,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
@@ -750,6 +824,7 @@ impl ReportOutput {
             self.without_prompt
         ));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
+        self.damaged_files.lines(&mut lines);
         for run in &self.runs {
             lines.push(format!("run: {} (session {})", run.run.text(), run.session));
             lines.push(format!("  calls: {}", run.calls));
@@ -843,6 +918,7 @@ pub(crate) struct ReconcileOutput {
     comparable_agreement: Option<RatioOutput>,
     findings: FindingsOutput,
     unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
     not_agreeing: Vec<CallOutput>,
     noted: Vec<CallOutput>,
 }
@@ -1263,7 +1339,7 @@ impl ReconcileOutput {
         reconciliation: &Reconciliation,
         not_agreeing: &[&Call],
         noted: &[&Call],
-        unreadable_records: u64,
+        unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
         let listed = |calls: &[&Call]| -> Result<Vec<CallOutput>, TotalsError> {
             calls.iter().map(|call| CallOutput::of(call)).collect()
@@ -1283,7 +1359,8 @@ impl ReconcileOutput {
                     denominator: ratio.denominator(),
                 }),
             findings: FindingsOutput::of(reconciliation.findings()),
-            unreadable_records,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
             not_agreeing: listed(not_agreeing)?,
             noted: listed(noted)?,
         })
@@ -1325,6 +1402,7 @@ impl ReconcileOutput {
             }
         }
         lines.push(format!("unreadable records: {}", self.unreadable_records));
+        self.damaged_files.lines(&mut lines);
         for (heading, calls) in [
             ("calls that do not agree", &self.not_agreeing),
             ("calls noted", &self.noted),
@@ -1570,14 +1648,17 @@ impl ExportCall {
 pub(crate) struct ExportEnd {
     kind: &'static str,
     calls: u64,
+    damaged_files: DamagedFilesOutput,
 }
 
 impl ExportEnd {
-    /// The end of an export of `calls` calls.
-    pub(crate) fn new(calls: u64) -> Self {
+    /// The end of an export of `calls` calls, read with `damaged` files that
+    /// could not be read: their facts are not among the calls.
+    pub(crate) fn new(calls: u64, damaged: &Damaged) -> Self {
         Self {
             kind: END_KIND,
             calls,
+            damaged_files: DamagedFilesOutput::of(damaged),
         }
     }
 }
@@ -1797,6 +1878,7 @@ mod tests {
 
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
+    use tokenprobe::domain::uncounted::DamagedFile;
     use tokenprobe::infra::claude_code::hook_settings;
 
     use super::*;
@@ -1926,8 +2008,26 @@ mod tests {
             findings: findings(1, 1),
             without_prompt: 1,
             unreadable_records: 0,
+            damaged_files: no_damage(),
             cost: computed(),
         }
+    }
+
+    /// No file of the ledger is damaged.
+    fn no_damage() -> DamagedFilesOutput {
+        DamagedFilesOutput::of(&Damaged::default())
+    }
+
+    /// These files are damaged, each `(where it is, why)`.
+    fn damage(files: &[(&str, &str)]) -> Damaged {
+        let mut damaged = Damaged::default();
+        for (location, reason) in files {
+            damaged.push(DamagedFile::new(
+                (*location).to_owned(),
+                (*reason).to_owned(),
+            ));
+        }
+        damaged
     }
 
     fn empty_report() -> ReportOutput {
@@ -1946,6 +2046,7 @@ mod tests {
             findings: findings(0, 0),
             without_prompt: 0,
             unreadable_records: 0,
+            damaged_files: no_damage(),
             cost: computed(),
         }
     }
@@ -1968,13 +2069,42 @@ mod tests {
             r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
-            r#""without_prompt":1,"unreadable_records":0,"#,
+            r#""without_prompt":1,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
             r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         );
         assert_eq!(
             serde_json::to_string(&fixed_report()).expect("serializes"),
             expected
         );
+    }
+
+    #[test]
+    fn damaged_files_are_written_as_a_count_and_each_file_with_its_reason() {
+        let damaged = damage(&[
+            ("facts/v1/a.json", "cut short"),
+            ("facts/v1/b.json", "not JSON"),
+        ]);
+        let output = DamagedFilesOutput::of(&damaged);
+        assert_eq!(
+            serde_json::to_string(&output).expect("serializes"),
+            concat!(
+                r#"{"count":2,"files":[{"path":"facts/v1/a.json","reason":"cut short"},"#,
+                r#"{"path":"facts/v1/b.json","reason":"not JSON"}]}"#
+            )
+        );
+        let mut lines = Vec::new();
+        output.lines(&mut lines);
+        assert_eq!(
+            lines,
+            [
+                "damaged files: 2",
+                "  facts/v1/a.json: cut short",
+                "  facts/v1/b.json: not JSON"
+            ]
+        );
+        let mut none = Vec::new();
+        no_damage().lines(&mut none);
+        assert_eq!(none, ["damaged files: 0"]);
     }
 
     #[test]
@@ -1986,7 +2116,7 @@ mod tests {
             r#""reported_cost":{"value":null,"counted":0,"absent":0}},"#,
             r#""runs":[],"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
-            r#""without_prompt":0,"unreadable_records":0,"#,
+            r#""without_prompt":0,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
             r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         );
         assert_eq!(
@@ -2025,6 +2155,7 @@ findings:
   a differing observation was set apart: 1
 calls without a prompt id: 1
 unreadable records: 0
+damaged files: 0
 run: main (session s1)
   calls: 2
   tokens input: 1
@@ -2063,7 +2194,8 @@ computed cost: not computed (no price table)
 notice: Neither the reported cost nor a computed cost is a bill.
 findings: no findings
 calls without a prompt id: 0
-unreadable records: 0";
+unreadable records: 0
+damaged files: 0";
         assert_eq!(empty_report().text(), expected);
     }
 
@@ -2131,7 +2263,7 @@ unreadable records: 0";
             r#""computed_cost":{"table":TABLE,"value":null,"counted":0,"absent":1,"unpriced":{ONE}},"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
-            r#""without_prompt":1,"unreadable_records":0,"#,
+            r#""without_prompt":1,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
             r#""cost":{"computed":{"state":"computed"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
         )
         .replace("TABLE", &table)
@@ -2171,6 +2303,7 @@ findings:
   a differing observation was set apart: 1
 calls without a prompt id: 1
 unreadable records: 0
+damaged files: 0
 run: main (session s1)
   calls: 2
   tokens input: 1
@@ -2360,7 +2493,9 @@ run: agent a1, started by main (session s2)
             differing: 2,
             unreadable: 3,
             unreadable_records: 2,
-            without_prompt: 5,
+            incomplete_lines: 1,
+            files_gone: 2,
+            facts_without_prompt: 5,
             lines_not_about_a_call: LinesNotAboutACall {
                 other_kinds: 7,
                 without_call_key: 8,
@@ -2375,7 +2510,7 @@ run: agent a1, started by main (session s2)
         let expected = concat!(
             r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"environment"},"#,
             r#""stored":4,"already_there":1,"differing":2,"unreadable":3,"unreadable_records":2,"#,
-            r#""without_prompt":5,"#,
+            r#""incomplete_lines":1,"files_gone":2,"facts_without_prompt":5,"#,
             r#""lines_not_about_a_call":{"other_kinds":7,"without_call_key":8,"error_responses":6,"repeated":9}}"#,
         );
         assert_eq!(
@@ -2393,7 +2528,9 @@ already there: 1
 differing: 2
 unreadable inputs met: 3
 unreadable records in the ledger: 2
-calls without a prompt id: 5
+last lines without a line break, left for a later import: 1
+files gone before they were read: 2
+facts without a prompt id: 5
 lines not about a call: 7 of other kinds, 8 without a call key, 6 error responses, 9 repeated";
         assert_eq!(fixed_import().text(), expected);
     }
@@ -2485,6 +2622,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             }),
             findings: findings_with(1, 0, 2),
             unreadable_records: 2,
+            damaged_files: DamagedFilesOutput::of(&damage(&[("facts/v1/ab/f.json", "cut short")])),
             not_agreeing: vec![
                 with_kind(
                     listed_call(
@@ -2554,6 +2692,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             comparable_agreement: None,
             findings: findings(0, 0),
             unreadable_records: 0,
+            damaged_files: no_damage(),
             not_agreeing: Vec::new(),
             noted: Vec::new(),
         }
@@ -2569,6 +2708,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             r#""comparable":7,"comparable_agreement":{"numerator":3,"denominator":7},"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":2},"#,
             r#""unreadable_records":2,"#,
+            r#""damaged_files":{"count":1,"files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]},"#,
             r#""not_agreeing":[{"request_id":"r1","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"missing_from_record","kind":{"state":"unlisted","label":"example-kind"},"tokens_absent":null,"reasons":[]},"#,
             r#"{"request_id":"r2","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"missing_from_events","kind":{"state":"no_event"},"tokens_absent":null,"reasons":[]},"#,
             r#"{"request_id":"r3","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"in_disagreement","kind":{"state":"no_event"},"tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
@@ -2595,7 +2735,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             r#""missing_from_events":0,"in_disagreement":0,"#,
             r#""comparable":0,"comparable_agreement":null,"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
-            r#""unreadable_records":0,"not_agreeing":[],"noted":[]}"#,
+            r#""unreadable_records":0,"damaged_files":{"count":0,"files":[]},"not_agreeing":[],"noted":[]}"#,
         );
         assert_eq!(
             serde_json::to_string(&empty_reconcile()).expect("serializes"),
@@ -2741,6 +2881,8 @@ findings:
   event and transcript tokens differ: 1
   the same response is in another session's record: 2
 unreadable records: 2
+damaged files: 1
+  facts/v1/ab/f.json: cut short
 calls that do not agree:
 call: r1
   session: s1
@@ -2809,6 +2951,7 @@ in disagreement: 0
 agreement of comparable calls: no calls
 findings: no findings
 unreadable records: 0
+damaged files: 0
 calls that do not agree: none
 calls noted: none";
         assert_eq!(empty_reconcile().text(), expected);
@@ -3064,12 +3207,24 @@ open connections: cut short";
     #[test]
     fn the_end_of_an_export_counts_its_calls() {
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(0)).expect("serializes"),
-            r#"{"kind":"end","calls":0}"#
+            serde_json::to_string(&ExportEnd::new(0, &Damaged::default())).expect("serializes"),
+            r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
         );
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(10_000)).expect("serializes"),
-            r#"{"kind":"end","calls":10000}"#
+            serde_json::to_string(&ExportEnd::new(10_000, &Damaged::default()))
+                .expect("serializes"),
+            r#"{"kind":"end","calls":10000,"damaged_files":{"count":0,"files":[]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ExportEnd::new(
+                3,
+                &damage(&[("facts/v1/ab/f.json", "cut short")])
+            ))
+            .expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":3,"damaged_files":{"count":1,"#,
+                r#""files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]}}"#
+            )
         );
     }
 

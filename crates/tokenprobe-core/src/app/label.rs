@@ -32,6 +32,8 @@
 //! nothing was written), and `KeptUnread` and `Lost`, after the label was
 //! written ([`LabelError::was_written`]).
 
+use std::collections::BTreeSet;
+
 use crate::app::calls::{ReadError, calls};
 use crate::app::ports::{
     AdapterId, Clock, ClockError, DifferingLog, FactStore, KindReader, LabelStore, PutOutcome,
@@ -41,6 +43,7 @@ use crate::domain::ids::SessionId;
 use crate::domain::label::{
     AdmittedLabel, BrokenLabels, KeptLabel, LabelRefused, LabelText, Labels,
 };
+use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 
 /// The ports a label is given through, and the adapter it is kept as.
 pub struct LabelPorts<'a> {
@@ -114,10 +117,39 @@ impl LabelError {
     }
 }
 
-/// Every label kept, put in one chain for each session.
-pub fn read_labels(store: &dyn LabelStore) -> Result<Labels, ReadLabelsError> {
-    Ok(Labels::new(store.labels()?)?)
+/// Every label kept, put in one chain for each session, and the files that
+/// could not be read (ADR-85).
+///
+/// A label that cannot be read costs itself and every label that follows it in
+/// its chain: each of those is left out and counted with it as a damaged file,
+/// and the read goes on. A label that follows one that is neither kept nor in a
+/// file that cannot be read is an error of the chain ([`ReadLabelsError`]).
+pub fn read_labels(store: &dyn LabelStore) -> Result<(Labels, Damaged), ReadLabelsError> {
+    let (kept, mut damaged) = store.labels()?.into_parts();
+    let unread: BTreeSet<String> = damaged
+        .files()
+        .iter()
+        .map(|file| file.location().to_owned())
+        .collect();
+    let (standing, cut) = cut_after_unread(
+        kept,
+        KeptLabel::key,
+        |item| item.label().after(),
+        |key| unread.contains(&store.label_location(key)),
+    );
+    for item in cut {
+        damaged.push(DamagedFile::new(
+            store.label_location(item.key()),
+            FOLLOWS_UNREAD.to_owned(),
+        ));
+    }
+    Ok((Labels::new(standing)?, damaged))
 }
+
+/// The reason given for a label left out because one before it in its chain
+/// cannot be read.
+const FOLLOWS_UNREAD: &str =
+    "it follows a label that cannot be read, so it is left out with that one";
 
 /// Gives `session` the label `text`, after the last label of the session, or
 /// says why the ledger does not accept it.
@@ -127,12 +159,12 @@ pub fn label(
     ports: &LabelPorts<'_>,
 ) -> Result<LabelOutcome, LabelError> {
     let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
-    let labels = read_labels(ports.labels)?;
+    let (labels, _) = read_labels(ports.labels)?;
     let made_at = ports.clock.now()?;
     let admitted = AdmittedLabel::of(session, text, made_at, &every_call, &labels)?;
     match ports.labels.put_label(&admitted, ports.adapter)? {
         PutOutcome::Created => {
-            let now = read_labels(ports.labels).map_err(LabelError::KeptUnread)?;
+            let (now, _) = read_labels(ports.labels).map_err(LabelError::KeptUnread)?;
             let wanted = admitted.label();
             now.chain(wanted.session())
                 .iter()
@@ -210,7 +242,8 @@ mod tests {
             panic!("kept");
         };
         assert!(second.label().after().is_some());
-        let now = read_labels(&labels).expect("read");
+        let (now, damaged) = read_labels(&labels).expect("read");
+        assert!(damaged.is_empty());
         assert_eq!(now.of(&session("s1")), Some(&text("fix")));
         assert_eq!(now.chain(&session("s1")).len(), 2);
     }
@@ -236,7 +269,7 @@ mod tests {
             refused,
             Err(LabelError::Refused(LabelRefused::UnknownSession(_)))
         ));
-        assert!(labels.labels().expect("read").is_empty());
+        assert!(labels.labels().expect("read").items().is_empty());
     }
 
     /// Gives `session` the label `text` over a ledger with a call of `s1`, with
@@ -384,5 +417,50 @@ mod tests {
         let result = run_with(&labels, &refused, "s9", "fix");
         assert!(matches!(result, Err(LabelError::Refused(_))), "{result:?}");
         assert_eq!(refused.reads(), 1);
+    }
+
+    /// A label of `s1` after the one kept under the key made of `after`.
+    fn kept_after(n: u8, after: u8, word: &str) -> KeptLabel {
+        KeptLabel::new(
+            LabelKey::from_sha256(&[n; 32]),
+            SessionLabel::new(
+                session("s1"),
+                Some(LabelKey::from_sha256(&[after; 32])),
+                text(word),
+                Timestamp::from_unix_nanos(3),
+            ),
+        )
+    }
+
+    #[test]
+    fn a_label_that_cannot_be_read_costs_the_rest_of_its_chain_and_the_read_goes_on() {
+        // 1 <- 2 (cannot be read) <- 3 <- 4
+        let first = kept_of(1, "feature");
+        let unread = kept_after(2, 1, "fix");
+        let third = kept_after(3, 2, "docs");
+        let fourth = kept_after(4, 3, "chore");
+        let labels = FakeLabelStore::holding_unread(
+            vec![first.clone(), third.clone(), fourth.clone()],
+            vec![unread.clone()],
+        );
+
+        let (read, damaged) = read_labels(&labels).expect("the read goes on");
+
+        assert_eq!(read.chain(&session("s1")), &[first]);
+        let located: Vec<(String, String)> = damaged
+            .files()
+            .iter()
+            .map(|file| (file.location().to_owned(), file.reason().to_owned()))
+            .collect();
+        let entry =
+            |item: &KeptLabel, reason: &str| (labels.label_location(item.key()), reason.to_owned());
+        assert_eq!(
+            located,
+            vec![
+                entry(&unread, "cut short"),
+                entry(&third, FOLLOWS_UNREAD),
+                entry(&fourth, FOLLOWS_UNREAD),
+            ]
+        );
     }
 }

@@ -1,16 +1,19 @@
 //! The ledger, composed: the file store, the id source and the clock, wired once.
 //!
-//! A caller outside the crate opens a [`Ledger`] with [`open`] and calls
+//! A caller outside the crate opens a [`Ledger`] with [`open`] (to write) or
+//! [`open_reading`] (to read) and calls
 //! [`Ledger::ingest`], [`Ledger::import_transcripts`],
 //! [`Ledger::receive_events`], [`Ledger::hook`], [`Ledger::calls`],
-//! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::measure`],
-//! [`Ledger::correct`], [`Ledger::label`] and [`Ledger::classes`]; it never
-//! builds the parts or passes ports itself, so the wiring is written in one
-//! place.
+//! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::classed_outcomes`],
+//! [`Ledger::measure`], [`Ledger::correct`], [`Ledger::label`] and
+//! [`Ledger::classes`]; it never builds the parts or passes ports itself, so the
+//! wiring is written in one place.
 //!
 //! ```text
-//! open(dir) ──> Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
-//!                        the reader of kinds, GitRepositories }
+//! open(dir)          ──> Ledger { FileLedger::open (lays out, writes ledger.json), ... }
+//! open_reading(dir)  ──> Ledger { FileLedger::open_reading (lays out nothing), ... }
+//!   Ledger { FileLedger, UuidV7Ids, SystemClock, the adapters' ids,
+//!            the reader of kinds, GitRepositories }
 //!
 //! write path   Ledger::ingest
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
@@ -31,12 +34,17 @@
 //!                                                       scope, policy, pricing)
 //!              Ledger::outcomes   ──> app::outcomes::outcomes(files, files, kinds, files,
 //!                                       files, clock, repository, pull requests, ..)
+//!              Ledger::classed_outcomes
+//!                                 ──> app::classed_outcomes::classed_outcomes(the ports
+//!                                       of outcomes, traits, files, scope, definition,
+//!                                       rules, pricing): one read for both
 //!              Ledger::measure    ──> app::measure::measure(the ports of outcomes, files,
 //!                                                           scope, definition)
 //! correction   Ledger::correct(proposal)
 //!                ──> app::correction::correct(proposal, files, files, kinds, files, files,
 //!                                             clock, the correction adapter's id)
-//!              Ledger::unreadable_count ──> files.count()
+//!              Ledger::unreadable_count  ──> files.count().total()
+//!              Ledger::unreadable_counts ──> files.count(), by session
 //! labels       Ledger::label(session, text)
 //!                ──> app::label::label(session, text, files, files, kinds, files,
 //!                                      clock, the label adapter's id)
@@ -52,8 +60,10 @@
 //!
 //! # Errors
 //!
-//! [`open`] returns an [`OpenError`]: [`OpenError::Store`] when the directory
-//! cannot be created, and [`OpenError::Adapter`] when the name or
+//! [`open`] and [`open_reading`] return an [`OpenError`]: [`OpenError::Store`]
+//! when the directory cannot be created or read, is not a ledger (a reading open
+//! only: [`StoreError::NotALedger`]) or says it is of a later version of the
+//! format ([`StoreError::NewerLedger`]), and [`OpenError::Adapter`] when the name or
 //! version of an adapter is refused, which is a defect of the build
 //! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
@@ -72,6 +82,9 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
+use crate::app::classed_outcomes::{
+    ClassedPorts, ReadClassedError, ReadClassedOutcomes, classed_outcomes,
+};
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
@@ -80,9 +93,9 @@ use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::label::{
     LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels,
 };
-use crate::app::links::{ReadLinksError, links};
-use crate::app::measure::{MeasurePorts, ReadMeasureError, measure};
-use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, outcomes};
+use crate::app::links::{ReadLinks, ReadLinksError, links};
+use crate::app::measure::{MeasurePorts, ReadMeasure, ReadMeasureError, measure};
+use crate::app::outcomes::{OutcomePorts, ReadOutcomes, ReadOutcomesError, outcomes};
 use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
@@ -92,11 +105,10 @@ use crate::domain::ids::SessionId;
 use crate::domain::label::{LabelText, Labels};
 use crate::domain::link::correction::Proposal;
 use crate::domain::link::links::EvidencePolicy;
-use crate::domain::link_account::LinkAccount;
-use crate::domain::measure::MeasureReport;
 use crate::domain::observation::Fact;
-use crate::domain::outcome::{Definition, OutcomeAccount};
+use crate::domain::outcome::Definition;
 use crate::domain::price::Pricing;
+use crate::domain::uncounted::{Damaged, UnreadableCounts};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -135,13 +147,31 @@ pub enum OpenError {
     Adapter(#[from] AdapterIdError),
 }
 
-/// Opens the ledger in `dir`, creating the directory when it is missing.
+/// Opens the ledger in `dir` to write to it, creating the directory, its layout
+/// and the marker `ledger.json` when they are missing (ADR-85).
 ///
 /// Opening removes nothing: a temporary file an interrupted write left stays,
-/// is never read and stops no write.
+/// is never read and stops no write. A ledger of a later version of the format
+/// is refused ([`StoreError::NewerLedger`]) before anything is made.
 pub fn open(dir: &Path) -> Result<Ledger, OpenError> {
+    with(FileLedger::open(dir)?)
+}
+
+/// Opens the ledger in `dir` to read it, and lays out nothing: no directory and
+/// no marker, whatever `dir` is (ADR-85).
+///
+/// What a command that only reads opens with. A directory that is not a ledger
+/// is refused ([`StoreError::NotALedger`]) and is as it was, and a ledger of a
+/// later version of the format is refused ([`StoreError::NewerLedger`]). A
+/// directory without `ledger.json` is not a ledger.
+pub fn open_reading(dir: &Path) -> Result<Ledger, OpenError> {
+    with(FileLedger::open_reading(dir)?)
+}
+
+/// The ledger over `files`, with the ids, the clock and the adapters wired.
+fn with(files: FileLedger) -> Result<Ledger, OpenError> {
     Ok(Ledger {
-        files: FileLedger::open(dir)?,
+        files,
         ids: UuidV7Ids,
         clock: SystemClock,
         transcript_adapter: adapter_id()?,
@@ -232,8 +262,16 @@ impl Ledger {
         )
     }
 
-    /// How many unreadable inputs the ledger holds a record of.
+    /// How many unreadable inputs the ledger holds a record of, whatever their
+    /// session.
     pub fn unreadable_count(&self) -> Result<u64, StoreError> {
+        self.files.count().map(|counts| counts.total())
+    }
+
+    /// The unreadable inputs the ledger holds a record of, counted by the
+    /// session each belonged to, and those of no session that could be told
+    /// (ADR-84).
+    pub fn unreadable_counts(&self) -> Result<UnreadableCounts, StoreError> {
         self.files.count()
     }
 
@@ -259,7 +297,7 @@ impl Ledger {
         scope: &Scope,
         policy: EvidencePolicy,
         pricing: &Pricing<'_>,
-    ) -> Result<LinkAccount, ReadLinksError> {
+    ) -> Result<ReadLinks, ReadLinksError> {
         links(
             &self.files,
             &self.files,
@@ -283,7 +321,7 @@ impl Ledger {
         pricing: &Pricing<'_>,
         repository: &dyn RepositoryEvidence,
         pull_requests: Option<&dyn PullRequestEvidence>,
-    ) -> Result<OutcomeAccount, ReadOutcomesError> {
+    ) -> Result<ReadOutcomes, ReadOutcomesError> {
         let ports = OutcomePorts {
             store: &self.files,
             differing: &self.files,
@@ -297,6 +335,36 @@ impl Ledger {
         outcomes(&ports, scope, definition, pricing)
     }
 
+    /// The outcomes of `scope` under `definition` and the calls of the same
+    /// range classified under `rules`, from one read of the ledger: what
+    /// `outcomes --rules` (or `--rules-template`) needs. The calls, the sightings, the corrections and
+    /// the labels are each read once. Nothing is written.
+    pub fn classed_outcomes(
+        &self,
+        scope: &Scope,
+        definition: &Definition,
+        rules: ClassRules,
+        pricing: &Pricing<'_>,
+        repository: &dyn RepositoryEvidence,
+        pull_requests: Option<&dyn PullRequestEvidence>,
+    ) -> Result<ReadClassedOutcomes, ReadClassedError> {
+        let ports = ClassedPorts {
+            outcomes: OutcomePorts {
+                store: &self.files,
+                differing: &self.files,
+                kinds: &self.kinds,
+                sightings: &self.files,
+                corrections: &self.files,
+                clock: &self.clock,
+                repository,
+                pull_requests,
+            },
+            traits: &self.traits,
+            labels: &self.files,
+        };
+        classed_outcomes(&ports, scope, definition, rules, pricing)
+    }
+
     /// The measure of `scope` under `definition`: whether the figures of the
     /// range can be trusted, judged first, and the yield as a set when they can,
     /// with the commits judged as [`Ledger::outcomes`] judges them. Nothing is
@@ -307,7 +375,7 @@ impl Ledger {
         definition: &Definition,
         repository: &dyn RepositoryEvidence,
         pull_requests: Option<&dyn PullRequestEvidence>,
-    ) -> Result<MeasureReport, ReadMeasureError> {
+    ) -> Result<ReadMeasure, ReadMeasureError> {
         let ports = MeasurePorts {
             outcomes: OutcomePorts {
                 store: &self.files,
@@ -361,8 +429,9 @@ impl Ledger {
         )
     }
 
-    /// Every label of the ledger, in one chain for each session.
-    pub fn labels(&self) -> Result<Labels, ReadLabelsError> {
+    /// Every label of the ledger, in one chain for each session, with the
+    /// label files that could not be read.
+    pub fn labels(&self) -> Result<(Labels, Damaged), ReadLabelsError> {
         read_labels(&self.files)
     }
 

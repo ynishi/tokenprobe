@@ -3,14 +3,19 @@
 //! they can, the measure as a set (REQ-28, REQ-29, REQ-31, REQ-32).
 //!
 //! It writes what [`MeasureReport`] holds and decides nothing; every kind is
-//! named by [`wire_names`]. A share is written as its two numbers, exactly, and
-//! a `value` beside them, their quotient as a float, for reading only: the two
-//! numbers are the figure. A share over nothing is `null` (REQ-31). When the
-//! figures cannot be trusted `measure` is `null` and `reasons` says why; there
-//! is no member a yield could be read from.
+//! named by [`wire_names`]. A share is written as its two numbers and nothing
+//! else, `numerator` and `denominator`, as `reconcile` and `links` write a
+//! share of counts: the two numbers are the figure, and no float is made of
+//! them. A share of counts has two JSON integers; a share of costs has two
+//! decimals, each a JSON string, exactly as the core prints it. The text says a
+//! quotient beside the two numbers, for reading only, and it is made there. A
+//! share over nothing is `null` (REQ-31). When the figures cannot be trusted
+//! `measure` is `null` and `reasons` says why; there is no member a yield could
+//! be read from.
 
 use serde::Serialize;
-use tokenprobe::domain::cost::{Currency, Decimal};
+use tokenprobe::app::measure::ReadMeasure;
+use tokenprobe::domain::cost::Currency;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measure::{
     CostShare, Distrust, MeasureReport, MeasureSet, Offered, TrustBounds, TrustChecks,
@@ -20,10 +25,10 @@ use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::outcomes::{DefinitionOutput, estimates_line};
-use super::{Location, NOTICE, VERSION, ledger_line};
+use super::{DamagedFilesOutput, Location, NOTICE, VERSION, calls_phrase, ledger_line};
 
 /// The result of `measure`.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MeasureOutput {
     v: u8,
     ledger: Location,
@@ -34,6 +39,10 @@ pub(crate) struct MeasureOutput {
     github: Option<String>,
     bounds: BoundsOutput,
     checks: ChecksOutput,
+    /// The files of the ledger that could not be read; for a measure of the
+    /// whole ledger they count in `checks.unreadable_records`, and for one of a
+    /// session in `checks.unreadable_beside` (ADR-84).
+    damaged_files: DamagedFilesOutput,
     trusted: bool,
     reasons: Vec<ReasonOutput>,
     measure: Option<SetOutput>,
@@ -42,45 +51,49 @@ pub(crate) struct MeasureOutput {
 }
 
 /// The bounds, by version and the share they allow.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct BoundsOutput {
     version: &'static str,
     share_at_most: CountShareOutput,
 }
 
-/// A share of two counts.
-#[derive(Debug, PartialEq, Serialize)]
+/// A share of two counts: its two numbers.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct CountShareOutput {
-    part: u64,
-    whole: u64,
-    value: f64,
+    numerator: u64,
+    denominator: u64,
 }
 
 impl CountShareOutput {
     fn of(ratio: Ratio) -> Self {
         Self {
-            part: ratio.numerator(),
-            whole: ratio.denominator(),
-            value: quotient(ratio.numerator() as f64, ratio.denominator() as f64),
+            numerator: ratio.numerator(),
+            denominator: ratio.denominator(),
         }
     }
 
+    /// The quotient to four places, then the two numbers; the quotient is made
+    /// here, for the text only.
     fn words(&self) -> String {
-        format!("{:.4} ({} of {})", self.value, self.part, self.whole)
+        format!(
+            "{:.4} ({} of {})",
+            quotient(self.numerator as f64, self.denominator as f64),
+            self.numerator,
+            self.denominator
+        )
     }
 }
 
-/// A share of two costs, each written exactly.
-#[derive(Debug, PartialEq, Serialize)]
+/// A share of two costs: its two decimals, each written exactly.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct CostShareOutput {
-    part: String,
-    whole: String,
-    value: f64,
+    numerator: String,
+    denominator: String,
 }
 
-/// A decimal as a float, for reading only.
-fn approximate(decimal: &Decimal) -> f64 {
-    decimal.to_string().parse().unwrap_or(f64::NAN)
+/// A decimal text as a float, for reading only.
+fn approximate(decimal: &str) -> f64 {
+    decimal.parse().unwrap_or(f64::NAN)
 }
 
 /// `part / whole`; the whole of a share is never zero.
@@ -91,19 +104,31 @@ fn quotient(part: f64, whole: f64) -> f64 {
 impl CostShareOutput {
     fn of(share: &CostShare) -> Self {
         Self {
-            part: share.part().to_string(),
-            whole: share.whole().to_string(),
-            value: quotient(approximate(share.part()), approximate(share.whole())),
+            numerator: share.part().to_string(),
+            denominator: share.whole().to_string(),
         }
     }
 
+    /// The quotient to four places, then the two decimals; the quotient is made
+    /// here, for the text only.
     fn words(&self) -> String {
-        format!("{:.4} ({} of {})", self.value, self.part, self.whole)
+        format!(
+            "{:.4} ({} of {})",
+            quotient(approximate(&self.numerator), approximate(&self.denominator)),
+            self.numerator,
+            self.denominator
+        )
     }
 }
 
 /// What the measurement itself shows (REQ-28).
-#[derive(Debug, PartialEq, Serialize)]
+///
+/// `unreadable_records` is what withholds a measure of the range: the records
+/// of its session, or for the whole ledger every record and every damaged file.
+/// `unreadable_beside` is what is told beside a measure of a session and does
+/// not withhold it: the records of no session that could be told, and the
+/// damaged files (ADR-84). It is 0 for the whole ledger.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct ChecksOutput {
     calls: u64,
     disagreeing: u64,
@@ -111,6 +136,7 @@ struct ChecksOutput {
     tokens_absent: u64,
     cost_absent: u64,
     unreadable_records: u64,
+    unreadable_beside: u64,
     commits_judged: u64,
     estimate_links: u64,
     cost: String,
@@ -126,6 +152,7 @@ impl ChecksOutput {
             tokens_absent: checks.tokens_absent(),
             cost_absent: checks.cost_absent(),
             unreadable_records: checks.unreadable_records(),
+            unreadable_beside: checks.unreadable_beside(),
             commits_judged: checks.judged(),
             estimate_links: checks.estimate_links(),
             cost: checks.cost().to_string(),
@@ -148,7 +175,14 @@ impl ChecksOutput {
             "  calls with no token count: {}; with no reported cost: {}",
             self.tokens_absent, self.cost_absent
         ));
-        lines.push(format!("  unreadable records: {}", self.unreadable_records));
+        lines.push(format!(
+            "  unreadable records of the range, which withhold it: {}",
+            self.unreadable_records
+        ));
+        lines.push(format!(
+            "  unreadable records of no session and damaged files, told beside it: {}",
+            self.unreadable_beside
+        ));
         lines.push(format!(
             "  commits judged: {}, of them linked on an estimate: {}",
             self.commits_judged, self.estimate_links
@@ -161,7 +195,7 @@ impl ChecksOutput {
 }
 
 /// One reason the figures are not trusted, with what was found.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct ReasonOutput {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,12 +246,14 @@ fn reason_words(reason: &Distrust) -> String {
         Distrust::NoCalls => "the range has no call".to_owned(),
         Distrust::PathsDisagree { calls } => format!(
             "the two paths disagree on {} (see reconcile)",
-            calls_words(*calls)
+            calls_phrase(*calls)
         ),
-        Distrust::TokensAbsent { calls } => format!("{} with no token count", calls_words(*calls)),
+        Distrust::TokensAbsent { calls } => {
+            format!("{} with no token count", calls_phrase(*calls))
+        }
         Distrust::CostAbsent { calls } => format!(
             "{} with no reported cost, which the yield is over",
-            calls_words(*calls)
+            calls_phrase(*calls)
         ),
         Distrust::UnreadableRecords { count } => {
             format!("{count} unreadable records: what they held is not counted")
@@ -236,17 +272,8 @@ fn reason_words(reason: &Distrust) -> String {
     }
 }
 
-/// `1 call`, `2 calls`.
-fn calls_words(count: u64) -> String {
-    if count == 1 {
-        "1 call".to_owned()
-    } else {
-        format!("{count} calls")
-    }
-}
-
 /// The spread over the sessions.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct SpreadOutput {
     sessions_with_share: u64,
     sessions_without_share: u64,
@@ -255,7 +282,7 @@ struct SpreadOutput {
 }
 
 /// What a measure rests on.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct CountsOutput {
     commits: u64,
     sessions: u64,
@@ -263,7 +290,7 @@ struct CountsOutput {
 }
 
 /// The measure as a set (REQ-29).
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct SetOutput {
     #[serde(rename = "yield")]
     cost_yield: CostShareOutput,
@@ -345,13 +372,15 @@ impl SetOutput {
 }
 
 impl MeasureOutput {
-    /// The output of `measure`, the measure of a range.
+    /// The output of `measure`, the measure of a range, with the files of the
+    /// ledger that could not be read.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
-        report: &MeasureReport,
+        read: &ReadMeasure,
         github: Option<&str>,
     ) -> Self {
+        let report: &MeasureReport = read.report();
         let bounds: &TrustBounds = report.bounds();
         let share = bounds.share();
         let (trusted, reasons, measure) = match report.offered() {
@@ -373,12 +402,12 @@ impl MeasureOutput {
             bounds: BoundsOutput {
                 version: bounds.version(),
                 share_at_most: CountShareOutput {
-                    part: share.numerator(),
-                    whole: share.denominator(),
-                    value: quotient(share.numerator() as f64, share.denominator() as f64),
+                    numerator: share.numerator(),
+                    denominator: share.denominator(),
                 },
             },
             checks: ChecksOutput::of(report.checks()),
+            damaged_files: DamagedFilesOutput::of(read.damaged()),
             trusted,
             reasons,
             measure,
@@ -406,11 +435,12 @@ impl MeasureOutput {
             format!(
                 "bounds: version {}: no call the paths disagree on, nothing absent or unreadable, a commit judged, and at most {} of {} of the commits judged on an estimate and of the reported cost not settled",
                 self.bounds.version,
-                self.bounds.share_at_most.part,
-                self.bounds.share_at_most.whole
+                self.bounds.share_at_most.numerator,
+                self.bounds.share_at_most.denominator
             ),
         ];
         self.checks.lines(&mut lines);
+        self.damaged_files.lines(&mut lines);
         if self.trusted {
             lines.push("trusted: yes".to_owned());
         } else {

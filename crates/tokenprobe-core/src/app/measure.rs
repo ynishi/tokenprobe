@@ -1,25 +1,34 @@
-//! Measure: read every call of the ledger once, reconcile the calls of the
-//! range, judge the commits as `outcomes` does over the same calls, and hand the
-//! account, the reconciliation and the number of unreadable records to the one
-//! entrance of the domain that judges whether the figures can be trusted and
-//! makes the measure (REQ-28, REQ-29, REQ-31, REQ-32; ADR-25, ADR-26, ADR-30).
+//! Measure: read every call of the ledger once, judge the commits as `outcomes`
+//! does over the same calls, count what could not be read, and hand the account
+//! and what counts against the range to the one entrance of the domain that
+//! judges whether the figures can be trusted and makes the measure (REQ-28,
+//! REQ-29, REQ-31, REQ-32; ADR-25, ADR-26, ADR-30, ADR-84).
 //!
 //! ```text
-//! store, differing, kinds ──calls(.., &Scope::All)──> every call
+//! store, differing, kinds ──calls(.., &Scope::All)──> every call, damaged files
 //!                              │
-//!         the range of `scope` ├──Reconciliation::of──> reconciliation
 //!                              └──outcomes::judge(every call, scope, definition,
-//!                                                 Pricing::NoTable)──> account
-//! unreadable ──count──> unreadable records
+//!                                   Pricing::NoTable)──> account, and the damaged
+//!                                                        files of the three reads
+//! unreadable ──count──> records by session, and with none
 //!                              │
-//! MeasureReport::of(account, reconciliation, unreadable records)
+//! counts.against(session of the scope, damaged files)  ──> what counts against
+//!                              │                           the range, and what is
+//!                              │                           told beside it
+//! MeasureReport::of(account, that)    (the paths are reconciled over the
+//!                                      account's own calls of the range)
 //! ```
 //!
 //! Invariants:
 //!
-//! - The calls are read once: the reconciliation and the account are of the
-//!   same calls, the range of a session chosen from them the way
-//!   [`Calls::of_session`] chooses it, which is the range the account splits.
+//! - The calls are read once, and the range is chosen once, by the account
+//!   ([`OutcomeAccount::range_calls`](crate::domain::outcome::OutcomeAccount::range_calls)):
+//!   the checks are of the calls the account split, with no second range to
+//!   choose.
+//! - A measure of a session is withheld by the unreadable records of that
+//!   session only; the records of no session that could be told, and the damaged
+//!   files, are told beside it. A measure of the whole ledger is withheld by all
+//!   of them (ADR-84).
 //! - No price table is read: the yield is over the reported cost (ADR-26), and
 //!   a cost computed from a table is not a figure of the measure.
 //! - No decision is made here: the commits are judged by
@@ -36,11 +45,10 @@
 use crate::app::calls::calls;
 use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge};
 use crate::app::ports::{Scope, StoreError, UnreadableLog};
-use crate::domain::call::Calls;
 use crate::domain::measure::{MeasureError, MeasureReport};
 use crate::domain::outcome::Definition;
 use crate::domain::price::Pricing;
-use crate::domain::reconcile::Reconciliation;
+use crate::domain::uncounted::Damaged;
 
 /// Why what `measure` reports could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +62,34 @@ pub enum ReadMeasureError {
     /// A sum of the measure does not fit.
     #[error(transparent)]
     Measure(#[from] MeasureError),
+}
+
+/// The measure of a range, with the files of the ledger that could not be read
+/// while it was worked out (ADR-85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadMeasure {
+    report: MeasureReport,
+    damaged: Damaged,
+}
+
+impl ReadMeasure {
+    /// The report: whether the figures can be trusted, and the measure when they
+    /// can.
+    pub fn report(&self) -> &MeasureReport {
+        &self.report
+    }
+
+    /// The files that could not be read. Each cost what it held, and which
+    /// session that was cannot be told; they count against a measure of the whole
+    /// ledger and are told beside a measure of a session (ADR-84).
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// The report and the damaged files, apart.
+    pub fn into_parts(self) -> (MeasureReport, Damaged) {
+        (self.report, self.damaged)
+    }
 }
 
 /// The ports `measure` reads: those of `outcomes`, and the log of unreadable
@@ -70,31 +106,35 @@ pub fn measure(
     ports: &MeasurePorts<'_>,
     scope: &Scope,
     definition: &Definition,
-) -> Result<MeasureReport, ReadMeasureError> {
+) -> Result<ReadMeasure, ReadMeasureError> {
     let outcomes = &ports.outcomes;
-    let every_call = calls(
+    let (every_call, _, damaged) = calls(
         outcomes.store,
         outcomes.differing,
         outcomes.kinds,
         &Scope::All,
     )
     .map_err(ReadOutcomesError::from)?
-    .into_calls();
-    let reconciliation = reconciled(&every_call, scope);
-    let account = judge(outcomes, every_call, scope, definition, &Pricing::NoTable)?;
-    let unreadable = ports
+    .into_parts();
+    let (account, damaged) = judge(
+        outcomes,
+        every_call,
+        damaged,
+        scope,
+        definition,
+        &Pricing::NoTable,
+    )?
+    .into_parts();
+    let counts = ports
         .unreadable
         .count()
         .map_err(ReadMeasureError::Unreadable)?;
-    Ok(MeasureReport::of(&account, &reconciliation, unreadable)?)
-}
-
-/// The reconciliation of the calls of `scope` among `every_call`.
-fn reconciled(every_call: &Calls, scope: &Scope) -> Reconciliation {
-    match scope {
-        Scope::All => Reconciliation::of(every_call),
-        Scope::Session(session) => Reconciliation::of(&every_call.clone().of_session(session)),
-    }
+    let session = match scope {
+        Scope::All => None,
+        Scope::Session(session) => Some(session),
+    };
+    let report = MeasureReport::of(&account, counts.against(session, &damaged))?;
+    Ok(ReadMeasure { report, damaged })
 }
 
 #[cfg(test)]
@@ -172,7 +212,11 @@ mod tests {
     /// when `both`, by the transcript too; and, with `other`, a call `r2` of
     /// session `s2` seen by the transcript alone.
     fn store(both: bool, other: bool) -> FakeStore {
-        let store = FakeStore::default();
+        filled(FakeStore::default(), both, other)
+    }
+
+    /// `store`, filled as [`store`] fills a new one.
+    fn filled(store: FakeStore, both: bool, other: bool) -> FakeStore {
         let event = FactSpec::event("r1")
             .session("s1")
             .run(RunRef::Main)
@@ -237,7 +281,7 @@ mod tests {
             },
             unreadable,
         };
-        measure(&ports, scope, &definition())
+        measure(&ports, scope, &definition()).map(|read| read.into_parts().0)
     }
 
     #[test]
@@ -321,6 +365,110 @@ mod tests {
                 .as_slice()
                 .contains(&Distrust::UnreadableRecords { count: 1 })
         );
+    }
+
+    fn unreadable_of(session: Option<&str>) -> FakeUnreadable {
+        let unreadable = FakeUnreadable::default();
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        let input = UnreadableInput::new(digest, 12, "why".to_owned());
+        let input = match session {
+            Some(session) => input.in_session(SessionId::try_from(session).expect("valid")),
+            None => input,
+        };
+        unreadable.record(&input, &envelope()).expect("recorded");
+        unreadable
+    }
+
+    #[test]
+    fn an_unreadable_record_of_another_session_does_not_withhold_a_session_measure() {
+        let session = SessionId::try_from("s1").expect("valid");
+        let report = read(
+            &store(true, false),
+            &unreadable_of(Some("s2")),
+            &Scope::Session(session),
+        )
+        .expect("measured");
+        assert!(
+            matches!(report.offered(), Offered::Measure(_)),
+            "{:?}",
+            report.offered()
+        );
+        assert_eq!(report.checks().unreadable_records(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_record_of_the_same_session_withholds_a_session_measure() {
+        let session = SessionId::try_from("s1").expect("valid");
+        let report = read(
+            &store(true, false),
+            &unreadable_of(Some("s1")),
+            &Scope::Session(session),
+        )
+        .expect("measured");
+        let Offered::Withheld(reasons) = report.offered() else {
+            panic!("the checks fail: {:?}", report.offered());
+        };
+        assert!(
+            reasons
+                .as_slice()
+                .contains(&Distrust::UnreadableRecords { count: 1 })
+        );
+    }
+
+    #[test]
+    fn a_record_of_no_session_is_told_beside_a_session_measure_and_does_not_withhold_it() {
+        let session = SessionId::try_from("s1").expect("valid");
+        let report = read(
+            &store(true, false),
+            &unreadable_of(None),
+            &Scope::Session(session),
+        )
+        .expect("measured");
+        assert!(matches!(report.offered(), Offered::Measure(_)));
+        assert_eq!(report.checks().unreadable_beside(), 1);
+    }
+
+    #[test]
+    fn a_record_of_no_session_withholds_a_measure_of_the_whole_ledger() {
+        let report =
+            read(&store(true, false), &unreadable_of(None), &Scope::All).expect("measured");
+        let Offered::Withheld(reasons) = report.offered() else {
+            panic!("the checks fail: {:?}", report.offered());
+        };
+        assert!(
+            reasons
+                .as_slice()
+                .contains(&Distrust::UnreadableRecords { count: 1 })
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_withholds_the_whole_ledger_and_is_told_beside_a_session() {
+        let damaged = || {
+            filled(
+                FakeStore::with_damaged(&["facts/v1/event/ab/ab.json"]),
+                true,
+                false,
+            )
+        };
+        let all = read(&damaged(), &FakeUnreadable::default(), &Scope::All).expect("measured");
+        let Offered::Withheld(reasons) = all.offered() else {
+            panic!("the checks fail: {:?}", all.offered());
+        };
+        assert!(
+            reasons
+                .as_slice()
+                .contains(&Distrust::UnreadableRecords { count: 1 })
+        );
+        let session = SessionId::try_from("s1").expect("valid");
+        let one = read(
+            &damaged(),
+            &FakeUnreadable::default(),
+            &Scope::Session(session),
+        )
+        .expect("measured");
+        assert!(matches!(one.offered(), Offered::Measure(_)));
+        assert_eq!(one.checks().unreadable_beside(), 1);
     }
 
     #[test]

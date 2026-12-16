@@ -6,7 +6,9 @@
 //! Args (--print, --port) ──> variables(port) ──────────────────┐
 //!                                 │                            ├─> SetupOutput ──> text | JSON
 //!                                 └─ endpoint(port) from listen  │
-//!                            hook_settings(PROGRAM HOOK, timeout) ┘
+//! Environment::executable ──> command_of ─> `<absolute path> HOOK`        │
+//!   (none: `PROGRAM HOOK` and a notice)                                    │
+//!                            hook_settings(command, timeout) ──────────────┘
 //!                                 └─ the adapter's: the words of Claude Code's settings
 //! ```
 //!
@@ -20,9 +22,14 @@
 //!   [`super::listen::DEFAULT_PORT`], so the two cannot drift apart.
 //! - The settings of the hooks are made by the adapter of Claude Code
 //!   (`hook_settings`), which alone knows their words; this module gives it the
-//!   command, made of the names [`super::args::PROGRAM`] and
-//!   [`super::args::HOOK`] that the arguments are defined with, and the time a
-//!   hook may take. `--port` does not change them.
+//!   command and the time a hook may take. The command is the absolute path of
+//!   the running executable (canonicalized by `main`, which alone reads it from
+//!   the process) and the name [`super::args::HOOK`] the arguments are defined
+//!   with, so that it runs wherever Claude Code is started, and not only where
+//!   `tokenprobe` is on the `PATH`. A path with a character a shell reads is
+//!   quoted. When the path cannot be told or is not text, the command is the
+//!   names [`super::args::PROGRAM`] and [`super::args::HOOK`], and a notice on
+//!   standard error says so. `--port` does not change them.
 //! - A hook that is stopped is not left to hold the agent for long: the timeout
 //!   is at least twice the time the hook waits for git
 //!   ([`tokenprobe::infra::git::GitRepositories::DEFAULT_BUDGET`]), so that the
@@ -35,6 +42,8 @@
 //! one error is that, [`CliError::Json`]. `--print` is required by the argument
 //! parser, so `setup` without it is a usage error, and there is no way to have
 //! the command write the settings.
+
+use std::path::Path;
 
 use tokenprobe::infra::claude_code::hook_settings;
 
@@ -57,11 +66,49 @@ fn variables(port: u16) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// What `setup --print` shows for `port`.
-pub(super) fn run(port: u16) -> Result<SetupOutput, CliError> {
-    let command = format!("{PROGRAM} {HOOK}");
+/// The sentence that says the hook command is the bare name of the program,
+/// because the path of the running executable could not be told.
+const BARE_NAME_NOTICE: &str = "the path of this executable could not be worked out, so the hook \
+command is written as `tokenprobe hook`, which Claude Code can run only where tokenprobe is on the \
+PATH; write the absolute path of tokenprobe there instead";
+
+/// `text` as one word of a shell: as it is when it holds only characters a shell
+/// reads as themselves, and in single quotes otherwise.
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%,=~".contains(c));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// The command of the hook, and the notice that goes with it when it had to be
+/// the bare name: the absolute path of the running executable, which Claude Code
+/// can run wherever it starts, and `tokenprobe hook` when that path is not known
+/// or is not text.
+fn command_of(executable: Option<&Path>) -> (String, Option<&'static str>) {
+    match executable.and_then(Path::to_str) {
+        Some(path) => (format!("{} {HOOK}", shell_word(path)), None),
+        None => (format!("{PROGRAM} {HOOK}"), Some(BARE_NAME_NOTICE)),
+    }
+}
+
+/// What `setup --print` shows for `port`, and the notices it has: the hook
+/// command is written with the absolute path of `executable`, the running
+/// program, or, when it is not known, with its bare name and a notice that says
+/// so.
+pub(super) fn run(
+    port: u16,
+    executable: Option<&Path>,
+) -> Result<(SetupOutput, Vec<String>), CliError> {
+    let (command, notice) = command_of(executable);
     let settings = hook_settings(&command, HOOK_TIMEOUT_SECONDS);
-    SetupOutput::new(variables(port), settings, command)
+    let output = SetupOutput::new(variables(port), settings, command)?;
+    Ok((output, notice.map(str::to_owned).into_iter().collect()))
 }
 
 #[cfg(test)]
@@ -79,14 +126,47 @@ mod tests {
     }
 
     #[test]
-    fn the_command_of_the_hook_is_the_program_and_the_name_of_the_command() {
-        let output = run(4318).expect("made");
+    fn the_command_of_the_hook_is_the_absolute_path_of_the_running_program_and_the_name_of_the_command()
+     {
+        let executable = Path::new("/opt/tools/bin/tokenprobe");
+        let (output, notices) = run(4318, Some(executable)).expect("made");
+        assert_eq!(notices, Vec::<String>::new());
+        assert_eq!(
+            output
+                .text()
+                .matches("`/opt/tools/bin/tokenprobe hook`")
+                .count(),
+            2,
+            "{}",
+            output.text()
+        );
+        assert!(
+            !output.text().contains("`tokenprobe hook`"),
+            "{}",
+            output.text()
+        );
+    }
+
+    #[test]
+    fn a_path_with_a_character_a_shell_reads_is_quoted_in_the_command() {
+        let (command, notice) = command_of(Some(Path::new("/home/some one/it's/tokenprobe")));
+        assert_eq!(command, r"'/home/some one/it'\''s/tokenprobe' hook");
+        assert_eq!(notice, None);
+        let (plain, _) = command_of(Some(Path::new("/usr/local/bin/tokenprobe")));
+        assert_eq!(plain, "/usr/local/bin/tokenprobe hook");
+    }
+
+    #[test]
+    fn without_the_path_of_the_program_the_command_is_its_bare_name_and_a_notice_says_so() {
+        let (output, notices) = run(4318, None).expect("made");
         assert_eq!(
             output.text().matches("`tokenprobe hook`").count(),
             2,
             "{}",
             output.text()
         );
+        assert_eq!(notices, vec![BARE_NAME_NOTICE.to_owned()]);
+        assert!(BARE_NAME_NOTICE.contains("could not be worked out"));
     }
 
     #[test]

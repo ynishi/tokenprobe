@@ -88,14 +88,20 @@ fn main() -> ExitCode {
     }
 }
 
-/// Reads the environment variables that decide the ledger's location. This is
-/// the only place the program reads the environment.
+/// Reads the environment variables that decide the ledger's location, and the
+/// path of the running executable, which `setup --print` writes the hook command
+/// with. This is the only place the program reads the environment.
 fn read_environment() -> Environment {
     Environment {
         tokenprobe_ledger: std::env::var_os("TOKENPROBE_LEDGER"),
         xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
         home: std::env::var_os("HOME"),
         appdata: std::env::var_os("APPDATA"),
+        // A path that cannot be told, or made absolute, is none: `setup` says
+        // so and writes the bare name.
+        executable: std::env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .ok(),
     }
 }
 

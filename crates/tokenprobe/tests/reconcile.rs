@@ -260,6 +260,10 @@ fn events_and_records_that_agree_are_exit_0_with_nothing_listed() {
     assert_eq!(document["comparable_agreement"]["denominator"], 4);
     assert_findings(&document, &[]);
     assert_eq!(document["unreadable_records"], 0);
+    assert_eq!(
+        document["damaged_files"],
+        serde_json::json!({"count": 0, "files": []})
+    );
     assert_eq!(document["not_agreeing"], Value::Array(Vec::new()));
     assert_eq!(document["noted"], Value::Array(Vec::new()));
 }
@@ -286,6 +290,7 @@ fn the_text_of_a_reconciliation_that_agrees_says_so_in_labelled_lines() {
     has_line(text, "agreement of comparable calls: 4 of 4");
     has_line(text, "findings: no findings");
     has_line(text, "unreadable records: 0");
+    has_line(text, "damaged files: 0");
     has_line(text, "calls that do not agree: none");
     has_line(text, "calls noted: none");
 }
@@ -451,6 +456,9 @@ fn the_text_of_a_call_with_different_tokens_shows_both_values() {
 #[test]
 fn an_empty_ledger_is_exit_0_and_its_agreement_is_null() {
     let ledger = fresh_dir("empty");
+    // A directory with nothing in it is not a ledger; opening it to write
+    // makes one.
+    open(&ledger).expect("the ledger is made");
 
     let document = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
     assert_eq!(document["calls"], 0);
@@ -890,17 +898,58 @@ fn unreadable_records_are_counted_and_do_not_change_the_exit_code() {
 // ---- errors -----------------------------------------------------------------
 
 #[test]
-fn a_directory_that_does_not_exist_is_exit_2_and_nothing_is_created() {
+fn a_directory_that_is_not_a_ledger_is_exit_2_and_nothing_is_created() {
     let parent = fresh_dir("no_ledger");
     let ledger = parent.join("absent");
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).expect("a directory");
     for json in [false, true] {
         let run = in_ledger(&ledger, json, &["reconcile"]);
         let line = failure(&run);
-        assert!(line.contains("no ledger"), "{line}");
+        assert!(line.contains("is not a ledger"), "{line}");
         assert!(line.contains("import"), "{line}");
         assert!(line.contains("absent"), "{line}");
         assert!(!ledger.exists(), "{} was created", ledger.display());
+        let line = failure(&in_ledger(&empty, json, &["reconcile"])).to_owned();
+        assert!(line.contains("is not a ledger"), "{line}");
+        assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
     }
+}
+
+#[test]
+fn a_damaged_file_is_counted_beside_the_unreadable_records_and_does_not_change_the_exit_code() {
+    let ledger = fresh_dir("damaged");
+    import(&ledger, "nested");
+    let mut pending = vec![ledger.join("facts")];
+    let mut damaged = None;
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if damaged.is_none() {
+                fs::write(&path, "{").expect("damaged");
+                damaged = Some(path);
+            }
+        }
+    }
+    assert!(damaged.is_some());
+
+    // The calls only the records hold are 3 now: the exit is 1 for them, as
+    // before; the damaged file is no reason of its own.
+    let document = document(&in_ledger(&ledger, true, &["reconcile"]), 1);
+    assert_eq!(document["calls"], 3);
+    assert_eq!(document["unreadable_records"], 0);
+    assert_eq!(document["damaged_files"]["count"], 1);
+    let path = document["damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("facts/"), "{path}");
+
+    let run = in_ledger(&ledger, false, &["reconcile"]);
+    let text = answered(&run, 1);
+    has_line(text, "unreadable records: 0");
+    has_line(text, "damaged files: 1");
 }
 
 #[test]
@@ -1268,14 +1317,15 @@ fn importing_the_same_records_again_changes_nothing_in_what_reconcile_and_report
         assert_eq!(first["stored"], 1);
         assert_eq!(receive_new(ledger, &fork_event_body(FORK_LOW)), 1);
     }
-    // A copy is set apart by every import of the original, as ADR-43 keeps
-    // doing for what differs: the import says so each time, and a file is kept
-    // for each.
+    // A copy is set apart by the first import of the original, as ADR-43 keeps
+    // doing for what differs. The same difference received again is the same,
+    // and is kept once, so the import says it differs only the first time
+    // (ADR-85).
     for (ledger, times) in [(&once, 1), (&thrice, 3)] {
-        for _ in 0..times {
+        for time in 0..times {
             let imported = import_path(ledger, &original_file);
             assert_eq!(imported["stored"], 0);
-            assert_eq!(imported["differing"], 1);
+            assert_eq!(imported["differing"], u64::from(time == 0));
         }
     }
 
@@ -1834,6 +1884,9 @@ fn a_range_of_calls_outside_the_record_only_agrees_and_has_no_agreement_ratio() 
 #[test]
 fn an_empty_ledger_still_says_what_its_kinds_would_be_read_with() {
     let ledger = fixed_dir("kinds-empty");
+    // A directory with nothing in it is not a ledger; opening it to write
+    // makes one.
+    open(&ledger).expect("the ledger is made");
     let whole = document(&in_ledger(&ledger, true, &["reconcile"]), 0);
     assert_eq!(whole["outside_record"], 0);
     assert_eq!(whole["comparable"], 0);

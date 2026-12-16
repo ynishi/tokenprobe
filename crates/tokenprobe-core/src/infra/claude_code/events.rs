@@ -825,11 +825,28 @@ impl Found {
             Kind::WithoutCallKey => {
                 self.without_call_key = self.without_call_key.saturating_add(1);
             }
-            Kind::Unreadable(reason) => self
-                .unreadable
-                .push(unreadable_of(record.get().as_bytes(), reason)),
+            Kind::Unreadable(reason) => {
+                let input = unreadable_of(record.get().as_bytes(), reason);
+                self.unreadable.push(match session_of(record.get()) {
+                    Some(session) => input.in_session(session),
+                    None => input,
+                });
+            }
         }
     }
+}
+
+/// The session a record that could not be read names, when its attributes can
+/// be scanned and name one the ledger accepts exactly once. Only what the bytes
+/// of the record say: a record whose session cannot be told is of none (ADR-84).
+fn session_of(record: &str) -> Option<SessionId> {
+    let Obj(record) = serde_json::from_str::<Obj<LogRecord>>(record).ok()?;
+    let scanned = scan::<Key>(record.attributes?);
+    if scanned.unscannable || scanned.is_repeated(Key::SessionId) {
+        return None;
+    }
+    let text = scanned.text(Key::SessionId).ok()??;
+    SessionId::try_from(text.as_str()).ok()
 }
 
 /// Reads one request body of the provider's log export into a batch.
@@ -928,6 +945,53 @@ mod tests {
         let count = names.len();
         names.dedup();
         assert_eq!(names.len(), count);
+    }
+
+    /// A body of one record, with `attributes` as pairs of a key and a text.
+    fn body_of(attributes: &[(&str, &str)]) -> Vec<u8> {
+        let attributes: Vec<String> = attributes
+            .iter()
+            .map(|(key, value)| format!(r#"{{"key":"{key}","value":{{"stringValue":"{value}"}}}}"#))
+            .collect();
+        format!(
+            r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"timeUnixNano":"1","attributes":[{}]}}]}}]}}]}}"#,
+            attributes.join(",")
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_unreadable_record_names_its_session_when_its_attributes_say_one_once() {
+        // The call has a session and a request id, and lacks the model.
+        let batch = decode(&body_of(&[
+            ("event.name", "api_request"),
+            ("session.id", "s1"),
+            ("request_id", "r1"),
+        ]));
+        assert_eq!(batch.unreadable().len(), 1);
+        assert_eq!(
+            batch.unreadable()[0].session(),
+            Some(&SessionId::try_from("s1").expect("valid"))
+        );
+        // No session, or two of them, or one the ledger refuses: none.
+        for attributes in [
+            vec![("event.name", "api_request"), ("request_id", "r1")],
+            vec![
+                ("event.name", "api_request"),
+                ("session.id", "s1"),
+                ("session.id", "s2"),
+                ("request_id", "r1"),
+            ],
+            vec![
+                ("event.name", "api_request"),
+                ("session.id", ""),
+                ("request_id", "r1"),
+            ],
+        ] {
+            let batch = decode(&body_of(&attributes));
+            assert_eq!(batch.unreadable().len(), 1, "{attributes:?}");
+            assert_eq!(batch.unreadable()[0].session(), None, "{attributes:?}");
+        }
     }
 
     #[test]

@@ -1265,12 +1265,20 @@ fn the_text_says_what_the_json_says() {
 // ---- what is refused ---------------------------------------------------------------
 
 #[test]
-fn a_ledger_that_does_not_exist_is_refused_and_nothing_is_created() {
-    let missing = fresh_dir("missing").join("no-ledger");
+fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_created() {
+    let parent = fresh_dir("missing");
+    let missing = parent.join("no-ledger");
     let run = in_ledger(&missing, true, &["links"]);
     let line = failure(&run);
-    assert!(line.contains("there is no ledger at"), "{line}");
+    assert!(line.contains("no-ledger is not a ledger"), "{line}");
     assert!(!missing.exists());
+    // A directory that is there and holds nothing is not a ledger either, and
+    // a reading command lays nothing out in it.
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    let line = failure(&in_ledger(&empty, true, &["links"])).to_owned();
+    assert!(line.contains("empty is not a ledger"), "{line}");
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
 }
 
 #[test]
@@ -1282,7 +1290,7 @@ fn a_price_table_that_is_wrong_is_refused_before_the_ledger_is_looked_for() {
     let line = failure(&run);
     // The error is the table's, not that there is no ledger, and nothing is made.
     assert!(line.contains("price table"), "{line}");
-    assert!(!line.contains("no ledger"), "{line}");
+    assert!(!line.contains("not a ledger"), "{line}");
     assert!(!missing.exists());
 }
 
@@ -1301,7 +1309,7 @@ fn a_price_table_that_is_wrong_is_refused_and_so_is_a_session_id_that_is_not_val
 }
 
 #[test]
-fn the_links_of_a_ledger_whose_sightings_cannot_be_read_are_refused() {
+fn a_sighting_file_that_cannot_be_read_is_a_damaged_file_and_links_goes_on() {
     let ledger = reasons_ledger("damaged");
     let sightings = ledger.join("sightings");
     let mut damaged = false;
@@ -1318,10 +1326,27 @@ fn the_links_of_a_ledger_whose_sightings_cannot_be_read_are_refused() {
         }
     }
     assert!(damaged, "a sighting file was there to damage");
+    // The links are told as they are without that sighting, and the file is
+    // named beside them, with its reason (ADR-85).
     let run = in_ledger(&ledger, true, &["links"]);
-    let line = failure(&run);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let doc: Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(doc["damaged_files"]["count"], 1, "{doc}");
+    let path = doc["damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("sightings/"), "{path}");
     assert!(
-        line.starts_with("tokenprobe: the ledger's links cannot be read"),
-        "{line}"
+        doc["damaged_files"]["files"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "{doc}"
+    );
+    let text = in_ledger(&ledger, false, &["links"]);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    assert!(
+        text.stdout.lines().any(|line| line == "damaged files: 1"),
+        "{}",
+        text.stdout
     );
 }

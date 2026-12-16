@@ -38,7 +38,7 @@ use tokenprobe::infra::ledger::Ledger;
 
 use super::location::Location;
 use super::output::LinksOutput;
-use super::{CliError, Finished, render, scope};
+use super::{CliError, Finished, render, scope, unreadable};
 
 /// The links of `session` (or of all sessions) in `ledger`, worked out under
 /// `policy` and priced as `pricing` says.
@@ -50,10 +50,10 @@ pub(super) fn run(
     policy: EvidencePolicy,
     pricing: &Pricing<'_>,
 ) -> Result<Finished, CliError> {
-    let account = ledger
+    let read = ledger
         .links(&scope(session), policy, pricing)
         .map_err(CliError::Links)?;
-    let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
-    let output = LinksOutput::new(location, session, &account, unreadable_records)?;
+    let uncounted = unreadable(ledger, read.damaged())?;
+    let output = LinksOutput::new(location, session, read.account(), uncounted)?;
     render(json, &output, LinksOutput::text).map(Finished::done)
 }

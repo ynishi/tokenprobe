@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797382433337,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c92884d78ecdd55ae8bc9f48f589649bb5c1f830",
+      "hash": "sha256:e2056ea242b146e6a0276e709e9651ae3329d24396dc44c2c1b4ef1edf138bbb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "18"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab15a15a1f7"
+    },
+    {
+      "address": "0b17ca9f92dabdf58939194c01ef0ffd6840dc90",
+      "hash": "sha256:9fc373dda9e7f47be81e9ad8fd2756fbde5d3fa81bd4a9129ee4d5ec92c4c76e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "19"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab2e1bc2acb"
+    }
+  ],
+  "id": "01a27c57-6aab-71be-91b8-db2c4f3757fb",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer decision 2026-12-15: the proposals of the review before 0.1.0 are taken, cvr is not supported, 0.1.0 is the first format (#117)",
+  "revision": "57393ee9de39938d46f6379f6389f3915812447a",
+  "seen": "sha256:40eaeda33cfba45e3d6e99c5f99f8649f873bfbbfba9d7ba8b54016af53b4337",
+  "seen_address": "ad512bd88701823262e6238b9cc9a07780ccc28b",
+  "subject": "01a27c08-e21e-77c1-b0f8-ebe083b44e0c",
+  "v": 1,
+  "verb": "approve"
+}

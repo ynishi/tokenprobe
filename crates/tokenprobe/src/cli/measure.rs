@@ -3,10 +3,11 @@
 //! ADR-25, ADR-26, ADR-30).
 //!
 //! ```text
-//! --definition FILE | --template NAME ─> Definition         (read before the ledger)
+//! --definition FILE | --template NAME ─> Definition         (read before the ledger,
+//!                                                            by `files::read`)
 //! --github OWNER/NAME ─> GitHubEvidence(GhCli)  | none: nothing is sent
 //! --repository DIR (default: the current directory) ─> GitEvidence
-//! Ledger::measure(scope, definition, git, github) ─> MeasureReport
+//! Ledger::measure(scope, definition, git, github) ─> ReadMeasure { report, damaged }
 //!                                                 ─> MeasureOutput ─> text | JSON
 //! Offered::Measure  ─> exit 0
 //! Offered::Withheld ─> exit 1 (the answer is no: the figures cannot be trusted)
@@ -28,7 +29,7 @@ use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 
 use super::args::Args;
-use super::outcomes::definition_of;
+use super::files::{self, DefinitionAsked, Wanted};
 use super::output::MeasureOutput;
 use super::{
     CliError, EXIT_DISAGREE, EXIT_OK, Environment, Finished, Platform, open_existing,
@@ -52,7 +53,14 @@ pub(super) fn run(
     asked: &Asked<'_>,
 ) -> Result<Finished, CliError> {
     let session = parse_session(asked.session)?;
-    let definition = definition_of(asked.definition, asked.template)?;
+    let given = files::read(&Wanted {
+        definition: Some(DefinitionAsked {
+            file: asked.definition,
+            template: asked.template,
+        }),
+        ..Wanted::default()
+    })?;
+    let definition = given.definition.ok_or(CliError::DefinitionChoice)?;
     let github = asked
         .github
         .map(GitHubRepository::try_from)
@@ -64,7 +72,7 @@ pub(super) fn run(
     let pull_requests = hosting
         .as_ref()
         .map(|reader| reader as &dyn PullRequestEvidence);
-    let report = ledger
+    let read = ledger
         .measure(
             &scope(session.as_ref()),
             &definition,
@@ -72,11 +80,11 @@ pub(super) fn run(
             pull_requests,
         )
         .map_err(CliError::Measure)?;
-    let code = match report.offered() {
+    let code = match read.report().offered() {
         Offered::Measure(_) => EXIT_OK,
         Offered::Withheld(_) => EXIT_DISAGREE,
     };
-    let output = MeasureOutput::new(location, session.as_ref(), &report, asked.github);
+    let output = MeasureOutput::new(location, session.as_ref(), &read, asked.github);
     let text = render(args.json, &output, MeasureOutput::text)?;
     Ok(Finished {
         text,

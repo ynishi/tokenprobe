@@ -220,6 +220,12 @@
 //!   and the kind is the `io::ErrorKind` alone. The digest and the size are those
 //!   of what was read.
 //!
+//! The record of an unreadable input also names the session it belonged to when
+//! the bytes of the input still say it: the `session_id` of a hook input that is
+//! structured and names one the ledger accepts, and the `session.id` of an event
+//! record whose attributes can be scanned. An input that is too long, cut short,
+//! not read to its end or not JSON is of no session (ADR-84).
+//!
 //! [`hook_settings`] gives the fragment of a settings file that makes the hooks
 //! above run a command for the Bash tool, `{"hooks": {…}}`, with the names of the
 //! events and of the tool the reader reads by.
@@ -262,7 +268,11 @@
 //! cannot be read at all:
 //!
 //! - `Io`: the operating system refused a step on the file named in `context`.
-//!   Fix the cause (permissions, a file removed during the read) and run again.
+//!   Fix the cause (permissions) and run again. A file that was listed and is
+//!   gone when it is read is not this error: it is skipped and counted apart
+//!   ([`crate::app::ports::Skipped::files_gone`]), as is a last piece of a file
+//!   with no line break after it ([`crate::app::ports::Skipped::incomplete_lines`]),
+//!   which the next import reads whole.
 //! - `NotATranscript`: the path is neither a `.jsonl` file nor a directory (or
 //!   does not exist). Give a record file, or the directory that holds them (the
 //!   projects directory of the agent, one project's directory or one session's).
@@ -271,7 +281,9 @@
 //! input (ADR-42) and the rest of the file is read. The reason in the record
 //! says what was wrong with the line and never quotes it; to find the line,
 //! compute the SHA-256 of its bytes without the line break and look for it in
-//! the record file of that name.
+//! the record file of that name. The record carries the session the file is of
+//! (the first `sessionId` a line of it names), so that a measure of another
+//! session is not withheld by it (ADR-84).
 //!
 //! [`decode`] does not fail at all: a record or a body it cannot read is an
 //! unreadable input in the batch (ADR-42), kept by the digest and the size of

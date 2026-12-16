@@ -43,6 +43,7 @@ use crate::domain::classify::{AgentNames, ClassAccount, ClassRules};
 use crate::domain::observation::Observation;
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
+use crate::domain::uncounted::Damaged;
 
 /// Why the classes could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +83,7 @@ pub struct ReadClasses {
     account: ClassAccount,
     calls: Calls,
     kind_sources: Vec<KindSource>,
+    damaged: Damaged,
 }
 
 impl ReadClasses {
@@ -100,6 +102,41 @@ impl ReadClasses {
     pub fn kind_sources(&self) -> &[KindSource] {
         &self.kind_sources
     }
+
+    /// The files of the ledger that could not be read, of the observations and
+    /// the labels, whatever the range. Each cost what it held, and which session
+    /// that was cannot be told (ADR-85).
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+}
+
+/// Every observation of the ledger, read once, with the agents' names their
+/// facts carry and the files that could not be read.
+pub(crate) struct Observed {
+    pub(crate) stored: Vec<Observation>,
+    pub(crate) set_apart: Vec<Observation>,
+    pub(crate) names: AgentNames,
+    pub(crate) damaged: Damaged,
+}
+
+/// Reads every observation, stored and set apart, once, and the names their
+/// facts carry.
+pub(crate) fn observed(
+    store: &dyn FactStore,
+    differing: &dyn DifferingLog,
+    traits: &dyn TraitReader,
+) -> Result<Observed, StoreError> {
+    let (stored, mut damaged) = store.all()?.into_parts();
+    let (set_apart, damaged_apart) = differing.received()?.into_parts();
+    damaged.absorb(damaged_apart);
+    let names = names_of(traits, stored.iter().chain(set_apart.iter()));
+    Ok(Observed {
+        stored,
+        set_apart,
+        names,
+        damaged,
+    })
 }
 
 /// The calls of `scope` classified under `rules`, priced as `pricing` says,
@@ -110,16 +147,22 @@ pub fn classes(
     rules: ClassRules,
     pricing: &Pricing<'_>,
 ) -> Result<ReadClasses, ReadClassesError> {
-    let stored = ports.store.all()?;
-    let set_apart = ports.differing.received()?;
-    let names = names_of(ports.traits, stored.iter().chain(set_apart.iter()));
-    let (calls, kind_sources) = calls_of(stored, set_apart, ports.kinds, scope)?.into_parts();
-    let labels = read_labels(ports.labels)?;
+    let Observed {
+        stored,
+        set_apart,
+        names,
+        damaged,
+    } = observed(ports.store, ports.differing, ports.traits)?;
+    let (calls, kind_sources, mut damaged) =
+        calls_of(stored, set_apart, damaged, ports.kinds, scope)?.into_parts();
+    let (labels, damaged_labels) = read_labels(ports.labels)?;
+    damaged.absorb(damaged_labels);
     let account = ClassAccount::of(&calls, &names, &labels, rules, pricing)?;
     Ok(ReadClasses {
         account,
         calls,
         kind_sources,
+        damaged,
     })
 }
 

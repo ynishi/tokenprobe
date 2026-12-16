@@ -78,11 +78,44 @@ fn a_temporary_file_of_the_name_of_the_next_write_is_left_alone_and_stops_no_wri
         fs::remove_dir_all(&dir).expect("the old directory is removed");
     }
     fs::create_dir_all(&dir).expect("the directory is created");
-    let ledger = FileLedger::open(&dir).expect("opened");
     let envelope = Envelope::new(Timestamp::from_unix_nanos(5), adapter());
+    let id = Uuid::from_u128(2);
+    let received = Observation::new(ObservationId::from_uuid(id), fact("r1", 99));
+    let stored = ObservationId::from_uuid(Uuid::from_u128(1));
+    let fields = NonEmpty::new(vec![FactField::Tokens]).expect("one field");
+    // A differing record is named by the digest of its fact, which only the writer
+    // knows how to make: write the record in a ledger of its own first, and take
+    // the name from the file it made. That ledger takes two numbers of the counter
+    // (its marker and the record), and the marker of the ledger under test the
+    // third.
+    let differing_name = {
+        let scratch = dir.with_file_name("temporary_names_scratch");
+        if scratch.exists() {
+            fs::remove_dir_all(&scratch).expect("the old directory is removed");
+        }
+        fs::create_dir_all(&scratch).expect("the directory is created");
+        let other = FileLedger::open(&scratch).expect("opened");
+        DifferingLog::record(&other, &received, &envelope, stored, &fields).expect("recorded");
+        let record = scratch
+            .join("differing")
+            .join("v1")
+            .join("event")
+            .join(sha256_hex("event\nr1"));
+        let file = fs::read_dir(&record)
+            .expect("listed")
+            .next()
+            .expect("a record")
+            .expect("an entry")
+            .path();
+        file.file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("a name")
+            .to_owned()
+    };
+    let ledger = FileLedger::open(&dir).expect("opened");
     let pid = std::process::id();
     // The counter of this process, as the next write will find it.
-    let mut next: u64 = 0;
+    let mut next: u64 = 3;
     // Before each write: put the file of the name the write would take in the
     // directory it writes in, and after it check that the file is as it was.
     let mut leftover = |slot: PathBuf, name: &str| -> PathBuf {
@@ -109,22 +142,21 @@ fn a_temporary_file_of_the_name_of_the_next_write_is_left_alone_and_stops_no_wri
         ledger.put(&first, &envelope).expect("put a fact"),
         PutOutcome::Created
     );
-    assert_eq!(ledger.all().expect("facts"), vec![first]);
+    assert_eq!(ledger.all().expect("facts").into_parts().0, vec![first]);
 
-    // A differing record, whose temporary name begins with the id of the record.
-    let id = Uuid::from_u128(2);
+    // A differing record, whose temporary name begins with the digest of its fact.
     left.push(leftover(
         dir.join("differing")
             .join("v1")
             .join("event")
             .join(&request_digest),
-        &id.hyphenated().to_string(),
+        &differing_name,
     ));
-    let received = Observation::new(ObservationId::from_uuid(id), fact("r1", 99));
-    let stored = ObservationId::from_uuid(Uuid::from_u128(1));
-    let fields = NonEmpty::new(vec![FactField::Tokens]).expect("one field");
     DifferingLog::record(&ledger, &received, &envelope, stored, &fields).expect("recorded");
-    assert_eq!(ledger.received().expect("differing"), vec![received]);
+    assert_eq!(
+        ledger.received().expect("differing").into_parts().0,
+        vec![received]
+    );
 
     // An unreadable input.
     let digest = "f".repeat(64);
@@ -135,7 +167,7 @@ fn a_temporary_file_of_the_name_of_the_next_write_is_left_alone_and_stops_no_wri
         "not JSON".to_owned(),
     );
     UnreadableLog::record(&ledger, &input, &envelope).expect("recorded");
-    assert_eq!(ledger.count().expect("unreadable"), 1);
+    assert_eq!(ledger.count().expect("unreadable").total(), 1);
 
     // A mark.
     let key_digest = sha256_hex("sess_01\ntoolu_01");
@@ -176,7 +208,7 @@ fn a_temporary_file_of_the_name_of_the_next_write_is_left_alone_and_stops_no_wri
             .expect("put a sighting"),
         PutOutcome::Created
     );
-    assert_eq!(ledger.sightings().expect("sightings").len(), 1);
+    assert_eq!(ledger.sightings().expect("sightings").items().len(), 1);
 
     // Every file left is where it was, and as it was, and nothing was taken from
     // it: the writes made names of their own.

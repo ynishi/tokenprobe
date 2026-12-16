@@ -1,30 +1,37 @@
 //! `outcomes`: judges each commit linked to a run under an outcome definition,
 //! and splits the calls by the state of their run, and with rules of
 //! classification by their kind of work too (REQ-13, REQ-15, REQ-17, REQ-18,
-//! REQ-20, REQ-26, REQ-27, REQ-32, REQ-35; ADR-28, ADR-81).
+//! REQ-20, REQ-26, REQ-27, REQ-32, REQ-35; ADR-28, ADR-81, ADR-85).
 //!
 //! ```text
 //! --template NAME --print ─> the template's text            (no ledger opened)
-//! --definition FILE | --template NAME ─> Definition         (read before the ledger)
-//! --prices FILE ─> Pricing                                  (read before the ledger)
+//! --definition FILE | --template NAME ─> Definition         (read before the ledger,
+//! --prices FILE ─> Pricing                                   by `files::read`)
+//! --rules FILE | --rules-template NAME ─> ClassRules
 //! --github OWNER/NAME ─> GitHubEvidence(GhCli)  | none: nothing is sent
 //! --repository DIR (default: the current directory) ─> GitEvidence
-//! --classes FILE | --classes-template NAME ─> ClassRules   (read before the ledger)
-//! Ledger::outcomes(scope, definition, pricing, git, github) ─> OutcomeAccount
-//! Ledger::classes(scope, rules, pricing) ─> ReadClasses                  (with rules)
-//!   KindStates::of(account, outcomes, calls, pricing) ─> counts and figures by kind
-//!                                                         ─> OutcomesOutput ─> text | JSON
+//!
+//! without rules:
+//!   Ledger::outcomes(scope, definition, pricing, git, github) ─> ReadOutcomes
+//!                                                              ─> OutcomesOutput ─> text | JSON
+//! with rules (one read of the ledger):
+//!   Ledger::classed_outcomes(scope, definition, rules, pricing, git, github)
+//!     ─> ReadClassedOutcomes { outcomes, classes, damaged }
+//!        .states(pricing) ─> KindStates ─> counts and figures by kind
+//!                                        ─> OutcomesOutput ─> text | JSON
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
 //!
-//! - It decides nothing: the one call of [`Ledger::outcomes`] gives every value
-//!   the output writes. Which state a commit gets, which part a run's calls go
-//!   to and what the parts add up to are the core's
-//!   ([`tokenprobe::domain::outcome::OutcomeAccount`]).
-//! - Everything the user wrote (the definition, the table, the name given to
-//!   `--github`) is read and checked before the ledger is opened, so a file that
-//!   is wrong touches no ledger.
+//! - It decides nothing: the one call of [`Ledger::outcomes`] (or, with rules,
+//!   [`Ledger::classed_outcomes`]) gives every value the output writes. Which
+//!   state a commit gets, which part a run's calls go to and what the parts add
+//!   up to are the core's ([`tokenprobe::domain::outcome::OutcomeAccount`]).
+//! - With rules the ledger is read once: the commits and the classes are of the
+//!   same calls, so a write between two reads cannot move one and not the other.
+//! - Everything the user wrote (the definition, the rules, the table, the name
+//!   given to `--github`) is read and checked before the ledger is opened, so a
+//!   file that is wrong touches no ledger.
 //! - GitHub is asked only when `--github` is given; then through the user's own
 //!   `gh` (REQ-35). Evidence that cannot be read is not an error: the commit is
 //!   unknown, with the reason, and the exit code is 0.
@@ -32,18 +39,16 @@
 use std::path::Path;
 
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
-use tokenprobe::domain::classify::KindStates;
-use tokenprobe::domain::outcome::Definition;
-use tokenprobe::infra::definition::{self as definition_file, template};
+use tokenprobe::infra::definition::template;
 use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 
 use super::args::Args;
-use super::classes::{RulesOptions, rules_of};
+use super::files::{self, DefinitionAsked, Given, RulesAsked, Wanted, pricing_of};
 use super::output::OutcomesOutput;
 use super::{
-    CliError, Environment, Finished, Platform, open_existing, parse_session, pricing_of,
-    read_table, render, scope,
+    CliError, Environment, Finished, Platform, open_existing, parse_session, render, scope,
+    unreadable,
 };
 
 /// What `outcomes` was asked.
@@ -55,35 +60,8 @@ pub(super) struct Asked<'a> {
     pub(super) prices: Option<&'a Path>,
     pub(super) repository: Option<&'a Path>,
     pub(super) github: Option<&'a str>,
-    pub(super) classes: Option<&'a Path>,
-    pub(super) classes_template: Option<&'a str>,
-}
-
-/// The options of `outcomes` that name rules of classification.
-const CLASSES_OPTIONS: RulesOptions = RulesOptions {
-    file: "--classes",
-    template: "--classes-template",
-};
-
-/// The definition asked for: the file given to `--definition`, or the template
-/// named by `--template`, read by the one reader of definitions. `measure`
-/// reads its definition here too.
-pub(super) fn definition_of(
-    file: Option<&Path>,
-    template_name: Option<&str>,
-) -> Result<Definition, CliError> {
-    match (file, template_name) {
-        (Some(path), None) => Ok(definition_file::read(path)?),
-        (None, Some(name)) => {
-            let text = template(name).ok_or(CliError::DefinitionChoice)?;
-            let label = format!("the template {name}");
-            Ok(definition_file::definition_of(
-                Path::new(&label),
-                text.as_bytes(),
-            )?)
-        }
-        _ => Err(CliError::DefinitionChoice),
-    }
+    pub(super) rules: Option<&'a Path>,
+    pub(super) rules_template: Option<&'a str>,
 }
 
 /// Runs `outcomes`.
@@ -99,14 +77,26 @@ pub(super) fn run(
         return Ok(Finished::done(text.to_owned()));
     }
     let session = parse_session(asked.session)?;
-    let definition = definition_of(asked.definition, asked.template)?;
-    let rules = rules_of(
-        asked.classes,
-        asked.classes_template,
-        &CLASSES_OPTIONS,
-        false,
-    )?;
-    let table = read_table(asked.prices)?;
+    let given = files::read(&Wanted {
+        prices: asked.prices,
+        definition: Some(DefinitionAsked {
+            file: asked.definition,
+            template: asked.template,
+        }),
+        rules: Some(RulesAsked {
+            file: asked.rules,
+            template: asked.rules_template,
+            file_option: "--rules",
+            template_option: "--rules-template",
+            required: false,
+        }),
+    })?;
+    let Given {
+        table,
+        definition,
+        rules,
+    } = given;
+    let definition = definition.ok_or(CliError::DefinitionChoice)?;
     let github = asked
         .github
         .map(GitHubRepository::try_from)
@@ -120,31 +110,48 @@ pub(super) fn run(
         .map(|reader| reader as &dyn PullRequestEvidence);
     let range = scope(session.as_ref());
     let pricing = pricing_of(table.as_ref());
-    let account = ledger
-        .outcomes(&range, &definition, &pricing, &repository, pull_requests)
-        .map_err(CliError::Outcomes)?;
-    // The kind of each run is worked out over the same range as the outcomes,
-    // so that every commit judged is counted under the kind of its run, and
-    // every call of the range under its kind and the part of its run.
-    let kinds = rules
-        .map(|rules| {
+    let output = match rules {
+        // Without rules the commits are judged and nothing is classified.
+        None => {
             let read = ledger
-                .classes(&range, rules, &pricing)
-                .map_err(CliError::Classes)?;
-            let states = KindStates::of(read.account(), &account, read.calls(), &pricing)?;
-            Ok::<_, CliError>((states, read))
-        })
-        .transpose()?;
-    let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
-    let output = OutcomesOutput::new(
-        location,
-        session.as_ref(),
-        &account,
-        kinds
-            .as_ref()
-            .map(|(states, read)| (states, read.account().rules())),
-        asked.github,
-        unreadable_records,
-    )?;
+                .outcomes(&range, &definition, &pricing, &repository, pull_requests)
+                .map_err(CliError::Outcomes)?;
+            let uncounted = unreadable(&ledger, read.damaged())?;
+            OutcomesOutput::new(
+                location,
+                session.as_ref(),
+                read.account(),
+                None,
+                asked.github,
+                uncounted,
+            )?
+        }
+        // With rules the kind of each run is worked out over the same calls as
+        // the outcomes, in one read, so that every commit judged is counted
+        // under the kind of its run, and every call of the range under its kind
+        // and the part of its run.
+        Some(rules) => {
+            let read = ledger
+                .classed_outcomes(
+                    &range,
+                    &definition,
+                    rules,
+                    &pricing,
+                    &repository,
+                    pull_requests,
+                )
+                .map_err(CliError::ClassedOutcomes)?;
+            let states = read.states(&pricing)?;
+            let uncounted = unreadable(&ledger, read.damaged())?;
+            OutcomesOutput::new(
+                location,
+                session.as_ref(),
+                read.outcomes(),
+                Some((&states, read.classes().rules())),
+                asked.github,
+                uncounted,
+            )?
+        }
+    };
     render(args.json, &output, OutcomesOutput::text).map(Finished::done)
 }

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797382433337,
+  "expires": null,
+  "frame": [],
+  "id": "01a27c57-6a77-7761-bfe6-9cbeb34e59d3",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer decision 2026-12-15: the proposals of the review before 0.1.0 are taken, cvr is not supported, 0.1.0 is the first format (#117)",
+  "revision": "57393ee9de39938d46f6379f6389f3915812447a",
+  "seen": "sha256:e2056ea242b146e6a0276e709e9651ae3329d24396dc44c2c1b4ef1edf138bbb",
+  "seen_address": "c92884d78ecdd55ae8bc9f48f589649bb5c1f830",
+  "subject": "01a2318a-3c40-77c8-8dbf-9ab15a15a1f7",
+  "v": 1,
+  "verb": "approve"
+}

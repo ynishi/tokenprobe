@@ -293,7 +293,7 @@ fn importing_the_same_records_again_gives_the_same_calls() {
 }
 
 #[test]
-fn a_record_set_apart_by_a_repeated_import_is_a_new_file_and_no_new_difference() {
+fn a_record_set_apart_by_a_repeated_import_is_the_same_file_and_no_new_difference() {
     let dir = fresh_dir("repeated_files");
     let records = records_in(&dir);
     // `ledger_of` keeps its ledger in the directory `ledger` of the one given.
@@ -321,7 +321,10 @@ fn a_record_set_apart_by_a_repeated_import_is_a_new_file_and_no_new_difference()
             }
         }
     }
-    assert_eq!(records_kept, 3, "each import of the original set one apart");
+    assert_eq!(
+        records_kept, 1,
+        "the record set apart is named by its digest, so importing the original again writes no new file"
+    );
     let whole = calls_in(&ledger, &Scope::All);
     assert_eq!(whole.len(), 1);
     assert_eq!(

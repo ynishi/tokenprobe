@@ -1,4 +1,4 @@
-//! What `classes` and `label` print, and what `outcomes --classes` adds: the
+//! What `classes` and `label` print, and what `outcomes --rules` adds: the
 //! rules classified under, the calls split by kind and by share with what no
 //! rule covers apart, the kind of each run, and the commits of each state by
 //! the kind of their run (REQ-22, REQ-23, REQ-25, REQ-26, REQ-27).
@@ -31,7 +31,8 @@ use tokenprobe::infra::wire_names;
 use super::links::ScopeOutput;
 use super::outcomes::part_label;
 use super::{
-    ComputedStatus, CostOutput, KindSourceOutput, Location, NOTICE, RunName, VERSION, ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, KindSourceOutput, Location, NOTICE, RunName,
+    Unreadable, VERSION, ledger_line,
 };
 
 /// What names the rules (REQ-23).
@@ -140,16 +141,18 @@ pub(crate) struct ClassesOutput {
     /// The label each session of the range has now, which the rules read.
     labels: LabelsOutput,
     unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
     cost: CostOutput,
 }
 
 impl ClassesOutput {
-    /// The output of what `read` holds.
+    /// The output of what `read` holds, with what could not be counted beside
+    /// it.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         read: &ReadClasses,
-        unreadable_records: u64,
+        unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
         let account = read.account();
         let rules = account.rules();
@@ -195,7 +198,8 @@ impl ClassesOutput {
                     })
                     .collect(),
             ),
-            unreadable_records,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
@@ -231,6 +235,7 @@ impl ClassesOutput {
         }
         lines.push(format!("notice: {}", self.cost.notice));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
+        self.damaged_files.lines(&mut lines);
         for run in &self.runs {
             lines.push(format!(
                 "run: {} (session {}): {}",
@@ -371,7 +376,7 @@ impl Serialize for CallsByKind {
     }
 }
 
-/// What `outcomes --classes` adds.
+/// What `outcomes --rules` adds.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct KindsOutput {
     rules: RulesOutput,

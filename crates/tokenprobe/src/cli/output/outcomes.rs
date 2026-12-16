@@ -24,7 +24,10 @@ use tokenprobe::infra::wire_names;
 
 use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
-use super::{ComputedStatus, CostOutput, Location, NOTICE, RunName, VERSION, ledger_line};
+use super::{
+    ComputedStatus, CostOutput, DamagedFilesOutput, Location, NOTICE, RunName, Unreadable, VERSION,
+    ledger_line,
+};
 
 /// The result of `outcomes`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -45,9 +48,10 @@ pub(crate) struct OutcomesOutput {
     runs: Vec<RunOutput>,
     /// The commits of each state by the kind of their run, and the tokens and
     /// cost of each kind's calls by the outcome part of their run, with the
-    /// rules classified under; `null` without `--classes`.
+    /// rules classified under; `null` without `--rules` or `--rules-template`.
     kinds: Option<KindsOutput>,
     unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
     cost: CostOutput,
 }
 
@@ -402,7 +406,7 @@ struct RunOutput {
     scope: ScopeOutput,
 }
 
-/// How the text says a part; also how `outcomes --classes` says the part of
+/// How the text says a part; also how `outcomes --rules` says the part of
 /// a kind's calls.
 pub(super) const fn part_label(part: OutcomePart) -> &'static str {
     match part {
@@ -416,14 +420,14 @@ pub(super) const fn part_label(part: OutcomePart) -> &'static str {
 }
 
 impl OutcomesOutput {
-    /// The output of `account`.
+    /// The output of `account`, with what could not be counted beside it.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         account: &OutcomeAccount,
         kinds: Option<(&KindStates, &ClassRules)>,
         github: Option<&str>,
-        unreadable_records: u64,
+        unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
         let commits = account.units().iter().map(CommitOutput::of).collect();
         let split = account.runs();
@@ -473,7 +477,8 @@ impl OutcomesOutput {
             kinds: kinds
                 .map(|(states, rules)| KindsOutput::of(states, rules))
                 .transpose()?,
-            unreadable_records,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
@@ -532,6 +537,7 @@ impl OutcomesOutput {
         }
         lines.push(format!("notice: {}", self.cost.notice));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
+        self.damaged_files.lines(&mut lines);
         for run in &self.runs {
             lines.push(format!(
                 "run: {} (session {}): {}",

@@ -4,7 +4,8 @@
 //! ```text
 //!   calls(.., &Scope::All) ─────────> every call
 //!   read_sightings ─────────────────> every sighting
-//!   read_corrections ───────────────> Corrections::new(store.corrections())
+//!   read_corrections ───────────────> Corrections::new(store.corrections()), and the
+//!                                     files that could not be read
 //!   clock.now() once ───────────────> made_at
 //!                 AdmittedCorrection::of(proposal, made_at, calls, sightings, corrections)
 //!                   Err(refused) ───> CorrectError::Refused          nothing is written
@@ -33,9 +34,11 @@
 //!
 //! - `Calls`, `Sightings`: the ledger's calls or commit sightings cannot be read;
 //!   see [`crate::app::calls`] and [`crate::app::hook::ReadSightingsError`].
-//! - `Corrections`: a correction file cannot be read, or the corrections of a
-//!   commit are not one chain; see [`ReadCorrectionsError`]. No correction is
-//!   made until it is mended, as no `links` is.
+//! - `Corrections`: the store failed, or the corrections of a commit are not
+//!   one chain; see [`ReadCorrectionsError`]. No correction is made until it is
+//!   mended, as no `links` is. A correction file that cannot be read is not
+//!   this: it and the corrections that follow it are damaged files, and the
+//!   read goes on.
 //! - `Store`, `Clock`: a store or the clock failed; see [`crate::app::ports`].
 //! - `Refused`: the ledger does not accept the correction; the message says why
 //!   and what to do. Nothing was written.
@@ -47,6 +50,8 @@
 //!   running the same command again adds the same correction to the chain once
 //!   more. Look at what `links` says first.
 
+use std::collections::BTreeSet;
+
 use crate::app::calls::{ReadError, calls};
 use crate::app::hook::{ReadSightingsError, read_sightings};
 use crate::app::ports::hook::SightingStore;
@@ -57,6 +62,7 @@ use crate::app::ports::{
 use crate::domain::link::correction::{
     AdmittedCorrection, BrokenChain, CorrectionRefused, Corrections, KeptCorrection, Proposal,
 };
+use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 
 /// The ports a correction is made through, and the adapter it is kept as.
 pub struct CorrectPorts<'a> {
@@ -139,10 +145,42 @@ impl CorrectError {
     }
 }
 
-/// Every correction kept, put in one chain for each commit.
-pub fn read_corrections(store: &dyn CorrectionStore) -> Result<Corrections, ReadCorrectionsError> {
-    Ok(Corrections::new(store.corrections()?)?)
+/// Every correction kept, put in one chain for each commit, and the files that
+/// could not be read (ADR-85).
+///
+/// A correction that cannot be read costs itself and every correction that
+/// follows it in its chain: each of those is left out and counted with it as a
+/// damaged file, and the read goes on. A correction that follows one that is
+/// neither kept nor in a file that cannot be read is an error of the chain
+/// ([`ReadCorrectionsError`]).
+pub fn read_corrections(
+    store: &dyn CorrectionStore,
+) -> Result<(Corrections, Damaged), ReadCorrectionsError> {
+    let (kept, mut damaged) = store.corrections()?.into_parts();
+    let unread: BTreeSet<String> = damaged
+        .files()
+        .iter()
+        .map(|file| file.location().to_owned())
+        .collect();
+    let (standing, cut) = cut_after_unread(
+        kept,
+        KeptCorrection::key,
+        |item| item.correction().after(),
+        |key| unread.contains(&store.correction_location(key)),
+    );
+    for item in cut {
+        damaged.push(DamagedFile::new(
+            store.correction_location(item.key()),
+            FOLLOWS_UNREAD.to_owned(),
+        ));
+    }
+    Ok((Corrections::new(standing)?, damaged))
 }
+
+/// The reason given for a correction left out because one before it in its
+/// chain cannot be read.
+const FOLLOWS_UNREAD: &str =
+    "it follows a correction that cannot be read, so it is left out with that one";
 
 /// Records `proposal` as a correction that follows the last correction of its
 /// commit, or says why the ledger does not accept it.
@@ -151,8 +189,8 @@ pub fn correct(
     ports: &CorrectPorts<'_>,
 ) -> Result<CorrectOutcome, CorrectError> {
     let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
-    let every_sighting = read_sightings(ports.sightings)?;
-    let corrections = read_corrections(ports.corrections)?;
+    let (every_sighting, _) = read_sightings(ports.sightings)?;
+    let (corrections, _) = read_corrections(ports.corrections)?;
     let made_at = ports.clock.now()?;
     let admitted = AdmittedCorrection::of(
         proposal,
@@ -165,7 +203,7 @@ pub fn correct(
         PutOutcome::Created => {
             // The store names the correction and says nothing of the name when it
             // keeps one, so it is found by what it follows.
-            let now = read_corrections(ports.corrections).map_err(CorrectError::KeptUnread)?;
+            let (now, _) = read_corrections(ports.corrections).map_err(CorrectError::KeptUnread)?;
             let wanted = admitted.correction();
             now.chain(wanted.commit())
                 .iter()
@@ -506,7 +544,41 @@ mod tests {
         let first = kept_of(1, None, seen("s1"), Says::Made);
         let second = kept_of(2, Some(1), seen("s1"), Says::NotMade);
         let store = FakeCorrectionStore::holding(vec![second.clone(), first.clone()]);
-        let read = read_corrections(&store).expect("one chain");
+        let (read, damaged) = read_corrections(&store).expect("one chain");
+        assert!(damaged.is_empty());
         assert_eq!(read.chain(&commit(3)), &[first, second]);
+    }
+
+    #[test]
+    fn a_correction_that_cannot_be_read_costs_the_rest_of_its_chain_and_the_read_goes_on() {
+        // 1 <- 2 (cannot be read) <- 3 <- 4
+        let first = kept_of(1, None, seen("s1"), Says::Made);
+        let unread = kept_of(2, Some(1), seen("s1"), Says::NotMade);
+        let third = kept_of(3, Some(2), seen("s1"), Says::Made);
+        let fourth = kept_of(4, Some(3), seen("s1"), Says::NotMade);
+        let store = FakeCorrectionStore::holding_unread(
+            vec![first.clone(), third.clone(), fourth.clone()],
+            vec![unread.clone()],
+        );
+
+        let (read, damaged) = read_corrections(&store).expect("the read goes on");
+
+        assert_eq!(read.chain(&commit(3)), &[first]);
+        let located: Vec<(String, String)> = damaged
+            .files()
+            .iter()
+            .map(|file| (file.location().to_owned(), file.reason().to_owned()))
+            .collect();
+        let entry = |item: &KeptCorrection, reason: &str| {
+            (store.correction_location(item.key()), reason.to_owned())
+        };
+        assert_eq!(
+            located,
+            vec![
+                entry(&unread, "cut short"),
+                entry(&third, FOLLOWS_UNREAD),
+                entry(&fourth, FOLLOWS_UNREAD),
+            ]
+        );
     }
 }

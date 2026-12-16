@@ -12,9 +12,9 @@ use crate::app::ports::hook::{
     SightingRecord, SightingStore, WorkingDir,
 };
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, IdSource,
-    KindReader, KindSource, LabelStore, PutOutcome, SourceError, StoreError, TraitReader,
-    TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
+    AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, Found,
+    IdSource, KindReader, KindSource, LabelStore, PutOutcome, RecordOutcome, SourceError,
+    StoreError, TraitReader, TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
 };
 use crate::domain::classify::AgentName;
 use crate::domain::commit::{Candidate, ShortHash};
@@ -27,6 +27,7 @@ use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
 use crate::domain::time::Timestamp;
+use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
 
 /// Locks `mutex`. A double that panicked in another test thread left the data
 /// consistent, so the guard is taken from a poisoned lock too.
@@ -44,9 +45,29 @@ pub(crate) struct FakeStore {
     puts: AtomicU64,
     fail_on_put: Option<u64>,
     fail_on_all: bool,
+    damaged: Damaged,
+    /// How many times `all` was asked.
+    reads: AtomicU64,
+}
+
+/// A damaged file, as a store reports one.
+pub(crate) fn damaged_file(location: &str) -> DamagedFile {
+    DamagedFile::new(location.to_owned(), "told to be damaged".to_owned())
 }
 
 impl FakeStore {
+    /// A store that reports `files` as damaged beside what it holds.
+    pub(crate) fn with_damaged(files: &[&str]) -> Self {
+        let mut damaged = Damaged::default();
+        for location in files {
+            damaged.push(damaged_file(location));
+        }
+        Self {
+            damaged,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn failing_on_put(number: u64) -> Self {
         Self {
             fail_on_put: Some(number),
@@ -73,6 +94,11 @@ impl FakeStore {
         locked(&self.stored)
             .get(key)
             .map(|(_, envelope)| envelope.clone())
+    }
+
+    /// How many times every observation was read.
+    pub(crate) fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -106,14 +132,18 @@ impl FactStore for FakeStore {
         }
     }
 
-    fn all(&self) -> Result<Vec<Observation>, StoreError> {
+    fn all(&self) -> Result<Found<Observation>, StoreError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         if self.fail_on_all {
             return Err(failure());
         }
-        Ok(locked(&self.stored)
-            .values()
-            .map(|(observation, _)| observation.clone())
-            .collect())
+        Ok(Found::new(
+            locked(&self.stored)
+                .values()
+                .map(|(observation, _)| observation.clone())
+                .collect(),
+            self.damaged.clone(),
+        ))
     }
 }
 
@@ -126,13 +156,36 @@ pub(crate) struct Recorded {
     pub(crate) fields: Vec<FactField>,
 }
 
-/// A differing log over a list.
+/// A differing log over a list, which keeps one record of a difference
+/// received again, as the one of the files does: two records are the same
+/// difference when the fact received is the same, whatever its id and its time
+/// of receipt.
 #[derive(Default)]
 pub(crate) struct FakeDiffering {
     records: Mutex<Vec<Recorded>>,
+    damaged: Damaged,
+    /// How many times `received` was asked.
+    reads: AtomicU64,
 }
 
 impl FakeDiffering {
+    /// How many times every record was read.
+    pub(crate) fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// A log that reports `files` as damaged beside what it holds.
+    pub(crate) fn with_damaged(files: &[&str]) -> Self {
+        let mut damaged = Damaged::default();
+        for location in files {
+            damaged.push(damaged_file(location));
+        }
+        Self {
+            damaged,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn records(&self) -> Vec<Recorded> {
         locked(&self.records).clone()
     }
@@ -145,21 +198,32 @@ impl DifferingLog for FakeDiffering {
         envelope: &Envelope,
         stored: ObservationId,
         fields: &NonEmpty<FactField>,
-    ) -> Result<(), StoreError> {
-        locked(&self.records).push(Recorded {
+    ) -> Result<RecordOutcome, StoreError> {
+        let mut records = locked(&self.records);
+        if records
+            .iter()
+            .any(|kept| kept.received.fact() == received.fact() && kept.stored == stored)
+        {
+            return Ok(RecordOutcome::AlreadyThere);
+        }
+        records.push(Recorded {
             received: received.clone(),
             envelope: envelope.clone(),
             stored,
             fields: fields.as_slice().to_vec(),
         });
-        Ok(())
+        Ok(RecordOutcome::New)
     }
 
-    fn received(&self) -> Result<Vec<Observation>, StoreError> {
-        Ok(locked(&self.records)
-            .iter()
-            .map(|record| record.received.clone())
-            .collect())
+    fn received(&self) -> Result<Found<Observation>, StoreError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(Found::new(
+            locked(&self.records)
+                .iter()
+                .map(|record| record.received.clone())
+                .collect(),
+            self.damaged.clone(),
+        ))
     }
 }
 
@@ -245,15 +309,15 @@ impl UnreadableLog for FakeUnreadable {
         Ok(())
     }
 
-    fn count(&self) -> Result<u64, StoreError> {
+    fn count(&self) -> Result<UnreadableCounts, StoreError> {
         if self.fail {
             return Err(failure());
         }
-        let mut count: u64 = 0;
-        for _ in locked(&self.records).iter() {
-            count = count.saturating_add(1);
+        let mut counts = UnreadableCounts::default();
+        for (input, _) in locked(&self.records).iter() {
+            counts.add(input.session());
         }
-        Ok(count)
+        Ok(counts)
     }
 }
 
@@ -611,9 +675,22 @@ pub(crate) struct FakeSightingStore {
     apart: Mutex<Vec<(CommitSighting, Vec<SightingField>)>>,
     adapters: Mutex<Vec<AdapterId>>,
     calls: AtomicU64,
+    damaged: Damaged,
 }
 
 impl FakeSightingStore {
+    /// A store that reports `files` as damaged beside what it holds.
+    pub(crate) fn with_damaged(files: &[&str]) -> Self {
+        let mut damaged = Damaged::default();
+        for location in files {
+            damaged.push(damaged_file(location));
+        }
+        Self {
+            damaged,
+            ..Self::default()
+        }
+    }
+
     /// A store that holds `records` as they are given, without looking at their
     /// identities.
     pub(crate) fn holding(records: Vec<SightingRecord>) -> Self {
@@ -703,12 +780,15 @@ impl SightingStore for FakeSightingStore {
         Ok(())
     }
 
-    fn sightings(&self) -> Result<Vec<SightingRecord>, StoreError> {
+    fn sightings(&self) -> Result<Found<SightingRecord>, StoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(locked(&self.records)
-            .iter()
-            .map(|(first, later)| SightingRecord::new(first.clone(), later.clone()))
-            .collect())
+        Ok(Found::new(
+            locked(&self.records)
+                .iter()
+                .map(|(first, later)| SightingRecord::new(first.clone(), later.clone()))
+                .collect(),
+            self.damaged.clone(),
+        ))
     }
 }
 
@@ -728,6 +808,8 @@ pub(crate) struct FakeCorrectionStore {
     failing_from_read: Option<u64>,
     /// The read, counted from 0, from which every read finds none.
     forgetting_from_read: Option<u64>,
+    /// What every read finds in a file it cannot read.
+    unread: Vec<KeptCorrection>,
 }
 
 impl FakeCorrectionStore {
@@ -735,6 +817,18 @@ impl FakeCorrectionStore {
     pub(crate) fn holding(kept: Vec<KeptCorrection>) -> Self {
         Self {
             kept: Mutex::new(kept),
+            ..Self::default()
+        }
+    }
+
+    /// A store that holds `kept` and `unread`, and whose every read finds each of
+    /// `unread` in a file it cannot read.
+    pub(crate) fn holding_unread(kept: Vec<KeptCorrection>, unread: Vec<KeptCorrection>) -> Self {
+        let mut all = kept;
+        all.extend(unread.iter().cloned());
+        Self {
+            kept: Mutex::new(all),
+            unread,
             ..Self::default()
         }
     }
@@ -812,9 +906,23 @@ pub(crate) struct FakeLabelStore {
     forgetting_from_read: Option<u64>,
     /// Every put fails, and keeps nothing.
     failing_put: bool,
+    /// What every read finds in a file it cannot read.
+    unread: Vec<KeptLabel>,
 }
 
 impl FakeLabelStore {
+    /// A store that holds `kept` and `unread`, and whose every read finds each of
+    /// `unread` in a file it cannot read.
+    pub(crate) fn holding_unread(kept: Vec<KeptLabel>, unread: Vec<KeptLabel>) -> Self {
+        let mut all = kept;
+        all.extend(unread.iter().cloned());
+        Self {
+            kept: Mutex::new(all),
+            unread,
+            ..Self::default()
+        }
+    }
+
     /// A store that holds `ahead`, and that the first read does not see: another
     /// command wrote it after that read.
     pub(crate) fn racing(ahead: KeptLabel) -> Self {
@@ -888,19 +996,31 @@ impl LabelStore for FakeLabelStore {
         Ok(PutOutcome::Created)
     }
 
-    fn labels(&self) -> Result<Vec<KeptLabel>, StoreError> {
+    fn labels(&self) -> Result<Found<KeptLabel>, StoreError> {
         let read = self.reads.fetch_add(1, Ordering::SeqCst);
         if self.failing_from_read.is_some_and(|from| read >= from) {
             return Err(failure());
         }
         if self.forgetting_from_read.is_some_and(|from| read >= from) {
-            return Ok(Vec::new());
+            return Ok(Found::intact(Vec::new()));
         }
         let mut seen = locked(&self.kept).clone();
         if read == 0 {
             seen.retain(|held| !self.hidden_from_first_read.contains(held));
         }
-        Ok(seen)
+        seen.retain(|held| !self.unread.contains(held));
+        let mut damaged = Damaged::default();
+        for held in &self.unread {
+            damaged.push(DamagedFile::new(
+                self.label_location(held.key()),
+                "cut short".to_owned(),
+            ));
+        }
+        Ok(Found::new(seen, damaged))
+    }
+
+    fn label_location(&self, key: &LabelKey) -> String {
+        format!("labels/{}.json", key.to_hex())
     }
 }
 
@@ -959,18 +1079,30 @@ impl CorrectionStore for FakeCorrectionStore {
         Ok(PutOutcome::Created)
     }
 
-    fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError> {
+    fn corrections(&self) -> Result<Found<KeptCorrection>, StoreError> {
         let read = self.reads.fetch_add(1, Ordering::SeqCst);
         if self.failing_from_read.is_some_and(|from| read >= from) {
             return Err(failure());
         }
         if self.forgetting_from_read.is_some_and(|from| read >= from) {
-            return Ok(Vec::new());
+            return Ok(Found::intact(Vec::new()));
         }
         let mut seen = locked(&self.kept).clone();
         if read == 0 {
             seen.retain(|held| !self.hidden_from_first_read.contains(held));
         }
-        Ok(seen)
+        seen.retain(|held| !self.unread.contains(held));
+        let mut damaged = Damaged::default();
+        for held in &self.unread {
+            damaged.push(DamagedFile::new(
+                self.correction_location(held.key()),
+                "cut short".to_owned(),
+            ));
+        }
+        Ok(Found::new(seen, damaged))
+    }
+
+    fn correction_location(&self, key: &CorrectionKey) -> String {
+        format!("corrections/{}.json", key.to_hex())
     }
 }

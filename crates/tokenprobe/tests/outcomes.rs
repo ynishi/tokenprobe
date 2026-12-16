@@ -463,7 +463,11 @@ fn each_commit_gets_its_state_and_the_parts_add_up_to_the_report() {
 #[test]
 fn with_rules_the_commits_of_each_state_are_counted_by_the_kind_of_their_run() {
     let (ledger, repo, definition) = built("kinds");
-    document(&in_ledger(&ledger, true, &["label", SESSION_B, "fix"]));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_B, "fix"],
+    ));
     let doc = document(&in_ledger(
         &ledger,
         true,
@@ -473,7 +477,7 @@ fn with_rules_the_commits_of_each_state_are_counted_by_the_kind_of_their_run() {
             text_of(&definition),
             "--repository",
             text_of(&repo.dir),
-            "--classes-template",
+            "--rules-template",
             "conventional",
         ],
     ));
@@ -531,6 +535,79 @@ fn with_rules_the_commits_of_each_state_are_counted_by_the_kind_of_their_run() {
         ],
     ));
     assert_eq!(without["kinds"], Value::Null);
+}
+
+#[test]
+fn rules_read_from_a_file_judge_as_the_template_of_the_same_text_does() {
+    let (ledger, repo, definition) = built("rules_file");
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_B, "fix"],
+    ));
+    let rules = fresh_dir("rules_file_text").join("rules.json");
+    fs::write(&rules, tokenprobe::infra::classes::CONVENTIONAL).expect("written");
+    let judge = |option: &str, value: &str| {
+        document(&in_ledger(
+            &ledger,
+            true,
+            &[
+                "outcomes",
+                "--definition",
+                text_of(&definition),
+                "--repository",
+                text_of(&repo.dir),
+                option,
+                value,
+            ],
+        ))
+    };
+    let from_file = judge("--rules", text_of(&rules));
+    let from_template = judge("--rules-template", "conventional");
+    assert_eq!(from_file["kinds"], from_template["kinds"]);
+    assert_eq!(from_file["kinds"]["rules"]["id"], "conventional");
+    assert_eq!(from_file["damaged_files"]["count"], 0);
+}
+
+#[test]
+fn a_damaged_file_is_counted_beside_the_figures_in_the_text_and_the_json() {
+    let (ledger, repo, definition) = built("damaged");
+    let arguments = [
+        "outcomes",
+        "--definition",
+        text_of(&definition),
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    let before = document(&in_ledger(&ledger, true, &arguments));
+    assert_eq!(before["damaged_files"]["count"], 0);
+    let mut pending = vec![ledger.join("facts")];
+    let mut damaged = None;
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if damaged.is_none() {
+                fs::write(&path, "{").expect("damaged");
+                damaged = Some(path);
+            }
+        }
+    }
+    assert!(damaged.is_some());
+    let after = document(&in_ledger(&ledger, true, &arguments));
+    assert_eq!(after["damaged_files"]["count"], 1);
+    let path = after["damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("facts/"), "{path}");
+    let text = in_ledger(&ledger, false, &arguments);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    assert!(
+        text.stdout.lines().any(|line| line == "damaged files: 1"),
+        "{}",
+        text.stdout
+    );
 }
 
 #[test]
@@ -674,7 +751,11 @@ fn the_text_names_the_definition_the_time_and_each_commits_basis() {
 #[test]
 fn with_rules_the_text_shows_the_figures_of_each_kind_by_the_state_of_its_runs() {
     let (ledger, repo, definition) = built("kinds_text");
-    document(&in_ledger(&ledger, true, &["label", SESSION_B, "fix"]));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_B, "fix"],
+    ));
     let run = in_ledger(
         &ledger,
         false,
@@ -684,7 +765,7 @@ fn with_rules_the_text_shows_the_figures_of_each_kind_by_the_state_of_its_runs()
             text_of(&definition),
             "--repository",
             text_of(&repo.dir),
-            "--classes-template",
+            "--rules-template",
             "conventional",
         ],
     );
@@ -818,22 +899,11 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
     )
     .expect("written");
 
-    let cases: [(&[&str], &str); 7] = [
+    let cases: [(&[&str], &str); 5] = [
         (&["outcomes", "--definition", text_of(&wrong)], "estimates"),
         (
             &["outcomes", "--definition", text_of(&missing)],
             "missing.json",
-        ),
-        (&["outcomes"], "--definition"),
-        (
-            &[
-                "outcomes",
-                "--definition",
-                text_of(&wrong),
-                "--template",
-                "tag",
-            ],
-            "--definition",
         ),
         (
             &["outcomes", "--template", "tag", "--github", "not-a-name"],
@@ -844,22 +914,57 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
             "price table",
         ),
         (
-            &[
-                "outcomes",
-                "--template",
-                "tag",
-                "--classes",
-                text_of(&rules),
-            ],
+            &["outcomes", "--template", "tag", "--rules", text_of(&rules)],
             "names no member",
         ),
     ];
     for (arguments, about) in cases {
         let line = failure(&in_ledger(&absent, false, arguments)).to_owned();
-        // The error is about what was written, not that there is no ledger,
+        // The error is about what was written, not that this is not a ledger,
         // and no ledger is made.
         assert!(line.contains(about), "{arguments:?}: {line}");
-        assert!(!line.contains("no ledger"), "{arguments:?}: {line}");
+        assert!(!line.contains("not a ledger"), "{arguments:?}: {line}");
         assert!(!absent.exists(), "{arguments:?}");
     }
+}
+
+#[test]
+fn the_definition_and_the_template_are_one_choice_the_parser_enforces() {
+    let dir = fresh_dir("choice");
+    let wrong = dir.join("wrong.json");
+    let cases: [&[&str]; 2] = [
+        &["outcomes"],
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&wrong),
+            "--template",
+            "tag",
+        ],
+    ];
+    for arguments in cases {
+        let run = in_ledger(&dir.join("absent"), false, arguments);
+        assert_eq!(run.code, Some(2), "{arguments:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("--definition"), "{}", run.stderr);
+        assert!(run.stderr.contains("--template"), "{}", run.stderr);
+    }
+    assert!(!dir.join("absent").exists());
+}
+
+#[test]
+fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
+    let dir = fresh_dir("not_a_ledger");
+    let absent = dir.join("absent");
+    let empty = dir.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    for path in [&absent, &empty] {
+        let line = failure(&in_ledger(path, false, &["outcomes", "--template", "tag"])).to_owned();
+        assert!(
+            line.contains(&format!("{} is not a ledger", text_of(path))),
+            "{line}"
+        );
+    }
+    assert!(!absent.exists());
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
 }

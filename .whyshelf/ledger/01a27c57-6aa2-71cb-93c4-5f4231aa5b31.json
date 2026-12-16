@@ -1,0 +1,170 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797382433337,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "ff7ce216282f93bd2fb941aa88515d9dfe7d5f7d",
+      "hash": "sha256:7586c4ca0cf2efc3049e96d9c53c17810ecd3ad5c1356447ddfc47ed3fb0205e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aae98b9dd06"
+    },
+    {
+      "address": "0484ad31aaaf85d71bbcfd035876108d100e03c6",
+      "hash": "sha256:935743a110192cb669767c370246da279bbcbd133853ab0240862ff4c59a568b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaffb0673d8"
+    },
+    {
+      "address": "b9095a2290184948a48c4eff7891b3ba08930bab",
+      "hash": "sha256:dcc181953318a8971367bd15d2e36bacd2634412f7f6c47542d8c6be8e8629ab",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab08d498646"
+    },
+    {
+      "address": "0b17ca9f92dabdf58939194c01ef0ffd6840dc90",
+      "hash": "sha256:9fc373dda9e7f47be81e9ad8fd2756fbde5d3fa81bd4a9129ee4d5ec92c4c76e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "19"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab2e1bc2acb"
+    },
+    {
+      "address": "9c84bb0669f8cf0fb6f5c14cc8afcbb9f3f92eac",
+      "hash": "sha256:dd7f683e269948fc98ccef020e4b1efc552221fa75e82d0fc8d11a7f764a24df",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "20"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab3adfc8f09"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "008d150f072599fd50d9c875109ba12ff3ef6fbe",
+      "hash": "sha256:b7d715d3f15f51872af0b90192e2fdeea0a0a7db2952da89f4a1d2b0c3e86967",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "32"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abf89ff295e"
+    }
+  ],
+  "id": "01a27c57-6aa2-71cb-93c4-5f4231aa5b31",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer decision 2026-12-15: the proposals of the review before 0.1.0 are taken, cvr is not supported, 0.1.0 is the first format (#117)",
+  "revision": "57393ee9de39938d46f6379f6389f3915812447a",
+  "seen": "sha256:7eb27936c5f0933b11153ae626d311b41dd892af512e7fc0777ae5c6cc4a9b7b",
+  "seen_address": "93e04f20bc78ee0743da04dbc122d4079bbcc703",
+  "subject": "01a26e98-7652-7289-976c-6b7a64ff4359",
+  "v": 1,
+  "verb": "approve"
+}

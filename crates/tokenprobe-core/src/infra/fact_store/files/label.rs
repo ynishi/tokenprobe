@@ -20,21 +20,22 @@
 //!   say whether they make one chain ([`Labels::new`] does). The name follows
 //!   from the session and the label followed alone, through one text and one
 //!   digest.
-//! - A file is read only under the name of what it holds. A stray entry and a
-//!   file under another name are [`StoreError::Unreadable`], never skipped; a
-//!   temporary file is skipped.
+//! - A file is read only under the name of what it holds. A stray entry is
+//!   [`StoreError::Unreadable`], never skipped; a file that cannot be read or is
+//!   under another name is returned beside the labels as a damaged file and the
+//!   walk goes on (ADR-85); a temporary file is skipped.
 //!
 //! [`Labels::new`]: crate::domain::label::Labels::new
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::app::ports::{AdapterId, LabelStore, PutOutcome, StoreError};
+use crate::app::ports::{AdapterId, Found, LabelStore, PutOutcome, StoreError};
 use crate::domain::ids::SessionId;
 use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
+use crate::domain::uncounted::Damaged;
 
 use super::{
     DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, io_at, label_dto, list, write_once,
@@ -63,24 +64,23 @@ impl LabelStore for FileLedger {
         }
     }
 
-    fn labels(&self) -> Result<Vec<KeptLabel>, StoreError> {
-        let directories = match list(&self.labels_root(), Level::Directories) {
-            Ok(directories) => directories,
-            // Nothing was written yet: there is no label.
-            Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(error),
-        };
+    fn labels(&self) -> Result<Found<KeptLabel>, StoreError> {
+        // Nothing written yet is no directory, and no label.
         let mut found = Vec::new();
-        for directory in directories {
+        let mut damaged = Damaged::default();
+        for directory in list(&self.labels_root(), Level::Directories)? {
             for entry in list(&directory.path, Level::Files)? {
                 if entry.kind == EntryKind::Document {
-                    found.push(self.read_label_file(&entry.path)?);
+                    let read = self.read_label_file(&entry.path);
+                    found.extend(self.kept(read, &entry.path, &mut damaged));
                 }
             }
         }
-        Ok(found)
+        Ok(Found::new(found, damaged))
+    }
+
+    fn label_location(&self, key: &LabelKey) -> String {
+        self.relative(&self.label_slot(key).file)
     }
 }
 

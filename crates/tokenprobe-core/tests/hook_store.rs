@@ -163,6 +163,28 @@ fn assert_unreadable<T: std::fmt::Debug>(result: Result<T, StoreError>, case: &s
     }
 }
 
+/// The sightings the ledger holds, read with no damaged file.
+fn sightings_of(ledger: &FileLedger) -> Vec<SightingRecord> {
+    let (records, damaged) = ledger.sightings().expect("read").into_parts();
+    assert!(damaged.is_empty(), "{damaged:?}");
+    records
+}
+
+/// What the read of the sightings makes of damaged files: it goes on, reads
+/// `readable` sightings and tells `damaged` files beside them, each with a reason
+/// (ADR-85).
+fn assert_damaged(ledger: &FileLedger, readable: usize, damaged: u64, case: &str) {
+    let read = ledger
+        .sightings()
+        .unwrap_or_else(|error| panic!("{case}: the read stopped: {error:?}"));
+    assert_eq!(read.items().len(), readable, "{case}");
+    assert_eq!(read.damaged().count(), damaged, "{case}");
+    for file in read.damaged().files() {
+        assert!(file.location().starts_with("sightings/v1/"), "{case}");
+        assert!(!file.reason().is_empty(), "{case}");
+    }
+}
+
 /// Runs `work` in `threads` threads that start together.
 fn at_once<T: Send>(threads: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
     let barrier = Barrier::new(threads);
@@ -458,7 +480,7 @@ fn opening_makes_no_place_for_marks_and_sightings_and_reading_there_finds_nothin
     assert!(!dir.join("sightings").exists());
 
     assert_eq!(ledger.mark(&key("toolu_01")).expect("looked for"), None);
-    assert!(ledger.sightings().expect("read").is_empty());
+    assert!(sightings_of(&ledger).is_empty());
 
     // Reading made none either, and the first write of each makes its own.
     assert!(!dir.join("marks").exists());
@@ -692,7 +714,7 @@ fn a_sighting_is_one_file_named_from_its_identity_and_is_read_back() {
         .into_iter()
         .map(|(_, sighting)| SightingRecord::new(sighting, vec![]))
         .collect();
-    assert_eq!(ledger.sightings().expect("read"), expected);
+    assert_eq!(sightings_of(&ledger), expected);
 }
 
 #[test]
@@ -758,7 +780,7 @@ fn a_sighting_set_apart_is_kept_whole_and_is_read_as_a_later_one_of_its_first() 
     assert_eq!(text_of(&named), apart_text);
     assert_eq!(fs::read(&first_file).expect("read"), before);
     assert_eq!(
-        ledger.sightings().expect("read"),
+        sightings_of(&ledger),
         vec![SightingRecord::new(golden_no_mark(), vec![golden_apart()])]
     );
 }
@@ -785,7 +807,7 @@ fn a_sighting_identified_by_its_content_set_apart_is_put_under_the_same_rule() {
     );
     assert!(named.is_file(), "{}", named.display());
     assert_eq!(
-        ledger.sightings().expect("read"),
+        sightings_of(&ledger),
         vec![SightingRecord::new(first, vec![later])]
     );
 }
@@ -823,7 +845,7 @@ fn a_sighting_set_apart_for_an_identity_with_no_first_one_is_refused_and_nothing
     }
     assert!(!dir.join("sightings").exists());
     // What was refused left the store readable.
-    assert!(ledger.sightings().expect("read").is_empty());
+    assert!(sightings_of(&ledger).is_empty());
 }
 
 #[test]
@@ -840,7 +862,8 @@ fn a_later_sighting_is_taken_by_the_use_case_that_reads_the_sightings_back() {
         .put_sighting(&golden_unidentified(), &adapter())
         .expect("put");
 
-    let kept = read_sightings(&ledger).expect("read back");
+    let (kept, damaged) = read_sightings(&ledger).expect("read back");
+    assert!(damaged.is_empty());
 
     // Two sightings, one of which differs in the end and the span from its later one.
     let differing: Vec<Differing> = kept
@@ -1040,7 +1063,7 @@ fn every_value_is_read_back_and_written_again_as_the_same_files() {
     for mark in &marks {
         assert_eq!(ledger.mark(mark.key()).expect("read"), Some(mark.clone()));
     }
-    let records = ledger.sightings().expect("read");
+    let records = sightings_of(&ledger);
     let mut read_first: Vec<_> = records
         .iter()
         .cloned()
@@ -1121,7 +1144,7 @@ fn the_fields_a_later_value_differs_in_are_written_in_the_order_of_the_compariso
         json_of(&apart_file)["differing_fields"],
         serde_json::json!(["run", "call", "end", "span"])
     );
-    assert_eq!(ledger.sightings().expect("read").len(), 1);
+    assert_eq!(sightings_of(&ledger).len(), 1);
 }
 
 // ---- the golden files ---------------------------------------------------------------
@@ -1225,7 +1248,7 @@ fn each_golden_file_is_read_back_as_the_value_it_holds_whatever_the_writer_write
         let (dir, ledger) = opened(&format!("golden_read_{name}"));
         place(&identified_path(&dir, "toolu_01"), golden);
         assert_eq!(
-            ledger.sightings().expect("read"),
+            sightings_of(&ledger),
             vec![SightingRecord::new(sighting, vec![])],
             "{name}"
         );
@@ -1233,7 +1256,7 @@ fn each_golden_file_is_read_back_as_the_value_it_holds_whatever_the_writer_write
     let (dir, ledger) = opened("golden_read_unidentified");
     place(&unidentified_path(&dir, UNIDENTIFIED), UNIDENTIFIED);
     assert_eq!(
-        ledger.sightings().expect("read"),
+        sightings_of(&ledger),
         vec![SightingRecord::new(golden_unidentified(), vec![])]
     );
 
@@ -1247,7 +1270,7 @@ fn each_golden_file_is_read_back_as_the_value_it_holds_whatever_the_writer_write
     );
     place(&named, SIGHTING_APART);
     assert_eq!(
-        ledger.sightings().expect("read"),
+        sightings_of(&ledger),
         vec![SightingRecord::new(golden_no_mark(), vec![golden_apart()])]
     );
 }
@@ -1490,31 +1513,45 @@ fn broken_sightings() -> Vec<(&'static str, String)> {
 }
 
 #[test]
-fn a_sighting_file_that_cannot_be_read_is_unreadable_however_it_is_reached() {
+fn a_sighting_file_that_cannot_be_read_costs_one_sighting_and_is_told_beside_the_rest() {
     let cases = broken_sightings();
     assert_eq!(cases.len(), 21);
     for (number, (name, text)) in cases.into_iter().enumerate() {
         let (dir, ledger) = opened(&format!("broken_sighting_{number}"));
         place(&identified_path(&dir, "toolu_01"), &text);
 
-        assert_unreadable(ledger.sightings(), name);
+        assert_damaged(&ledger, 0, 1, name);
+        // A put that finds its name taken still refuses to take that file for the
+        // sighting: only a walk goes on past it.
         assert_unreadable(ledger.put_sighting(&golden_journals(), &adapter()), name);
     }
 }
 
 #[test]
-fn a_sighting_file_under_the_wrong_name_is_unreadable() {
+fn a_sighting_file_under_the_wrong_name_is_a_damaged_file() {
     let (dir, ledger) = opened("sighting_other_name");
     place(&identified_path(&dir, "toolu_02"), NO_MARK);
-    assert_unreadable(ledger.sightings(), "a sighting under another call's name");
+    assert_damaged(&ledger, 0, 1, "a sighting under another call's name");
 
     let (dir, ledger) = opened("sighting_other_content_name");
     let wrong = first_path(&sightings_root(&dir), &sha256_hex(content_of(UNIDENTIFIED)));
     place(&wrong, UNIDENTIFIED);
-    assert_unreadable(
-        ledger.sightings(),
+    assert_damaged(
+        &ledger,
+        0,
+        1,
         "a sighting under the digest of its content alone",
     );
+}
+
+#[test]
+fn a_damaged_sighting_beside_a_good_one_does_not_stop_the_read() {
+    let (dir, ledger) = opened("sighting_beside_damaged");
+    ledger
+        .put_sighting(&golden_no_mark(), &adapter())
+        .expect("put");
+    place(&identified_path(&dir, "toolu_02"), "{\"v\":1");
+    assert_damaged(&ledger, 1, 1, "a damaged sighting beside a good one");
 }
 
 /// A later sighting, as the file of one holds it: the members of `text`, a
@@ -1608,26 +1645,25 @@ fn a_later_sighting_that_cannot_be_read_is_unreadable_and_one_that_can_is_not() 
         place(&identified_path(&dir, "toolu_01"), NO_MARK);
         place(&apart_file(&dir, &text), &text);
 
-        let read = ledger.sightings();
-
         if readable {
-            let records = read.expect(name);
+            let records = sightings_of(&ledger);
             let (_, later) = the_only(records).into_parts();
             assert_eq!(later.len(), 1, "{name}");
         } else {
-            assert_unreadable(read, name);
+            // The later one is the damaged file; the first one is read.
+            assert_damaged(&ledger, 1, 1, name);
         }
     }
 }
 
 #[test]
-fn a_later_sighting_under_the_wrong_name_or_with_no_first_one_is_unreadable() {
+fn a_later_sighting_under_the_wrong_name_or_with_no_first_one_is_a_damaged_file() {
     let text = as_apart(NO_MARK, r#"["end"]"#);
 
     // No first sighting is kept for it.
     let (dir, ledger) = opened("later_sighting_no_first");
     place(&apart_file(&dir, &text), &text);
-    assert_unreadable(ledger.sightings(), "a later sighting with no first one");
+    assert_damaged(&ledger, 0, 1, "a later sighting with no first one");
 
     // Under a content digest that is not its own.
     let (dir, ledger) = opened("later_sighting_other_content");
@@ -1638,8 +1674,10 @@ fn a_later_sighting_under_the_wrong_name_or_with_no_first_one_is_unreadable() {
         &repeated('0', 64),
     );
     place(&wrong, &text);
-    assert_unreadable(
-        ledger.sightings(),
+    assert_damaged(
+        &ledger,
+        1,
+        1,
         "a later sighting under another content's name",
     );
 
@@ -1652,10 +1690,7 @@ fn a_later_sighting_under_the_wrong_name_or_with_no_first_one_is_unreadable() {
         &sha256_hex(content_of(&text)),
     );
     place(&wrong, &text);
-    assert_unreadable(
-        ledger.sightings(),
-        "a later sighting under another identity",
-    );
+    assert_damaged(&ledger, 1, 1, "a later sighting under another identity");
 }
 
 /// Where a stray entry goes in the directory of a ledger.
@@ -1760,11 +1795,11 @@ fn temporary_files_in_every_root_stay_unread_and_stop_no_write() {
     }
 
     // None is read, and none is an error.
-    assert!(ledger.all().expect("facts").is_empty());
-    assert!(ledger.received().expect("differing").is_empty());
-    assert_eq!(ledger.count().expect("unreadable"), 0);
+    assert!(ledger.all().expect("facts").items().is_empty());
+    assert!(ledger.received().expect("differing").items().is_empty());
+    assert_eq!(ledger.count().expect("unreadable").total(), 0);
     assert_eq!(ledger.mark(&key("toolu_01")).expect("a mark"), None);
-    assert!(ledger.sightings().expect("sightings").is_empty());
+    assert!(ledger.sightings().expect("sightings").items().is_empty());
 
     // None stops a write that goes in its directory.
     let digest = InputDigest::from_hex(&repeated('f', 64)).expect("a digest");
@@ -1792,14 +1827,14 @@ fn temporary_files_in_every_root_stay_unread_and_stop_no_write() {
     for temporary in &left {
         assert!(temporary.exists(), "{}", temporary.display());
     }
-    assert_eq!(ledger.count().expect("unreadable"), 1);
+    assert_eq!(ledger.count().expect("unreadable").total(), 1);
     assert_eq!(
         ledger.mark(&key("toolu_01")).expect("a mark"),
         Some(golden_mark())
     );
     assert_eq!(
-        ledger.sightings().expect("sightings"),
-        vec![SightingRecord::new(golden_no_mark(), vec![golden_apart()])]
+        ledger.sightings().expect("sightings").items(),
+        [SightingRecord::new(golden_no_mark(), vec![golden_apart()])]
     );
 }
 

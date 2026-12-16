@@ -593,6 +593,29 @@ fn a_hash_that_is_not_a_full_hash_is_refused_before_the_ledger_is_opened() {
 }
 
 #[test]
+fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
+    let parent = fresh_dir("not_a_ledger");
+    let absent = parent.join("absent");
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    for path in [&absent, &empty] {
+        let commit = hash('1');
+        let run = in_ledger(
+            path,
+            true,
+            &["correct", "made", commit.as_str(), "--session", SESSION_A],
+        );
+        let line = failure(&run);
+        let named = path.to_str().expect("a text path");
+        assert!(line.contains(&format!("{named} is not a ledger")), "{line}");
+    }
+    // The directory that was not there is not made, and the empty one stays so:
+    // the command is a writing one, and still opens to read first.
+    assert!(!absent.exists());
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+#[test]
 fn a_correction_that_a_run_did_not_make_a_commit_needs_something_that_says_it_did() {
     let ledger = ledger_of("no_such_link");
     let run = correct(&ledger, "not-made", '1', SESSION_B, None);
@@ -634,7 +657,7 @@ fn corrections_that_are_not_one_chain_stop_links_and_correct_and_name_what_to_mo
 }
 
 #[test]
-fn a_correction_file_that_cannot_be_read_stops_links_and_names_the_file() {
+fn a_correction_file_that_cannot_be_read_is_a_damaged_file_and_links_goes_on() {
     let ledger = ledger_of("unreadable");
     let said = document(&correct(&ledger, "made", '1', SESSION_A, None));
     let key = said["correction"]["key"]
@@ -643,9 +666,72 @@ fn a_correction_file_that_cannot_be_read_stops_links_and_names_the_file() {
         .to_owned();
     let path = correction_path(&ledger, &key);
     fs::write(&path, "{").expect("damaged");
-    let run = in_ledger(&ledger, true, &["links"]);
-    let line = failure(&run);
-    assert!(line.contains(&key), "{line}");
+
+    // `links` answers as it does for any ledger, and the file is named beside the
+    // figures: the correction it held is not counted.
+    let doc = document(&in_ledger(&ledger, true, &["links"]));
+    assert_eq!(number(&doc["damaged_files"]["count"]), 1, "{doc}");
+    let files = doc["damaged_files"]["files"].as_array().expect("a list");
+    assert_eq!(files.len(), 1, "{doc}");
+    let named = files[0]["path"].as_str().expect("a path");
+    assert!(named.contains(&key), "{named}");
+    assert!(!named.starts_with('/'), "relative to the ledger: {named}");
+    assert!(
+        files[0]["reason"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{doc}"
+    );
+    // What the correction said is not counted: the rule's record stands.
+    assert_eq!(number(&doc["share"]["record"]["count"]), 2);
+    assert_eq!(number(&doc["unreadable_records"]), 0);
+
+    // The text says it too, as a count and then the file with its reason.
+    let text = in_ledger(&ledger, false, &["links"]);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    assert!(lines.contains(&"damaged files: 1"), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("  ") && line.contains(&key)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_correction_that_follows_one_that_cannot_be_read_is_counted_with_it_and_links_goes_on() {
+    let ledger = ledger_of("unreadable_in_chain");
+    let first = document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
+    let second = document(&correct(&ledger, "not-made", '1', SESSION_A, Some(AGENT_A)));
+    let third = document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
+    let key = |doc: &Value| doc["correction"]["key"].as_str().expect("a key").to_owned();
+    fs::write(correction_path(&ledger, &key(&second)), "{").expect("damaged");
+
+    let doc = document(&in_ledger(&ledger, true, &["links", "--estimates"]));
+    // The damaged correction and the one that follows it are both counted.
+    assert_eq!(number(&doc["damaged_files"]["count"]), 2, "{doc}");
+    let named: Vec<&str> = doc["damaged_files"]["files"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|file| file["path"].as_str().expect("a path"))
+        .collect();
+    assert!(named[0].contains(&key(&second)), "{named:?}");
+    assert!(named[1].contains(&key(&third)), "{named:?}");
+    let reason = doc["damaged_files"]["files"][1]["reason"]
+        .as_str()
+        .expect("a reason");
+    assert!(
+        reason.contains("follows a correction that cannot be read"),
+        "{reason}"
+    );
+    // The first correction stands, and decides the commit.
+    let link = item(&doc, "links", '1');
+    assert_eq!(link["made_by"], "correction");
+    let chain = link["corrections"].as_array().expect("a list");
+    assert_eq!(chain.len(), 1, "{doc}");
+    assert_eq!(chain[0]["key"], key(&first));
 }
 
 // ---- the text ---------------------------------------------------------------------

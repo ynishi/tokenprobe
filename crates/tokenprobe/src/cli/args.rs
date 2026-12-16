@@ -11,7 +11,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{ArgGroup, CommandFactory, Parser, Subcommand};
 
 use super::listen::DEFAULT_PORT;
 
@@ -105,12 +105,25 @@ pub(crate) enum Command {
     /// judged), and report the tokens and cost of the runs by the state of their
     /// commits, with the runs whose commits differ in state and the runs with no
     /// link apart, so that the parts add up to those of `report`. The evidence is
-    /// read from a local repository, and from GitHub only with --github. The
-    /// ledger must exist; import creates it.
+    /// read from a local repository, and from GitHub only with --github. Give
+    /// one of --definition and --template. The ledger must exist; import creates
+    /// it.
+    #[command(group(
+        ArgGroup::new("definition_choice")
+            .required(true)
+            .multiple(false)
+            .args(["definition", "template"])
+    ))]
+    #[command(group(
+        ArgGroup::new("rules_choice")
+            .required(false)
+            .multiple(false)
+            .args(["rules", "rules_template"])
+    ))]
     Outcomes {
         /// The outcome definition you wrote. Its form is described in the
         /// documentation.
-        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        #[arg(long, value_name = "FILE")]
         definition: Option<PathBuf>,
 
         /// Judge under a template tokenprobe ships instead of a file:
@@ -146,14 +159,14 @@ pub(crate) enum Command {
         github: Option<String>,
 
         /// Also count the commits of each state by the kind of work of their
-        /// run, under the rules of classification you wrote. Their form is
-        /// described in the documentation.
-        #[arg(long, value_name = "FILE", conflicts_with = "classes_template")]
-        classes: Option<PathBuf>,
+        /// run, under the rules of classification you wrote, as `classes` takes
+        /// them. Their form is described in the documentation.
+        #[arg(long, value_name = "FILE")]
+        rules: Option<PathBuf>,
 
         /// The same under a template of rules tokenprobe ships: conventional.
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
-        classes_template: Option<String>,
+        rules_template: Option<String>,
     },
     /// Judge first whether the figures can be trusted (how the two paths
     /// agree, what is missing, how the commits are linked, how much cost is not
@@ -161,11 +174,18 @@ pub(crate) enum Command {
     /// as a set: beside it the yield over tokens, the baseline, the spread over
     /// sessions, the counts, and the definition and bounds it was judged under.
     /// When they cannot, it says why and gives no yield. The commits are judged
-    /// as `outcomes` judges them. The ledger must exist; import creates it.
+    /// as `outcomes` judges them. Give one of --definition and --template. The
+    /// ledger must exist; import creates it.
+    #[command(group(
+        ArgGroup::new("definition_choice")
+            .required(true)
+            .multiple(false)
+            .args(["definition", "template"])
+    ))]
     Measure {
         /// The outcome definition you wrote. Its form is described in the
         /// documentation.
-        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        #[arg(long, value_name = "FILE")]
         definition: Option<PathBuf>,
 
         /// Judge under a template tokenprobe ships instead of a file:
@@ -195,7 +215,7 @@ pub(crate) enum Command {
     /// must exist; import creates it.
     Label {
         /// The session, by its id.
-        #[arg(value_name = "SESSION")]
+        #[arg(long, value_name = "ID")]
         session: String,
 
         /// The word, with the rules of an id: not empty, at most 256 bytes, no
@@ -206,11 +226,17 @@ pub(crate) enum Command {
     /// Put each call in a kind of work and in direct or indirect, under rules
     /// of classification, and report the tokens and cost of each kind and of
     /// each, with what no rule covers apart as unclassified, so that the parts
-    /// add up to those of `report`. The rules read no content of the work. The
-    /// ledger must exist; import creates it.
+    /// add up to those of `report`. The rules read no content of the work. Give
+    /// one of --rules and --template. The ledger must exist; import creates it.
+    #[command(group(
+        ArgGroup::new("rules_choice")
+            .required(true)
+            .multiple(false)
+            .args(["rules", "template"])
+    ))]
     Classes {
         /// The rules you wrote. Their form is described in the documentation.
-        #[arg(long, value_name = "FILE", conflicts_with = "template")]
+        #[arg(long, value_name = "FILE")]
         rules: Option<PathBuf>,
 
         /// Classify under a template tokenprobe ships instead of a file:
@@ -739,5 +765,145 @@ mod tests {
         // error with exit code 2.
         assert!(!is_hook_usage_error(["tokenprobe", "--ledgr", "x", "hook"]));
         assert!(!is_hook_usage_error(["tokenprobe", "--ledger", "hook"]));
+    }
+
+    #[test]
+    fn outcomes_and_measure_take_one_of_a_definition_and_a_template_and_neither_or_both_is_a_usage_error()
+     {
+        for command in ["outcomes", "measure"] {
+            let neither = Args::try_parse_from(["tokenprobe", command]).expect_err("refused");
+            assert!(neither.use_stderr(), "{command}");
+            let both = Args::try_parse_from([
+                "tokenprobe",
+                command,
+                "--definition",
+                "d.json",
+                "--template",
+                "tag",
+            ])
+            .expect_err("refused");
+            assert!(both.use_stderr(), "{command}");
+            assert!(
+                Args::try_parse_from(["tokenprobe", command, "--definition", "d.json"]).is_ok(),
+                "{command}"
+            );
+            assert!(
+                Args::try_parse_from(["tokenprobe", command, "--template", "tag"]).is_ok(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn classes_takes_one_of_rules_and_a_template_and_neither_or_both_is_a_usage_error() {
+        let neither = Args::try_parse_from(["tokenprobe", "classes"]).expect_err("refused");
+        assert!(neither.use_stderr());
+        let both = Args::try_parse_from([
+            "tokenprobe",
+            "classes",
+            "--rules",
+            "r.json",
+            "--template",
+            "conventional",
+        ])
+        .expect_err("refused");
+        assert!(both.use_stderr());
+        assert!(Args::try_parse_from(["tokenprobe", "classes", "--rules", "r.json"]).is_ok());
+        assert!(
+            Args::try_parse_from(["tokenprobe", "classes", "--template", "conventional"]).is_ok()
+        );
+        // Printing a template needs the template and no definition of the rules.
+        assert!(
+            Args::try_parse_from([
+                "tokenprobe",
+                "classes",
+                "--template",
+                "conventional",
+                "--print"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn outcomes_names_its_rules_as_classes_does_and_they_are_optional_and_exclusive() {
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "outcomes",
+            "--template",
+            "tag",
+            "--rules",
+            "r.json",
+        ])
+        .expect("parsed");
+        match args.command {
+            Command::Outcomes {
+                rules,
+                rules_template,
+                ..
+            } => {
+                assert_eq!(rules, Some(PathBuf::from("r.json")));
+                assert_eq!(rules_template, None);
+            }
+            other => panic!("expected outcomes, got {other:?}"),
+        }
+        let args = Args::try_parse_from([
+            "tokenprobe",
+            "outcomes",
+            "--template",
+            "tag",
+            "--rules-template",
+            "conventional",
+        ])
+        .expect("parsed");
+        assert!(matches!(
+            args.command,
+            Command::Outcomes {
+                rules: None,
+                rules_template: Some(_),
+                ..
+            }
+        ));
+        let both = Args::try_parse_from([
+            "tokenprobe",
+            "outcomes",
+            "--template",
+            "tag",
+            "--rules",
+            "r.json",
+            "--rules-template",
+            "conventional",
+        ])
+        .expect_err("refused");
+        assert!(both.use_stderr());
+        // The options had other names before; they are not accepted any more.
+        for old in ["--classes", "--classes-template"] {
+            let error =
+                Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag", old, "x"])
+                    .expect_err("refused");
+            assert!(error.use_stderr(), "{old}");
+        }
+    }
+
+    #[test]
+    fn label_takes_the_session_as_an_option_like_correct_and_the_word_as_its_argument() {
+        let args = Args::try_parse_from(["tokenprobe", "label", "--session", "s1", "fix"])
+            .expect("parsed");
+        match args.command {
+            Command::Label { session, label } => {
+                assert_eq!(session, "s1");
+                assert_eq!(label, "fix");
+            }
+            other => panic!("expected label, got {other:?}"),
+        }
+        // The session was the first argument before; it is not accepted there.
+        for argv in [
+            vec!["tokenprobe", "label", "s1", "fix"],
+            vec!["tokenprobe", "label", "fix"],
+            vec!["tokenprobe", "label", "--session", "s1"],
+        ] {
+            let error = Args::try_parse_from(argv.clone()).expect_err("refused");
+            assert!(error.use_stderr(), "{argv:?}");
+        }
     }
 }

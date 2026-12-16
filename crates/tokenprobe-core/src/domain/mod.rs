@@ -47,9 +47,12 @@
 //!    `-- classify                  rules of classification, each call's kind and
 //!                                  share, the calls split by each, and the states
 //!                                  of commits by the kind of their run
-//! outcome reconcile cost
+//! outcome reconcile cost uncounted
 //!    `-- measure                   whether the figures of a range can be
 //!                                  trusted, judged first, and the yield as a set
+//! ids
+//!  `-- uncounted                   what could not be counted: the unreadable
+//!                                  records by session, and the damaged files
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -96,7 +99,9 @@
 //! chain ([`label::Labels::new`]), whether a label is accepted
 //! ([`label::AdmittedLabel::of`]), and which kind and share a call has
 //! ([`classify::ClassRules::classify`]), and whether the figures of a range can
-//! be trusted ([`measure::TrustChecks::judge`]). The totals and the
+//! be trusted ([`measure::TrustChecks::judge`]), and which of the records that
+//! could not be read count against a range
+//! ([`uncounted::UnreadableCounts::against`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -125,3 +130,4 @@ pub mod reconcile;
 pub mod time;
 pub mod tokens;
 pub mod totals;
+pub mod uncounted;

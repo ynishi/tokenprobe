@@ -15,8 +15,10 @@
 //!
 //! ```text
 //! <dir>/
+//!   ledger.json                                   the marker: {"v":1}, written once
 //!   facts/v1/<path>/<hh>/<digest>.json            one observation, written once
-//!   differing/v1/<path>/<digest>/<id>.json        one differing observation
+//!   differing/v1/<path>/<digest>/<fact digest>.json
+//!                                                 one differing observation
 //!   unreadable/v1/<input digest>.json             one unreadable input, written once
 //!   marks/v1/first/<hh>/<key digest>.json         the first mark of a key, written once
 //!   marks/v1/apart/<key digest>/<mark digest>.json
@@ -31,7 +33,9 @@
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
 //!   <hh>      the first two characters of the digest in the name
-//!   <id>      the hyphenated UUID of the received observation
+//!   <fact digest>   lowercase hex SHA-256 of the bytes of the `fact` member of the
+//!             record, as it is written (the id, the time and the adapter of the
+//!             receipt are not in it)
 //!   <input digest>  lowercase hex SHA-256 of the bytes of the input
 //! ```
 //!
@@ -39,6 +43,10 @@
 //! [Marks and sightings](#marks-and-sightings), the key of a correction under
 //! [Corrections](#corrections), and the key of a label under
 //! [Labels](#labels).
+//!
+//! `ledger.json` is the marker of the ledger. It holds the version of the layout
+//! and nothing else (see [Opening](#opening)); a directory is a ledger when it
+//! has the marker.
 //!
 //! Inside `facts/v1`, `differing/v1`, `unreadable/v1`, `sightings/v1`,
 //! `corrections/v1` and `labels/v1` nothing
@@ -48,11 +56,16 @@
 //! has the two directories `first` and `apart` and the two levels below them. At
 //! the file level every entry must be a regular file named `*.json` (a document),
 //! or a regular file named `.tmp-*` (a write in flight, or what a crash left:
-//! readers ignore it, and nothing in the ledger removes it). Anything else (a
+//! readers ignore it, and nothing in the ledger removes it). The files a file
+//! manager or an archive tool leaves in a directory are passed over in every
+//! one, as a temporary file is, whatever kind of entry they are: `.DS_Store`,
+//! any name that begins with `._` and `Thumbs.db` (one function names them). Anything else (a
 //! symlink, another kind of file, any other name, a name that is not UTF-8) is
 //! reported as [`StoreError::Unreadable`] naming it, because a ledger that
 //! quietly walked past an entry could give a figure without a fact it should have
-//! counted. `marks/v1` is not walked: a mark is looked for by its name.
+//! counted. A directory of the layout that is not there has no entry: a reader
+//! finds nothing in it and does not fail. `marks/v1` is not walked: a mark is
+//! looked for by its name.
 //!
 //! # Write path
 //!
@@ -72,7 +85,7 @@
 //! ```
 //!
 //! The name of a temporary file is new to each write: it begins with the digest
-//! of the document (the id of the received observation for a differing record),
+//! of the document (the digest of the fact for a differing record),
 //! and goes on with the process id and a counter of the process. A file of that
 //! name that is already there, left by a process of the same id that crashed, is
 //! not the writer's own and is left as it is; the counter goes on until a name is
@@ -86,39 +99,58 @@
 //! that lost the race never reports a fact that is not durable.
 //!
 //! `record` follows the same sequence for a file under `differing/`. The name of
-//! the final file is the received observation's id, so recording the same
-//! received observation twice, or at once by two writers, is a success that keeps
-//! one record: one link creates the record and the other finds it there.
+//! the final file is the digest of the received observation's fact, so the same
+//! difference received again (a session forked twice, a transcript imported
+//! again) is a success that keeps one record: one link creates it, and every
+//! other finds it there and is told [`RecordOutcome::AlreadyThere`], which the
+//! use case counts as the same (ADR-85). Two differences in one key are two
+//! records, as their facts are.
 //!
 //! `record` of an unreadable input follows it too, with the digest of the input
 //! as the name of the final file. Only a final file that is already there means
 //! the input was recorded: the same input recorded twice keeps the first record
 //! and is a success (ADR-42).
 //!
+//! The marker `ledger.json` is written the same way, once, by a writing open.
+//!
 //! # Read path
 //!
 //! ```text
 //! all()       walk facts/v1 ──> read, map every document, whatever its session
 //!                           ──> order by canonical key
+//!                           ──> the observations, and the damaged files beside
 //! received()  walk differing/v1 ──> read, map and check EVERY record
-//!                           ──> the observations, each record once
+//!                           ──> the observations, each record once, and the
+//!                               damaged files beside
 //! count()     list unreadable/v1 ──> read, map and check EVERY record
-//!                           ──> the number of records
+//!                           ──> the number of records of each session, and of
+//!                               no session that could be told
 //! mark(key)   look at the one name of the key ──> none | not a file | read and check
 //! sightings() walk sightings/v1 ──> read, map and check EVERY first and later one
-//!                           ──> each first one with the later ones of its identity
+//!                           ──> each first one with the later ones of its identity,
+//!                               and the damaged files beside
 //! corrections() walk corrections/v1 ──> read, map and check EVERY correction
-//!                           ──> each with its key; whether they make one chain is
-//!                               not the store's to say
+//!                           ──> each with its key, and the damaged files beside;
+//!                               whether they make one chain is not the store's
+//!                               to say
 //! labels()    walk labels/v1 ──> read, map and check EVERY label, in the same way
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
 //! under the directory and digest of its key, a differing record under the
-//! directory of its key and the name `<its own id>.json`, an unreadable-input
-//! record under `<its digest>.json`, and the files of marks and sightings under
-//! the names [Marks and sightings](#marks-and-sightings) gives, and a correction
-//! under the name [Corrections](#corrections) gives.
+//! directory of its key and the name `<the digest of its fact>.json`, an
+//! unreadable-input record under `<its digest>.json`, and the files of marks and
+//! sightings under the names [Marks and sightings](#marks-and-sightings) gives,
+//! and a correction under the name [Corrections](#corrections) gives.
+//!
+//! A file that cannot be read (cut short, not JSON, of an unknown version, a
+//! value the domain refuses, under another name, or one the system refuses to
+//! read) costs the one fact, differing record, sighting, correction or label it
+//! held, and not the read: it is returned beside what was read as a
+//! [`DamagedFile`], by its path below the ledger and the reason, and the walk
+//! goes on (ADR-85, REQ-31). A stray entry and a directory that cannot be listed
+//! still fail the read. A damaged record of an unreadable input is counted as an
+//! unreadable input of no session that could be told.
 //!
 //! # Invariants
 //!
@@ -133,10 +165,15 @@
 //!   two facts are the same: [`FactStore`] says where that is decided (REQ-2).
 //! - A differing observation is kept whole, apart from the facts, with the id of
 //!   the observation it differs from and the fields in which it differs. It is
-//!   never merged into a fact file (ADR-40, ADR-43).
+//!   never merged into a fact file (ADR-40, ADR-43). There is one record per
+//!   fact: the same difference received again is the record that is there, with
+//!   the id and the time of the first receipt (ADR-85).
 //! - An unreadable input is kept as a record of its digest, its size, why it was
-//!   refused and when, and never as its bytes (ADR-42); there is one record per
-//!   digest, whichever copy was recorded first.
+//!   refused, when, and the session it belonged to when that could be told, and
+//!   never as its bytes (ADR-42); there is one record per digest, whichever copy
+//!   was recorded first.
+//! - The marker `ledger.json` is written once, by a writing open, and never
+//!   rewritten.
 //! - A mark and a sighting are written once and never rewritten, in the same way,
 //!   and a later one that differs is kept whole beside the first, never in its
 //!   place (ADR-38, ADR-43, ADR-71). The store never compares two of them: it
@@ -149,7 +186,8 @@
 //!   session label is written and read in the same way, named by its session
 //!   and the label it follows.
 //! - Every file is read back through checked mappers, and a file that cannot be
-//!   read is an error, never skipped.
+//!   read is never skipped silently: it is returned as a damaged file beside what
+//!   was read, so that the figures made from it say what they lack.
 //!
 //! # File format, version 1
 //!
@@ -175,18 +213,28 @@
 //! `"stored_id":"<uuid>"`, the id of the observation it differs from, and
 //! `"differing_fields":["tokens",…]`, at least one of `key`, `session`, `run`,
 //! `prompt`, `model`, `occurred_at`, `tokens`, `cache_write_split`,
-//! `reported_cost`, `attributes`, in the order the fields are declared.
+//! `reported_cost`, `attributes`, in the order the fields are declared. Its file
+//! is named by the SHA-256 of the bytes of its `fact` member, as written.
 //!
 //! An unreadable-input record is
 //!
 //! ```text
 //! {"v":1, "digest":"<64 lowercase hex>", "size":<u64>, "reason":"…",
-//!  "received_at":<i64>, "adapter":{"name":"…","version":"…"}}
+//!  "received_at":<i64>, "adapter":{"name":"…","version":"…"},
+//!  "session_id":"…"}
 //! ```
 //!
 //! where `digest` is the SHA-256 of the input's bytes, `size` their number and
 //! `reason` says what was wrong with the input without quoting it. Nothing of
-//! the input itself is written.
+//! the input itself is written. `session_id`, the last member, is written only
+//! when the session the input belonged to could be told (the session of the file
+//! a line was read from, or the session a hook input or an event still names);
+//! a record without it, and every record written before it existed, is of no
+//! session that could be told, and is read as such.
+//!
+//! The marker file `ledger.json` is `{"v":1}`: the version of the layout of the
+//! directory and nothing else. The file `ledger-v1.json` under the crate's
+//! `tests/golden/` holds it, and a test compares it with what the code writes.
 //!
 //! The members of `fact`, in this order:
 //!
@@ -303,9 +351,10 @@
 //!   a name that is not a regular file (a symlink, a directory) as unreadable. A
 //!   put that finds its name taken reads the first one back the same way.
 //! - `sightings` returns each first sighting with the later ones of its identity,
-//!   in the order of the names. A later one with no first one, a directory that
-//!   is neither `first` nor `apart` and any other entry the layout does not allow
-//!   are unreadable; a temporary file is skipped.
+//!   in the order of the names. A directory that is neither `first` nor `apart`
+//!   and any other entry the layout does not allow are unreadable; a temporary
+//!   file is skipped. A file that cannot be read, and a later one with no first
+//!   one, are returned beside the sightings as damaged files.
 //!
 //! ## Examples
 //!
@@ -415,8 +464,8 @@
 //!   characters of the key. Only one correction can follow another: a second
 //!   writer of the same name finds the file there and is returned the one kept.
 //!   The store compares nothing: the use case does (ADR-78).
-//! - A file is accepted only under the name its own `commit` and `follows` give.
-//!   The store does not look at whether the corrections of a commit make one
+//! - A file is accepted only under the name its own `commit` and `follows` give;
+//!   one that is not is a damaged file. The store does not look at whether the corrections of a commit make one
 //!   chain; that is the domain's, and a correction that follows none kept is an
 //!   error of reading the corrections, not a file skipped.
 //! - The directory is made by the first write that needs it. Before that
@@ -475,11 +524,28 @@
 //!
 //! # Opening
 //!
-//! [`FileLedger::open`] creates the directory tree of the facts, the differing
+//! There are two ways in (ADR-85).
+//!
+//! ```text
+//! open(dir)          marker there?  yes ─> a later version? ─> NewerLedger
+//!                                    no ─> write ledger.json {"v":1}, once, durably
+//!                    then create facts/v1, differing/v1, unreadable/v1 when missing
+//! open_reading(dir)  marker there?  yes ─> a later version? ─> NewerLedger
+//!                                    no ─> NotALedger
+//!                    nothing is made, whatever the directory is
+//! ```
+//!
+//! [`FileLedger::open`] is for what writes: it writes the marker when it is not
+//! there, and then creates the directory tree of the facts, the differing
 //! records and the unreadable inputs when it is missing, syncing the parent of
-//! each directory it creates. The directories of marks, of sightings, of
-//! corrections and of labels are made by the first write that needs them, so a ledger that is
-//! only read is opened without writing there. Opening removes nothing. A hook opens the ledger in
+//! each directory it creates. The marker comes first, so an open that is
+//! interrupted leaves a marked ledger or no ledger.
+//! [`FileLedger::open_reading`] is for what only reads: it lays out nothing, so
+//! a command that is given a wrong directory leaves it as it was and says that
+//! it is not a ledger, and a ledger that is only read is never written to. The
+//! directories of marks, of sightings, of
+//! corrections and of labels are made by the first write that needs them, and a
+//! reader that finds one missing finds nothing in it. Opening removes nothing. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
 //! file of a write another process is in the middle of, and nothing tells that
 //! file from one a crash left; removing it would fail the other write. A
@@ -515,7 +581,15 @@
 //!   hexadecimal characters, a list of journals out of the order of their ids),
 //!   lacks a member or has one the format does not list, is under a name that is
 //!   not its key's, or is an entry the layout does not allow (a symlink, a stray
-//!   file, a later sighting with no first one).
+//!   file). Only a walk of the layout (a stray entry), the look for a mark and
+//!   the read of a file a write found taken return it: a file a walk could not
+//!   read is a [`DamagedFile`] beside what was read.
+//! - [`StoreError::NotALedger`]: a reading open was given a directory that has no
+//!   marker. Nothing was made. Name the
+//!   ledger's directory, or make one with a command that writes.
+//! - [`StoreError::NewerLedger`]: the marker names a later version than this build
+//!   reads. Nothing was read or written. Use the build that wrote the ledger, or a
+//!   later one.
 //! - [`StoreError::NoFirst`]: a mark or a sighting was set apart for a key or an
 //!   identity that has no first one, so nothing was written. The caller is wrong,
 //!   not a file; fix the caller.
@@ -536,13 +610,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use crate::app::ports::{
-    DifferingLog, Envelope, FactStore, InputDigest, PutOutcome, StoreError, UnreadableInput,
-    UnreadableLog,
+    DifferingLog, Envelope, FactStore, Found, InputDigest, PutOutcome, RecordOutcome, StoreError,
+    UnreadableInput, UnreadableLog,
 };
 use crate::domain::hex::lower_hex;
 use crate::domain::ids::ObservationId;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{FactField, Observation, ObservationKey, SourcePath};
+use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
+use crate::infra::system_files::is_system_file;
 
 /// Makes the temporary names of the records written by this process differ.
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -552,6 +628,9 @@ const TEMP_PREFIX: &str = ".tmp-";
 
 /// The extension of a stored document.
 const DOCUMENT_SUFFIX: &str = ".json";
+
+/// The name of the marker file at the root of a ledger (ADR-85).
+const MARKER_NAME: &str = "ledger.json";
 
 /// Both paths, in the order their directories are created.
 const PATHS: [SourcePath; 2] = [SourcePath::Event, SourcePath::Transcript];
@@ -600,16 +679,24 @@ enum Linked {
 }
 
 impl FileLedger {
-    /// Opens the ledger in `dir`: creates the directory tree of the facts, the
-    /// differing records and the unreadable inputs when it is missing. It removes
-    /// nothing: a temporary file an interrupted write left stays, is never read
-    /// and stops no write. The directories of marks and sightings are made by the
-    /// first write that needs them, so opening a ledger to read it writes
-    /// nothing there.
+    /// Opens the ledger in `dir` to write to it: reads the marker of the ledger
+    /// (a ledger of a later version is refused before anything is made), writes
+    /// the marker `ledger.json` when it is not there, and then creates the
+    /// directory tree of the facts, the differing records and the unreadable
+    /// inputs when it is missing. It removes nothing: a temporary file an interrupted write left
+    /// stays, is never read and stops no write. The directories of marks and
+    /// sightings are made by the first write that needs them.
+    ///
+    /// A command that only reads opens with [`FileLedger::open_reading`].
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let ledger = Self {
             root: dir.to_path_buf(),
         };
+        // The marker is written before the directories are laid out, so what an
+        // interrupted open leaves is a ledger with its marker, or no ledger.
+        if !ledger.read_marker()? {
+            ledger.write_marker()?;
+        }
         for path in PATHS {
             for directory in [ledger.facts_dir(path), ledger.differing_dir(path)] {
                 create_durably(&directory, "a ledger directory")?;
@@ -617,6 +704,91 @@ impl FileLedger {
         }
         create_durably(&ledger.unreadable_root(), "a ledger directory")?;
         Ok(ledger)
+    }
+
+    /// Opens the ledger in `dir` to read it, and lays out nothing: no directory,
+    /// no marker, no file is made, whatever the directory holds.
+    ///
+    /// The directory is a ledger when it holds the marker `ledger.json` of a
+    /// version this build reads. A marker of a later version is refused with
+    /// [`StoreError::NewerLedger`], and any other directory, one without a
+    /// marker included, with [`StoreError::NotALedger`]. A reader never fails
+    /// for a directory of the ledger that is missing: there is nothing to read.
+    pub fn open_reading(dir: &Path) -> Result<Self, StoreError> {
+        let ledger = Self {
+            root: dir.to_path_buf(),
+        };
+        if !ledger.read_marker()? {
+            return Err(StoreError::NotALedger {
+                location: dir.display().to_string(),
+            });
+        }
+        Ok(ledger)
+    }
+
+    fn marker_path(&self) -> PathBuf {
+        self.root.join(MARKER_NAME)
+    }
+
+    /// Whether the marker is there, after checking what it says. A directory that
+    /// is not there, and a name that is not a directory on the way, have no marker.
+    fn read_marker(&self) -> Result<bool, StoreError> {
+        let path = self.marker_path();
+        match fs::read(&path) {
+            Ok(bytes) => {
+                dto::decode_marker(&bytes, &path.display().to_string())?;
+                Ok(true)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(io_at("reading the ledger marker", &path)(error)),
+        }
+    }
+
+    /// Writes the marker once, durably. A marker another writer made first is
+    /// read and checked, as it would have been by an open that came after it.
+    fn write_marker(&self) -> Result<(), StoreError> {
+        let slot = Slot {
+            dir: self.root.clone(),
+            file: self.marker_path(),
+        };
+        let bytes = dto::encode_marker()?;
+        match write_once(&slot, "ledger", &bytes, "ledger marker")? {
+            Linked::Created => Ok(()),
+            Linked::AlreadyThere => self.read_marker().map(|_| ()),
+        }
+    }
+
+    /// `path` as the ledger names it: below its directory.
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    /// The value of the read of the document at `path`, or, when it failed, the
+    /// document noted in `damaged` and nothing: one file that cannot be read
+    /// costs the one fact it held, and the walk goes on (ADR-85).
+    fn kept<T>(
+        &self,
+        read: Result<T, StoreError>,
+        path: &Path,
+        damaged: &mut Damaged,
+    ) -> Option<T> {
+        match read {
+            Ok(value) => Some(value),
+            Err(error) => {
+                damaged.push(DamagedFile::new(self.relative(path), reason_of(error)));
+                None
+            }
+        }
     }
 
     fn facts_root(&self) -> PathBuf {
@@ -663,26 +835,26 @@ impl FileLedger {
         Slot { dir, file }
     }
 
-    /// Where the differing observation `id` of `key` goes.
-    fn differing_slot(&self, key: &ObservationKey, id: &ObservationId) -> Slot {
+    /// Where the differing observation of `key` whose fact has `digest` goes.
+    fn differing_slot(&self, key: &ObservationKey, digest: &str) -> Slot {
         let dir = self.differing_dir(key.path()).join(key_digest(key));
-        let file = dir.join(format!("{}{DOCUMENT_SUFFIX}", id.as_uuid().hyphenated()));
+        let file = dir.join(format!("{digest}{DOCUMENT_SUFFIX}"));
         Slot { dir, file }
     }
 
     /// Reads the unreadable-input record at `path` and checks that it is under
     /// the name of the digest it holds.
-    fn read_unreadable_file(&self, path: &Path) -> Result<InputDigest, StoreError> {
+    fn read_unreadable_file(&self, path: &Path) -> Result<dto::UnreadableRecord, StoreError> {
         let location = path.display().to_string();
         let bytes = fs::read(path).map_err(io_at("reading an unreadable-input record", path))?;
-        let digest = dto::decode_unreadable(&bytes, &location)?;
-        if self.unreadable_slot(&digest).file != path {
+        let record = dto::decode_unreadable(&bytes, &location)?;
+        if self.unreadable_slot(&record.digest).file != path {
             return Err(StoreError::Unreadable {
                 location,
                 reason: "the record is not under the name of the digest it holds".to_owned(),
             });
         }
-        Ok(digest)
+        Ok(record)
     }
 
     /// Reads the fact file at `path` and checks that it is under its key's name.
@@ -700,21 +872,18 @@ impl FileLedger {
     }
 
     /// Reads the differing record at `path` and checks that it is under its
-    /// key's directory and its own id's name.
+    /// key's directory and the digest of its fact.
     fn read_differing_file(&self, path: &Path) -> Result<Observation, StoreError> {
         let location = path.display().to_string();
         let bytes = fs::read(path).map_err(io_at("reading a differing record", path))?;
         let record = dto::decode_differing(&bytes, &location)?;
         let observation = record.observation;
-        if self
-            .differing_slot(observation.key(), observation.id())
-            .file
-            != path
-        {
+        let digest = sha256_hex(dto::fact_bytes(&observation)?);
+        if self.differing_slot(observation.key(), &digest).file != path {
             return Err(StoreError::Unreadable {
                 location,
                 reason: "the record is not under the directory of the key it holds, \
-                         or not under the name of its own id"
+                         or not under the digest of the fact it holds"
                     .to_owned(),
             });
         }
@@ -736,20 +905,24 @@ impl FactStore for FileLedger {
         }
     }
 
-    fn all(&self) -> Result<Vec<Observation>, StoreError> {
+    fn all(&self) -> Result<Found<Observation>, StoreError> {
         let mut found: Vec<(String, Observation)> = Vec::new();
+        let mut damaged = Damaged::default();
         for entry in leaf_entries(&self.facts_root())? {
             if entry.kind != EntryKind::Document {
                 continue;
             }
-            let observation = self.read_fact_file(&entry.path)?;
-            found.push((observation.key().canonical(), observation));
+            let read = self.read_fact_file(&entry.path);
+            if let Some(observation) = self.kept(read, &entry.path, &mut damaged) {
+                found.push((observation.key().canonical(), observation));
+            }
         }
         found.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(found
+        let observations = found
             .into_iter()
             .map(|(_, observation)| observation)
-            .collect())
+            .collect();
+        Ok(Found::new(observations, damaged))
     }
 }
 
@@ -760,25 +933,34 @@ impl DifferingLog for FileLedger {
         envelope: &Envelope,
         stored: ObservationId,
         fields: &NonEmpty<FactField>,
-    ) -> Result<(), StoreError> {
-        let slot = self.differing_slot(received.key(), received.id());
+    ) -> Result<RecordOutcome, StoreError> {
+        // The record is named by what was received (its fact), so the same
+        // difference received again is the file that is there: neither the new id
+        // nor the new time of receipt makes another one (ADR-85).
+        let digest = sha256_hex(dto::fact_bytes(received)?);
+        let slot = self.differing_slot(received.key(), &digest);
         let bytes = dto::encode_differing(received, envelope, stored, fields)?;
         // Either outcome leaves the record in place: `AlreadyThere` is the same
-        // received observation recorded twice, or at once by two writers, of
-        // which one creates the record and the other finds it.
-        let name = received.id().as_uuid().hyphenated().to_string();
-        write_once(&slot, &name, &bytes, "differing record")?;
-        Ok(())
+        // difference recorded before, or at once by two writers, of which one
+        // creates the record and the other finds it.
+        match write_once(&slot, &digest, &bytes, "differing record")? {
+            Linked::Created => Ok(RecordOutcome::New),
+            Linked::AlreadyThere => Ok(RecordOutcome::AlreadyThere),
+        }
     }
 
-    fn received(&self) -> Result<Vec<Observation>, StoreError> {
+    fn received(&self) -> Result<Found<Observation>, StoreError> {
         let mut found = Vec::new();
+        let mut damaged = Damaged::default();
         for entry in leaf_entries(&self.differing_root())? {
             if entry.kind == EntryKind::Document {
-                found.push(self.read_differing_file(&entry.path)?);
+                let read = self.read_differing_file(&entry.path);
+                if let Some(observation) = self.kept(read, &entry.path, &mut damaged) {
+                    found.push(observation);
+                }
             }
         }
-        Ok(found)
+        Ok(Found::new(found, damaged))
     }
 }
 
@@ -793,16 +975,29 @@ impl UnreadableLog for FileLedger {
         Ok(())
     }
 
-    fn count(&self) -> Result<u64, StoreError> {
-        let mut count: u64 = 0;
+    fn count(&self) -> Result<UnreadableCounts, StoreError> {
+        let mut counts = UnreadableCounts::default();
         for entry in list(&self.unreadable_root(), Level::Files)? {
             if entry.kind == EntryKind::Document {
-                self.read_unreadable_file(&entry.path)?;
-                // One step per file in a directory: the count cannot reach `u64::MAX`.
-                count = count.saturating_add(1);
+                match self.read_unreadable_file(&entry.path) {
+                    Ok(record) => counts.add(record.session.as_ref()),
+                    // A record that cannot be read is still an input that could
+                    // not be read, of a session nobody can tell.
+                    Err(_) => counts.add(None),
+                }
             }
         }
-        Ok(count)
+        Ok(counts)
+    }
+}
+
+/// What a store error says of a file that could not be read, to tell beside a
+/// figure: the reason, without the name of the file, which is told apart.
+fn reason_of(error: StoreError) -> String {
+    match error {
+        StoreError::Unreadable { reason, .. } => reason,
+        StoreError::Io { source, .. } => format!("could not be read: {source}"),
+        other => other.to_string(),
     }
 }
 
@@ -852,16 +1047,29 @@ fn not_of_the_ledger(path: &Path) -> StoreError {
 }
 
 /// The entries of `dir`, by name, each checked against what `level` allows.
+///
+/// A directory that is not there has no entry: nothing was written there yet,
+/// and a reader is not to fail for a directory a writing open would have made.
+/// The files of a file manager (see [`crate::infra::system_files`]) are passed
+/// over, as a temporary file is not read.
 fn list(dir: &Path, level: Level) -> Result<Vec<Entry>, StoreError> {
     let what = "listing a ledger directory";
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).map_err(io_at(what, dir))? {
+    let mut found: Vec<(String, Entry)> = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_at(what, dir)(error)),
+    };
+    for entry in entries {
         let entry = entry.map_err(io_at(what, dir))?;
         let file_type = entry.file_type().map_err(io_at(what, dir))?;
         let path = entry.path();
         let Ok(name) = entry.file_name().into_string() else {
             return Err(not_of_the_ledger(&path));
         };
+        if is_system_file(&name) {
+            continue;
+        }
         let kind = match level {
             Level::Directories if file_type.is_dir() => EntryKind::Directory,
             Level::Files if file_type.is_file() && name.starts_with(TEMP_PREFIX) => {

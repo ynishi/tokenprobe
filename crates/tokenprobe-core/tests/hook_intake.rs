@@ -83,6 +83,8 @@ impl Case {
             .expect("the ledger opens")
             .sightings()
             .expect("the sightings are read")
+            .into_parts()
+            .0
     }
 
     /// An input of `event` for the call `call`, with members that are not read

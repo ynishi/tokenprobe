@@ -6,9 +6,12 @@
 //! keeps are listed once, in [`super`].
 //!
 //! ```text
-//! path ──> files, in sorted path order        a symlink is not followed
-//!            │
+//! path ──> files, in sorted path order        a symlink is not followed;
+//!            │                                `.DS_Store`, `._*`, `Thumbs.db` passed over
+//!            │   a file gone when it is read ─────────────────────> files_gone
 //!          one file: lines in file order
+//!            │   a last piece with no line break after it ────────> incomplete_lines
+//!            │       (left for the next import, which finds the whole line)
 //!            │   each line ── not JSON, not an object, no `type` ──> unreadable input
 //!            │            │
 //!            │            ├─ every line: uuid, parentUuid, promptId ──> index of the file
@@ -53,6 +56,17 @@
 //!   `lines read = lines that began a fact + repeated + other kinds + without
 //!   call key + error responses + unreadable inputs`. The facts of a batch are
 //!   the lines that began one, and the counts are those of [`IgnoredLines`].
+//! - A last piece of a file with no line break after it is not a line yet: the
+//!   provider is writing it still. It is not read, and is not an unreadable
+//!   input; it is counted apart ([`Skipped::incomplete_lines`]), and the import
+//!   after the one that skipped it, which finds its line break, reads it whole
+//!   (ADR-84). A file that is gone when it is read, after it was listed, is
+//!   skipped and counted apart too ([`Skipped::files_gone`]): it is no error.
+//! - The unreadable inputs of a file are of the session the file is of: the first
+//!   `sessionId` a line of it names that the ledger accepts, so that a line
+//!   that cannot be read, and so cannot name its own session, is still counted
+//!   against the session whose record it is in (ADR-84). A file none of whose
+//!   lines names one leaves its unreadable inputs of no session.
 //! - One fact for each response and each distinct fact in it. One response is
 //!   written as several lines that repeat one usage, and a line whose fact is
 //!   one the response already has, apart from its time, is a repeat and yields
@@ -96,9 +110,9 @@
 //!
 //! # Errors
 //!
-//! See [`super`]: only a file that cannot be read, or a path that is not a
-//! transcript, fails the read. Everything wrong inside a line is an unreadable
-//! input in the batch.
+//! See [`super`]: only a file that cannot be read (a file that is gone is not
+//! one: it is counted apart), or a path that is not a transcript, fails the
+//! read. Everything wrong inside a line is an unreadable input in the batch.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -113,9 +127,11 @@ use super::shape::{Member, digest_and_size, kept, opens_an_object, unreadable_of
 
 use crate::infra::object::Obj;
 use crate::infra::rfc3339::parse_time;
+use crate::infra::system_files::is_system_file;
 
 use crate::app::ports::{
-    IgnoredLines, InputDigest, SourceError, TranscriptBatch, TranscriptSource, UnreadableInput,
+    IgnoredLines, InputDigest, Skipped, SourceError, TranscriptBatch, TranscriptSource,
+    UnreadableInput,
 };
 use crate::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::domain::ids::{AgentId, IdError, MessageId, ModelId, PromptId, RequestId, SessionId};
@@ -155,7 +171,8 @@ impl TranscriptSource for TranscriptFiles {
                 found.error_responses,
                 found.repeated,
             ),
-        ))
+        )
+        .with_skipped(Skipped::new(found.incomplete_lines, found.files_gone)))
     }
 }
 
@@ -168,6 +185,10 @@ struct Found {
     without_call_key: u64,
     error_responses: u64,
     repeated: u64,
+    /// Last pieces of files with no line break after them, left for a later read.
+    incomplete_lines: u64,
+    /// Files that were listed and gone when they were read.
+    files_gone: u64,
 }
 
 // ---- which files ----------------------------------------------------------
@@ -215,7 +236,8 @@ fn transcript_files(path: &Path) -> Result<Vec<PathBuf>, SourceError> {
 }
 
 /// Adds the `.jsonl` files below `dir`. A symlink is neither a file nor a
-/// directory here, so it is not followed; other files are not transcripts.
+/// directory here, so it is not followed; other files are not transcripts, and
+/// neither are the files a file manager leaves (`._session.jsonl` among them).
 fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError> {
     let what = "listing a directory of transcripts";
     for entry in fs::read_dir(dir).map_err(|error| io_error(what, dir, error))? {
@@ -223,6 +245,9 @@ fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError
         let file_type = entry
             .file_type()
             .map_err(|error| io_error(what, dir, error))?;
+        if entry.file_name().to_str().is_some_and(is_system_file) {
+            continue;
+        }
         let path = entry.path();
         if file_type.is_dir() {
             collect_files(&path, found)?;
@@ -242,6 +267,26 @@ struct Head {
     uuid: Member<String>,
     parent_uuid: Member<String>,
     prompt_id: Member<String>,
+}
+
+/// What a line is read for to tell the session of its file: its `sessionId`
+/// and nothing else.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SessionOf {
+    session_id: Member<String>,
+}
+
+/// The session a line names, when it names one the ledger accepts. A line that
+/// is not JSON, names none, or names one that is not valid says none.
+fn session_of(line: &[u8]) -> Option<SessionId> {
+    if !opens_an_object(line) {
+        return None;
+    }
+    match serde_json::from_slice::<SessionOf>(line).ok()?.session_id {
+        Member::Is(text) => SessionId::try_from(text.as_str()).ok(),
+        Member::Missing | Member::Wrong => None,
+    }
 }
 
 /// What an assistant line is read for, besides its [`Head`].
@@ -899,14 +944,36 @@ fn without_break(segment: &[u8]) -> &[u8] {
 }
 
 fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
-    let bytes =
-        fs::read(file).map_err(|error| io_error("reading a transcript file", file, error))?;
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        // The file was listed and is gone: the provider removed it, or a tool
+        // moved it, between the listing and now. There is nothing to read, and
+        // that is no error of the read: it is counted apart (ADR-84).
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            found.files_gone = found.files_gone.saturating_add(1);
+            return Ok(());
+        }
+        Err(error) => return Err(io_error("reading a transcript file", file, error)),
+    };
     let mut segments: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
     // A file that ends with a line break has an empty piece after the last one.
-    if segments.last().is_some_and(|last| last.is_empty()) {
-        segments.pop();
+    // One that does not has a last piece the provider is writing still: it is
+    // not a line yet, so it is not read as one (it would be recorded as
+    // unreadable, and read whole by the next import all the same). It is counted
+    // apart, and the next import, which finds its line break, reads it (ADR-84).
+    match segments.last() {
+        Some([]) => {
+            segments.pop();
+        }
+        Some(_) => {
+            segments.pop();
+            found.incomplete_lines = found.incomplete_lines.saturating_add(1);
+        }
+        None => {}
     }
 
+    let first_unreadable = found.unreadable.len();
+    let mut session: Option<SessionId> = None;
     let mut placement = Placement::of(file);
     let mut index: HashMap<String, Link> = HashMap::new();
     let mut groups: HashMap<ObservationKey, Group> = HashMap::new();
@@ -914,6 +981,9 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
     let mut links_unreadable = false;
     for segment in segments {
         let line = without_break(segment);
+        if session.is_none() {
+            session = session_of(line);
+        }
         match read_line(line, &mut placement) {
             Read::Refused(reason) => found.unreadable.push(unreadable_of(line, reason)),
             Read::Line { start, kind } => {
@@ -995,6 +1065,17 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
             found.facts.push(call.into_fact(prompt.clone()));
         }
     }
+    // What of this file could not be read belongs to the session the file is of,
+    // the first one a line of it names: a line that cannot be read cannot name
+    // its own (ADR-84). A file that names none leaves its records of no session.
+    if let Some(session) = session {
+        let of_file: Vec<UnreadableInput> = found
+            .unreadable
+            .drain(first_unreadable..)
+            .map(|input| input.in_session(session.clone()))
+            .collect();
+        found.unreadable.extend(of_file);
+    }
     Ok(())
 }
 
@@ -1060,6 +1141,28 @@ fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_is_gone_when_it_is_read_is_counted_and_is_no_error() {
+        let mut found = Found::default();
+        let gone = Path::new("/nonexistent-tokenprobe-test-directory/not-there.jsonl");
+        read_file(gone, &mut found).expect("no error");
+        assert_eq!(found.files_gone, 1);
+        assert!(found.facts.is_empty() && found.unreadable.is_empty());
+    }
+
+    #[test]
+    fn the_session_of_a_file_is_the_first_the_ledger_accepts_that_a_line_names() {
+        assert_eq!(session_of(b"not json"), None);
+        assert_eq!(session_of(b"[]"), None);
+        assert_eq!(session_of(br#"{"type":"user"}"#), None);
+        assert_eq!(session_of(br#"{"sessionId":7}"#), None);
+        assert_eq!(session_of(br#"{"sessionId":""}"#), None);
+        assert_eq!(
+            session_of(br#"{"sessionId":"s1","type":"user"}"#),
+            Some(SessionId::try_from("s1").expect("valid"))
+        );
+    }
 
     #[test]
     fn a_time_that_is_not_a_time_is_an_unreadable_line_that_names_the_member() {

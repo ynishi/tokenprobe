@@ -52,6 +52,7 @@ use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
+use crate::domain::uncounted::Damaged;
 
 /// Why what `links` reports could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +72,34 @@ pub enum ReadLinksError {
     Totals(#[from] TotalsError),
 }
 
+/// What `links` reports, and the files of the ledger that could not be read
+/// while it was worked out (ADR-85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadLinks {
+    account: LinkAccount,
+    damaged: Damaged,
+}
+
+impl ReadLinks {
+    /// The links of the range, and the calls of the range split by whether their
+    /// run has a link.
+    pub fn account(&self) -> &LinkAccount {
+        &self.account
+    }
+
+    /// The files that could not be read, of the calls, the sightings and the
+    /// corrections the account was made from. Each cost what it held, and which
+    /// session that was cannot be told.
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// The account and the damaged files, apart.
+    pub fn into_parts(self) -> (LinkAccount, Damaged) {
+        (self.account, self.damaged)
+    }
+}
+
 /// The links of `scope`: every call, every sighting and every correction of the
 /// ledger read, the links worked out over all of them under `policy`, and the
 /// range of the session kept when `scope` is one; the calls of the range split
@@ -88,22 +117,25 @@ pub fn links(
     scope: &Scope,
     policy: EvidencePolicy,
     pricing: &Pricing<'_>,
-) -> Result<LinkAccount, ReadLinksError> {
-    let every_call = calls(store, differing, kinds, &Scope::All)?.into_calls();
-    let every_sighting = read_sightings(sightings)?;
-    let every_correction = read_corrections(corrections)?;
+) -> Result<ReadLinks, ReadLinksError> {
+    let (every_call, _, mut damaged) = calls(store, differing, kinds, &Scope::All)?.into_parts();
+    let (every_sighting, damaged_sightings) = read_sightings(sightings)?;
+    let (every_correction, damaged_corrections) = read_corrections(corrections)?;
+    damaged.absorb(damaged_sightings);
+    damaged.absorb(damaged_corrections);
     let session = match scope {
         Scope::All => None,
         Scope::Session(session) => Some(session),
     };
-    Ok(LinkAccount::of(
+    let account = LinkAccount::of(
         every_call,
         &every_sighting,
         &every_correction,
         policy,
         session,
         pricing,
-    )?)
+    )?;
+    Ok(ReadLinks { account, damaged })
 }
 
 #[cfg(test)]
@@ -194,6 +226,8 @@ mod tests {
             &Pricing::NoTable,
         )
         .expect("read")
+        .into_parts()
+        .0
     }
 
     /// What the rule judged of the commit an entry of the account holds.
@@ -324,7 +358,9 @@ mod tests {
             EvidencePolicy::RecordsOnly,
             &Pricing::NoTable,
         )
-        .expect("read");
+        .expect("read")
+        .into_parts()
+        .0;
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         assert_eq!(
@@ -340,6 +376,26 @@ mod tests {
         ));
         assert_eq!(account.share().count(SharePart::Unlinked), 1);
         assert_eq!(account.share().by_correction(SharePart::Unlinked), 1);
+    }
+
+    #[test]
+    fn the_files_that_could_not_be_read_are_told_beside_the_account() {
+        let store = FakeStore::with_damaged(&["facts/v1/event/ab/ab.json"]);
+        let sightings = FakeSightingStore::with_damaged(&["sightings/v1/first/cd/cd.json"]);
+        let differing = FakeDiffering::with_damaged(&["differing/v1/event/ef/ef.json"]);
+        let read = links(
+            &store,
+            &differing,
+            &fake_kinds(),
+            &sightings,
+            &FakeCorrectionStore::default(),
+            &Scope::All,
+            EvidencePolicy::RecordsOnly,
+            &Pricing::NoTable,
+        )
+        .expect("read");
+        assert_eq!(read.damaged().count(), 3);
+        assert_eq!(read.account().runs().all().totals().calls(), 0);
     }
 
     #[test]
