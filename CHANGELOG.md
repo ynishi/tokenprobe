@@ -16,18 +16,27 @@ and this project adheres to
   the share it was put under, the kind of its run, the outcome part of its run,
   its tokens and its cost, in RFC 3339 time. The lines add up, place by place,
   to the totals the same command prints. No prompt text and no path is written.
+  The lines of `outcomes --sorted` name, in `outcome.links`, the commits counted
+  as linked to their run, as `links` names them (`no_link` or `not_observed`
+  when the run has none), so that the spending of a commit is taken from them.
+  The document is version 2.
 - `tokenprobe-core` (the public API of the library):
   - `domain::classed`: `ClassedOutcomes`, the outcomes of a range with the same
     range's calls sorted under rules, and `KindStates` and `UnitKind`, the
     judged commits and the figures of the calls by kind of work.
   - `domain::sorted`: `SortedEntries` and `SortedEntry`, the calls as they were
     sorted, one entry for each call, read from the map the totals are made from.
+    `SortedEntries::of_outcomes` gives each entry a `RunOutcome`.
+  - `domain::outcome::RunOutcome` and `JudgedRun`: what became of a run, its
+    commits and its part read from one value; and `domain::link_account::UnlinkedRun`,
+    how a run with no counted link is told apart.
   - `Purpose`, `Truth` and `AxisPlace`: what a call's purpose is, whether a
     condition holds, fails or rests on what no event observed, and the place a
     call has on one axis, with the row that gave it.
   - `LinkAccount::run_part` and `Split::run_part`: the part of one run, read from
     the split itself (none for a run with no call in the range).
   - `KeptSightings::has_session`: whether a commit sighting of a session is kept.
+  - `NonEmpty::first`: the first element, which always exists.
 
 ### Changed
 
@@ -73,8 +82,6 @@ and this project adheres to
     `domain::classed`.
   - `OutcomeAccount::part_of` returns an `Option`: none for a run with no call
     in the range, which it no longer reads as `OutcomePart::NoLink`.
-    `LinkAccount::split` gives its closure each run with the `RunPart` the
-    account put it in.
 
 ## [0.1.0] - 2026-12-16
 

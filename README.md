@@ -81,8 +81,8 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 To hand the sorted spending to another tool, ask for the entries themselves
 instead of the totals. With rules (`--rules <FILE>` or `--rules-template`), the
 command writes one JSON line for each call, with the kind and the share it was
-put under and the state of its run, and the lines add up to the totals the same
-command prints:
+put under, the state of its run and the commits counted as linked to it, and
+the lines add up to the totals the same command prints:
 
 ```sh
 tokenprobe outcomes --template default-branch --rules-template conventional --sorted
