@@ -38,6 +38,24 @@ and this project adheres to
   `without_link`. These three keep their names and mean less than they did, so a
   reader that ignores members it does not know must read them again. The text of
   the three commands says when a place is not observed.
+- `tokenprobe export --format json` is version 2 (`v` of its header). The time
+  of a call, `occurred_at.value`, is RFC 3339 in UTC
+  (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the text the sorted entries write for the
+  same call, and is no longer the nanoseconds since the Unix epoch in a string.
+  Both are strings, so a reader of version 1 reads version 2 without an error
+  and gets the wrong time. The header states the form in `conventions.time`.
+  A reader of version 1 must:
+  - check that `v` is 2;
+  - read `occurred_at.value` as an RFC 3339 time, not as an integer;
+  - to get the nanoseconds back, parse the text: the seconds since the epoch
+    times 10^9, plus the fraction written out to 9 digits. Nothing is lost:
+    every nanosecond is in the fraction, which is written only when there is
+    one;
+  - not order times by comparing their texts: fractions differ in length, so
+    `…:00Z` sorts after `…:00.5Z`. Parse them first.
+
+  `tokenprobe export --format otel-genai` is unchanged: its times are still the
+  nanoseconds in a string.
 - Rules file: `not_observed` is a reserved name, as `unclassified`, `mixed` and
   `no_calls` are. A rules file with a kind of that name is refused when it is
   read; give the kind another name.
