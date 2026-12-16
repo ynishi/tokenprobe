@@ -5,7 +5,7 @@
 //! repository's commits, written by the core from the test (#67, #68).
 #![cfg(feature = "cli")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,9 +216,17 @@ fn assert_adds_up(whole: &Value, pieces: &[Value], what: &str) {
     assert_eq!(found, expected, "{what}: the amounts");
 }
 
-const PARTS: [&str; 6] = ["yield", "loss", "pending", "unknown", "mixed", "no_link"];
+const PARTS: [&str; 7] = [
+    "yield",
+    "loss",
+    "pending",
+    "unknown",
+    "mixed",
+    "no_link",
+    "not_observed",
+];
 
-/// The six parts add up to `totals`, and the runs of each part to that part.
+/// The seven parts add up to `totals`, and the runs of each part to that part.
 fn assert_the_parts_and_runs_add_up(doc: &Value, what: &str) {
     let parts: Vec<Value> = PARTS
         .iter()
@@ -458,6 +466,10 @@ fn each_commit_gets_its_state_and_the_parts_add_up_to_the_report() {
     let report = document(&in_ledger(&ledger, true, &["report"]));
     assert_eq!(doc["totals"]["calls"], report["calls"]);
     assert_eq!(doc["totals"]["tokens"], report["totals"]["tokens"]);
+    // The document of `outcomes` is version 2, and every session here has a
+    // commit sighting, so no run is not observed.
+    assert_eq!(doc["v"], 2);
+    assert_eq!(doc["parts"]["not_observed"]["calls"], 0);
 }
 
 #[test]
@@ -967,4 +979,439 @@ fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
     }
     assert!(!absent.exists());
     assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+// ---- what no commit sighting observed -------------------------------------------------
+
+/// `outcomes` under the template `default-branch`, over `repo`, with these further
+/// arguments, as one JSON document.
+fn judged(ledger: &Path, repo: &Repo, further: &[&str]) -> Value {
+    let mut arguments = vec![
+        "outcomes",
+        "--template",
+        "default-branch",
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    arguments.extend_from_slice(further);
+    document(&in_ledger(ledger, true, &arguments))
+}
+
+/// The part of the run of `session` (the main run, or the agent `agent`) in a
+/// document of `outcomes`.
+fn part_of<'a>(doc: &'a Value, session: &str, agent: Option<&str>) -> &'a str {
+    doc["runs"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|run| {
+            run["session"] == session
+                && match agent {
+                    None => run["run"]["kind"] == "main",
+                    Some(id) => run["run"]["id"] == id,
+                }
+        })
+        .unwrap_or_else(|| panic!("the run of {session} {agent:?} is listed"))["part"]
+        .as_str()
+        .expect("a part")
+}
+
+/// A ledger and a repository where only session A's main run made a commit: the
+/// hook was seen in session A, and never in session B.
+fn seen_in_a_only(name: &str) -> (PathBuf, Repo) {
+    let dir = fresh_dir(name);
+    let ledger = imported(&dir);
+    let repo = repository(&dir);
+    keep(
+        &ledger,
+        vec![made_by(&run_of(SESSION_A, None), "t1", &repo.on_main)],
+    );
+    (ledger, repo)
+}
+
+#[test]
+fn a_ledger_with_no_commit_sighting_has_every_run_not_observed_and_none_with_no_link() {
+    let dir = fresh_dir("no_sighting");
+    let ledger = imported(&dir);
+    let repo = repository(&dir);
+    let doc = judged(&ledger, &repo, &["--rules-template", "conventional"]);
+    assert_eq!(doc["v"], 2);
+    let whole = number(&doc["totals"]["calls"]);
+    assert!(whole > 0);
+    // Whether a run made a commit was not observed: it is not counted as a run
+    // that made none, and the zero of `no_link` is a count that was made.
+    assert_eq!(number(&doc["parts"]["not_observed"]["calls"]), whole);
+    assert_eq!(doc["parts"]["no_link"]["calls"], 0);
+    for run in doc["runs"].as_array().expect("a list") {
+        assert_eq!(run["part"], "not_observed", "{run}");
+    }
+    assert_the_parts_and_runs_add_up(&doc, "no sighting");
+    // The calls of each kind are in that part, too: the part is a part of the
+    // kinds' figures like any other.
+    let calls_by_kind = doc["kinds"]["calls_by_kind"]
+        .as_object()
+        .expect("an object");
+    let in_not_observed: u64 = calls_by_kind
+        .values()
+        .map(|parts| number(&parts["not_observed"]["calls"]))
+        .sum();
+    assert_eq!(in_not_observed, whole);
+    let report = document(&in_ledger(&ledger, true, &["report"]));
+    assert_eq!(doc["totals"]["tokens"], report["totals"]["tokens"]);
+}
+
+#[test]
+fn a_run_with_no_link_is_not_observed_when_no_sighting_of_its_session_exists_whatever_the_range() {
+    let (ledger, repo) = seen_in_a_only("seen_in_a");
+    let all = judged(&ledger, &repo, &[]);
+    assert_eq!(part_of(&all, SESSION_A, None), "yield");
+    // The hook was seen in session A: its agent made no commit.
+    assert_eq!(part_of(&all, SESSION_A, Some(AGENT_A)), "no_link");
+    // It was not seen in session B: whether its runs made one is not observed.
+    assert_eq!(part_of(&all, SESSION_B, None), "not_observed");
+    assert_eq!(part_of(&all, SESSION_B, Some(AGENT_B)), "not_observed");
+    assert!(number(&all["parts"]["no_link"]["calls"]) > 0);
+    assert!(number(&all["parts"]["not_observed"]["calls"]) > 0);
+    assert_the_parts_and_runs_add_up(&all, "a sighting in session A only");
+
+    // A session looked at alone is told by the sightings of the whole ledger.
+    let only_b = judged(&ledger, &repo, &["--session", SESSION_B]);
+    assert_eq!(part_of(&only_b, SESSION_B, None), "not_observed");
+    assert_eq!(part_of(&only_b, SESSION_B, Some(AGENT_B)), "not_observed");
+    assert_eq!(only_b["parts"]["no_link"]["calls"], 0);
+    let only_a = judged(&ledger, &repo, &["--session", SESSION_A]);
+    assert_eq!(part_of(&only_a, SESSION_A, Some(AGENT_A)), "no_link");
+    assert_eq!(only_a["parts"]["not_observed"]["calls"], 0);
+}
+
+#[test]
+fn the_text_says_why_a_part_is_not_observed_only_when_a_run_is_in_it() {
+    let (ledger, repo) = seen_in_a_only("not_observed_text");
+    let said =
+        "not observed: no commit sighting of the session; tokenprobe setup --print shows the hook";
+    let heading = "runs not observed (no commit sighting of their session):";
+    let arguments = [
+        "outcomes",
+        "--template",
+        "default-branch",
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    let run = in_ledger(&ledger, false, &arguments);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines.contains(&heading), "{}", run.stdout);
+    assert!(lines.contains(&said), "{}", run.stdout);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("run: ") && line.ends_with(": not observed")),
+        "{}",
+        run.stdout
+    );
+
+    // Where every session has a sighting, the part is written with none, and
+    // nothing is said of why.
+    let (ledger, repo, _) = built("not_observed_text_seen");
+    let run = in_ledger(
+        &ledger,
+        false,
+        &[
+            "outcomes",
+            "--template",
+            "default-branch",
+            "--repository",
+            text_of(&repo.dir),
+        ],
+    );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines.contains(&heading), "{}", run.stdout);
+    assert!(!lines.contains(&said), "{}", run.stdout);
+}
+
+// ---- the calls as they were sorted ----------------------------------------------------
+
+/// `outcomes --sorted` under the template `default-branch` and the rules template
+/// `conventional`, over `repo`, with these further arguments.
+fn sorted_run(ledger: &Path, repo: &Repo, further: &[&str]) -> Run {
+    let mut arguments = vec![
+        "outcomes",
+        "--template",
+        "default-branch",
+        "--repository",
+        text_of(&repo.dir),
+        "--rules-template",
+        "conventional",
+        "--sorted",
+    ];
+    arguments.extend_from_slice(further);
+    in_ledger(ledger, false, &arguments)
+}
+
+/// The header, the lines of the calls and the end of a document of sorted entries.
+fn sorted_lines(run: &Run) -> (Value, Vec<Value>, Value) {
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let mut lines: Vec<Value> = run
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+        .collect();
+    assert!(lines.len() >= 2, "{}", run.stdout);
+    let end = lines.pop().expect("an end line");
+    let entries = lines.split_off(1);
+    (lines.pop().expect("a header"), entries, end)
+}
+
+#[test]
+fn each_call_says_the_part_of_its_run_and_the_parts_are_those_of_the_summary() {
+    let (ledger, repo) = seen_in_a_only("sorted_parts");
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "fix"],
+    ));
+    let run = sorted_run(&ledger, &repo, &[]);
+    assert_eq!(run.stderr, "");
+    let (header, entries, end) = sorted_lines(&run);
+    let summary = judged(&ledger, &repo, &["--rules-template", "conventional"]);
+
+    assert_eq!(header["kind"], "header");
+    assert_eq!(header["v"], 1);
+    assert_eq!(header["format"], "tokenprobe.sorted_entries");
+    assert_eq!(header["rules"]["id"], "conventional");
+    // The definition the parts were judged under, and when.
+    assert_eq!(header["definition"]["id"], summary["definition"]["id"]);
+    assert_eq!(
+        header["definition"]["sha256"],
+        summary["definition"]["sha256"]
+    );
+    assert_eq!(header["definition"]["estimates"], summary["estimates"]);
+    assert_eq!(header["definition"]["github"], Value::Null);
+    assert!(
+        header["definition"]["judged_at"]
+            .as_str()
+            .is_some_and(|time| time.ends_with('Z'))
+    );
+    assert_eq!(end["kind"], "end");
+    assert_eq!(end["entries"], entries.len());
+    assert_eq!(
+        number(&summary["totals"]["calls"]),
+        entries.len() as u64,
+        "the calls of the summary"
+    );
+
+    // The part of a run is the one of the summary: a run that made a commit,
+    // one the hook was seen with that made none, and runs the hook was not seen
+    // with.
+    let part_of_line = |session: &str, agent: Option<&str>| -> BTreeSet<String> {
+        entries
+            .iter()
+            .filter(|entry| {
+                entry["session"] == session
+                    && match agent {
+                        None => entry["run"]["kind"] == "main",
+                        Some(id) => entry["run"]["id"] == id,
+                    }
+            })
+            .map(|entry| {
+                entry["outcome"]["part"]
+                    .as_str()
+                    .expect("a part")
+                    .to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(part_of_line(SESSION_A, None), set(&["yield"]));
+    assert_eq!(part_of_line(SESSION_A, Some(AGENT_A)), set(&["no_link"]));
+    assert_eq!(part_of_line(SESSION_B, None), set(&["not_observed"]));
+    assert_eq!(
+        part_of_line(SESSION_B, Some(AGENT_B)),
+        set(&["not_observed"])
+    );
+    for entry in &entries {
+        assert_eq!(
+            entry["outcome"]["part"],
+            *part_of_run(&summary, entry),
+            "{entry}"
+        );
+        assert_eq!(entry["kind"], "sorted_entry");
+    }
+
+    // The calls of each part, and of each kind in each part, are the summary's.
+    for part in PARTS {
+        let in_lines = entries
+            .iter()
+            .filter(|entry| entry["outcome"]["part"] == part)
+            .count() as u64;
+        assert_eq!(in_lines, number(&summary["parts"][part]["calls"]), "{part}");
+        // The tokens of the lines of a part are the tokens of that part.
+        assert_eq!(
+            tokens_of_lines(&entries, None, part),
+            tokens_in(&summary["parts"][part]["tokens"]),
+            "tokens of {part}"
+        );
+    }
+    let calls_by_kind = summary["kinds"]["calls_by_kind"]
+        .as_object()
+        .expect("an object");
+    for (kind, parts) in calls_by_kind {
+        for part in PARTS {
+            let counted = entries
+                .iter()
+                .filter(|entry| {
+                    entry["class"]["kind"] == kind.as_str() && entry["outcome"]["part"] == part
+                })
+                .count() as u64;
+            assert_eq!(counted, number(&parts[part]["calls"]), "{kind} {part}");
+            assert_eq!(
+                tokens_of_lines(&entries, Some(kind.as_str()), part),
+                tokens_in(&parts[part]["tokens"]),
+                "tokens of {kind} {part}"
+            );
+        }
+    }
+
+    // A session looked at alone is told by the sightings of the whole ledger.
+    let (header, only_b, end) =
+        sorted_lines(&sorted_run(&ledger, &repo, &["--session", SESSION_B]));
+    assert_eq!(header["session"], SESSION_B);
+    assert_eq!(end["entries"], only_b.len());
+    assert!(!only_b.is_empty());
+    for entry in &only_b {
+        assert_eq!(entry["session"], SESSION_B);
+        assert_eq!(entry["outcome"]["part"], "not_observed", "{entry}");
+    }
+}
+
+/// The tokens of the lines in `part` of the outcome of their run (and of `kind`,
+/// when one is given): the `total` of each line that has tokens, the lines
+/// without left out as the summary leaves them out.
+fn tokens_of_lines(entries: &[Value], kind: Option<&str>, part: &str) -> u64 {
+    entries
+        .iter()
+        .filter(|entry| entry["outcome"]["part"] == part)
+        .filter(|entry| kind.is_none_or(|kind| entry["class"]["kind"] == kind))
+        .filter_map(|entry| entry["tokens"]["value"]["total"].as_u64())
+        .sum()
+}
+
+/// The `total` of the tokens of a scope of a summary (`tokens` of the scope):
+/// the summary writes a `null` value when no call of the scope was counted, and
+/// an empty sum is 0 here.
+fn tokens_in(tokens: &Value) -> u64 {
+    tokens["value"]["total"].as_u64().unwrap_or(0)
+}
+
+/// The part the summary gives the run of `entry`.
+fn part_of_run<'a>(summary: &'a Value, entry: &Value) -> &'a Value {
+    &summary["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|run| run["session"] == entry["session"] && run["run"] == entry["run"])
+        .unwrap_or_else(|| panic!("the run of {entry} is listed"))["part"]
+}
+
+/// What the user said in the transcripts of the test that checks no text of the
+/// work is written: a sentence of its own (the fixtures say `placeholder`).
+const PROMPT: &str = "Reorder the Quarterly-Ledger rows by tenant before the audit";
+
+/// Copies the fixture directory `from` to `to`, with the text of every user line
+/// of a transcript (`placeholder` in the fixture) replaced by [`PROMPT`]. Returns
+/// how many lines were rewritten.
+fn copy_with_prompt(from: &Path, to: &Path) -> usize {
+    fs::create_dir_all(to).expect("the directory is created");
+    let said = r#""content":"placeholder""#;
+    let mut rewritten = 0;
+    for item in fs::read_dir(from).expect("a directory") {
+        let path = item.expect("an entry").path();
+        let target = to.join(path.file_name().expect("a name"));
+        if path.is_dir() {
+            rewritten += copy_with_prompt(&path, &target);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            let text = fs::read_to_string(&path).expect("a transcript");
+            rewritten += text.matches(said).count();
+            let replaced = text.replace(said, &format!(r#""content":"{PROMPT}""#));
+            fs::write(&target, replaced).expect("written");
+        } else {
+            fs::copy(&path, &target).expect("copied");
+        }
+    }
+    rewritten
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn the_lines_of_outcomes_name_no_path_and_are_the_same_with_json() {
+    // A ledger of transcripts in which the user said a sentence of its own, so
+    // that a check that it is not written has something to find if it is.
+    let dir = fresh_dir("sorted_private");
+    let input = dir.join("input");
+    assert!(
+        copy_with_prompt(&fixture("two_sessions"), &input) > 0,
+        "the fixture has a user line"
+    );
+    let ledger = dir.join("ledger");
+    document(&in_ledger(&ledger, true, &["import", text_of(&input)]));
+    let repo = repository(&dir);
+    keep(
+        &ledger,
+        vec![made_by(&run_of(SESSION_A, None), "t1", &repo.on_main)],
+    );
+    let transcript = input.join(format!("{SESSION_A}.jsonl"));
+    assert!(
+        fs::read_to_string(&transcript)
+            .expect("the transcript")
+            .contains(PROMPT)
+    );
+    let plain = sorted_run(&ledger, &repo, &[]);
+    assert_eq!(plain.code, Some(0), "stderr: {}", plain.stderr);
+    assert!(!plain.stdout.is_empty());
+    for secret in [
+        text_of(&dir),
+        text_of(&ledger),
+        text_of(&repo.dir),
+        PROMPT,
+        "Quarterly-Ledger",
+    ] {
+        assert!(!plain.stdout.contains(secret), "{secret} is written");
+        assert!(!plain.stderr.contains(secret), "{secret} is told");
+    }
+    let mut arguments = vec![
+        "outcomes",
+        "--template",
+        "default-branch",
+        "--repository",
+        text_of(&repo.dir),
+        "--rules-template",
+        "conventional",
+        "--sorted",
+    ];
+    let with_json = in_ledger(&ledger, true, &arguments);
+    assert_eq!(with_json.code, Some(0), "stderr: {}", with_json.stderr);
+    // Only the time it was judged at, which is the time of the run, may differ.
+    let strip = |text: &str| -> Vec<Value> {
+        text.lines()
+            .map(|line| {
+                let mut value: Value = serde_json::from_str(line).expect("JSON");
+                if let Some(definition) = value.get_mut("definition").and_then(Value::as_object_mut)
+                {
+                    definition.remove("judged_at");
+                }
+                value
+            })
+            .collect()
+    };
+    assert_eq!(strip(&plain.stdout), strip(&with_json.stdout));
+
+    // The rules are needed: the parts alone are not a document of sorted calls.
+    arguments.retain(|argument| *argument != "--rules-template" && *argument != "conventional");
+    failure(&in_ledger(&ledger, false, &arguments));
 }

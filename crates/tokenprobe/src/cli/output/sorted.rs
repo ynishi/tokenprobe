@@ -1,0 +1,696 @@
+//! The lines of `classes --sorted` and `outcomes --sorted`: the document
+//! `tokenprobe.sorted_entries`, the calls as they were sorted (REQ-22, REQ-23,
+//! REQ-26, REQ-31, REQ-35; ADR-88, ADR-89).
+//!
+//! ```text
+//! SortedHeader   (the rule that located the ledger, the rules, what the kinds
+//!                 were read with, the definition when one is given, the
+//!                 conventions, the cost state)                        first line
+//! SortedEntryLine::of_classes | of_outcomes
+//!                (SortedEntry + what Pricing::price made of its call) one line a call
+//! SortedEnd      (how many entries, what could not be read)           last line
+//! ```
+//!
+//! It writes what the core holds and decides nothing: the place of a call on
+//! each axis and the row that gave it, the kind of its run and the outcome part
+//! of its run are the core's values of the [`SortedEntry`], named as
+//! [`wire_names`] and the rules name them (the same names `classes` and
+//! `outcomes` write). The values of a call are written as `export` writes them
+//! (`Observed`), but for the time, which is RFC 3339 in UTC
+//! ([`tokenprobe::infra::rfc3339::time_text`]).
+//!
+//! Invariants:
+//!
+//! - The members and their order are those of the structs, and the names of
+//!   the members are the ones of the crate doc's tables.
+//! - No path of the ledger and no text of a prompt is written: the ledger is its
+//!   `from` and the prompt is the id the record carries, as in an export.
+//! - The `outcome` member is there on a line of `outcomes --sorted` and on no
+//!   line of `classes --sorted`, and the `definition` of the header is a
+//!   definition for `outcomes` and `null` for `classes`: each is told by the
+//!   type of the line and of the header, which each command makes with its own
+//!   constructor, and not by a member that may or may not be there.
+
+use serde::Serialize;
+use tokenprobe::app::ports::KindSource;
+use tokenprobe::domain::classify::{ClassRules, Classification, RunKind};
+use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::measured::Measured;
+use tokenprobe::domain::outcome::{OutcomeAccount, OutcomePart};
+use tokenprobe::domain::price::{CallCost, Pricing};
+use tokenprobe::domain::sorted::SortedEntry;
+use tokenprobe::domain::time::Timestamp;
+use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::infra::rfc3339::time_text;
+use tokenprobe::infra::wire_names;
+
+use super::classes::{RulesOutput, kind_name, run_kind_name};
+use super::outcomes::DefinitionOutput;
+use super::{
+    CallCostOutput, ComputedStatus, CostOutput, CostValue, DamagedFilesOutput, END_KIND,
+    FindingOutput, HEADER_KIND, INPUT_CONVENTION, KindSourceOutput, LedgerRule, NOTICE, Observed,
+    PresenceName, RunName, Source, SplitValue, TokenValue, Unreadable,
+};
+
+/// The version of the document `tokenprobe.sorted_entries`.
+const SORTED_VERSION: u8 = 1;
+
+/// The name of the form of the lines, which the header carries.
+const SORTED_FORMAT: &str = "tokenprobe.sorted_entries";
+
+/// The `kind` of the line of one call.
+const ENTRY_KIND: &str = "sorted_entry";
+
+/// What the header says of every time that follows.
+const TIME_CONVENTION: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
+
+/// What the header says `not_observed` means, on each axis it is a place of.
+const NOT_OBSERVED_CONVENTION: &str = "class: what a row read was the purpose of the call, and no event observed the call; outcome: the run has no counted link and the ledger holds no commit sighting of its session";
+
+/// What the lines mean: the tokens, the times and the place `not_observed`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SortedConventions {
+    input: &'static str,
+    time: &'static str,
+    not_observed: &'static str,
+}
+
+/// The outcome definition the parts of the runs were judged under, as the header
+/// names it: what names it, which evidence counted, when it was judged and
+/// whether GitHub was asked.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DefinitionHeader {
+    #[serde(flatten)]
+    named: DefinitionOutput,
+    estimates: &'static str,
+    judged_at: String,
+    github: Option<String>,
+}
+
+impl DefinitionHeader {
+    /// The definition `account` judged under, with the repository `--github`
+    /// was given, none when it was not.
+    pub(crate) fn of(account: &OutcomeAccount, github: Option<&str>) -> Self {
+        Self {
+            named: DefinitionOutput::of(account.definition()),
+            estimates: wire_names::estimates_switch(account.estimates()),
+            judged_at: time_text(account.judged_at()),
+            github: github.map(str::to_owned),
+        }
+    }
+}
+
+/// The first line: the version of the whole document, what the lines are, the
+/// rules (and the definition) they were made under, and what the members mean.
+///
+/// `D` is what the `definition` member holds, and the command says it by the
+/// type: `()`, written as `null`, for `classes`, which judges no outcome, and a
+/// [`DefinitionHeader`] for `outcomes`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SortedHeader<D> {
+    v: u8,
+    kind: &'static str,
+    format: &'static str,
+    ledger: LedgerRule,
+    session: Option<String>,
+    rules: RulesOutput,
+    kind_sources: Vec<KindSourceOutput>,
+    definition: D,
+    conventions: SortedConventions,
+    cost: CostOutput,
+}
+
+impl SortedHeader<()> {
+    /// The header of the entries of `classes` of `session` (or of all), found at
+    /// the location that `from` decided, sorted under `rules` (read with
+    /// `kind_sources`), priced as `pricing` says. It names no definition.
+    pub(crate) fn of_classes(
+        from: Source,
+        session: Option<&SessionId>,
+        rules: &ClassRules,
+        kind_sources: &[KindSource],
+        pricing: &Pricing<'_>,
+    ) -> Self {
+        Self::new(from, session, rules, kind_sources, (), pricing)
+    }
+}
+
+impl SortedHeader<DefinitionHeader> {
+    /// The header of the entries of `outcomes`, as [`SortedHeader::of_classes`]
+    /// makes one, under `definition`, which the parts of the runs were judged
+    /// under.
+    pub(crate) fn of_outcomes(
+        from: Source,
+        session: Option<&SessionId>,
+        rules: &ClassRules,
+        kind_sources: &[KindSource],
+        definition: DefinitionHeader,
+        pricing: &Pricing<'_>,
+    ) -> Self {
+        Self::new(from, session, rules, kind_sources, definition, pricing)
+    }
+}
+
+impl<D> SortedHeader<D> {
+    fn new(
+        from: Source,
+        session: Option<&SessionId>,
+        rules: &ClassRules,
+        kind_sources: &[KindSource],
+        definition: D,
+        pricing: &Pricing<'_>,
+    ) -> Self {
+        Self {
+            v: SORTED_VERSION,
+            kind: HEADER_KIND,
+            format: SORTED_FORMAT,
+            ledger: LedgerRule { from },
+            session: session.map(|id| id.as_str().to_owned()),
+            rules: RulesOutput::of(rules.reference()),
+            kind_sources: kind_sources.iter().map(KindSourceOutput::of).collect(),
+            definition,
+            conventions: SortedConventions {
+                input: INPUT_CONVENTION,
+                time: TIME_CONVENTION,
+                not_observed: NOT_OBSERVED_CONVENTION,
+            },
+            cost: CostOutput {
+                computed: ComputedStatus::of_pricing(pricing),
+                notice: NOTICE,
+            },
+        }
+    }
+}
+
+/// Where a call is on each axis, with the row that gave it, and the kind of its
+/// run. Every place is a name: a kind of the rules, `unclassified`,
+/// `not_observed`, a share, and for a run `mixed` too.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ClassPlaces {
+    kind: String,
+    kind_row: Option<usize>,
+    share: &'static str,
+    share_row: Option<usize>,
+    run_kind: String,
+}
+
+impl ClassPlaces {
+    fn of(class: &Classification, run_kind: RunKind, rules: &ClassRules) -> Self {
+        Self {
+            kind: kind_name(rules, class.kind()),
+            kind_row: class.kind_row(),
+            share: wire_names::share_slot(class.share()),
+            share_row: class.share_row(),
+            run_kind: run_kind_name(rules, run_kind),
+        }
+    }
+}
+
+/// The outcome part of the run of a call, as `outcomes` names it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct OutcomePlace {
+    part: &'static str,
+}
+
+/// What a line of `classes` adds to the members every line has: nothing. It is
+/// flattened into the line, so it writes no member.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct NoOutcome {}
+
+/// What a line of `outcomes` adds: the `outcome` member. It is flattened into
+/// the line, so the member is written where the line holds it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WithOutcome {
+    outcome: OutcomePlace,
+}
+
+/// A time as the lines write it: RFC 3339 in UTC, or why it is absent.
+fn time_observed(time: &Measured<Timestamp>) -> Result<Observed<String>, TotalsError> {
+    Observed::of(time, |at| Ok(time_text(*at)))
+}
+
+/// One call, sorted: its values as an export writes them, the places it was
+/// given, and, from `outcomes`, the part of its run.
+///
+/// `O` is what the command adds after the `class` member: [`NoOutcome`] for
+/// `classes` and [`WithOutcome`] for `outcomes`, as the core's `SortedEntry` is
+/// told by its own type argument. A line of `classes` cannot hold an `outcome`
+/// and a line of `outcomes` cannot be without one.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SortedEntryLine<O> {
+    kind: &'static str,
+    request_id: String,
+    session: String,
+    run: RunName,
+    agent_types: Vec<String>,
+    prompt: Observed<String>,
+    model: String,
+    occurred_at: Observed<String>,
+    presence: PresenceName,
+    class: ClassPlaces,
+    #[serde(flatten)]
+    outcome: O,
+    tokens: Observed<TokenValue>,
+    cache_write_split: Observed<SplitValue>,
+    reported_cost: Observed<CostValue>,
+    computed_cost: CallCostOutput,
+    marks: Vec<FindingOutput>,
+}
+
+impl SortedEntryLine<NoOutcome> {
+    /// The line of an entry of `classes`, with what the run's [`Pricing`] made of
+    /// its call.
+    pub(crate) fn of_classes(
+        entry: &SortedEntry<'_, ()>,
+        rules: &ClassRules,
+        cost: &CallCost<'_>,
+    ) -> Result<Self, TotalsError> {
+        Self::of(entry, rules, NoOutcome {}, cost)
+    }
+}
+
+impl SortedEntryLine<WithOutcome> {
+    /// The line of an entry of `outcomes`, with the part of its run and what the
+    /// run's [`Pricing`] made of its call.
+    pub(crate) fn of_outcomes(
+        entry: &SortedEntry<'_, OutcomePart>,
+        rules: &ClassRules,
+        cost: &CallCost<'_>,
+    ) -> Result<Self, TotalsError> {
+        let outcome = WithOutcome {
+            outcome: OutcomePlace {
+                part: wire_names::outcome_part(entry.outcome()),
+            },
+        };
+        Self::of(entry, rules, outcome, cost)
+    }
+}
+
+impl<O> SortedEntryLine<O> {
+    fn of<P: Copy>(
+        entry: &SortedEntry<'_, P>,
+        rules: &ClassRules,
+        outcome: O,
+        cost: &CallCost<'_>,
+    ) -> Result<Self, TotalsError> {
+        let call = entry.call();
+        Ok(Self {
+            kind: ENTRY_KIND,
+            request_id: call.request_id().as_str().to_owned(),
+            session: call.session().as_str().to_owned(),
+            run: RunName::of(call.run()),
+            agent_types: entry
+                .agents()
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect(),
+            prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
+            model: call.model().as_str().to_owned(),
+            occurred_at: time_observed(call.occurred_at())?,
+            presence: PresenceName::of(call.presence()),
+            class: ClassPlaces::of(entry.class(), entry.run_kind(), rules),
+            outcome,
+            tokens: Observed::of(call.tokens(), TokenValue::of)?,
+            cache_write_split: Observed::of(call.cache_write_split(), |split| {
+                Ok(SplitValue::of(split))
+            })?,
+            reported_cost: Observed::of(call.reported_cost(), |reported| {
+                Ok(CostValue::of(reported.currency(), reported.amount()))
+            })?,
+            computed_cost: CallCostOutput::of(cost),
+            marks: call
+                .findings()
+                .iter()
+                .map(FindingOutput::of)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The last line: how many entries were written, and what could not be read. A
+/// reader that did not get it was given a cut document.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SortedEnd {
+    kind: &'static str,
+    entries: u64,
+    unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
+}
+
+impl SortedEnd {
+    /// The end of a document of `entries` entries, read with `unreadable` beside
+    /// them: the records of unreadable input, and the files that could not be
+    /// read, whose calls are not among the entries.
+    pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>) -> Self {
+        Self {
+            kind: END_KIND,
+            entries,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
+    use tokenprobe::domain::ids::AgentId;
+    use tokenprobe::domain::measured::AbsentReason;
+    use tokenprobe::domain::observation::{Parent, RunRef};
+    use tokenprobe::domain::outcome::{
+        DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
+    };
+    use tokenprobe::domain::price::TableDate;
+    use tokenprobe::domain::uncounted::Damaged;
+    use tokenprobe::infra::classes::{rules_of, template};
+
+    use super::*;
+
+    fn conventional() -> ClassRules {
+        let text = template("conventional").expect("a template");
+        rules_of(
+            std::path::Path::new("the template conventional"),
+            text.as_bytes(),
+        )
+        .expect("rules")
+    }
+
+    fn reference() -> DefinitionRef {
+        DefinitionRef::new(
+            DefinitionId::try_from("test").expect("valid"),
+            DefinitionVersion::try_from("1").expect("valid"),
+            TableDate::new(20_800).expect("in range"),
+            DefinitionDigest::from_sha256(&[7; 32]),
+        )
+    }
+
+    fn classes_header() -> SortedHeader<()> {
+        SortedHeader::of_classes(
+            Source::Argument,
+            None,
+            &conventional(),
+            &[],
+            &Pricing::NoTable,
+        )
+    }
+
+    /// The header of `classes` when no definition is given, and of `outcomes`
+    /// under it when one is.
+    fn header_value(definition: Option<DefinitionHeader>) -> Value {
+        match definition {
+            None => serde_json::to_value(classes_header()),
+            Some(definition) => serde_json::to_value(SortedHeader::of_outcomes(
+                Source::Argument,
+                None,
+                &conventional(),
+                &[],
+                definition,
+                &Pricing::NoTable,
+            )),
+        }
+        .expect("a value")
+    }
+
+    /// The `outcome` member of a line of `outcomes`, in `part`.
+    fn outcome(part: &'static str) -> WithOutcome {
+        WithOutcome {
+            outcome: OutcomePlace { part },
+        }
+    }
+
+    /// The names of the members of an object. `serde_json` keeps them sorted,
+    /// so what is compared is the set of the names; the order the structs write
+    /// them in is read from the text, below.
+    fn names(value: &Value) -> BTreeSet<&str> {
+        value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn set<'a>(list: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+        list.into_iter().collect()
+    }
+
+    fn line<O>(run: RunName, agents: &[&str], outcome: O) -> SortedEntryLine<O> {
+        SortedEntryLine {
+            kind: ENTRY_KIND,
+            request_id: "req_1".to_owned(),
+            session: "s1".to_owned(),
+            run,
+            agent_types: agents.iter().map(|name| (*name).to_owned()).collect(),
+            prompt: Observed {
+                value: Some("p1".to_owned()),
+                absent_reason: None,
+            },
+            model: "m".to_owned(),
+            occurred_at: time_observed(&Measured::Present(Timestamp::from_unix_nanos(
+                1_767_225_600_000_000_000,
+            )))
+            .expect("a time"),
+            presence: PresenceName::of(tokenprobe::domain::call::Presence::Both),
+            class: ClassPlaces {
+                kind: "fix".to_owned(),
+                kind_row: Some(1),
+                share: "not_observed",
+                share_row: None,
+                run_kind: "not_observed".to_owned(),
+            },
+            outcome,
+            tokens: Observed {
+                value: None,
+                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+            },
+            cache_write_split: Observed {
+                value: None,
+                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+            },
+            reported_cost: Observed::<CostValue> {
+                value: None,
+                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+            },
+            computed_cost: CallCostOutput::NotComputed {
+                state: "not_computed",
+            },
+            marks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_header_names_what_the_lines_are_and_writes_no_path() {
+        let value = header_value(None);
+        assert_eq!(
+            names(&value),
+            set([
+                "v",
+                "kind",
+                "format",
+                "ledger",
+                "session",
+                "rules",
+                "kind_sources",
+                "definition",
+                "conventions",
+                "cost"
+            ])
+        );
+        assert_eq!(value["v"], 1);
+        assert_eq!(value["kind"], "header");
+        assert_eq!(value["format"], "tokenprobe.sorted_entries");
+        // The ledger is the rule that found it, and nothing else of it.
+        assert_eq!(value["ledger"], json!({ "from": "argument" }));
+        assert_eq!(value["definition"], Value::Null);
+        assert_eq!(
+            names(&value["rules"]),
+            set(["id", "version", "date", "sha256"])
+        );
+        assert!(!value.to_string().contains("path"));
+    }
+
+    #[test]
+    fn the_members_are_written_in_the_order_of_the_structs() {
+        let header = classes_header();
+        let text = serde_json::to_string(&header).expect("text");
+        assert!(
+            text.starts_with(
+                r#"{"v":1,"kind":"header","format":"tokenprobe.sorted_entries","ledger":{"from":"argument"},"session":null,"rules":{"id":"conventional","#
+            ),
+            "{text}"
+        );
+        let text = serde_json::to_string(&line(RunName(RunRef::Main), &[], outcome("yield")))
+            .expect("text");
+        assert!(
+            text.starts_with(
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"yield"},"tokens":"#
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_header_names_the_definition_when_the_parts_of_the_runs_are_given() {
+        let named = DefinitionHeader {
+            named: DefinitionOutput::of(&reference()),
+            estimates: "excluded",
+            judged_at: "2026-12-16T10:00:00Z".to_owned(),
+            github: None,
+        };
+        let value = header_value(Some(named));
+        assert_eq!(
+            names(&value["definition"]),
+            set([
+                "id",
+                "version",
+                "date",
+                "sha256",
+                "estimates",
+                "judged_at",
+                "github"
+            ])
+        );
+        assert_eq!(value["definition"]["judged_at"], "2026-12-16T10:00:00Z");
+        assert_eq!(value["definition"]["github"], Value::Null);
+    }
+
+    #[test]
+    fn the_header_says_how_a_time_is_written_and_what_not_observed_is() {
+        let value = header_value(None);
+        let conventions = &value["conventions"];
+        assert_eq!(names(conventions), set(["input", "time", "not_observed"]));
+        assert_eq!(
+            conventions["input"],
+            "excludes cache reads and cache writes"
+        );
+        assert_eq!(
+            conventions["time"],
+            "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"
+        );
+        let said = conventions["not_observed"].as_str().expect("a sentence");
+        assert!(said.contains("purpose"), "{said}");
+        assert!(said.contains("commit sighting"), "{said}");
+        assert_eq!(value["cost"]["computed"]["state"], "not_computed");
+    }
+
+    #[test]
+    fn a_time_with_a_fraction_and_one_without_are_written_as_the_header_says() {
+        let at = |nanos| time_observed(&Measured::Present(Timestamp::from_unix_nanos(nanos)));
+        let whole =
+            serde_json::to_value(at(1_767_225_600_000_000_000).expect("a time")).expect("a value");
+        assert_eq!(whole["value"], "2026-01-01T00:00:00Z");
+        assert_eq!(whole["absent_reason"], Value::Null);
+        let part =
+            serde_json::to_value(at(1_767_225_603_500_000_000).expect("a time")).expect("a value");
+        assert_eq!(part["value"], "2026-01-01T00:00:03.5Z");
+        let nine =
+            serde_json::to_value(at(1_767_225_600_000_000_001).expect("a time")).expect("a value");
+        assert_eq!(nine["value"], "2026-01-01T00:00:00.000000001Z");
+    }
+
+    #[test]
+    fn a_time_that_is_absent_is_null_with_its_reason() {
+        let absent = time_observed(&Measured::Absent(AbsentReason::NotCarried)).expect("absent");
+        assert_eq!(
+            serde_json::to_value(absent).expect("a value"),
+            json!({ "value": null, "absent_reason": "not_carried" })
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_main_run_names_it_as_report_does_and_has_its_prompt() {
+        let value =
+            serde_json::to_value(line(RunName(RunRef::Main), &[], NoOutcome {})).expect("a value");
+        assert_eq!(value["run"], json!({ "kind": "main" }));
+        assert_eq!(
+            value["prompt"],
+            json!({ "value": "p1", "absent_reason": null })
+        );
+        assert_eq!(value["agent_types"], json!([]));
+        assert_eq!(value["occurred_at"]["value"], "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn the_line_of_an_agent_names_its_id_its_parent_and_the_types_it_was_read_with() {
+        let run = RunName(RunRef::Agent {
+            id: AgentId::try_from("a1").expect("valid"),
+            parent: Parent::Main,
+        });
+        let value =
+            serde_json::to_value(line(run, &["Explore", "Plan"], NoOutcome {})).expect("a value");
+        assert_eq!(
+            value["run"],
+            json!({ "kind": "agent", "id": "a1", "parent": { "kind": "main" } })
+        );
+        assert_eq!(value["agent_types"], json!(["Explore", "Plan"]));
+    }
+
+    #[test]
+    fn the_members_of_a_line_are_these_and_the_outcome_is_there_only_with_outcomes() {
+        let classes =
+            serde_json::to_value(line(RunName(RunRef::Main), &[], NoOutcome {})).expect("value");
+        let outcomes =
+            serde_json::to_value(line(RunName(RunRef::Main), &[], outcome("not_observed")))
+                .expect("value");
+        let common = [
+            "kind",
+            "request_id",
+            "session",
+            "run",
+            "agent_types",
+            "prompt",
+            "model",
+            "occurred_at",
+            "presence",
+            "class",
+        ];
+        let rest = [
+            "tokens",
+            "cache_write_split",
+            "reported_cost",
+            "computed_cost",
+            "marks",
+        ];
+        assert_eq!(names(&classes), set(common.into_iter().chain(rest)));
+        assert_eq!(
+            names(&outcomes),
+            set(common.into_iter().chain(["outcome"]).chain(rest))
+        );
+        assert_eq!(
+            names(&classes["class"]),
+            set(["kind", "kind_row", "share", "share_row", "run_kind"])
+        );
+        assert_eq!(outcomes["outcome"], json!({ "part": "not_observed" }));
+        // A place no row gave has no row, and is not a kind.
+        assert_eq!(classes["class"]["share"], "not_observed");
+        assert_eq!(classes["class"]["share_row"], Value::Null);
+        // No member carries a path or the text of a prompt.
+        for name in names(&classes).into_iter().chain(names(&classes["class"])) {
+            assert!(!name.contains("path"), "{name}");
+            assert!(!name.contains("text"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_end_counts_the_entries_and_tells_what_could_not_be_read() {
+        let damaged = Damaged::default();
+        let end = SortedEnd::new(
+            3,
+            Unreadable {
+                records: 2,
+                damaged: &damaged,
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(end).expect("a value"),
+            json!({
+                "kind": "end",
+                "entries": 3,
+                "unreadable_records": 2,
+                "damaged_files": { "count": 0, "files": [] }
+            })
+        );
+    }
+}

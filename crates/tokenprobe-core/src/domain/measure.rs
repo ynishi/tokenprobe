@@ -301,11 +301,14 @@ pub struct TrustChecks {
     unsettled_cost: Decimal,
 }
 
-/// The parts whose runs are not settled.
-const UNSETTLED: [OutcomePart; 3] = [
+/// The parts whose runs are not settled: a run whose commits are not known, or
+/// not one state, or that no commit is linked to, whether the hook was seen in
+/// its session or not.
+const UNSETTLED: [OutcomePart; 4] = [
     OutcomePart::State(OutcomeState::Unknown),
     OutcomePart::Mixed,
     OutcomePart::NoLink,
+    OutcomePart::NotObserved,
 ];
 
 /// The reported cost of a scope; the calls without one are counted apart.
@@ -818,7 +821,7 @@ mod tests {
     use crate::domain::link::links::fixtures::{
         adding, agent_run, identified, kept_sightings, seen, succeeded,
     };
-    use crate::domain::link::sighting::SightingContent;
+    use crate::domain::link::sighting::{CallSpan, SightingContent};
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::outcome::{
@@ -1266,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn unsettled_cost_is_unknown_mixed_and_unlinked_and_not_pending_or_loss() {
+    fn unsettled_cost_is_unknown_mixed_unlinked_and_not_observed_and_not_pending_or_loss() {
         let calls = costed(&[
             ("s1", RunRef::Main, "1"),
             ("s2", RunRef::Main, "2"),
@@ -1274,7 +1277,11 @@ mod tests {
             ("s4", RunRef::Main, "8"),
             ("s5", RunRef::Main, "16"),
             ("s6", RunRef::Main, "32"),
+            ("s7", RunRef::Main, "64"),
         ]);
+        // No sighting of s6. Run s7 only names a commit, an estimate that
+        // records only leaves out: the hook was seen there and no commit is
+        // linked.
         let sightings = vec![
             record(3, &seen("s1"), "t1"),
             record(4, &seen("s2"), "t2"),
@@ -1282,6 +1289,7 @@ mod tests {
             record(6, &seen("s4"), "t4"),
             record(7, &seen("s5"), "t5"),
             record(8, &seen("s5"), "t6"),
+            identified(&seen("s7"), "t7", succeeded(&[9]), CallSpan::NoMark),
         ];
         let merged = Condition::PullRequest(PullRequestState::Merged);
         let open = Condition::PullRequest(PullRequestState::Open);
@@ -1308,14 +1316,15 @@ mod tests {
                 OutcomePart::State(OutcomeState::Pending),
                 OutcomePart::State(OutcomeState::Unknown),
                 OutcomePart::Mixed,
+                OutcomePart::NotObserved,
                 OutcomePart::NoLink,
             ]
         );
         let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
-        assert_eq!(checks.cost(), &dec("63"));
-        // Unknown 8, mixed 16 and no link 32; pending (ADR-82) and loss are
-        // settled.
-        assert_eq!(checks.unsettled_cost(), &dec("56"));
+        assert_eq!(checks.cost(), &dec("127"));
+        // Unknown 8, mixed 16, not observed 32 and no link 64; pending
+        // (ADR-82) and loss are settled.
+        assert_eq!(checks.unsettled_cost(), &dec("120"));
     }
 
     #[test]

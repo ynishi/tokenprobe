@@ -44,8 +44,9 @@
 use std::io::Write;
 
 use serde::Serialize;
+use tokenprobe::domain::call::Call;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::price::Pricing;
+use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::Ledger;
 use tokenprobe::infra::otel_genai;
@@ -74,9 +75,7 @@ pub(super) fn run(
 
     write_line(out, &ExportHeader::new(from, session, pricing))?;
     for call in calls.iter() {
-        let cost = pricing
-            .price(call)
-            .map_err(|error| CliError::Totals(TotalsError::ComputedCost(error)))?;
+        let cost = priced(pricing, call)?;
         write_line(out, &ExportCall::of(call, &cost)?)?;
     }
     // A count of calls in memory fits a `u64`; the saturation only keeps the
@@ -89,6 +88,14 @@ pub(super) fn run(
         .notices
         .extend(damaged_notice(read.damaged().count()));
     Ok(finished)
+}
+
+/// What `pricing` made of `call`: the cost a line of an export, and a line of the
+/// sorted entries ([`super::sorted`]), writes.
+pub(super) fn priced<'a>(pricing: &Pricing<'a>, call: &Call) -> Result<CallCost<'a>, CliError> {
+    pricing
+        .price(call)
+        .map_err(|error| CliError::Totals(TotalsError::ComputedCost(error)))
 }
 
 /// Writes the calls of `session` (or of all sessions) in `ledger` to `out` as
@@ -127,18 +134,21 @@ pub(super) fn run_otel_genai(
 }
 
 /// The sentence that says how many files of the ledger could not be read, so
-/// that the calls they held are not in the export; none when none is damaged.
-fn damaged_notice(number: u64) -> Option<String> {
+/// that the calls they held are not in the output; none when none is damaged.
+/// It says "the output", and not "the export", because `classes --sorted` and
+/// `outcomes --sorted` say it the same way ([`super::sorted`]) and write lines
+/// that are not an export.
+pub(super) fn damaged_notice(number: u64) -> Option<String> {
     match number {
         0 => None,
         1 => Some(
-            "1 file of the ledger could not be read, and what it held is not exported; \
+            "1 file of the ledger could not be read, and what it held is not in the output; \
              report names it"
                 .to_owned(),
         ),
         number => Some(format!(
-            "{number} files of the ledger could not be read, and what they held is not \
-             exported; report names them"
+            "{number} files of the ledger could not be read, and what they held is not in \
+             the output; report names them"
         )),
     }
 }
@@ -156,8 +166,9 @@ fn without_time_notice(number: u64) -> String {
     }
 }
 
-/// Writes `line` as one line of JSON, with its line break.
-fn write_line<T: Serialize>(out: &mut dyn Write, line: &T) -> Result<(), CliError> {
+/// Writes `line` as one line of JSON, with its line break. The lines of the
+/// sorted entries are written by it too ([`super::sorted`]).
+pub(super) fn write_line<T: Serialize>(out: &mut dyn Write, line: &T) -> Result<(), CliError> {
     let mut text = serde_json::to_string(line).map_err(CliError::Json)?;
     text.push('\n');
     out.write_all(text.as_bytes()).map_err(CliError::Write)

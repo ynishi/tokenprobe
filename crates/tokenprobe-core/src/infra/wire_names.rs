@@ -307,11 +307,12 @@ pub const fn share(share: Share) -> &'static str {
 }
 
 /// The name of the place of a call on the axis of shares, in the output: the
-/// share's name, or `unclassified`.
+/// share's name, `unclassified` or `not_observed`.
 pub const fn share_slot(slot: ShareSlot) -> &'static str {
     match slot {
         ShareSlot::Share(given) => share(given),
         ShareSlot::Unclassified => UNCLASSIFIED,
+        ShareSlot::NotObserved => NOT_OBSERVED,
     }
 }
 
@@ -320,10 +321,18 @@ pub const fn share_slot(slot: ShareSlot) -> &'static str {
 /// on the axis of shares [`ShareSlot::Unclassified`]. A run, and a commit of
 /// that run, all of whose calls no kind row covers is of this kind too.
 ///
-/// It, [`MIXED`] and [`NO_CALLS`] are what the output writes where no kind is,
-/// so none of the three can be the name of a kind a rules file lists, which
-/// [`crate::infra::classes`] refuses.
+/// It, [`NOT_OBSERVED`], [`MIXED`] and [`NO_CALLS`] are what the output writes
+/// where no kind is, so none of the four can be the name of a kind a rules file
+/// lists, which [`crate::infra::classes`] refuses.
 pub const UNCLASSIFIED: &str = "unclassified";
+
+/// What the output writes for a call whose place on an axis cannot be told
+/// because what a row asks about was not observed of it (a call with no hook
+/// event has no purpose to read): on the axis of kinds
+/// [`KindSlot::NotObserved`](crate::domain::classify::KindSlot::NotObserved), on
+/// the axis of shares [`ShareSlot::NotObserved`]. A run whose calls are in no
+/// more than one place and has such a call is of this kind too.
+pub const NOT_OBSERVED: &str = "not_observed";
 
 /// What the output writes for the kind of a run whose calls are in more than
 /// one place on the axis of kinds, unclassified counted as one
@@ -333,7 +342,7 @@ pub const MIXED: &str = "mixed";
 
 /// What the output writes for the kind of a judged commit whose run has no call
 /// in the range: a link to a run the ledger has no call of, or a run outside
-/// the range ([`UnitKind::NoCalls`](crate::domain::classify::UnitKind::NoCalls)).
+/// the range ([`UnitKind::NoCalls`](crate::domain::classed::UnitKind::NoCalls)).
 /// No call is of this kind.
 pub const NO_CALLS: &str = "no_calls";
 
@@ -359,6 +368,7 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
         OutcomePart::NoLink => "no_link",
+        OutcomePart::NotObserved => NOT_OBSERVED,
     }
 }
 
@@ -422,11 +432,14 @@ pub const fn answer(answer: &Answer) -> &'static str {
     }
 }
 
-/// The name of whether the calls of a run are of a run that has a link.
+/// The name of whether the calls of a run are of a run that has a link, of a
+/// run the hook was seen of and that has none, or of a run the hook was not
+/// seen of.
 pub const fn run_part(part: RunPart) -> &'static str {
     match part {
         RunPart::WithLink => "with_link",
         RunPart::WithoutLink => "without_link",
+        RunPart::NotObserved => NOT_OBSERVED,
     }
 }
 
@@ -930,8 +943,12 @@ mod tests {
 
     #[test]
     fn a_run_part_a_field_of_a_sighting_and_where_following_ended_are_named() {
-        let parts = [run_part(RunPart::WithLink), run_part(RunPart::WithoutLink)];
-        assert_eq!(parts, ["with_link", "without_link"]);
+        let parts = [
+            run_part(RunPart::WithLink),
+            run_part(RunPart::WithoutLink),
+            run_part(RunPart::NotObserved),
+        ];
+        assert_eq!(parts, ["with_link", "without_link", "not_observed"]);
         assert!(all_distinct(&parts));
 
         let fields = [
@@ -1051,7 +1068,15 @@ mod tests {
         let parts: Vec<&str> = OutcomePart::ALL.into_iter().map(outcome_part).collect();
         assert_eq!(
             parts,
-            ["yield", "loss", "pending", "unknown", "mixed", "no_link"]
+            [
+                "yield",
+                "loss",
+                "pending",
+                "unknown",
+                "mixed",
+                "no_link",
+                "not_observed"
+            ]
         );
         assert!(all_distinct(&parts));
         for state in OutcomeState::ALL {
@@ -1146,10 +1171,12 @@ mod tests {
         assert_eq!(run_place(RunPlace::Main), run_kind(&RunRef::Main));
         assert_eq!(run_place(RunPlace::Agent), "agent");
         let slots = ShareSlot::ALL.map(share_slot);
-        assert_eq!(slots, ["direct", "indirect", "unclassified"]);
+        assert_eq!(
+            slots,
+            ["direct", "indirect", "unclassified", "not_observed"]
+        );
         assert!(all_distinct(&slots));
-        assert_ne!(UNCLASSIFIED, MIXED);
-        assert_ne!(MIXED, NO_CALLS);
+        assert!(all_distinct(&[UNCLASSIFIED, NOT_OBSERVED, MIXED, NO_CALLS]));
     }
 
     #[test]

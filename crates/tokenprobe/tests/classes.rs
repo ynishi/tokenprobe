@@ -114,7 +114,7 @@ fn assert_each_axis_adds_up(doc: &Value) {
         .map(|item| number(&item["calls"]))
         .sum();
     assert_eq!(kinds, whole);
-    let shares: u64 = ["direct", "indirect", "unclassified"]
+    let shares: u64 = ["direct", "indirect", "unclassified", "not_observed"]
         .iter()
         .map(|name| number(&doc["shares"][name]["calls"]))
         .sum();
@@ -122,23 +122,44 @@ fn assert_each_axis_adds_up(doc: &Value) {
 }
 
 #[test]
-fn without_labels_the_template_leaves_every_call_unclassified_and_direct() {
+fn without_labels_the_template_leaves_every_call_unclassified_and_its_share_not_observed() {
     let (_, ledger) = imported("unlabelled");
     let doc = document(&in_ledger(
         &ledger,
         true,
         &["classes", "--template", "conventional"],
     ));
+    assert_eq!(doc["v"], 2);
     assert_eq!(doc["rules"]["id"], "conventional");
     assert_eq!(doc["rules"]["sha256"].as_str().map(str::len), Some(64));
     let whole = number(&doc["totals"]["calls"]);
     assert!(whole > 0);
     assert_eq!(calls_of_kind(&doc, "unclassified"), whole);
-    assert_eq!(number(&doc["shares"]["direct"]["calls"]), whole);
+    // The ledger holds the session records alone: no event said what a call was
+    // for, so no row that reads the purpose can be told to hold or not. The
+    // calls are in a place of their own, and are not shown as direct.
+    assert_eq!(number(&doc["shares"]["not_observed"]["calls"]), whole);
+    assert_eq!(doc["shares"]["direct"]["calls"], 0);
+    assert_eq!(doc["shares"]["indirect"]["calls"], 0);
+    assert_eq!(doc["shares"]["unclassified"]["calls"], 0);
+    assert_eq!(calls_of_kind(&doc, "not_observed"), 0);
     assert_each_axis_adds_up(&doc);
     let report = document(&in_ledger(&ledger, true, &["report"]));
     assert_eq!(doc["totals"]["tokens"], report["totals"]["tokens"]);
     assert_eq!(doc["labels"], serde_json::json!({}));
+
+    // The text says the same, and says why.
+    let text = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    assert!(lines.contains(&"share not_observed:"), "{}", text.stdout);
+    assert!(lines.contains(&"kind not_observed:"), "{}", text.stdout);
+    assert!(
+        lines.iter().any(|line| line
+            .starts_with("not observed: the purpose of a call, which only its event carries")),
+        "{}",
+        text.stdout
+    );
 }
 
 #[test]
@@ -322,7 +343,9 @@ fn the_text_names_the_rules_and_each_kind() {
     );
     assert!(run.stdout.contains("kind docs:"));
     assert!(run.stdout.contains("kind unclassified:"));
+    // Every place is written, a place with no call included.
     assert!(run.stdout.contains("share direct:"));
+    assert!(run.stdout.contains("share not_observed:"));
     let label = in_ledger(&ledger, false, &["label", "--session", SESSION_B, "test"]);
     assert_eq!(label.code, Some(0));
     assert!(label.stdout.contains(&format!(

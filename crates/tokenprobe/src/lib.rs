@@ -61,7 +61,8 @@
 //!
 //! `--ledger` and `--json` apply to every command and may be given before or
 //! after the command's name (`setup` has no ledger and ignores `--ledger`;
-//! `export` is always JSON and ignores `--json`; `hook` prints nothing and
+//! `export` is always JSON and ignores `--json`, as do `classes --sorted` and
+//! `outcomes --sorted`, which write the lines of calls; `hook` prints nothing and
 //! ignores `--json`; `outcomes --template <NAME> --print` and `classes --template
 //! <NAME> --print` open no ledger, ignore `--ledger`, `--json` and the values
 //! of the other options (the parser still checks them), and print the
@@ -643,9 +644,15 @@
 //! add up to the share of the whole ledger (see Limitations).
 //!
 //! A run has a link when a commit that counts is linked to it, whatever else it
-//! claimed: all the cost of the run is in the part `with_link`. A run that made
-//! no commit, or that only claimed what does not count, is in `without_link`.
-//! The two parts add up to the whole range, call by call, in everything `report`
+//! claimed: all the cost of the run is in the part `with_link`. A run with no
+//! such link is in `without_link` when the ledger holds a commit sighting of its
+//! session (the hook was there to see a commit, and none was counted for the
+//! run: it made none, or only claimed what does not count), and in
+//! `not_observed` when it holds none: whether the run made a commit was never
+//! observed, and it is not counted as a run that made none. The sighting that
+//! tells is any sighting of the session in the whole ledger, whatever it names
+//! and whatever the `--session` and the evidence asked for. The three parts add
+//! up to the whole range, call by call, in everything `report`
 //! sums, and `totals` is what `report` gives for the same ledger, the same
 //! `--session` and the same `--prices`: its `calls`, `without_prompt`, `totals`
 //! and `findings`.
@@ -682,6 +689,9 @@
 //!   …
 //! runs without a link (records only):
 //!   calls: 3
+//!   …
+//! runs not observed (records only):
+//!   calls: 0
 //!   …
 //! computed cost: not computed (no price table)
 //! notice: Neither the reported cost nor a computed cost is a bill.
@@ -720,7 +730,7 @@
 //! `report`, and the other forms are below:
 //!
 //! ```text
-//! {"v":1,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//! {"v":2,"ledger":{"path":"ledger","from":"argument"},"session":null,
 //!  "evidence":"records_only",
 //!  "share":{"commits":2,
 //!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2},"by_correction":0},
@@ -744,7 +754,8 @@
 //!                "unmarked_on":0,"unmarked_unreadable":0}},
 //!  "totals":{"calls":4,"without_prompt":0,<figures>,"findings":{<findings>}},
 //!  "parts":{"with_link":{"calls":1,"without_prompt":0,<figures>,"findings":{<findings>}},
-//!           "without_link":{"calls":3,"without_prompt":0,<figures>,"findings":{<findings>}}},
+//!           "without_link":{"calls":3,"without_prompt":0,<figures>,"findings":{<findings>}},
+//!           "not_observed":{"calls":0,"without_prompt":0,<figures>,"findings":{<findings>}}},
 //!  "runs":[{"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"main"},
 //!           "part":"with_link","calls":1,"without_prompt":0,<figures>,"findings":{<findings>}}, …],
 //!  "unreadable_records":0,"damaged_files":{"count":0,"files":[]},
@@ -781,7 +792,7 @@
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `v` | the version of the document, 2 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
 //! | `evidence` | what the links, the share, where replacements lead and the parts all counted: `records_only`, or `with_estimates` when `--estimates` was given. It is the one place that says it |
@@ -803,17 +814,18 @@
 //! | `short_hashes` | the printed short hashes that name no commit, by why: `not_found`, `several` (two or more objects), `not_a_commit` (a tree, a blob or a tag), `unanswered` (the repository could not be asked or its answer could not be read); each sighting's short hash counts once, so one printed by two calls counts twice (ADR-73) |
 //! | `readings` | what the sightings could not read (ADR-72, ADR-75): `no_call_id`, `no_mark`, `mark_elsewhere` and `repository_unread` count the sightings that read no journal, each under its reason; `journals_read` counts the journals read, with entries added or none, and `journals_unread` the journals that gave no span, by why, every reason named. A commit made in a journal that could not be read is missing without being counted as missing, which is why these are reported (REQ-31). With `--session` they are the counts of that session's sightings |
 //! | `totals` | the figures over every call of the range, as `report` gives them: `calls`, `without_prompt`, the three figures, `computed_cost` with `--prices` and `findings` |
-//! | `parts` | `with_link` and `without_link`: the same members for the calls of the runs with a link and of the runs without one. The two add up to `totals` in everything it holds: `calls`, `without_prompt`, the tokens, the split, the reported cost, the computed cost (its value, `counted`, `absent` and each reason) and each finding |
+//! | `parts` | `with_link`, `without_link` and `not_observed`: the same members for the calls of the runs with a link, of the runs without one, and of the runs whose session has no commit sighting in the ledger. The three add up to `totals` in everything it holds: `calls`, `without_prompt`, the tokens, the split, the reported cost, the computed cost (its value, `counted`, `absent` and each reason) and each finding |
 //! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run` (as in `report`), the `part` it is in, and its figures, as an entry of `report` has them with `without_prompt`; the part is the core's, and the figures of the runs of a part add up to that part |
 //! | `unreadable_records`, `damaged_files`, `cost` | as in `report`. A sighting file or a correction file that cannot be read back is a damaged file, and the sighting or the correction it held is not counted: `links` goes on and its exit code is as without it, and the file is named beside the figures |
 //!
 //! `--session` of an id the ledger holds no sighting of gives no link and no
 //! commit, but for the commits that a correction naming a run of that session
-//! decides, and the calls of the session in `without_link`. A ledger with no
+//! decides, and the calls of the session in `without_link` when the ledger holds
+//! a sighting of it, in `not_observed` when it holds none. A ledger with no
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
-//! `without_link`.
+//! `not_observed`.
 //!
-//! ## `outcomes --definition <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>] [--rules <FILE> | --rules-template <NAME>]`
+//! ## `outcomes --definition <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--repository <DIR>] [--github <OWNER/NAME>] [--rules <FILE> | --rules-template <NAME>] [--sorted]`
 //!
 //! Judges each commit linked to a run under an outcome definition, one of four
 //! states (`yield`, `loss`, `pending`, `unknown`), with what decided it and when
@@ -842,8 +854,12 @@
 //! (below, under Security). A run whose linked commits are all in one state
 //! carries its calls in that state; a run whose commits differ in state carries
 //! them in `mixed`, not split, since nothing says which commit a call's tokens
-//! went to; a run with no linked commit carries them in `no_link`. The six parts
-//! add up to `totals`, which are those of `report` for the same range.
+//! went to; a run with no linked commit carries them in `no_link`, when the
+//! ledger holds a commit sighting of its session, and in `not_observed` when it
+//! holds none: whether the run made a commit was not observed, and it is not
+//! counted as a run that made none (the sighting that tells is any sighting of
+//! the session in the whole ledger, as in `links`). The seven parts add up to
+//! `totals`, which are those of `report` for the same range.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger outcomes --template default-branch
@@ -865,7 +881,7 @@
 //! ...
 //! ```
 //!
-//! With `--json` it is one object (`v` 1), `OutcomesOutput` in
+//! With `--json` it is one object (`v` 2), `OutcomesOutput` in
 //! `src/cli/output/outcomes.rs`; `<figures>` and `<findings>` are those of
 //! `report`, and a `<scope>` is `{"calls":…,"without_prompt":…,<figures>,
 //! "findings":{<findings>}}` as `totals` of `links` is. The members are written
@@ -873,7 +889,7 @@
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `v` | the version of the document, 2 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
 //! | `definition` | the definition judged under: `id`, `version`, `date` and `sha256` (the digest of its text) |
@@ -887,7 +903,7 @@
 //! | `basis` | what decided the state: `kind` (`not_followed`, with `stopped` and `at`; `not_in_repository`, with `at`; `presence_unreadable`, with `at` and `reason`; `row`, with `row`; `evidence_unreadable`, with `row` and `reason`; `adapter_off` and `estimate_excluded`, with `row`; or `otherwise`) |
 //! | `rows` (of a commit) | each row read: its `row` (the index in the definition), its `condition` (`evidence` `reachable` with `ref` or `ref_prefix`, `reverted` with `ref`, or `pull_request` with `state`), its `answer` (`holds`, `does_not_hold`, `unreadable` or `off`) and, when it holds, the `strength` of what it holds on (`record` or `estimate`) or, when unreadable, its `reason` |
 //! | `totals` | a `<scope>` over every call of the range: what `report` gives for the same range and `--prices` |
-//! | `parts` | the calls of each part by the state of their run: `yield`, `loss`, `pending`, `unknown`, `mixed` (a run whose commits differ in state) and `no_link` (a run with no linked commit), each a `<scope>`; the six add up to `totals` |
+//! | `parts` | the calls of each part by the state of their run: `yield`, `loss`, `pending`, `unknown`, `mixed` (a run whose commits differ in state), `no_link` (a run with no linked commit, in a session the ledger holds a commit sighting of) and `not_observed` (a run with no linked commit, in a session the ledger holds no commit sighting of), each a `<scope>`; the seven add up to `totals` |
 //! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run`, the `part` it is in and its `<scope>` members; the runs of a part add up to that part |
 //! | `kinds` | `null` without `--rules` or `--rules-template`; with one, `rules` (`id`, `version`, `date`, `sha256`), `by_kind` and `calls_by_kind` (below) |
 //! | `unreadable_records` | records of unreadable input the ledger holds, as in `report` |
@@ -907,8 +923,9 @@
 //! list, `unclassified`, `mixed` for a run whose calls are of several kinds, and
 //! `no_calls` for a commit whose run has no call in the range. The counts of all
 //! kinds add up to `states`. It also splits the calls of each kind of work
-//! (each kind the rules list, then `unclassified`; a call has one kind, so
-//! there is no `mixed` here) by the outcome part of their run, with the tokens
+//! (each kind the rules list, then `unclassified` and `not_observed`, the place
+//! of a call whose kind a row could not be read against, see `classes`; a call
+//! has one kind, so there is no `mixed` here) by the outcome part of their run, with the tokens
 //! and cost of each, so that the outcome yield of a kind (REQ-26) is its
 //! `yield` part, under the definition the output names. The parts of a kind add
 //! up to that kind's calls in `classes` for the same range and rules, and all
@@ -917,8 +934,10 @@
 //! labelled as `parts` is. In the JSON it is `kinds`, `null` without the option:
 //! `rules` (`id`, `version`, `date`, `sha256`), `by_kind`, a count of each state
 //! for each kind, and `calls_by_kind`, for each kind an object with one member
-//! for each part (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`),
-//! each the figures of those calls written as in `links`.
+//! for each part (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`,
+//! `not_observed`), each the figures of those calls written as in `links`.
+//! With `--sorted` the calls themselves are written, one line each, with the
+//! part of their run (see "`--sorted`").
 //!
 //! ## `measure --definition <FILE> | --template <NAME> [--session <ID>] [--repository <DIR>] [--github <OWNER/NAME>]`
 //!
@@ -935,7 +954,8 @@
 //! token count and with no reported cost, the unreadable records, the commits
 //! judged and how many of them are linked on an estimate, and the reported cost
 //! of the range with the part of it in runs not settled (`unknown`, `mixed`,
-//! `no_link`). The figures are trusted under the bounds of version 1 when no
+//! `no_link` and `not_observed`: a run no commit is linked to is not settled,
+//! whether a sighting of its session was seen or not). The figures are trusted under the bounds of version 1 when no
 //! call is one the paths disagree on, nothing is absent or unreadable, a commit
 //! is judged, and at most one tenth of the commits judged rest on an estimate
 //! and of the reported cost is not settled: one tenth is the most what the
@@ -1005,7 +1025,7 @@
 //! | `session` | the session asked for, or `null` for all |
 //! | `definition`, `estimates`, `judged_at`, `github` | as in `outcomes` |
 //! | `bounds` | what the figures are trusted under: its `version` and `share_at_most`, a share of counts (1 of 10 as `numerator` 1 and `denominator` 10): the most the commits judged on an estimate and the reported cost not settled may be |
-//! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged`; `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed` and `no_link`, a decimal text) |
+//! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged`; `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed`, `no_link` and `not_observed`, a decimal text) |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"): their `count` and the files; whether they withhold the measure or are told beside it is in `checks` |
 //! | `trusted` | whether the figures can be trusted; `false` gives exit code 1 |
 //! | `reasons` | why they cannot, empty when trusted: each reason has a `kind` (`no_calls`, `paths_disagree`, `tokens_absent`, `cost_absent`, `unreadable_records`, `nothing_judged`, `estimate_links`, `no_cost`, `unsettled`) and what was found: `calls` (`paths_disagree`, `tokens_absent`, `cost_absent`), `count` (`unreadable_records`), `links` and `judged` (`estimate_links`) or `share` (`unsettled`, a share of costs: the reported cost not settled over the reported cost of the range); the others have no more members. Several reasons are listed together, in this order of kinds |
@@ -1040,7 +1060,7 @@
 //! "session","label","follows","made_at"}}`, `follows` being the key of the
 //! label it follows, or `null` for the first.
 //!
-//! ## `classes --rules <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>]`
+//! ## `classes --rules <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--sorted]`
 //!
 //! Puts each call of the range in a kind of work and in `direct` or `indirect`,
 //! under rules of classification you write or a template tokenprobe ships, and
@@ -1050,11 +1070,19 @@
 //! label; their form and the template are described in
 //! [`infra::classes`]. A call no rule of an axis covers is
 //! `unclassified` on that axis, counted apart and never folded into a kind
-//! (REQ-25). Nothing classified is kept: the same calls under changed rules give
-//! a changed classification. One of `--rules` and `--template` is required, and
-//! not both: the parser refuses anything else as a usage error (exit code 2).
-//! `--template <NAME> --print` prints a template to start from, and opens no
-//! ledger.
+//! (REQ-25). A call that a row could not be read against is in a place of its
+//! own, `not_observed`, on that axis, and is neither unclassified nor `direct`:
+//! what a call was made for is in its event alone, so a call that no event
+//! observed (a call the records of a session hold, and no event) is not told by
+//! a row that reads it, and the row is not read for it. Without the events, then,
+//! a rule of the template that reads the purpose cannot give the call `indirect`,
+//! and the call is `not_observed` rather than `direct`; the same holds for a kind
+//! of a rule that reads the purpose. Nothing classified is kept: the same calls
+//! under changed rules give a changed classification. One of `--rules` and
+//! `--template` is required, and not both: the parser refuses anything else as a
+//! usage error (exit code 2). `--template <NAME> --print` prints a template to
+//! start from, and opens no ledger. `--sorted` writes the calls themselves
+//! instead of their sums (see "`--sorted`" below); it does not go with `--print`.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger classes --template conventional
@@ -1069,26 +1097,36 @@
 //! kind unclassified:
 //!   calls: 4
 //! ...
+//! kind not_observed:
+//!   calls: 0
+//! ...
 //! share direct:
+//! ...
+//! share not_observed:
+//!   calls: 0
 //! ...
 //! run: main (session <id>): fix
 //! ```
 //!
-//! With `--json` it is one object (`v` 1), `ClassesOutput` in
+//! When a call is in a `not_observed` place the text adds the line `not observed:
+//! the purpose of a call, which only its event carries (tokenprobe setup --print
+//! shows how to send the events)`, and says it only then.
+//!
+//! With `--json` it is one object (`v` 2), `ClassesOutput` in
 //! `src/cli/output/classes.rs`; a `<scope>` is `{"calls":…,"without_prompt":…,
 //! <figures>,"findings":{<findings>}}`, as `totals` of `links` is:
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the document, 1 (see Compatibility) |
+//! | `v` | the version of the document, 2 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
 //! | `rules` | the rules classified under: `id`, `version`, `date` and `sha256` (the digest of their text) |
 //! | `kind_sources` | what the kinds of the calls were read with, as `reconcile` writes it |
 //! | `totals` | a `<scope>` over every call of the range: what `report` gives for the same range and `--prices` |
-//! | `kinds` | each kind in the order of the rules, then `unclassified`: its `kind` and its `<scope>` members; the kinds add up to `totals` |
-//! | `shares` | the calls of each share, `direct`, `indirect` and `unclassified`, each a `<scope>`; they add up to `totals` |
-//! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run` and `kind` (`mixed` for a run of several kinds) |
+//! | `kinds` | each kind in the order of the rules, then `unclassified` and `not_observed`: its `kind` and its `<scope>` members; the kinds add up to `totals`. `not_observed` is written with its figures, 0 included |
+//! | `shares` | the calls of each share, `direct`, `indirect`, `unclassified` and `not_observed`, each a `<scope>`; they add up to `totals` |
+//! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run` and `kind` (`mixed` for a run whose calls were observed in two places or more of the kinds, and `not_observed` for a run in which a call is not observed and at most one place was observed in the others) |
 //! | `labels` | an object of the label each session with a call in the range has now (the one the rules read), by the session's id; `{}` when none has one |
 //! | `unreadable_records` | records of unreadable input the ledger holds, as in `report` |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"); the label files are among them, and a label a file could not give is not counted |
@@ -1098,6 +1136,99 @@
 //! lines, and each label last, as `label: the session <id> is labelled <label>`.
 //! Figures under rules of another `id`, `version` or `sha256` are not to be put
 //! against each other.
+//!
+//! ## `--sorted`
+//!
+//! `classes --sorted` and `outcomes --rules <FILE> --sorted` (`--rules-template
+//! <NAME>` does as well) write the calls themselves, each with the place the
+//! rules gave it, where `classes` and `outcomes` write the sums of the places
+//! (REQ-22, REQ-23, REQ-26; ADR-88, ADR-89). The place of each call and the
+//! figures the other output gives are one value of the core, so the lines add up
+//! to them: the lines of a place on an axis are the calls of its `<scope>` in
+//! `classes`, and the lines of a part of the outcomes are the calls of that part
+//! in `outcomes`, for the same ledger, `--session` and rules. The document is
+//! the one of an export: JSON Lines, the header, the lines of the calls in the
+//! order of their request ids, and the end line, written to standard output as
+//! they are made. The global `--json` changes nothing. `--sorted` takes the
+//! other options of the command as they are: the rules (and for `outcomes` the
+//! definition, `--repository`, `--github` and `--prices`), `--session`, the
+//! ledger. A usage error (exit code 2), as for any other option the parser
+//! refuses: `--sorted` with `--print`, and `outcomes --sorted` without
+//! `--rules` or `--rules-template`, since the lines are the places of the rules.
+//! It reads only, as the command does, and needs a directory that is a ledger
+//! (see "Where the ledger lives"); what is wrong with the rules, the definition
+//! or the price table is told before the ledger is opened.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger outcomes --template default-branch --rules-template conventional --sorted
+//! {"v":1,"kind":"header","format":"tokenprobe.sorted_entries",…}
+//! {"kind":"sorted_entry","request_id":"req_ex01",…}
+//! {"kind":"sorted_entry","request_id":"req_ex02",…}
+//! {"kind":"end","entries":2,"unreadable_records":0,"damaged_files":{"count":0,"files":[]}}
+//! ```
+//!
+//! The lines, written as `ExportHeader` and `ExportCall` write theirs but for the
+//! members added, as `SortedHeader`, `SortedEntryLine` and `SortedEnd` in
+//! `src/cli/output/sorted.rs` (each line is shown on several lines here, and
+//! written on one):
+//!
+//! ```text
+//! {"v":1,"kind":"header","format":"tokenprobe.sorted_entries",
+//!  "ledger":{"from":"argument"},"session":null,
+//!  "rules":{"id":"conventional","version":"1","date":"2026-12-13","sha256":"<64 hex digits>"},
+//!  "kind_sources":[{"adapter":{"name":"…","version":"…"},"measured_with":"…"}],
+//!  "definition":{"id":"default-branch","version":"1","date":"2026-12-13","sha256":"<64 hex digits>",
+//!                "estimates":"excluded","judged_at":"2026-12-13T10:00:00Z","github":null},
+//!  "conventions":{"input":"excludes cache reads and cache writes",
+//!                 "time":"RFC 3339 in UTC: …","not_observed":"class: …; outcome: …"},
+//!  "cost":{"computed":{"state":"not_computed","reason":"no price table"},
+//!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
+//! {"kind":"sorted_entry","request_id":"req_ex01","session":"e1000000-0000-4000-8000-000000000000",
+//!  "run":{"kind":"main"},"agent_types":[],
+//!  "prompt":{"value":"p1","absent_reason":null},"model":"example-model-small",
+//!  "occurred_at":{"value":"2026-12-13T10:00:00Z","absent_reason":null},"presence":"both",
+//!  "class":{"kind":"fix","kind_row":1,"share":"direct","share_row":3,"run_kind":"fix"},
+//!  "outcome":{"part":"yield"},
+//!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"computed_cost":{…},"marks":[]}
+//! {"kind":"sorted_entry","request_id":"req_ex02","session":"e1000000-0000-4000-8000-000000000000",
+//!  "run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"agent_types":["Explore"],
+//!  "prompt":{"value":null,"absent_reason":"not_carried"},"model":"example-model-other",
+//!  "occurred_at":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only",
+//!  "class":{"kind":"research","kind_row":8,"share":"not_observed","share_row":null,"run_kind":"mixed"},
+//!  "outcome":{"part":"not_observed"},
+//!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"computed_cost":{…},"marks":[]}
+//! {"kind":"end","entries":2,"unreadable_records":0,"damaged_files":{"count":0,"files":[]}}
+//! ```
+//!
+//! The members are written in the order shown, and the document has its own
+//! version, 1, in the header only (see Compatibility):
+//!
+//! | line and member | meaning |
+//! |-----------------|---------|
+//! | `kind` | what the line is: `header` first, `sorted_entry` for each call, `end` last |
+//! | `v` (header) | the version of the whole document, 1 |
+//! | `format` (header) | the form of the lines, `tokenprobe.sorted_entries` |
+//! | `ledger` (header) | the rule that decided where the ledger was (`from`: `argument`, `environment` or `default`); its path is never written |
+//! | `session` (header) | the session asked for, or `null` for all |
+//! | `rules` (header) | the rules the calls were sorted under: `id`, `version`, `date` and `sha256` |
+//! | `kind_sources` (header) | what the kinds of the calls were read with, as `reconcile` writes it |
+//! | `definition` (header) | `null` from `classes`. From `outcomes`, the definition the parts of the runs were judged under (`id`, `version`, `date`, `sha256`), the switch `estimates` (`excluded` or `counted`), `judged_at` (the time of the judgement, RFC 3339 in UTC) and the `github` asked of, `null` when off |
+//! | `conventions` (header) | what the members mean: `input` is the one of an export; `time` says how a time is written; `not_observed` says what the place `not_observed` is on each axis |
+//! | `cost` (header) | as in an export: whether a cost is computed, and the notice |
+//! | `request_id`, `session`, `run`, `model`, `prompt`, `presence`, `tokens`, `cache_write_split`, `reported_cost`, `computed_cost`, `marks` | the call, as an export writes it (see `--format json`) |
+//! | `agent_types` | the types of the agent the call's observations name (such as `Explore`, which a rule's `agent` reads): none for a call of the main run, one, or more than one when the observations do not agree (a rule that reads `agent` covers no such call) |
+//! | `occurred_at` | the time, as a pair like the other values that may be absent: `value` is RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, the fraction of up to 9 digits written only when there is one), `null` with an `absent_reason` when the call carries none. The time of an export is nanoseconds in a string; the two are one instant |
+//! | `class` | where the call is on each axis, the row that gave it and the kind of its run, all as the core holds them |
+//! | `kind` (of `class`) | the kind of work: a kind the rules list, `unclassified` (no row covers the call) or `not_observed` (a row read the purpose of the call, and no event observed it) |
+//! | `kind_row` | the index in `kind_rules` of the row that gave the kind; `null` when the kind is `unclassified` or `not_observed`, no row having given it |
+//! | `share`, `share_row` | the same for the share: `direct`, `indirect`, `unclassified` or `not_observed`, and the index in `share_rules` |
+//! | `run_kind` | the kind of the call's run, as `runs` of `classes` writes it: a kind, `unclassified`, `mixed` or `not_observed` |
+//! | `outcome` | from `outcomes` only, and left out of the lines of `classes`: `part`, the outcome part of the call's run, as `parts` of `outcomes` names them (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`, `not_observed`) |
+//! | `entries` (end) | how many lines of calls the document holds, as the core counts the calls |
+//! | `unreadable_records`, `damaged_files` (end) | what could not be read, as in `report`: a reader that finds no end line was given a cut document, and one that finds a damaged file knows the calls it held are not among the lines. The command also says on standard error how many files were damaged, when any were; the exit code is 0 as without them |
+//!
+//! The lines hold no path of the ledger or of a repository, and no text of a
+//! prompt or of a message: a prompt is its id, as in an export (see Security).
 //!
 //! ## `correct made|not-made <HASH> --session <ID> [--agent <ID>]`
 //!
@@ -1630,8 +1761,9 @@
 //! Standard output holds the result, and nothing else: text for a person, or
 //! with `--json` exactly one JSON document followed by a line break, except for
 //! `listen`, which prints two (the line that says where it listens, and the
-//! totals when it stops), a line each, and `export`, which prints one JSON line
-//! for each line of its document whatever `--json` says. The text
+//! totals when it stops), a line each, and `export`, `classes --sorted` and
+//! `outcomes --sorted`, which print one JSON line for each line of their
+//! document whatever `--json` says. The text
 //! has no colour and no layout that depends on the width of the terminal. `hook`
 //! prints nothing on standard output at all, except what `--help` and `--version`
 //! print.
@@ -1640,7 +1772,9 @@
 //! `export --format otel-genai` writes the line
 //! `tokenprobe: notice: <sentence>` after its output when it left out calls that
 //! have no time (see its section above), and `export`, in either format, writes
-//! one when files of the ledger could not be read (see "Damaged files"); `setup`
+//! one when files of the ledger could not be read (see "Damaged files"), as do
+//! `classes --sorted` and `outcomes --sorted`, in the same words (what the files
+//! held is "not in the output", for it is not an export alone); `setup`
 //! writes one when it could not work out the path of the program. A notice is
 //! not an error: it does not
 //! change the exit code, and standard output is whole. `hook` says what went
@@ -1658,22 +1792,43 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `measure` whose figures can be trusted and that gives the measure, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified is no answer of no), and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
+//! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `measure` whose figures can be trusted and that gives the measure, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified or not observed is no answer of no), and so are `classes --sorted` and `outcomes --sorted` that wrote their end line, and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no; or `measure` found that the figures cannot be trusted, and gives the reasons and no measure. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `outcomes`, `measure` or `classes` given neither or both of its two ways to name a definition or rules, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --rules` cannot be read or are not valid, labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices`, `classes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `outcomes`, `measure` or `classes` given neither or both of its two ways to name a definition or rules, `--sorted` given with `--print`, `outcomes --sorted` given no rules, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --rules` cannot be read or are not valid, labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices`, `classes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
 //!
 //! ## Compatibility
 //!
-//! The `v` member of each JSON document is its version, 1. A member may be
+//! The `v` member of each JSON document is its version: 1, but for the documents
+//! of `classes`, `outcomes` and `links`, whose version is 2. A member may be
 //! added without raising `v` only when a reader that ignores members it does
 //! not know stays correct. A member's meaning or type changes only with `v`
 //! raised. The text output is for a person and carries no such promise: read
 //! the JSON.
 //!
-//! The stream of `export` is one document, made of all its lines, and its version
+//! The version of `classes`, `outcomes` and `links` was raised from 1 to 2
+//! because a place was added that the figures of 1 did not have, and a reader of
+//! 1 that adds up the places it knows does not get the whole: `shares` and
+//! `kinds` of `classes` gain `not_observed` (and a run's `kind` may be
+//! `not_observed`), `parts` of `outcomes` gains `not_observed` (and so does each
+//! kind's `calls_by_kind`, and a run's `part`), and `parts` of `links` gains
+//! `not_observed` (and a run's `part`). The calls that 1 put in `direct` because
+//! no event said what they were for, and in `no_link` or `without_link` because
+//! no sighting of their session exists, are in `not_observed` in 2. A call that
+//! an event observed, and a run of a session a sighting was seen in, are where
+//! they were. The other documents keep their version.
+//!
+//! The document of `classes --sorted` and `outcomes --sorted` is one document,
+//! as the stream of `export` is, made of all its lines: its version, 1, is the
+//! `v` of the header line, and it is its own: a change of `export` does not
+//! raise it. A line is read by its `kind`; a reader that ignores a member it
+//! does not know stays correct, and the meaning or the type of a member changes
+//! only with `v` raised. That `outcome` is on the lines of `outcomes` and on
+//! none of `classes` is part of the form, not a member that comes and goes.
+//!
+//! The stream of `export` is one document, made of all its lines, and its version, 1,
 //! is the `v` of the header line; a line of a call or the end has none, and a
 //! line is read by its `kind`. The promise about members is the same as for the
 //! other documents: a reader that ignores a member of a line it does not know
@@ -1787,6 +1942,19 @@
 //! it does not say where the ledger was, and no path of the price table, which is
 //! not written by either form.
 //!
+//! `classes --sorted` and `outcomes --sorted` write what an export writes of each
+//! call, and with it the place the rules gave the call, the rows that gave it
+//! (indexes into the rules the user wrote), the kind of its run, the types of the
+//! agent its observations name and, from `outcomes`, the outcome part of its run
+//! and the definition judged under. The ledger is named by the rule that found
+//! it and its path is not written; no path of a repository is, no text of a
+//! prompt or a message, no commit, no ref and no name or address of a
+//! repository (`github` is the `OWNER/NAME` the user gave, as `outcomes` echoes
+//! it). The rules and the definition are named by their `id`, `version`, `date`
+//! and the digest of their text, not by the path they were read from. Reading
+//! them starts no process beyond those `outcomes` starts (`git`, and `gh` with
+//! `--github`), and sends nothing anywhere.
+//!
 //! A transcript path given by the user can appear in an error message (naming
 //! the file that could not be read) and is not stored: the ledger keeps what the
 //! records say about calls, and for a line that cannot be read only its digest,
@@ -1813,10 +1981,23 @@
 //!   session. There is no classification by a model reading the content of the
 //!   work, none by the stages of a workflow, and none by command, path or prompt.
 //!   A label belongs to a whole session, not to a part of it. The `purpose` of a
-//!   call is read from its event only, so a ledger made from the session records
-//!   alone has no indirect call under the template `conventional`, whose indirect
-//!   rows all name a purpose. One template ships, `conventional`. `measure` gives
-//!   no yield for each kind of work; the split by kind is in `outcomes --rules`.
+//!   call is read from its event only, so a call that no event observed (every
+//!   call of a ledger made from the session records alone) is not told by a row
+//!   that reads it: it is `not_observed` on that axis, and not `direct` nor
+//!   unclassified. Under the template `conventional`, whose indirect rows all
+//!   name a purpose, such a call is `not_observed` as to its share, and a ledger
+//!   made from the session records alone has no `direct` call and no `indirect`
+//!   one. Send the events (see `setup --print`) to have them. A kind that the
+//!   template gives by the label of a session or the type of an agent does not
+//!   read the purpose, and is given as before. One template ships,
+//!   `conventional`. `measure` gives no yield for each kind of work; the split by
+//!   kind is in `outcomes --rules`.
+//! - A call is told as being made for a purpose from the event of the call. An
+//!   event that carries no purpose (no `query_source`) is an observed event that
+//!   says nothing of one, and a row that reads the purpose does not hold for its
+//!   call: the call is not `not_observed`, it goes on to the next row. The share
+//!   of a call is therefore as good as the events received: one received later
+//!   moves the call from `not_observed` to the place its purpose gives.
 //! - The report carries the cost the provider reported, summed exactly, and,
 //!   when it is given a price table, a cost computed from it. Neither is a
 //!   bill; the computed cost is an estimate that is as good as the table.
@@ -1869,7 +2050,8 @@
 //!   the cost of a commit that is left unlinked, and does not share the cost of
 //!   the work between commits. A run with a link in `with_link` has all its
 //!   cost there, even when it also claimed commits that are not linked, and a
-//!   run that made no commit is in `without_link`.
+//!   run that made no commit is in `without_link` when the ledger holds a
+//!   commit sighting of its session, and in `not_observed` when it holds none.
 //! - The share of a session is not part of the share of the whole ledger: a
 //!   commit that two sessions claim is in the range of both and is counted in
 //!   the share of each (ADR-77), so the shares of the sessions do not add up to
@@ -1878,7 +2060,10 @@
 //!   finds a commit only in a ledger the hooks of Claude Code (see `setup
 //!   --print`) have written to: over a ledger that only `import` and `listen`
 //!   wrote, it has no commit, every ratio is `null` and every run is in
-//!   `without_link`.
+//!   `not_observed`. That a session has a sighting is read from the sightings
+//!   alone: a hook that ran and sighted no commit leaves none, so a session in
+//!   which the hook ran and no commit was made is `not_observed` too, as one in
+//!   which it never ran (the marks of a hook that sighted nothing are not read).
 //! - Only a commit made in a Bash call of the agent is seen, because the hooks
 //!   are those of Bash calls. A commit made by another tool, by a person, in an
 //!   IDE or by CI is not sighted, so it cannot be linked to a run.

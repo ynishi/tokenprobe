@@ -43,10 +43,18 @@
 //!                                  the calls split by whether their run has a link
 //! ids time call
 //!    `-- label                     the words a user gives sessions, one chain each
-//! call totals price label outcome
+//! call kind totals price label
 //!    `-- classify                  rules of classification, each call's kind and
-//!                                  share, the calls split by each, and the states
-//!                                  of commits by the kind of their run
+//!                                  share (a place not observed beside them), the
+//!                                  one map of the places, the calls split by
+//!                                  each, and the kind of each run
+//! classify outcome
+//!    `-- classed                   the calls of an outcome account's range
+//!                                  sorted, and the states of commits by the kind
+//!                                  of their run
+//! classify classed outcome
+//!    `-- sorted                    the calls as they were sorted, one entry each,
+//!                                  read from the same map the totals are made from
 //! outcome reconcile cost uncounted
 //!    `-- measure                   whether the figures of a range can be
 //!                                  trusted, judged first, and the yield as a set
@@ -98,7 +106,12 @@
 //! ([`totals::Totals::split_calls`]), whether the labels of a session are one
 //! chain ([`label::Labels::new`]), whether a label is accepted
 //! ([`label::AdmittedLabel::of`]), and which kind and share a call has
-//! ([`classify::ClassRules::classify`]), and whether the figures of a range can
+//! ([`classify::ClassRules::classify`]), whether a condition holds of a call, fails
+//! or rests on what no event observed ([`classify::Condition::holds`]), what a
+//! call's purpose is ([`classify::Purpose::of`]), the place and the kind of the
+//! run of each call of a range (`classify::Classified::of`), whether a run
+//! with no link was observed ([`link_account::LinkAccount::of`]), and whether
+//! the figures of a range can
 //! be trusted ([`measure::TrustChecks::judge`]), and which of the records that
 //! could not be read count against a range
 //! ([`uncounted::UnreadableCounts::against`]). The totals and the
@@ -110,6 +123,7 @@
 
 pub mod attributes;
 pub mod call;
+pub mod classed;
 pub mod classify;
 pub mod commit;
 pub mod cost;
@@ -127,6 +141,7 @@ pub mod observation;
 pub mod outcome;
 pub mod price;
 pub mod reconcile;
+pub mod sorted;
 pub mod time;
 pub mod tokens;
 pub mod totals;

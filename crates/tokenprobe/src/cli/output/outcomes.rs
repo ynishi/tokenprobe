@@ -5,11 +5,14 @@
 //! REQ-32).
 //!
 //! It writes what [`OutcomeAccount`] holds and decides nothing; every kind is
-//! named by [`wire_names`].
+//! named by [`wire_names`]. The part `not_observed` is written like any other
+//! part, with its figures, 0 included; the line of the text that says why it is
+//! there is written when the core has a run in it.
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
-use tokenprobe::domain::classify::{ClassRules, KindStates};
+use tokenprobe::domain::classed::KindStates;
+use tokenprobe::domain::classify::ClassRules;
 use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::evidence::Strength;
@@ -25,9 +28,19 @@ use tokenprobe::infra::wire_names;
 use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Location, NOTICE, RunName, Unreadable, VERSION,
+    ComputedStatus, CostOutput, DamagedFilesOutput, Location, NOTICE, RunName, Unreadable,
     ledger_line,
 };
+
+/// The version of the document of `outcomes`: 2, since the part of a run may be
+/// `not_observed`, and `no_link` no longer holds a run of a session the ledger
+/// holds no commit sighting of (ADR-89).
+const OUTCOMES_VERSION: u8 = 2;
+
+/// What the text says where a run is `not_observed`: why it is, and how to give
+/// it what it lacks.
+const NOT_OBSERVED_LINE: &str =
+    "not observed: no commit sighting of the session; tokenprobe setup --print shows the hook";
 
 /// The result of `outcomes`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -53,6 +66,10 @@ pub(crate) struct OutcomesOutput {
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
     cost: CostOutput,
+    /// Whether the account has a run in the part `not_observed`, as the core
+    /// counts it: what the text says a line for. Not a member.
+    #[serde(skip)]
+    has_not_observed: bool,
 }
 
 /// What names the definition (REQ-32); `measure` names its definition the
@@ -416,6 +433,7 @@ pub(super) const fn part_label(part: OutcomePart) -> &'static str {
         OutcomePart::State(OutcomeState::Unknown) => "runs whose commits are unknown",
         OutcomePart::Mixed => "runs whose commits differ in state (not split)",
         OutcomePart::NoLink => "runs with no linked commit (not attributed)",
+        OutcomePart::NotObserved => "runs not observed (no commit sighting of their session)",
     }
 }
 
@@ -446,7 +464,7 @@ impl OutcomesOutput {
         }
         let all = split.all();
         Ok(Self {
-            v: VERSION,
+            v: OUTCOMES_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             definition: DefinitionOutput::of(account.definition()),
@@ -483,6 +501,7 @@ impl OutcomesOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
+            has_not_observed: split.part(OutcomePart::NotObserved).totals().calls() > 0,
         })
     }
 
@@ -527,6 +546,9 @@ impl OutcomesOutput {
         for (part, scope) in &self.parts.0 {
             lines.push(format!("{}:", part_label(*part)));
             scope.lines(&mut lines, "  ");
+        }
+        if self.has_not_observed {
+            lines.push(NOT_OBSERVED_LINE.to_owned());
         }
         if let Some(kinds) = &self.kinds {
             kinds.lines(&mut lines);

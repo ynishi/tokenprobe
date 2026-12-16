@@ -244,6 +244,15 @@ impl KeptSightings {
     pub fn iter(&self) -> std::slice::Iter<'_, Claimed> {
         self.0.iter()
     }
+
+    /// Whether a sighting of `session` is kept: the hook was seen at work in it.
+    /// A session that has none was not seen by the hook, or made no commit and
+    /// named no short hash there (ADR-75), and the sightings cannot tell which.
+    pub fn has_session(&self, session: &SessionId) -> bool {
+        self.0
+            .iter()
+            .any(|claimed| claimed.kept().sighting().content().run().session() == session)
+    }
 }
 
 impl Claimed {
