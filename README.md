@@ -30,7 +30,9 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
    Merge the `{"hooks": …}` part it prints into the Claude Code settings of
    your project (`.claude/settings.json` or `.claude/settings.local.json`), as
-   the line above it says. The command changes nothing itself.
+   the line above it says. The command changes nothing itself. The hook
+   command it prints is the absolute path of the `tokenprobe` that ran
+   `setup`, so that Claude Code can run it wherever it starts.
 
 2. Work in Claude Code in that project as you always do, and let it commit
    with its Bash tool. Each commit it makes is kept in the ledger as it happens.
@@ -43,6 +45,12 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    ```sh
    tokenprobe import $HOME/.claude/projects/<the directory of your project>
    ```
+
+   The ledger is a directory with a `ledger.json` in it (`--ledger <DIR>`,
+   `TOKENPROBE_LEDGER`, or the default of your platform). `import`, `listen` and
+   the hooks make it; a command that only reads it, such as `report`, refuses a
+   directory that is not a ledger, in one line that names it, and makes
+   nothing.
 
 4. See what was spent, in total and run by run:
 
@@ -81,6 +89,13 @@ comes in one of two ways:
 - A cost computed from a price table you write: `--prices <FILE>` on `report`,
   `outcomes` and the other commands that give a cost. tokenprobe ships no
   prices.
+
+A file of the ledger that cannot be read back is never skipped quietly: every
+command that reads facts says how many such files it met, `damaged files: N`
+with each one named, beside its figures. `measure` of the whole ledger will not
+give a yield while any file or record could not be read, and `measure
+--session` tells those that cannot be of the session beside it. Which tool call
+started a subagent is not kept in 0.1.0.
 
 The documentation of every command, every file format and the known limits is
 the crate documentation (`cargo doc --open -p tokenprobe`, or docs.rs once

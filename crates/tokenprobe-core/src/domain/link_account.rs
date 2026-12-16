@@ -197,6 +197,19 @@ impl LinkAccount {
         Totals::split(&self.range_calls, pricing, part_of)
     }
 
+    /// The calls of the range, the ones [`LinkAccount::runs`] and
+    /// [`LinkAccount::split`] are split from: what a use case that reads the
+    /// calls again (the reconciliation of a measure, the classes of a kind of
+    /// work) takes, so that the range is chosen once (ADR-77).
+    pub fn range_calls(&self) -> &Calls {
+        &self.range_calls
+    }
+
+    /// The calls of the range, given up by the account.
+    pub fn into_range_calls(self) -> Calls {
+        self.range_calls
+    }
+
     /// The policy the links, the following of replacements and the parts of the
     /// calls were all worked out under: what an output says its evidence is
     /// (ADR-11, REQ-27).

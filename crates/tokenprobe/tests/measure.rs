@@ -362,33 +362,40 @@ fn a_ledger_that_can_be_trusted_gives_the_measure_as_a_set_with_no_baseline() {
     assert_eq!(doc["definition"]["version"], "1");
     assert_eq!(doc["definition"]["sha256"].as_str().map(str::len), Some(64));
     assert_eq!(doc["bounds"]["version"], "1");
-    assert_eq!(doc["bounds"]["share_at_most"]["part"], 1);
-    assert_eq!(doc["bounds"]["share_at_most"]["whole"], 10);
+    assert_eq!(doc["bounds"]["share_at_most"]["numerator"], 1);
+    assert_eq!(doc["bounds"]["share_at_most"]["denominator"], 10);
     assert_eq!(doc["trusted"], true);
     assert_eq!(doc["reasons"], serde_json::json!([]));
     let checks = &doc["checks"];
     assert_eq!(checks["calls"], 4);
     assert_eq!(checks["disagreeing"], 0);
-    assert_eq!(checks["agreement"]["part"], 4);
-    assert_eq!(checks["agreement"]["whole"], 4);
+    assert_eq!(checks["agreement"]["numerator"], 4);
+    assert_eq!(checks["agreement"]["denominator"], 4);
     assert_eq!(checks["cost_absent"], 0);
+    assert_eq!(checks["unreadable_records"], 0);
+    assert_eq!(checks["unreadable_beside"], 0);
     assert_eq!(checks["commits_judged"], 3);
     assert_eq!(checks["cost"], "0.01");
     assert_eq!(checks["unsettled_cost"], "0");
+    assert_eq!(doc["damaged_files"]["count"], 0);
+    assert_eq!(doc["damaged_files"]["files"], serde_json::json!([]));
 
     let set = &doc["measure"];
     // The main run (0.001) and the grandchild (0.004) are a yield; the agent
-    // (0.005) a loss.
-    assert_eq!(set["yield"]["part"], "0.005");
-    assert_eq!(set["yield"]["whole"], "0.01");
-    assert_eq!(set["yield"]["value"], 0.5);
+    // (0.005) a loss. A share is its two numbers and nothing else: no float.
+    assert_eq!(set["yield"]["numerator"], "0.005");
+    assert_eq!(set["yield"]["denominator"], "0.01");
+    assert_eq!(
+        set["yield"].as_object().map(|members| members.len()),
+        Some(2)
+    );
     assert!(
-        set["four_summed"]["whole"]
+        set["four_summed"]["denominator"]
             .as_u64()
             .is_some_and(|whole| whole > 0)
     );
     assert!(
-        set["output_only"]["whole"]
+        set["output_only"]["denominator"]
             .as_u64()
             .is_some_and(|whole| whole > 0)
     );
@@ -456,7 +463,7 @@ fn a_ledger_with_no_link_cannot_be_trusted() {
     let (ledger, repo, definition) = built("no-link", Events::AsTheyAre, Grandchild::NoSightings);
     let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
     assert_eq!(reason_kinds(&doc), ["nothing_judged", "unsettled"]);
-    assert_eq!(doc["reasons"][1]["share"]["part"], "0.01");
+    assert_eq!(doc["reasons"][1]["share"]["numerator"], "0.01");
 }
 
 #[test]
@@ -465,8 +472,8 @@ fn cost_not_settled_above_a_tenth_withholds_the_measure() {
     let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
     assert_eq!(reason_kinds(&doc), ["unsettled"]);
     // The grandchild's 0.004 of the 0.01 is in a run whose commit is unknown.
-    assert_eq!(doc["reasons"][0]["share"]["part"], "0.004");
-    assert_eq!(doc["reasons"][0]["share"]["whole"], "0.01");
+    assert_eq!(doc["reasons"][0]["share"]["numerator"], "0.004");
+    assert_eq!(doc["reasons"][0]["share"]["denominator"], "0.01");
     let run = measured(&ledger, &repo, &definition, false, &[]);
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.lines().any(|line| line == "trusted: no"));
@@ -528,11 +535,126 @@ fn a_session_with_no_call_has_nothing_to_measure() {
 #[test]
 fn a_definition_must_be_given_before_the_ledger_is_looked_for() {
     let dir = fresh_dir("no-definition");
-    let run = in_ledger(&dir.join("absent"), false, &["measure"]);
-    assert_eq!(run.code, Some(2));
-    assert_eq!(run.stdout, "");
-    assert_eq!(
-        run.stderr.trim_end(),
-        "tokenprobe: give one of --definition FILE and --template NAME"
+    let both = ["measure", "--definition", "d.json", "--template", "tag"];
+    for arguments in [&["measure"][..], &both[..]] {
+        let run = in_ledger(&dir.join("absent"), false, arguments);
+        // The parser refuses it, naming both options.
+        assert_eq!(run.code, Some(2), "{arguments:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("--definition"), "{}", run.stderr);
+        assert!(run.stderr.contains("--template"), "{}", run.stderr);
+    }
+    assert!(!dir.join("absent").exists());
+}
+
+#[test]
+fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
+    let dir = fresh_dir("not-a-ledger");
+    let absent = dir.join("absent");
+    let empty = dir.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    for path in [&absent, &empty] {
+        let run = in_ledger(path, false, &["measure", "--template", "tag"]);
+        assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
+        assert_eq!(run.stdout, "");
+        assert_eq!(
+            run.stderr.trim_end(),
+            format!(
+                "tokenprobe: {} is not a ledger; import makes one",
+                text_of(path)
+            )
+        );
+    }
+    assert!(!absent.exists());
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+/// Keeps a correction that changes no figure of the case, then makes its file
+/// unreadable. Returns nothing: the file is one damaged file of the ledger.
+fn with_a_damaged_correction(ledger: &Path, repo: &Repo) {
+    let correction = [
+        "correct",
+        "made",
+        repo.on_main.as_str(),
+        "--session",
+        SESSION,
+        "--agent",
+        GRANDCHILD,
+    ];
+    let said = document(&in_ledger(ledger, true, &correction), 0);
+    let key = said["correction"]["key"].as_str().expect("a key");
+    let path = ledger
+        .join("corrections")
+        .join("v1")
+        .join(&key[..2])
+        .join(format!("{key}.json"));
+    fs::write(path, "{").expect("damaged");
+}
+
+#[test]
+fn a_damaged_file_withholds_a_measure_of_the_whole_ledger_and_is_named() {
+    let (ledger, repo, definition) = built("damaged-whole", Events::AsTheyAre, Grandchild::OnMain);
+    with_a_damaged_correction(&ledger, &repo);
+    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    assert_eq!(reason_kinds(&doc), ["unreadable_records"]);
+    assert_eq!(doc["reasons"][0]["count"], 1);
+    assert_eq!(doc["checks"]["unreadable_records"], 1);
+    assert_eq!(doc["checks"]["unreadable_beside"], 0);
+    assert_eq!(doc["damaged_files"]["count"], 1);
+    let path = doc["damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("corrections/"), "{path}");
+    let run = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.lines().any(|line| line == "damaged files: 1"));
+}
+
+#[test]
+fn what_is_of_no_session_is_told_beside_a_measure_of_a_session_and_does_not_withhold_it() {
+    let (ledger, repo, definition) = built("beside", Events::AsTheyAre, Grandchild::OnMain);
+    // A body that is not events is an unreadable input of no session; and one
+    // damaged file. Neither is of the session measured.
+    let opened = open(&ledger).expect("the ledger is opened");
+    let _answered = opened.receive_events(b"not events");
+    with_a_damaged_correction(&ledger, &repo);
+    let doc = document(
+        &measured(&ledger, &repo, &definition, true, &["--session", SESSION]),
+        0,
     );
+    assert_eq!(doc["trusted"], true);
+    assert_eq!(doc["checks"]["unreadable_records"], 0);
+    assert_eq!(doc["checks"]["unreadable_beside"], 2);
+    assert_eq!(doc["damaged_files"]["count"], 1);
+    let run = measured(&ledger, &repo, &definition, false, &["--session", SESSION]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(
+        lines.contains(&"  unreadable records of the range, which withhold it: 0"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        lines.contains(&"  unreadable records of no session and damaged files, told beside it: 2"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_session_with_no_call_is_not_given_the_unreadable_records_of_no_session_as_a_reason() {
+    let (ledger, repo, definition) = built("both", Events::AsTheyAre, Grandchild::OnMain);
+    let opened = open(&ledger).expect("the ledger is opened");
+    let _answered = opened.receive_events(b"not events");
+    let doc = withheld(&measured(
+        &ledger,
+        &repo,
+        &definition,
+        true,
+        &["--session", "f1000000-0000-4000-8000-000000000000"],
+    ));
+    // The session has no call. What is of no session withholds nothing of it.
+    assert_eq!(reason_kinds(&doc), ["no_calls"]);
+    assert_eq!(doc["checks"]["unreadable_records"], 0);
+    assert_eq!(doc["checks"]["unreadable_beside"], 1);
 }

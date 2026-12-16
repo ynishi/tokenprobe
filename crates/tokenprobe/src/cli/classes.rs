@@ -1,13 +1,14 @@
 //! `classes`: puts each call in a kind of work and in direct or indirect, under
 //! rules of classification, and splits the calls by each (REQ-22, REQ-23,
-//! REQ-25, REQ-35; ADR-27).
+//! REQ-25, REQ-35; ADR-27, ADR-85).
 //!
 //! ```text
 //! --template NAME --print ─> the template's text        (no ledger opened)
-//! --rules FILE | --template NAME ─> ClassRules          (read before the ledger)
-//! --prices FILE ─> Pricing                              (read before the ledger)
+//! --rules FILE | --template NAME ─> ClassRules          (read before the ledger,
+//! --prices FILE ─> Pricing                                by `files::read`)
 //! Ledger::classes(scope, rules, pricing) ─> ReadClasses ─> ClassesOutput ─> text | JSON
-//!   (the account, the kind sources, the current label of each session)
+//!   (the account, the kind sources, the current label of each session, the
+//!    damaged files)
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -17,19 +18,19 @@
 //!   ([`tokenprobe::domain::classify::ClassAccount`]).
 //! - Everything the user wrote (the rules, the table) is read and checked
 //!   before the ledger is opened, so a file that is wrong touches no ledger.
-//! - [`rules_of`] is the one entrance of a file or a template of rules, for
-//!   `classes` and for `outcomes --classes`.
+//! - The rules are read by `files::read`, the one entrance of a file or a
+//!   template of rules, for `classes` and for `outcomes --rules`.
 
 use std::path::Path;
 
-use tokenprobe::domain::classify::ClassRules;
-use tokenprobe::infra::classes::{self as classes_file, template};
+use tokenprobe::infra::classes::template;
 
 use super::args::Args;
+use super::files::{self, Given, RulesAsked, Wanted, pricing_of};
 use super::output::ClassesOutput;
 use super::{
-    CliError, Environment, Finished, Platform, open_existing, parse_session, pricing_of,
-    read_table, render, scope,
+    CliError, Environment, Finished, Platform, open_existing, parse_session, render, scope,
+    unreadable,
 };
 
 /// What `classes` was asked.
@@ -41,49 +42,12 @@ pub(super) struct Asked<'a> {
     pub(super) prices: Option<&'a Path>,
 }
 
-/// The options that name the rules, for the words of a refusal.
-pub(super) struct RulesOptions {
-    pub(super) file: &'static str,
-    pub(super) template: &'static str,
-}
-
-impl RulesOptions {
-    /// The refusal of a choice of neither or both.
-    fn refused(&self) -> CliError {
-        CliError::RulesChoice {
-            file: self.file,
-            template: self.template,
-        }
-    }
-}
-
-/// The options of `classes`.
-const CLASSES_OPTIONS: RulesOptions = RulesOptions {
-    file: "--rules",
-    template: "--template",
-};
-
-/// The rules asked for: the file, or the template named, read by the one reader
-/// of rules; none when neither is given and `required` is false.
-pub(super) fn rules_of(
-    file: Option<&Path>,
-    name: Option<&str>,
-    options: &RulesOptions,
-    required: bool,
-) -> Result<Option<ClassRules>, CliError> {
-    let choice = || options.refused();
-    match (file, name) {
-        (Some(path), None) => Ok(Some(classes_file::read(path)?)),
-        (None, Some(name)) => {
-            let text = template(name).ok_or_else(choice)?;
-            let label = format!("the template {name}");
-            Ok(Some(classes_file::rules_of(
-                Path::new(&label),
-                text.as_bytes(),
-            )?))
-        }
-        (None, None) if !required => Ok(None),
-        _ => Err(choice()),
+/// The refusal of a choice of neither or both, in the words of the options of
+/// `classes`.
+fn refused() -> CliError {
+    CliError::RulesChoice {
+        file: "--rules",
+        template: "--template",
     }
 }
 
@@ -95,21 +59,29 @@ pub(super) fn run(
     asked: &Asked<'_>,
 ) -> Result<Finished, CliError> {
     if asked.print {
-        let text = asked
-            .template
-            .and_then(template)
-            .ok_or_else(|| CLASSES_OPTIONS.refused())?;
+        let text = asked.template.and_then(template).ok_or_else(refused)?;
         return Ok(Finished::done(text.to_owned()));
     }
     let session = parse_session(asked.session)?;
-    let rules = rules_of(asked.rules, asked.template, &CLASSES_OPTIONS, true)?
-        .ok_or_else(|| CLASSES_OPTIONS.refused())?;
-    let table = read_table(asked.prices)?;
+    let given = files::read(&Wanted {
+        prices: asked.prices,
+        definition: None,
+        rules: Some(RulesAsked {
+            file: asked.rules,
+            template: asked.template,
+            file_option: "--rules",
+            template_option: "--template",
+            required: true,
+        }),
+    })?;
+    let Given { table, rules, .. } = given;
+    let pricing = pricing_of(table.as_ref());
+    let rules = rules.ok_or_else(refused)?;
     let (location, ledger) = open_existing(args, environment, platform)?;
     let read = ledger
-        .classes(&scope(session.as_ref()), rules, &pricing_of(table.as_ref()))
+        .classes(&scope(session.as_ref()), rules, &pricing)
         .map_err(CliError::Classes)?;
-    let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
-    let output = ClassesOutput::new(location, session.as_ref(), &read, unreadable_records)?;
+    let uncounted = unreadable(&ledger, read.damaged())?;
+    let output = ClassesOutput::new(location, session.as_ref(), &read, uncounted)?;
     render(args.json, &output, ClassesOutput::text).map(Finished::done)
 }

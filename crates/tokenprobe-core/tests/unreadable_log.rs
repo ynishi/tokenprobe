@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokenprobe_core::app::ports::{
     AdapterId, Envelope, InputDigest, StoreError, UnreadableInput, UnreadableLog,
 };
+use tokenprobe_core::domain::ids::SessionId;
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::infra::fact_store::files::FileLedger;
 
@@ -57,7 +58,7 @@ fn a_stale_temporary_file_does_not_stop_a_record_from_being_written() {
     log.record(&input('a', "first"), &envelope())
         .expect("recorded");
 
-    assert_eq!(log.count().expect("count"), 1);
+    assert_eq!(log.count().expect("count").total(), 1);
     let record: Value =
         serde_json::from_slice(&fs::read(record_path(&dir, 'a')).expect("readable")).expect("JSON");
     assert_eq!(record["reason"], "first");
@@ -74,7 +75,7 @@ fn the_same_input_recorded_again_keeps_the_first_record() {
     log.record(&input('b', "second"), &envelope())
         .expect("recorded again");
 
-    assert_eq!(log.count().expect("count"), 1);
+    assert_eq!(log.count().expect("count").total(), 1);
     let record: Value =
         serde_json::from_slice(&fs::read(record_path(&dir, 'b')).expect("readable")).expect("JSON");
     assert_eq!(record["reason"], "first");
@@ -87,19 +88,71 @@ fn the_same_input_recorded_again_keeps_the_first_record() {
 }
 
 #[test]
-fn a_record_under_the_wrong_name_is_unreadable() {
+fn a_record_under_the_wrong_name_is_still_one_unreadable_input_of_no_session() {
     let dir = fresh_dir("wrong_name");
     let log = FileLedger::open(&dir).expect("opened");
     log.record(&input('c', "first"), &envelope())
         .expect("recorded");
     fs::copy(record_path(&dir, 'c'), record_path(&dir, 'd')).expect("copied");
 
-    match log.count() {
-        Err(StoreError::Unreadable { location, .. }) => {
-            assert!(location.contains(&"d".repeat(64)), "{location}");
-        }
-        other => panic!("expected an unreadable record, got {other:?}"),
+    // The copy cannot be told what it is, so it is counted as one input that could
+    // not be read, of a session nobody can tell.
+    let counts = log.count().expect("count");
+    assert_eq!(counts.total(), 2);
+    assert_eq!(counts.unknown(), 2);
+}
+
+#[test]
+fn a_record_that_names_a_session_is_counted_for_that_session_and_the_others_for_none() {
+    let dir = fresh_dir("sessions");
+    let log = FileLedger::open(&dir).expect("opened");
+    let s1 = SessionId::try_from("s1").expect("valid");
+    let s2 = SessionId::try_from("s2").expect("valid");
+    log.record(&input('a', "x").in_session(s1.clone()), &envelope())
+        .expect("recorded");
+    log.record(&input('b', "x").in_session(s1.clone()), &envelope())
+        .expect("recorded");
+    log.record(&input('c', "x").in_session(s2.clone()), &envelope())
+        .expect("recorded");
+    log.record(&input('d', "x"), &envelope()).expect("recorded");
+
+    let counts = log.count().expect("count");
+    assert_eq!(counts.total(), 4);
+    assert_eq!(counts.of_session(&s1), 2);
+    assert_eq!(counts.of_session(&s2), 1);
+    assert_eq!(counts.unknown(), 1);
+    let record: Value =
+        serde_json::from_slice(&fs::read(record_path(&dir, 'a')).expect("readable")).expect("JSON");
+    assert_eq!(record["session_id"], "s1");
+    let none: Value =
+        serde_json::from_slice(&fs::read(record_path(&dir, 'd')).expect("readable")).expect("JSON");
+    assert!(none.get("session_id").is_none(), "absent, not null");
+}
+
+#[test]
+fn a_record_written_before_sessions_were_kept_is_read_as_of_no_session() {
+    let dir = fresh_dir("before_sessions");
+    let log = FileLedger::open(&dir).expect("opened");
+    let name = "e".repeat(64);
+    let text = format!(
+        r#"{{"v":1,"digest":"{name}","size":3,"reason":"old","received_at":1,"adapter":{{"name":"a","version":"1"}}}}"#
+    );
+    fs::write(record_path(&dir, 'e'), text).expect("placed");
+
+    let counts = log.count().expect("count");
+    assert_eq!((counts.total(), counts.unknown()), (1, 1));
+}
+
+#[test]
+fn the_files_of_a_file_manager_among_the_records_are_passed_over() {
+    let dir = fresh_dir("system_files");
+    let log = FileLedger::open(&dir).expect("opened");
+    log.record(&input('a', "first"), &envelope())
+        .expect("recorded");
+    for name in [".DS_Store", "._shadow", "Thumbs.db"] {
+        fs::write(records_dir(&dir).join(name), b"\0").expect("written");
     }
+    assert_eq!(log.count().expect("count").total(), 1);
 }
 
 #[test]
@@ -126,9 +179,9 @@ fn opening_leaves_the_temporary_files_among_the_records_unread_and_in_the_way_of
 
     let log = FileLedger::open(&dir).expect("opened again");
     assert!(stale.exists());
-    assert_eq!(log.count().expect("count"), 0);
+    assert_eq!(log.count().expect("count").total(), 0);
     log.record(&input('e', "first"), &envelope())
         .expect("recorded after the open");
     assert!(stale.exists());
-    assert_eq!(log.count().expect("count"), 1);
+    assert_eq!(log.count().expect("count").total(), 1);
 }

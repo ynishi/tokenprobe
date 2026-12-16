@@ -131,8 +131,8 @@ fn admit(dir: &Path, files: &FileLedger, run: SeenRun, says: Says) -> AdmittedCo
         .expect("opened")
         .calls(&Scope::All)
         .expect("the calls are read");
-    let sightings = read_sightings(files).expect("the sightings are read");
-    let corrections = read_corrections(files).expect("the corrections are read");
+    let (sightings, _) = read_sightings(files).expect("the sightings are read");
+    let (corrections, _) = read_corrections(files).expect("the corrections are read");
     let object = ObjectHash::try_from(COMMIT).expect("a valid hash");
     AdmittedCorrection::of(
         Proposal::new(object, run, says),
@@ -147,6 +147,13 @@ fn admit(dir: &Path, files: &FileLedger, run: SeenRun, says: Says) -> AdmittedCo
 fn the_only<T>(mut items: Vec<T>) -> T {
     assert_eq!(items.len(), 1, "exactly one expected");
     items.remove(0)
+}
+
+/// The corrections the ledger holds, read with no damaged file.
+fn kept_in(files: &FileLedger) -> Vec<KeptCorrection> {
+    let (kept, damaged) = files.corrections().expect("read").into_parts();
+    assert!(damaged.is_empty(), "{damaged:?}");
+    kept
 }
 
 // ---- writing --------------------------------------------------------------------
@@ -170,7 +177,7 @@ fn the_first_correction_of_a_commit_is_the_golden_file_under_the_name_of_its_com
     );
     assert_eq!(only.expect("an entry").path(), path);
 
-    let kept = the_only(files.corrections().expect("read"));
+    let kept = the_only(kept_in(&files));
     assert_eq!(kept.key().to_hex(), first_key());
     assert_eq!(kept.correction().commit(), &commit());
     assert_eq!(kept.correction().after(), None);
@@ -189,7 +196,7 @@ fn a_correction_that_follows_another_is_read_from_the_golden_file_under_its_name
     let name = sha256_hex(format!("commit\n{COMMIT}\n{AFTER_KEY}"));
     place(&path_of(&dir, &name), AFTER);
 
-    let kept = the_only(files.corrections().expect("read"));
+    let kept = the_only(kept_in(&files));
     assert_eq!(kept.key().to_hex(), name);
     assert_eq!(
         kept.correction().after().map(CorrectionKey::to_hex),
@@ -225,7 +232,8 @@ fn a_correction_is_kept_after_the_last_one_and_the_corrections_are_read_in_their
         PutOutcome::Created
     );
 
-    let chain = read_corrections(&files).expect("one chain");
+    let (chain, damaged) = read_corrections(&files).expect("one chain");
+    assert!(damaged.is_empty());
     let kept = chain.chain(&commit());
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].key().to_hex(), first_key());
@@ -259,7 +267,7 @@ fn a_second_correction_after_the_same_one_is_returned_the_first_and_writes_nothi
     // not compare: the use case does.
     assert_eq!(made.against(&first), Ok(()));
     assert!(not_made.against(&first).is_err());
-    assert_eq!(files.corrections().expect("read").len(), 1);
+    assert_eq!(kept_in(&files).len(), 1);
 }
 
 #[test]
@@ -290,7 +298,7 @@ fn of_two_writers_at_once_one_creates_the_correction_and_the_other_is_returned_i
             .filter(|outcome| matches!(outcome, PutOutcome::Created))
             .count();
         assert_eq!(created, 1, "round {round}: {outcomes:?}");
-        let kept = the_only(files.corrections().expect("read"));
+        let kept = the_only(kept_in(&files));
         // The one a writer was returned is the one that is kept.
         for outcome in &outcomes {
             if let PutOutcome::Exists(first) = outcome {
@@ -306,7 +314,7 @@ fn of_two_writers_at_once_one_creates_the_correction_and_the_other_is_returned_i
 fn a_ledger_that_has_no_correction_has_none_and_reading_makes_no_directory() {
     let dir = fresh_dir("none");
     let files = FileLedger::open(&dir).expect("opened");
-    assert_eq!(files.corrections().expect("read"), Vec::new());
+    assert_eq!(kept_in(&files), Vec::new());
     assert!(!dir.join("corrections").exists());
 }
 
@@ -322,7 +330,7 @@ fn a_temporary_file_is_skipped_and_every_other_stray_entry_is_reported() {
         .to_path_buf();
 
     place(&group.join(".tmp-in-flight"), "half a file");
-    assert_eq!(files.corrections().expect("read").len(), 1);
+    assert_eq!(kept_in(&files).len(), 1);
 
     for (what, stray) in [
         ("a file of another name", group.join("notes.txt")),
@@ -337,8 +345,15 @@ fn a_temporary_file_is_skipped_and_every_other_stray_entry_is_reported() {
             "{what}"
         );
         fs::remove_file(&stray).expect("removed");
-        assert_eq!(files.corrections().expect("read").len(), 1, "{what}");
+        assert_eq!(kept_in(&files).len(), 1, "{what}");
     }
+
+    // The files of a file manager are passed over, whatever they are named for.
+    for name in [".DS_Store", "._shadow", "Thumbs.db"] {
+        place(&group.join(name), "\0");
+        place(&dir.join("corrections").join("v1").join(name), "\0");
+    }
+    assert_eq!(kept_in(&files).len(), 1);
 }
 
 #[test]
@@ -383,11 +398,18 @@ fn a_file_that_is_not_under_the_name_of_what_it_holds_or_is_not_valid_is_reporte
         let dir = fresh_dir(&format!("invalid_{index}"));
         let files = FileLedger::open(&dir).expect("opened");
         place(&path_of(&dir, &name), &text);
-        let outcome = files.corrections();
-        assert!(
-            matches!(outcome, Err(StoreError::Unreadable { .. })),
-            "{what}: {outcome:?}"
+        // The file costs the one correction it holds, and is told beside what
+        // was read; it is not an error that stops the read.
+        let read = files.corrections().expect("the read goes on");
+        assert!(read.items().is_empty(), "{what}");
+        let damaged = read.damaged().files();
+        assert_eq!(damaged.len(), 1, "{what}: {damaged:?}");
+        assert_eq!(
+            damaged[0].location(),
+            format!("corrections/v1/{}/{name}.json", &name[..2]),
+            "{what}"
         );
+        assert!(!damaged[0].reason().is_empty(), "{what}");
     }
 }
 
@@ -408,6 +430,7 @@ fn the_name_of_a_correction_follows_from_its_commit_and_what_it_follows_alone() 
     );
     let names: Vec<String> = read_corrections(&files)
         .expect("one chain")
+        .0
         .chain(&commit())
         .iter()
         .map(|kept| kept.key().to_hex())

@@ -765,6 +765,10 @@ pub struct OutcomeAccount {
     /// not here is [`OutcomePart::NoLink`].
     parts: BTreeMap<Run, OutcomePart>,
     runs: Split<OutcomePart>,
+    /// The calls of the range, chosen once by [`LinkAccount::of`] and split into
+    /// `runs`: what a use case that needs the same calls (the reconciliation of
+    /// a measure, the classes of a kind of work) takes from here.
+    range_calls: Calls,
 }
 
 /// The part of `run` in `parts`, [`OutcomePart::NoLink`] when it is not there:
@@ -860,7 +864,16 @@ impl OutcomeAccount {
             unknown,
             parts,
             runs,
+            range_calls: account.into_range_calls(),
         })
+    }
+
+    /// The calls of the range, the ones [`OutcomeAccount::runs`] is split from:
+    /// the one choice of the range, which everything else worked out over the
+    /// range of this account (the agreement of the two paths, the classes of the
+    /// calls) takes from here and never chooses again (ADR-77).
+    pub fn range_calls(&self) -> &Calls {
+        &self.range_calls
     }
 
     /// The part the calls of `run` go to: the one [`OutcomeAccount::runs`] puts

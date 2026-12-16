@@ -16,39 +16,47 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NoLedger`: `report`, `reconcile`, `links`, `outcomes`, `measure`,
-//!   `correct`, `label`, `classes` or `export` was pointed at a directory that does not
-//!   exist. Run `import`,
-//!   which creates the ledger, or check the path.
-//! - `Check`: whether the directory exists could not be told (permissions on
-//!   a parent directory, say).
-//! - `Open`: the directory or a directory of its tree cannot be created. Check
-//!   the path and its permissions. Opening does not read the tree: a stray or
-//!   damaged entry in it is reported by the command that reads it (`Calls` and
-//!   `Unreadable` below), naming it.
+//! - `NotALedger`: `report`, `reconcile`, `links`, `outcomes`, `measure`,
+//!   `correct`, `label`, `classes` or `export` was pointed at a directory that is
+//!   not a ledger: it does not exist, or holds no `ledger.json` (ADR-85). The one line names the directory and says so.
+//!   Nothing is made in it. Check the path, or run `import`, which makes a
+//!   ledger.
+//! - `Open`: the directory or a directory of its tree cannot be created or read,
+//!   or the ledger says it is of a later version of the format than this build
+//!   reads (the message names the file and both versions). Check the path and its
+//!   permissions, or use the build that wrote the ledger. Opening does not read
+//!   the tree: a stray or damaged entry in it is reported by the command that
+//!   reads it (`Calls` and `Unreadable` below), naming it; a file that cannot be
+//!   read back is mostly not an error but a damaged file, counted beside the
+//!   figures (ADR-85).
 //! - `Import`: the path is not a transcript file or a directory, cannot be
 //!   read, or what was read cannot be stored. The source says which.
-//! - `Calls` and `Unreadable`: the ledger holds a file that cannot be read
-//!   back (damaged, from a newer version, or not the ledger's own), or an
-//!   entry the layout does not allow, such as a stray file. The source names
-//!   it: restore it from a backup or move it out of the ledger.
+//! - `Calls` and `Unreadable`: a step of the read failed (the operating system
+//!   refused a file, or an entry of the layout is one it does not allow). The
+//!   source names it. A file of a fact that cannot be read back is not this: it
+//!   is a damaged file, counted and listed beside the figures, and the read goes
+//!   on (ADR-85).
 //! - `Links`: the same of what `links` reads, which is the calls, the commit
-//!   sightings (a sighting file that cannot be read back, or two that are of
-//!   one identity) and the corrections (a file that cannot be read back, or
-//!   corrections that are not one chain), or a sum of the calls that does not
-//!   fit. The source says which, as the module doc of `tokenprobe::app::links`
-//!   does.
+//!   sightings (two that are of one identity) and the corrections (corrections
+//!   that are not one chain), or a sum of the calls that does not fit. The
+//!   source says which, as the module doc of `tokenprobe::app::links` does. A
+//!   sighting or correction file that cannot be read back is not this: it is
+//!   a damaged file, as a file of a fact is.
 //! - `Outcomes`: the same of what `outcomes` reads, as `Links`, or the clock
 //!   that gives the time of the judgement. Evidence that cannot be read is not
 //!   an error: the commit is `unknown`, with the reason.
+//! - `ClassedOutcomes`: the same of what `outcomes` with rules reads, which is
+//!   what `Outcomes` and `Classes` read, in one read of the ledger.
 //! - `Measure`: the same of what `measure` reads, as `Outcomes`, or the count
 //!   of unreadable records, or a sum of the measure that does not fit. Figures
 //!   that cannot be trusted are not an error: the answer is no, with the
 //!   reasons, and the code is 1.
 //! - `Definition`: the file given to `--definition` cannot be read, or is not an
 //!   outcome definition. The message names the file and the member.
-//! - `DefinitionChoice`: `outcomes` or `measure` was given neither `--definition` nor
-//!   `--template`, or both.
+//! - `DefinitionChoice`: `outcomes` or `measure` reached the reading of the
+//!   definition with neither `--definition` nor `--template`, or both. The
+//!   argument parser (an `ArgGroup`) refuses that first, as a usage error with
+//!   exit code 2, so this is only what is left should one ever get through.
 //! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
 //! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
 //!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
@@ -69,10 +77,10 @@
 //!   is recorded: the exit code is 2 as for every error of a command, and the
 //!   message says to look at `links` before running the command again, which
 //!   adds the same correction to the chain once more.
-//! - `LabelSession`, `LabelText`: the session or the word given to `label` is
-//!   not an id (empty, too long, or with a control character). They are found
-//!   before the ledger is opened. The session is the first argument of `label`,
-//!   not `--session`, and the message says so.
+//! - `LabelText`: the word given to `label` is not an id (empty, too long, or
+//!   with a control character). It is found before the ledger is opened. The
+//!   session given to `label --session` is `Session`, as for the other
+//!   commands.
 //! - `Label`: the label is not recorded. The source says why: the ledger has no
 //!   call of the session, another label was recorded at the same time and the
 //!   command is to be run again, a label file cannot be read back or the labels
@@ -85,12 +93,13 @@
 //!   command again.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
-//! - `Rules`: the file given to `--rules` or `--classes` cannot be read, or is
-//!   not rules of classification. The message names the file and the member.
-//! - `RulesChoice`: `classes` was given neither `--rules` nor `--template`.
-//!   Both of them, or both `--classes` and `--classes-template` of `outcomes`,
-//!   never reach it: the argument parser refuses them first, as a usage error
-//!   (exit code 2). `outcomes` without either option classifies nothing.
+//! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
+//!   classification. The message names the file and the member.
+//! - `RulesChoice`: `classes` reached the reading of the rules with neither
+//!   `--rules` nor `--template`. Neither or both of them for `classes`, and both
+//!   `--rules` and `--rules-template` of `outcomes`, never reach it: the argument
+//!   parser refuses them first, as a usage error (exit code 2). `outcomes`
+//!   without either option classifies nothing.
 //! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
 //!   price table. The message names the file and, for a member that is wrong,
 //!   the member and the entry it is in; what each case means and how to fix it
@@ -125,6 +134,7 @@ use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::classed_outcomes::ReadClassedError;
 use tokenprobe::app::classes::ReadClassesError;
 use tokenprobe::app::correction::CorrectError;
 use tokenprobe::app::hook::HookError;
@@ -159,21 +169,13 @@ pub(crate) enum CliError {
     /// The session id is not valid.
     #[error("the session id given to --session is not valid")]
     Session(#[source] IdError),
-    /// There is no ledger at the location a report, a reconciliation or an
-    /// export was asked for.
-    #[error("there is no ledger at {}; import creates one", .path.display())]
-    NoLedger {
+    /// The directory at the location a command that reads was asked of is not a
+    /// ledger: it does not exist, or it holds no `ledger.json` and none of a
+    /// ledger's directories. Nothing was made in it.
+    #[error("{} is not a ledger; import makes one", .path.display())]
+    NotALedger {
         /// The directory.
         path: PathBuf,
-    },
-    /// Whether the ledger's directory exists could not be told.
-    #[error("it cannot be told whether there is a ledger at {}", .path.display())]
-    Check {
-        /// The directory.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
     },
     /// The ledger cannot be opened.
     #[error("the ledger at {} cannot be opened", .path.display())]
@@ -202,6 +204,10 @@ pub(crate) enum CliError {
     /// The outcomes cannot be worked out from the ledger.
     #[error("the ledger's outcomes cannot be worked out")]
     Outcomes(#[source] ReadOutcomesError),
+    /// The outcomes and the classes of the calls cannot be worked out from the
+    /// ledger (`outcomes` with rules, which reads it once).
+    #[error("the ledger's outcomes and classes cannot be worked out")]
+    ClassedOutcomes(#[source] ReadClassedError),
     /// The measure cannot be worked out from the ledger.
     #[error("the ledger's measure cannot be worked out")]
     Measure(#[source] ReadMeasureError),
@@ -236,9 +242,6 @@ pub(crate) enum CliError {
          more"
     )]
     Recorded(#[source] CorrectError),
-    /// The session given to `label` is not an id the ledger accepts.
-    #[error("the session id given to label is not valid")]
-    LabelSession(#[source] IdError),
     /// The word given to `label` is not one the ledger accepts.
     #[error("the label given is not valid")]
     LabelText(#[source] IdError),
@@ -346,16 +349,6 @@ mod tests {
             error.line(),
             "the session id given to --session is not valid: an id cannot be empty"
         );
-    }
-
-    #[test]
-    fn a_session_given_to_label_is_not_said_to_be_given_to_the_session_option() {
-        let error = CliError::LabelSession(IdError::Empty);
-        assert_eq!(
-            error.line(),
-            "the session id given to label is not valid: an id cannot be empty"
-        );
-        assert!(!error.line().contains("--session"));
     }
 
     #[test]
@@ -498,13 +491,11 @@ a token sum does not fit in 64 bits"
     }
 
     #[test]
-    fn a_missing_ledger_says_so_and_names_import() {
-        let error = CliError::NoLedger {
+    fn a_directory_that_is_not_a_ledger_is_one_line_naming_it() {
+        let error = CliError::NotALedger {
             path: PathBuf::from("/x/ledger"),
         };
-        assert_eq!(
-            error.line(),
-            "there is no ledger at /x/ledger; import creates one"
-        );
+        assert_eq!(error.line(), "/x/ledger is not a ledger; import makes one");
+        assert!(!error.line().contains('\n'));
     }
 }

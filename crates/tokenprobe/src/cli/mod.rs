@@ -2,11 +2,12 @@
 //! output and their error.
 //!
 //! ```text
-//! main ──> Args (args) ──> run ──> location::resolve ──> ledger::open
+//! main ──> Args (args) ──> run ──> files::read (what the user wrote, before any ledger)
+//!                             │    location::resolve ──> ledger::open | open_reading
 //!                             │
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
-//!                             ├─ report: Ledger::calls ─> Pricing ─> Totals::of ─> ReportOutput
-//!                             │            --prices FILE ─> prices::read ─┘ (without it: no table)
+//!                             ├─ report: Ledger::read_calls ─> Pricing ─> Totals::of ─> ReportOutput
+//!                             │            --prices FILE ─> files::read ─┘ (without it: no table)
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ links: --estimates ─> EvidencePolicy ─┐
 //!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
@@ -16,24 +17,25 @@
 //!                             │            --repository DIR ─> GitEvidence ─────────────────┴─┐
 //!                             │              Ledger::outcomes ─> OutcomesOutput <─────────────┘
 //!                             │            --template NAME --print ─> the template (no ledger)
-//!                             │            --classes FILE | --classes-template NAME
-//!                             │              ─> Ledger::classes ─> KindStates::of(classes, outcomes)
+//!                             │            --rules FILE | --rules-template NAME
+//!                             │              ─> Ledger::classed_outcomes (one read) ─> KindStates
 //!                             ├─ measure: --definition FILE | --template NAME, --session, --github, --repository
-//!                             │            ─> Ledger::measure ─> MeasureReport ─> MeasureOutput
+//!                             │            ─> Ledger::measure ─> ReadMeasure ─> MeasureOutput
 //!                             │            (exit 1 when the figures cannot be trusted)
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
-//!                             ├─ label: SESSION LABEL ─> Ledger::label ─> LabelOutput
+//!                             ├─ label: --session ID LABEL ─> Ledger::label ─> LabelOutput
 //!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
 //!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
 //!                             │             Ledger::classes ─> ClassesOutput <────────────┘
 //!                             │           --template NAME --print ─> the template (no ledger)
-//!                             ├─ export: Ledger::calls ─> Pricing ─┬─ json: one line per call ─> out
-//!                             │                                    └─ otel-genai: otel_genai::export
-//!                             │                                         ─> one line per span ─> out
+//!                             ├─ export: Ledger::read_calls ─> Pricing ─┬─ json: one line per call ─> out
+//!                             │                                         └─ otel-genai: otel_genai::export
+//!                             │                                              ─> one line per span ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             ├─ hook: Ledger::hook(input) ─> notices (exit 0 always)
-//!                             └─ setup:  SetupOutput   (no ledger)
+//!                             └─ setup:  SetupOutput   (no ledger; the hook command is the
+//!                             │          absolute path of the running executable)
 //!                             │
 //!                      output::{json | text}  ──> Finished: the text main writes to
 //!                                                 standard output, the notices it
@@ -41,12 +43,19 @@
 //!                                                 exit code
 //! ```
 //!
-//! `import`, `listen` and `hook` create the ledger's directory when it is
-//! missing; `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`,
-//! `label`, `classes` and `export` do not, and fail when the directory does not exist. A
-//! directory that exists is a ledger, empty when it holds nothing; opening it
-//! lays out the ledger's own directories in it. `setup`, `outcomes --print` and
-//! `classes --print` do not touch a ledger.
+//! `import`, `listen` and `hook` open the ledger to write: they create the
+//! directory when it is missing, lay out the ledger's own directories in it and
+//! write `ledger.json` there (ADR-85). `report`, `reconcile`, `links`,
+//! `outcomes`, `measure`, `classes` and `export` open it to read: they lay out
+//! nothing, and refuse a directory that is not a ledger (one with no
+//! `ledger.json`, or that does not exist) with
+//! one line that names it, leaving it as it was, and a ledger of a later version
+//! of the format. `correct` and `label` write to a ledger that is there: they
+//! open the directory to read first, so that one that is not a ledger is refused
+//! and nothing is made in it, and then to write. What the user wrote
+//! (`--prices`, `--definition`, `--rules` and the templates) is read by
+//! [`files::read`] before the ledger is opened, in every command. `setup`,
+//! `outcomes --print` and `classes --print` do not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
@@ -84,6 +93,7 @@ mod classes;
 mod correct;
 mod error;
 mod export;
+mod files;
 mod hook;
 mod label;
 mod links;
@@ -95,18 +105,17 @@ mod output;
 mod reconcile;
 mod setup;
 
-use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::Serialize;
-use tokenprobe::app::ports::Scope;
+use tokenprobe::app::ports::{Scope, StoreError};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::links::EvidencePolicy;
-use tokenprobe::domain::price::{PriceTable, Pricing};
+use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::totals::Totals;
-use tokenprobe::infra::ledger::{Ledger, open};
-use tokenprobe::infra::prices as price_file;
+use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::infra::ledger::{Ledger, OpenError, open, open_reading};
 
 pub(crate) use args::{Args, is_hook_usage_error};
 pub(crate) use error::{CliError, EXIT_COULD_NOT};
@@ -114,8 +123,9 @@ pub(crate) use hook::{drain, usage_notice};
 pub(crate) use location::{Environment, Platform};
 
 use args::{Command, ExportFormat};
+use files::Wanted;
 use location::{Location, resolve};
-use output::{ImportOutput, ReportOutput, SetupOutput};
+use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable};
 
 /// The exit code of a command that did what it was asked, and whose answer is
 /// "yes" where it asks a question.
@@ -184,7 +194,13 @@ pub(crate) fn run(
             listen::run(args.json, *port, location, ledger, announce).map(Finished::done)
         }
         Command::Setup { port, .. } => {
-            render(args.json, &setup::run(*port)?, SetupOutput::text).map(Finished::done)
+            let (output, notices) = setup::run(*port, environment.executable.as_deref())?;
+            let text = render(args.json, &output, SetupOutput::text)?;
+            Ok(Finished {
+                text,
+                notices,
+                code: EXIT_OK,
+            })
         }
         Command::Import { path } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
@@ -194,8 +210,14 @@ pub(crate) fn run(
         }
         Command::Report { session, prices } => {
             let session = parse_session(session.as_deref())?;
+            // What the user wrote is read before the ledger is opened, so that a
+            // table that is wrong is refused before the ledger is touched.
+            let given = files::read(&Wanted {
+                prices: prices.as_deref(),
+                ..Wanted::default()
+            })?;
             let (location, ledger) = open_existing(args, environment, platform)?;
-            let output = report(&ledger, location, session.as_ref(), prices.as_deref())?;
+            let output = report(&ledger, location, session.as_ref(), &given.pricing())?;
             render(args.json, &output, ReportOutput::text).map(Finished::done)
         }
         Command::Reconcile { session } => {
@@ -209,9 +231,10 @@ pub(crate) fn run(
             prices,
         } => {
             let session = parse_session(session.as_deref())?;
-            // The table is read before the ledger is opened, so that a table
-            // that is wrong is refused before the ledger is touched.
-            let table = read_table(prices.as_deref())?;
+            let given = files::read(&Wanted {
+                prices: prices.as_deref(),
+                ..Wanted::default()
+            })?;
             let (location, ledger) = open_existing(args, environment, platform)?;
             links::run(
                 args.json,
@@ -219,7 +242,7 @@ pub(crate) fn run(
                 location,
                 session.as_ref(),
                 policy_of(*estimates),
-                &pricing_of(table.as_ref()),
+                &given.pricing(),
             )
         }
         Command::Outcomes {
@@ -230,8 +253,8 @@ pub(crate) fn run(
             prices,
             repository,
             github,
-            classes,
-            classes_template,
+            rules,
+            rules_template,
         } => outcomes::run(
             args,
             environment,
@@ -244,8 +267,8 @@ pub(crate) fn run(
                 prices: prices.as_deref(),
                 repository: repository.as_deref(),
                 github: github.as_deref(),
-                classes: classes.as_deref(),
-                classes_template: classes_template.as_deref(),
+                rules: rules.as_deref(),
+                rules_template: rules_template.as_deref(),
             },
         ),
         Command::Measure {
@@ -270,7 +293,7 @@ pub(crate) fn run(
             // The words are checked before the ledger is opened, so that an id
             // that is wrong touches no ledger.
             let (session, text) = label::words_of(session, label)?;
-            let (location, ledger) = open_existing(args, environment, platform)?;
+            let (location, ledger) = open_existing_to_write(args, environment, platform)?;
             label::run(args.json, &ledger, location, session, text)
         }
         Command::Classes {
@@ -295,7 +318,7 @@ pub(crate) fn run(
             // The words are checked before the ledger is opened, so that a hash
             // or an id that is wrong touches no ledger.
             let proposal = correct::proposal_of(says)?;
-            let (location, ledger) = open_existing(args, environment, platform)?;
+            let (location, ledger) = open_existing_to_write(args, environment, platform)?;
             correct::run(args.json, &ledger, location, proposal)
         }
         Command::Export {
@@ -304,18 +327,21 @@ pub(crate) fn run(
             prices,
         } => {
             let session = parse_session(session.as_deref())?;
+            // The table is read before the ledger is opened and before a line is
+            // written, so a table that is wrong leaves the output empty.
+            let given = files::read(&Wanted {
+                prices: prices.as_deref(),
+                ..Wanted::default()
+            })?;
             let (location, ledger) = open_existing(args, environment, platform)?;
+            let pricing = given.pricing();
             // `--json` changes nothing: an export is always JSON.
             match format {
-                ExportFormat::Json => export::run(
-                    out,
-                    &ledger,
-                    location.from,
-                    session.as_ref(),
-                    prices.as_deref(),
-                ),
+                ExportFormat::Json => {
+                    export::run(out, &ledger, location.from, session.as_ref(), &pricing)
+                }
                 ExportFormat::OtelGenai => {
-                    export::run_otel_genai(out, &ledger, session.as_ref(), prices.as_deref())
+                    export::run_otel_genai(out, &ledger, session.as_ref(), &pricing)
                 }
             }
         }
@@ -339,39 +365,63 @@ fn scope(session: Option<&SessionId>) -> Scope {
     }
 }
 
-/// Where the ledger is and the ledger itself, for a command that reads one and
-/// creates none: it fails when the directory does not exist.
+/// Where the ledger is and the ledger itself, for a command that only reads: it
+/// is opened to read, which lays out nothing, and a directory that is not a
+/// ledger is refused and left as it was (ADR-85).
 fn open_existing(
     args: &Args,
     environment: &Environment,
     platform: Platform,
 ) -> Result<(Location, Ledger), CliError> {
     let location = resolve(args.ledger.as_deref(), environment, platform)?;
-    require_directory(&location)?;
+    let ledger = open_reading_ledger(&location)?;
+    Ok((location, ledger))
+}
+
+/// Where the ledger is and the ledger itself, for a command that writes to a
+/// ledger that is there (`correct`, `label`): the directory is first opened to
+/// read, so that one that is not a ledger is refused and nothing is made in it,
+/// and only then opened to write.
+fn open_existing_to_write(
+    args: &Args,
+    environment: &Environment,
+    platform: Platform,
+) -> Result<(Location, Ledger), CliError> {
+    let location = resolve(args.ledger.as_deref(), environment, platform)?;
+    open_reading_ledger(&location)?;
     let ledger = open_ledger(&location)?;
     Ok((location, ledger))
 }
 
-/// Fails when the ledger's directory does not exist, so that a report creates
-/// nothing. A directory that exists is a ledger, empty when it holds nothing.
-fn require_directory(location: &Location) -> Result<(), CliError> {
-    match fs::metadata(&location.path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CliError::NoLedger {
-            path: location.path.clone(),
-        }),
-        Err(source) => Err(CliError::Check {
-            path: location.path.clone(),
-            source,
-        }),
-    }
-}
-
+/// The ledger opened to write, which makes the directory, its layout and the
+/// marker when they are missing: for `import`, `listen` and `hook`.
 fn open_ledger(location: &Location) -> Result<Ledger, CliError> {
     open(&location.path).map_err(|source| CliError::Open {
         path: location.path.clone(),
         source,
     })
+}
+
+/// The ledger opened to read. A directory that is not a ledger, one that does
+/// not exist included, is [`CliError::NotALedger`]; a ledger of a later version
+/// of the format is refused as every open that fails is.
+fn open_reading_ledger(location: &Location) -> Result<Ledger, CliError> {
+    open_reading(&location.path).map_err(|source| match source {
+        OpenError::Store(StoreError::NotALedger { .. }) => CliError::NotALedger {
+            path: location.path.clone(),
+        },
+        source => CliError::Open {
+            path: location.path.clone(),
+            source,
+        },
+    })
+}
+
+/// What could not be counted beside the figures of a read: the records of
+/// unreadable input the ledger holds, and the `damaged` files the read met.
+fn unreadable<'a>(ledger: &Ledger, damaged: &'a Damaged) -> Result<Unreadable<'a>, CliError> {
+    let records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
+    Ok(Unreadable { records, damaged })
 }
 
 fn import(ledger: &Ledger, location: Location, path: &Path) -> Result<ImportOutput, CliError> {
@@ -389,35 +439,14 @@ fn report(
     ledger: &Ledger,
     location: Location,
     session: Option<&SessionId>,
-    prices: Option<&Path>,
+    pricing: &Pricing<'_>,
 ) -> Result<ReportOutput, CliError> {
-    // The table is read before the calls, so that a table that is wrong is
-    // refused before the ledger is read, and is read once.
-    let table = read_table(prices)?;
-    let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
-    let totals = Totals::of(&calls, &pricing_of(table.as_ref()))?;
-    let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
-    Ok(ReportOutput::new(
-        location,
-        session,
-        &totals,
-        unreadable_records,
-    )?)
-}
-
-/// The price table at `prices`, read once, or none when no file was given: the
-/// one entrance of `--prices`, for every command that takes it.
-fn read_table(prices: Option<&Path>) -> Result<Option<PriceTable>, CliError> {
-    Ok(prices.map(price_file::read).transpose()?)
-}
-
-/// Whether a cost is computed in this run, and from which table: made once
-/// from what [`read_table`] returned.
-fn pricing_of(table: Option<&PriceTable>) -> Pricing<'_> {
-    match table {
-        None => Pricing::NoTable,
-        Some(table) => Pricing::Table(table),
-    }
+    let read = ledger
+        .read_calls(&scope(session))
+        .map_err(CliError::Calls)?;
+    let totals = Totals::of(read.calls(), pricing)?;
+    let unreadable = unreadable(ledger, read.damaged())?;
+    Ok(ReportOutput::new(location, session, &totals, unreadable)?)
 }
 
 /// Whether estimates count in this run: made once from `--estimates`, and the

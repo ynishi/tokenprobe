@@ -26,21 +26,22 @@
 //!   lets one of two writers of one name succeed.
 //! - The directory of corrections is made by the first write that needs it.
 //!   Where it is not there, there is no correction.
-//! - A file is read only under the name of what it holds. A stray entry and a
-//!   file under another name are [`StoreError::Unreadable`], never skipped; a
-//!   temporary file is skipped.
+//! - A file is read only under the name of what it holds. A stray entry is
+//!   [`StoreError::Unreadable`], never skipped; a file that cannot be read or is
+//!   under another name is returned beside the corrections as a damaged file
+//!   and the walk goes on (ADR-85); a temporary file is skipped.
 //!
 //! [`Corrections::new`]: crate::domain::link::correction::Corrections::new
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use crate::app::ports::{AdapterId, CorrectionStore, PutOutcome, StoreError};
+use crate::app::ports::{AdapterId, CorrectionStore, Found, PutOutcome, StoreError};
 use crate::domain::commit::CommitHash;
 use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
+use crate::domain::uncounted::Damaged;
 
 use super::{
     DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, correction_dto, io_at, list,
@@ -70,24 +71,23 @@ impl CorrectionStore for FileLedger {
         }
     }
 
-    fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError> {
-        let directories = match list(&self.corrections_root(), Level::Directories) {
-            Ok(directories) => directories,
-            // Nothing was written yet: there is no correction.
-            Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(error),
-        };
+    fn corrections(&self) -> Result<Found<KeptCorrection>, StoreError> {
+        // Nothing written yet is no directory, and no correction.
         let mut found = Vec::new();
-        for directory in directories {
+        let mut damaged = Damaged::default();
+        for directory in list(&self.corrections_root(), Level::Directories)? {
             for entry in list(&directory.path, Level::Files)? {
                 if entry.kind == EntryKind::Document {
-                    found.push(self.read_correction_file(&entry.path)?);
+                    let read = self.read_correction_file(&entry.path);
+                    found.extend(self.kept(read, &entry.path, &mut damaged));
                 }
             }
         }
-        Ok(found)
+        Ok(Found::new(found, damaged))
+    }
+
+    fn correction_location(&self, key: &CorrectionKey) -> String {
+        self.relative(&self.correction_slot(key).file)
     }
 }
 

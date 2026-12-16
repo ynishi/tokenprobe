@@ -665,3 +665,128 @@ fn a_directory_is_searched_below_for_records_and_other_files_and_links_are_left_
     assert_eq!(report.unreadable(), 0);
     assert_eq!(report.ignored().other_kinds(), 1);
 }
+
+const HALF_SESSION: &str = "f7000000-0000-4000-8000-000000000000";
+
+/// The line of the response `n` of `HALF_SESSION`, without its line break.
+fn response_line(n: u32) -> String {
+    json!({
+        "type": "assistant",
+        "uuid": format!("{HALF_SESSION}-a{n}"),
+        "parentUuid": null,
+        "timestamp": "2026-12-02T06:00:01.000Z",
+        "sessionId": HALF_SESSION,
+        "requestId": format!("req_half{n}"),
+        "message": {
+            "id": format!("msg_half{n}"),
+            "model": "model-a",
+            "role": "assistant",
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 40,
+            },
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn a_last_line_the_provider_is_still_writing_is_skipped_counted_and_read_whole_by_the_next_import()
+{
+    let source = fresh_dir("half_source");
+    let record = source.join(format!("{HALF_SESSION}.jsonl"));
+    let whole = response_line(2);
+    // The first line is complete; the second is cut in the middle of a member, as
+    // a writer that is still at it leaves it.
+    let cut = &whole[..whole.len() / 2];
+    fs::write(&record, format!("{}\n{cut}", response_line(1))).expect("written");
+
+    let dir = fresh_dir("half_ledger");
+    let ledger = open(&dir).expect("opened");
+    let first = ledger.import_transcripts(&source).expect("imported");
+    assert_eq!(first.ingest().created(), 1);
+    assert_eq!(first.incomplete_lines(), 1);
+    assert_eq!(first.files_gone(), 0);
+    // Not an unreadable input: nothing is recorded for it.
+    assert_eq!(first.unreadable(), 0);
+    assert_eq!(ledger.unreadable_count().expect("count"), 0);
+    assert!(files_under(&dir.join("unreadable")).is_empty());
+
+    // The provider finishes the line. The next import reads it whole, and the
+    // first line is the same as before.
+    fs::write(&record, format!("{}\n{whole}\n", response_line(1))).expect("written");
+    let second = ledger.import_transcripts(&source).expect("imported again");
+    assert_eq!(second.incomplete_lines(), 0);
+    assert_eq!(second.unreadable(), 0);
+    assert_eq!(second.ingest().created(), 1);
+    assert_eq!(second.ingest().same(), 1);
+    assert_eq!(calls_of(&ledger).len(), 2);
+}
+
+#[test]
+fn a_last_line_with_no_line_break_is_skipped_even_when_it_would_have_read() {
+    let source = fresh_dir("complete_no_break_source");
+    fs::write(
+        source.join(format!("{HALF_SESSION}.jsonl")),
+        format!("{}\n{}", response_line(1), response_line(2)),
+    )
+    .expect("written");
+    let dir = fresh_dir("complete_no_break_ledger");
+    let ledger = open(&dir).expect("opened");
+    let report = ledger.import_transcripts(&source).expect("imported");
+    assert_eq!(report.ingest().created(), 1);
+    assert_eq!(report.incomplete_lines(), 1);
+    assert_eq!(report.unreadable(), 0);
+}
+
+#[test]
+fn an_unreadable_line_is_recorded_for_the_session_of_its_file() {
+    let source = fresh_dir("session_source");
+    fs::write(
+        source.join(format!("{HALF_SESSION}.jsonl")),
+        format!("{}\nthis line is not json\n", response_line(1)),
+    )
+    .expect("written");
+    let dir = fresh_dir("session_ledger");
+    let ledger = open(&dir).expect("opened");
+    let report = ledger.import_transcripts(&source).expect("imported");
+    assert_eq!(report.unreadable(), 1);
+
+    let counts = ledger.unreadable_counts().expect("counts");
+    assert_eq!(counts.total(), 1);
+    assert_eq!(counts.of_session(&session(HALF_SESSION)), 1);
+    assert_eq!(counts.unknown(), 0);
+
+    // A file none of whose lines names a session leaves its record of none.
+    let other = fresh_dir("session_none_source");
+    fs::write(other.join("nameless.jsonl"), "this line is not json\n").expect("written");
+    let nameless = open(&fresh_dir("session_none_ledger")).expect("opened");
+    nameless.import_transcripts(&other).expect("imported");
+    let counts = nameless.unreadable_counts().expect("counts");
+    assert_eq!((counts.total(), counts.unknown()), (1, 1));
+}
+
+#[test]
+fn the_files_of_a_file_manager_in_a_directory_of_records_are_passed_over() {
+    let source = fresh_dir("system_source");
+    fs::write(
+        source.join(format!("{HALF_SESSION}.jsonl")),
+        format!("{}\n", response_line(1)),
+    )
+    .expect("written");
+    // An AppleDouble file is named like the record it shadows and holds bytes that
+    // are not JSON.
+    fs::write(
+        source.join(format!("._{HALF_SESSION}.jsonl")),
+        [0x00, 0x05, 0x16, 0x07],
+    )
+    .expect("written");
+    fs::write(source.join(".DS_Store"), [0x00, 0x00]).expect("written");
+    let dir = fresh_dir("system_ledger");
+    let ledger = open(&dir).expect("opened");
+    let report = ledger.import_transcripts(&source).expect("imported");
+    assert_eq!(report.ingest().created(), 1);
+    assert_eq!(report.unreadable(), 0);
+}

@@ -373,8 +373,29 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
 pub fn read_hook(bytes: &[u8]) -> HookRead {
     match read(bytes) {
         Ok(read) => read,
-        Err(reason) => HookRead::Unreadable(unreadable_of(bytes, reason)),
+        Err(reason) => {
+            let input = unreadable_of(bytes, reason);
+            HookRead::Unreadable(match session_of(bytes) {
+                Some(session) => input.in_session(session),
+                None => input,
+            })
+        }
     }
+}
+
+/// The session an input that could not be read names, when the bytes still say
+/// it: they are the structure of an input, and `session_id` is a text the ledger
+/// accepts. An input that is cut short, too long or not read to its end holds
+/// nothing that can be told, and is of no session (ADR-84).
+fn session_of(bytes: &[u8]) -> Option<SessionId> {
+    let Input {
+        session_id: Member::Is(text),
+        ..
+    } = parse(bytes).ok()?
+    else {
+        return None;
+    };
+    SessionId::try_from(text.as_str()).ok()
 }
 
 /// Reads one hook input from `input`, to its end, holding at most 16 MiB of it.
@@ -562,6 +583,44 @@ mod tests {
 
     fn after(agent: Option<AgentId>, end: AfterEnd) -> HookRead {
         HookRead::After(AfterInput::new(session(), agent, call(), dir(), end))
+    }
+
+    #[test]
+    fn an_unreadable_input_names_its_session_only_when_the_bytes_still_say_it() {
+        // A structured input whose other member is wrong still names its session.
+        let mut wrong = input("PostToolUse");
+        wrong["tool_response"] = json!(7);
+        assert_eq!(
+            unreadable(read_value(&wrong)).session(),
+            Some(&SessionId::try_from("s-1").expect("valid"))
+        );
+        // A session that is missing, not text, or not an id says none.
+        for value in [
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/w"}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/w", "session_id": 7}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/w", "session_id": ""}),
+        ] {
+            assert_eq!(unreadable(read_value(&value)).session(), None);
+        }
+        // Bytes that are not an input say none.
+        assert_eq!(
+            unreadable(read_hook(b"{\"session_id\":\"s-1\"")).session(),
+            None
+        );
+        assert_eq!(unreadable(read_hook(b"[]")).session(), None);
+    }
+
+    #[test]
+    fn an_input_that_is_too_long_is_of_no_session() {
+        let text = format!(
+            "{{\"session_id\":\"s-1\",\"pad\":\"{}\"}}",
+            "x".repeat(MAX_HOOK_INPUT)
+        );
+        let mut bytes = text.as_bytes();
+        match read_hook_from(&mut bytes) {
+            HookRead::Unreadable(input) => assert_eq!(input.session(), None),
+            other => panic!("expected an unreadable input, got {other:?}"),
+        }
     }
 
     #[test]

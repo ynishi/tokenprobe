@@ -186,7 +186,7 @@ mod tests {
         .expect("received");
 
         assert_eq!(report.unreadable(), 3);
-        assert_eq!(log.count().expect("count"), 2);
+        assert_eq!(log.count().expect("count").total(), 2);
         let records = log.records();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].0.reason(), "one");
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(store.len(), 2);
         assert_eq!(differing.records().len(), 1);
         assert_eq!(report.unreadable(), 0);
-        assert_eq!(log.count().expect("count"), 0);
+        assert_eq!(log.count().expect("count").total(), 0);
     }
 
     #[test]

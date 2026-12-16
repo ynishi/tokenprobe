@@ -6,6 +6,8 @@
 //!   ObjectHash::try_from(HASH)         ┐ found before the ledger is opened
 //!   SessionId, AgentId, SeenPlace::from_agent ┘
 //!   ─> Proposal { object, run, says }
+//!   the directory opened to read (a directory that is not a ledger is refused
+//!     and nothing is made in it), then to write
 //!   Ledger::correct(proposal) ─> CorrectOutcome ─> CorrectOutput ─> text | JSON
 //! ```
 //!

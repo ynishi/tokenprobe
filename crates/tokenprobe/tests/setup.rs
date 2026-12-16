@@ -92,11 +92,27 @@ fn the_text_has_the_four_variables_the_undo_and_that_it_changes_nothing() {
     );
 }
 
+/// The hook command `setup` prints: the absolute path of the program that ran,
+/// as the operating system tells it, and `hook`; written as one word of a shell
+/// (quoted when it holds a character a shell reads).
+fn hook_command() -> String {
+    let path = fs::canonicalize(env!("CARGO_BIN_EXE_tokenprobe")).expect("the program has a path");
+    let path = path.to_str().expect("a text path");
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%,=~".contains(c));
+    if plain {
+        format!("{path} hook")
+    } else {
+        format!("'{}' hook", path.replace('\'', r"'\''"))
+    }
+}
+
 /// The three events of a Bash call, each with the one entry that runs the command.
 fn expected_settings() -> Value {
     let entry = json!([{
         "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
+        "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     json!({
         "hooks": {
@@ -114,11 +130,14 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
     assert_eq!(run.stderr, "");
     assert!(!left_something, "the command wrote a file");
 
+    let command = hook_command();
     let lines: Vec<&str> = run.stdout.lines().collect();
     let start = lines
         .iter()
         .position(|line| {
-            line.starts_with("# To let `tokenprobe hook` see the commits of Bash calls")
+            line.starts_with(&format!(
+                "# To let `{command}` see the commits of Bash calls"
+            ))
         })
         .expect("the explanation of the settings");
     let end = lines
@@ -132,17 +151,39 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
 
     assert_eq!(
         lines[end],
-        "# To remove them, delete from each of the lists of the events \
-         (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
-         command is `tokenprobe hook`, and keep the others."
+        format!(
+            "# To remove them, delete from each of the lists of the events \
+             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             command is `{command}`, and keep the others."
+        )
     );
     // The ledger is given after `hook`, and an absolute path.
     assert!(
         lines.iter().any(|line| line.starts_with('#')
-            && line.contains("`tokenprobe hook --ledger <absolute path>`")),
+            && line.contains(&format!("`{command} --ledger <absolute path>`"))),
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn the_hook_command_is_the_absolute_path_of_the_program_that_ran() {
+    let (run, _) = tokenprobe("absolute", &["--json", "setup", "--print"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    // The path is known, so there is nothing to say on standard error.
+    assert_eq!(run.stderr, "");
+    let document: Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    let command = document["hook_settings"]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("a command");
+    assert!(
+        command.starts_with('/') || command.starts_with('\'') || command.contains(":\\"),
+        "{command}"
+    );
+    assert!(command.ends_with(" hook"), "{command}");
+    assert!(command.contains("tokenprobe"), "{command}");
+    assert!(!command.starts_with("tokenprobe "), "{command}");
+    assert_eq!(command, hook_command());
 }
 
 #[test]
@@ -207,9 +248,12 @@ fn the_json_is_one_document_with_the_same_content() {
     assert_eq!(document["hook_settings"], expected_settings());
     assert_eq!(
         document["remove_hooks"],
-        "To remove them, delete from each of the lists of the events \
-         (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
-         command is `tokenprobe hook`, and keep the others."
+        format!(
+            "To remove them, delete from each of the lists of the events \
+             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             command is `{}`, and keep the others.",
+            hook_command()
+        )
     );
 }
 

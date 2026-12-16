@@ -16,7 +16,9 @@
 //!                                        Same                  Differs(fields)
 //!                                       same += 1        differing.record(received,
 //!                                                          envelope, stored id, fields)
-//!                                                        differing += 1
+//!                                                          │             │
+//!                                                         New       AlreadyThere
+//!                                                   differing += 1   same += 1
 //! ```
 //!
 //! Invariants:
@@ -28,6 +30,11 @@
 //!   place. It is kept whole in the differing log with the id of the stored
 //!   observation and the fields in which it differs, and the call keeps the
 //!   observation received first (ADR-40, ADR-43).
+//! - A difference that was kept already is the same: a session that was forked
+//!   holds the copy of an earlier response, and importing it again receives the
+//!   same difference each time. The log names it by what it says, answers
+//!   [`RecordOutcome::AlreadyThere`] the second time, and the report counts it
+//!   as `same`, so `differing` does not grow with every import (ADR-85).
 //! - Each fact takes one id and one reading of the clock, in the order the facts
 //!   arrive.
 //!
@@ -42,7 +49,7 @@
 
 use crate::app::ports::{
     AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, PutOutcome,
-    StoreError,
+    RecordOutcome, StoreError,
 };
 use crate::domain::observation::{Comparison, Fact, Observation};
 
@@ -67,13 +74,16 @@ impl IngestReport {
         self.created
     }
 
-    /// How many facts were received before, and are the same as what is stored.
+    /// How many facts were received before, and are the same as what is stored,
+    /// with the differences received again that an earlier receipt kept apart
+    /// (ADR-85).
     pub fn same(&self) -> u64 {
         self.same
     }
 
     /// How many facts were received before, differ from what is stored, and
-    /// were kept apart.
+    /// were kept apart now. A difference kept apart by an earlier receipt is
+    /// counted in [`IngestReport::same`].
     pub fn differing(&self) -> u64 {
         self.differing
     }
@@ -118,8 +128,17 @@ pub fn ingest(
                     report.same = report.same.saturating_add(1);
                 }
                 Comparison::Differs(fields) => {
-                    differing.record(&observation, &envelope, *stored.id(), &fields)?;
-                    report.differing = report.differing.saturating_add(1);
+                    match differing.record(&observation, &envelope, *stored.id(), &fields)? {
+                        RecordOutcome::New => {
+                            report.differing = report.differing.saturating_add(1);
+                        }
+                        // The same difference was kept by an earlier receipt (a
+                        // forked session imported again): it is a fact received
+                        // before and already told, so it is the same (ADR-85).
+                        RecordOutcome::AlreadyThere => {
+                            report.same = report.same.saturating_add(1);
+                        }
+                    }
                 }
             },
         }
@@ -221,6 +240,45 @@ mod tests {
     }
 
     #[test]
+    fn the_same_difference_received_again_is_kept_once_and_counted_as_the_same() {
+        let store = FakeStore::default();
+        let differing = FakeDiffering::default();
+        let ids = CounterIds::default();
+        let spec = FactSpec::event("r1");
+        let other = spec.clone().tokens(99, 5, 3, 2);
+
+        let first = ingest(
+            &store,
+            &differing,
+            &ids,
+            &at(100),
+            &adapter(),
+            [spec.build(), other.build()],
+        )
+        .expect("ingested");
+        // A forked session imported again: the same difference, under a new id.
+        let again = ingest(
+            &store,
+            &differing,
+            &ids,
+            &at(200),
+            &adapter(),
+            [spec.build(), other.build()],
+        )
+        .expect("ingested");
+
+        assert_eq!(
+            (first.created(), first.same(), first.differing()),
+            (1, 0, 1)
+        );
+        assert_eq!(
+            (again.created(), again.same(), again.differing()),
+            (0, 2, 0)
+        );
+        assert_eq!(differing.records().len(), 1);
+    }
+
+    #[test]
     fn the_stored_observation_is_not_replaced_by_a_differing_one() {
         let store = FakeStore::default();
         let differing = FakeDiffering::default();
@@ -235,7 +293,7 @@ mod tests {
         )
         .expect("ingested");
         let kept = store.all().expect("all");
-        assert_eq!(kept, vec![spec.observation(1)]);
+        assert_eq!(kept.items(), [spec.observation(1)]);
     }
 
     #[test]

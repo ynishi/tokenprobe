@@ -7,5 +7,5 @@ title: "Outcome definitions come with templates, and work that uses no pull requ
 ---
 ## Requirement
 
-- Templates are provided: a task landed by cvr, a commit on the default branch, a commit contained in a tag, a merged pull request.
+- Templates are provided: a commit on the default branch, a commit contained in a tag, a merged pull request.
 - Work that leaves no pull request (an inquiry, one person's work) counts as an outcome once a definition says so.

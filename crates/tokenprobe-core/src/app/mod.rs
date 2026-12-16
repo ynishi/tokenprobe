@@ -48,10 +48,11 @@
 //!   definition, to [`crate::domain::outcome::OutcomeAccount::of`], routing
 //!   each row's question to the repository or the pull request evidence
 //!   ([`ports::outcome`]); a row whose reader is not given is off.
-//! - [`measure`]: read the calls once, reconcile those of the range, judge
-//!   them as [`outcomes`] does, count the unreadable records
-//!   ([`ports::UnreadableLog`]), and hand the three to
-//!   [`crate::domain::measure::MeasureReport::of`].
+//! - [`measure`]: read the calls once, judge them as [`outcomes`] does, count
+//!   the unreadable records by session ([`ports::UnreadableLog`]), and hand the
+//!   account and what counts against the range to
+//!   [`crate::domain::measure::MeasureReport::of`], which reconciles the calls
+//!   of the account's own range.
 //! - [`label`]: give a session a word for its kind of work, as a label that
 //!   follows the last label of the session, and read the labels back as one
 //!   chain for each session ([`ports::LabelStore`]).
@@ -59,11 +60,15 @@
 //!   range, the agents' names their facts carry ([`ports::TraitReader`]) and the
 //!   labels, with a set of rules, to
 //!   [`crate::domain::classify::ClassAccount::of`].
+//! - [`classed_outcomes`]: the outcomes of a range and the classes of the same
+//!   calls, from one read of the ledger, with the counts by kind and state they
+//!   give together.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
+pub mod classed_outcomes;
 pub mod classes;
 pub mod correction;
 pub mod hook;

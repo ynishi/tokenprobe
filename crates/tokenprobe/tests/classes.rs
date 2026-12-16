@@ -144,8 +144,16 @@ fn without_labels_the_template_leaves_every_call_unclassified_and_direct() {
 #[test]
 fn the_json_names_what_the_kinds_were_read_with_and_the_label_of_each_session() {
     let (_, ledger) = imported("sources_and_labels");
-    document(&in_ledger(&ledger, true, &["label", SESSION_A, "feat"]));
-    document(&in_ledger(&ledger, true, &["label", SESSION_A, "fix"]));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "feat"],
+    ));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "fix"],
+    ));
     let doc = document(&in_ledger(
         &ledger,
         true,
@@ -189,28 +197,24 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
     let cases: [(&[&str], &str); 4] = [
         (&["classes", "--rules", text_of(&rules)], "names no member"),
         (
-            &[
-                "outcomes",
-                "--template",
-                "tag",
-                "--classes",
-                text_of(&rules),
-            ],
+            &["outcomes", "--template", "tag", "--rules", text_of(&rules)],
             "names no member",
         ),
-        (&["label", SESSION_A, ""], "the label given is not valid"),
         (
-            &["label", "", "fix"],
-            "the session id given to label is not valid",
+            &["label", "--session", SESSION_A, ""],
+            "the label given is not valid",
+        ),
+        (
+            &["label", "--session", "", "fix"],
+            "the session id given to --session is not valid",
         ),
     ];
     for (arguments, about) in cases {
         let line = failure(&in_ledger(&absent, false, arguments));
-        // The error is about what was written, not that there is no ledger,
+        // The error is about what was written, not that this is not a ledger,
         // and no ledger is made.
         assert!(line.contains(about), "{arguments:?}: {line}");
-        assert!(!line.contains("no ledger"), "{arguments:?}: {line}");
-        assert!(!line.contains("--session"), "{arguments:?}: {line}");
+        assert!(!line.contains("not a ledger"), "{arguments:?}: {line}");
         assert!(!absent.exists(), "{arguments:?}");
     }
 }
@@ -218,10 +222,18 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
 #[test]
 fn a_label_puts_the_calls_of_its_session_in_its_kind_and_the_last_label_counts() {
     let (_, ledger) = imported("labelled");
-    let first = document(&in_ledger(&ledger, true, &["label", SESSION_A, "feat"]));
+    let first = document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "feat"],
+    ));
     assert_eq!(first["kept"], "new");
     assert_eq!(first["label"]["follows"], Value::Null);
-    let second = document(&in_ledger(&ledger, true, &["label", SESSION_A, "fix"]));
+    let second = document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "fix"],
+    ));
     assert_eq!(second["label"]["follows"], first["label"]["key"]);
 
     let doc = document(&in_ledger(
@@ -297,7 +309,11 @@ fn a_rule_that_names_the_agent_s_type_covers_the_agents_and_not_the_main_runs() 
 #[test]
 fn the_text_names_the_rules_and_each_kind() {
     let (_, ledger) = imported("text");
-    document(&in_ledger(&ledger, true, &["label", SESSION_B, "docs"]));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_B, "docs"],
+    ));
     let run = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(
@@ -307,7 +323,7 @@ fn the_text_names_the_rules_and_each_kind() {
     assert!(run.stdout.contains("kind docs:"));
     assert!(run.stdout.contains("kind unclassified:"));
     assert!(run.stdout.contains("share direct:"));
-    let label = in_ledger(&ledger, false, &["label", SESSION_B, "test"]);
+    let label = in_ledger(&ledger, false, &["label", "--session", SESSION_B, "test"]);
     assert_eq!(label.code, Some(0));
     assert!(label.stdout.contains(&format!(
         "label kept: the session {SESSION_B} is labelled test"
@@ -334,18 +350,17 @@ fn what_is_refused_writes_nothing_and_says_why() {
     let message = failure(&in_ledger(
         &ledger,
         true,
-        &["label", "no-such-session", "fix"],
+        &["label", "--session", "no-such-session", "fix"],
     ));
     assert!(message.contains("the label is not recorded"), "{message}");
     assert!(message.contains("no call of the session"), "{message}");
-    let message = failure(&in_ledger(&ledger, true, &["label", SESSION_A, ""]));
+    let message = failure(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, ""],
+    ));
     assert!(
         message.contains("the label given is not valid"),
-        "{message}"
-    );
-    let message = failure(&in_ledger(&ledger, true, &["classes"]));
-    assert!(
-        message.contains("--rules FILE and --template NAME"),
         "{message}"
     );
     let rules = dir.join("bad.json");
@@ -361,4 +376,123 @@ fn what_is_refused_writes_nothing_and_says_why() {
     ));
     assert!(message.contains("names no member"), "{message}");
     assert!(!ledger.join("labels").exists());
+}
+
+#[test]
+fn the_rules_and_the_template_are_one_choice_the_parser_enforces() {
+    let (dir, ledger) = imported("choice");
+    let rules = dir.join("rules.json");
+    for arguments in [
+        &["classes"][..],
+        &[
+            "classes",
+            "--template",
+            "conventional",
+            "--rules",
+            text_of(&rules),
+        ][..],
+    ] {
+        let run = in_ledger(&ledger, false, arguments);
+        assert_eq!(run.code, Some(2), "{arguments:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("--rules"), "{}", run.stderr);
+        assert!(run.stderr.contains("--template"), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn label_takes_the_session_as_an_option_like_correct() {
+    let (_, ledger) = imported("label_option");
+    let kept = document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "feat"],
+    ));
+    assert_eq!(kept["kept"], "new");
+    // The session is not a positional argument any more.
+    let run = in_ledger(&ledger, true, &["label", SESSION_A, "fix"]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("--session"), "{}", run.stderr);
+}
+
+#[test]
+fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
+    let dir = fresh_dir("not_a_ledger");
+    let absent = dir.join("absent");
+    let empty = dir.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    let cases: [&[&str]; 2] = [
+        &["classes", "--template", "conventional"],
+        &["label", "--session", SESSION_A, "feat"],
+    ];
+    for path in [&absent, &empty] {
+        for arguments in cases {
+            let line = failure(&in_ledger(path, false, arguments));
+            assert!(
+                line.contains(&format!("{} is not a ledger", text_of(path))),
+                "{arguments:?}: {line}"
+            );
+        }
+    }
+    assert!(!absent.exists());
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+#[test]
+fn a_damaged_file_is_counted_beside_the_figures_in_the_text_and_the_json() {
+    let (_, ledger) = imported("damaged");
+    let before = document(&in_ledger(
+        &ledger,
+        true,
+        &["classes", "--template", "conventional"],
+    ));
+    assert_eq!(before["damaged_files"]["count"], 0);
+    assert_eq!(before["damaged_files"]["files"], serde_json::json!([]));
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "fix"],
+    ));
+    let labels = ledger.join("labels");
+    let mut damaged = Vec::new();
+    let mut pending = vec![labels];
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                fs::write(&path, "{").expect("damaged");
+                damaged.push(path);
+            }
+        }
+    }
+    assert_eq!(damaged.len(), 1);
+    let after = document(&in_ledger(
+        &ledger,
+        true,
+        &["classes", "--template", "conventional"],
+    ));
+    assert_eq!(after["damaged_files"]["count"], 1);
+    let files = after["damaged_files"]["files"].as_array().expect("a list");
+    assert_eq!(files.len(), 1);
+    let path = files[0]["path"].as_str().expect("a path");
+    assert!(path.starts_with("labels/"), "{path}");
+    assert!(files[0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
+    assert_eq!(after["labels"], serde_json::json!({}));
+    let text = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    assert!(
+        text.stdout.lines().any(|line| line == "damaged files: 1"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout
+            .lines()
+            .any(|line| line.starts_with("  labels/")),
+        "{}",
+        text.stdout
+    );
 }

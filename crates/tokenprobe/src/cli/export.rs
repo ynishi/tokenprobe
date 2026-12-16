@@ -2,18 +2,21 @@
 //! read (REQ-39, ADR-50, ADR-52).
 //!
 //! ```text
-//! --prices FILE ─> prices::read ─> Pricing         (without it: no table)
-//! Ledger::calls(scope) ─> Calls
+//! --prices FILE ─> Pricing    (read before the ledger is opened, by `files::read`;
+//!                              without it: no table)
+//! Ledger::read_calls(scope) ─> ReadCalls { calls, damaged }
 //!
 //! --format json
 //!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
 //!       Pricing::price(call) ─> ExportCall::of                       │
-//!   ExportEnd (Calls::len)                                          ─┘
+//!   ExportEnd (Calls::len, the damaged files)                       ─┘
+//!   damaged files ─> a notice on standard error as well
 //!
 //! --format otel-genai
 //!   otel_genai::export(&Calls, &Pricing) ─> GenAiExport ─┬─ lines() ─> out, a line each
-//!                                                        └─ without_time() ─> Finished::notices
+//!                                                        ├─ without_time() ─> Finished::notices
+//!                                                        └─ damaged files ──> Finished::notices
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -39,20 +42,21 @@
 //! a line could not be written; look at where the standard output goes.
 
 use std::io::Write;
-use std::path::Path;
 
 use serde::Serialize;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::Ledger;
 use tokenprobe::infra::otel_genai;
 
 use super::location::Source;
 use super::output::{ExportCall, ExportEnd, ExportHeader};
-use super::{CliError, Finished, pricing_of, read_table, scope};
+use super::{CliError, Finished, scope};
 
 /// Writes the calls of `session` (or of all sessions) in `ledger` to `out`,
-/// priced from the table at `prices` when one is given.
+/// priced as `pricing` says, which was made from the table read before the
+/// ledger was opened.
 ///
 /// `from` is the rule that decided where the ledger is; the ledger's path is
 /// not part of the output.
@@ -61,15 +65,14 @@ pub(super) fn run(
     ledger: &Ledger,
     from: Source,
     session: Option<&SessionId>,
-    prices: Option<&Path>,
+    pricing: &Pricing<'_>,
 ) -> Result<Finished, CliError> {
-    // The table is read before the calls, so that a table that is wrong is
-    // refused before the ledger is read and before a line is written.
-    let table = read_table(prices)?;
-    let pricing = pricing_of(table.as_ref());
-    let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
+    let read = ledger
+        .read_calls(&scope(session))
+        .map_err(CliError::Calls)?;
+    let calls = read.calls();
 
-    write_line(out, &ExportHeader::new(from, session, &pricing))?;
+    write_line(out, &ExportHeader::new(from, session, pricing))?;
     for call in calls.iter() {
         let cost = pricing
             .price(call)
@@ -79,30 +82,34 @@ pub(super) fn run(
     // A count of calls in memory fits a `u64`; the saturation only keeps the
     // conversion total.
     let number = u64::try_from(calls.len()).unwrap_or(u64::MAX);
-    write_line(out, &ExportEnd::new(number))?;
+    write_line(out, &ExportEnd::new(number, read.damaged()))?;
     out.flush().map_err(CliError::Write)?;
-    Ok(Finished::done(String::new()))
+    let mut finished = Finished::done(String::new());
+    finished
+        .notices
+        .extend(damaged_notice(read.damaged().count()));
+    Ok(finished)
 }
 
 /// Writes the calls of `session` (or of all sessions) in `ledger` to `out` as
-/// the spans of the OpenTelemetry GenAI conventions, one line each, priced from
-/// the table at `prices` when one is given.
+/// the spans of the OpenTelemetry GenAI conventions, one line each, priced as
+/// `pricing` says.
 ///
-/// The calls the core left out for having no time are one notice, which `main`
-/// writes to standard error; they do not change the exit code.
+/// The calls the core left out for having no time are one notice, and the files
+/// of the ledger that could not be read another, which `main` writes to
+/// standard error; they do not change the exit code.
 pub(super) fn run_otel_genai(
     out: &mut dyn Write,
     ledger: &Ledger,
     session: Option<&SessionId>,
-    prices: Option<&Path>,
+    pricing: &Pricing<'_>,
 ) -> Result<Finished, CliError> {
-    // As for the other form, the table is read before the calls.
-    let table = read_table(prices)?;
-    let pricing = pricing_of(table.as_ref());
-    let calls = ledger.calls(&scope(session)).map_err(CliError::Calls)?;
+    let read = ledger
+        .read_calls(&scope(session))
+        .map_err(CliError::Calls)?;
     // The plan is made whole before a line is written, so a call that cannot be
     // converted leaves the output empty.
-    let export = otel_genai::export(&calls, &pricing).map_err(CliError::GenAi)?;
+    let export = otel_genai::export(read.calls(), pricing).map_err(CliError::GenAi)?;
     for line in export.lines() {
         write_line(out, &line)?;
     }
@@ -112,7 +119,28 @@ pub(super) fn run_otel_genai(
     if without_time > 0 {
         finished.notices.push(without_time_notice(without_time));
     }
+    // The spans have no line to carry it, so the damaged files are a notice.
+    finished
+        .notices
+        .extend(damaged_notice(read.damaged().count()));
     Ok(finished)
+}
+
+/// The sentence that says how many files of the ledger could not be read, so
+/// that the calls they held are not in the export; none when none is damaged.
+fn damaged_notice(number: u64) -> Option<String> {
+    match number {
+        0 => None,
+        1 => Some(
+            "1 file of the ledger could not be read, and what it held is not exported; \
+             report names it"
+                .to_owned(),
+        ),
+        number => Some(format!(
+            "{number} files of the ledger could not be read, and what they held is not \
+             exported; report names them"
+        )),
+    }
 }
 
 /// The sentence that says how many calls were not written as spans, and where

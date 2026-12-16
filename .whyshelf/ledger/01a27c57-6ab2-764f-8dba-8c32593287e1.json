@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797382433337,
+  "expires": null,
+  "frame": [
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "f0e19a94b93da36871f4ef26228020c8a5364dd5",
+      "hash": "sha256:1441116b09e9396d0a5a70fceb32b5a6a8d73883b6517a27974db11958782a10",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "3462d40282a9cb5c4299a7f642ac83cac3242c9b",
+      "hash": "sha256:62306c07c7d2e4c1fcdf57f2d00b14d57bfb20ef903f801225641dd49180a34e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abc7bae7d79"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a27c57-6ab2-764f-8dba-8c32593287e1",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Maintainer decision 2026-12-15: the proposals of the review before 0.1.0 are taken, cvr is not supported, 0.1.0 is the first format (#117)",
+  "revision": "57393ee9de39938d46f6379f6389f3915812447a",
+  "seen": "sha256:1f1b70c3500870c8a56f121fe80a5fa701ac27db7722bbd4817506483fe8d6ed",
+  "seen_address": "04557b47246c9924c2ad8035145e6dd54caed609",
+  "subject": "01a27c08-e21e-77c1-b0f8-ebe166844786",
+  "v": 1,
+  "verb": "approve"
+}

@@ -98,6 +98,18 @@ struct UnreadableFileDto {
     reason: String,
     received_at: i64,
     adapter: AdapterDto,
+    /// The session the input belonged to, when it could be told. A record
+    /// written before the member existed has none, and so does one whose session
+    /// could not be read from the input: both are read as of no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+/// The marker file at the root of a ledger: only the version of the layout.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerDto {
+    v: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -322,6 +334,13 @@ pub(super) fn decode_differing(
     Ok(DifferingRecord { observation })
 }
 
+/// The bytes of the file that holds the differing observation's fact: what
+/// names a differing record (ADR-85). The id and the time of receipt are not in
+/// it, so the same difference received again has the same bytes.
+pub(super) fn fact_bytes(observation: &Observation) -> Result<Vec<u8>, StoreError> {
+    serialize(&fact_to_dto(observation.fact()), "serializing a fact")
+}
+
 /// The bytes of the file that holds the record of an unreadable `input`.
 pub(super) fn encode_unreadable(
     input: &UnreadableInput,
@@ -334,17 +353,59 @@ pub(super) fn encode_unreadable(
         reason: input.reason().to_owned(),
         received_at: envelope.received_at().as_unix_nanos(),
         adapter: adapter_to_dto(envelope.adapter()),
+        session_id: input.session().map(|session| session.as_str().to_owned()),
     };
     serialize(&dto, "serializing an unreadable-input record")
 }
 
-/// The digest held by the unreadable-input record `bytes`, read from
-/// `location`, every member checked.
-pub(super) fn decode_unreadable(bytes: &[u8], location: &str) -> Result<InputDigest, StoreError> {
+/// What an unreadable-input record holds that a reader needs: the digest, which
+/// names the file, and the session, when one was told.
+pub(super) struct UnreadableRecord {
+    pub(super) digest: InputDigest,
+    pub(super) session: Option<SessionId>,
+}
+
+/// The unreadable-input record `bytes`, read from `location`, every member
+/// checked.
+pub(super) fn decode_unreadable(
+    bytes: &[u8],
+    location: &str,
+) -> Result<UnreadableRecord, StoreError> {
     let dto: UnreadableFileDto = parse(bytes, location)?;
     adapter_from_dto(dto.adapter).map_err(|reason| unreadable(location, reason))?;
-    InputDigest::from_hex(&dto.digest)
-        .map_err(|error| unreadable(location, format!("the digest is not valid: {error}")))
+    let digest = InputDigest::from_hex(&dto.digest)
+        .map_err(|error| unreadable(location, format!("the digest is not valid: {error}")))?;
+    let session = dto
+        .session_id
+        .as_deref()
+        .map(|text| text_id::<SessionId>(text, "the session id"))
+        .transpose()
+        .map_err(|reason| unreadable(location, reason))?;
+    Ok(UnreadableRecord { digest, session })
+}
+
+/// The bytes of the marker file of a ledger: `{"v":1}`.
+pub(super) fn encode_marker() -> Result<Vec<u8>, StoreError> {
+    serialize(&MarkerDto { v: VERSION }, "serializing the ledger marker")
+}
+
+/// What the marker file `bytes`, read from `location`, says of the ledger.
+///
+/// A marker of a later version is [`StoreError::NewerLedger`], whatever else it
+/// holds: this build cannot know what a later version added. One that is not a
+/// marker, or of an earlier version, or of this one with a member this build does
+/// not list, is [`StoreError::Unreadable`].
+pub(super) fn decode_marker(bytes: &[u8], location: &str) -> Result<(), StoreError> {
+    let probe: VersionProbe = serde_json::from_slice(bytes)
+        .map_err(|error| unreadable(location, format!("not a ledger marker: {error}")))?;
+    if probe.v > VERSION {
+        return Err(StoreError::NewerLedger {
+            location: location.to_owned(),
+            found: probe.v,
+            known: VERSION,
+        });
+    }
+    parse::<MarkerDto>(bytes, location).map(|_| ())
 }
 
 // ---- reading and writing bytes ------------------------------------------
@@ -732,7 +793,9 @@ mod tests {
         let digest = InputDigest::from_hex(&"ab".repeat(32)).expect("valid");
         let input = UnreadableInput::new(digest.clone(), 12, "not valid JSON".to_owned());
         let bytes = encode_unreadable(&input, &envelope()).expect("encoded");
-        assert_eq!(decode_unreadable(&bytes, "loc").expect("decoded"), digest);
+        let record = decode_unreadable(&bytes, "loc").expect("decoded");
+        assert_eq!(record.digest, digest);
+        assert_eq!(record.session, None);
         let text = String::from_utf8(bytes).expect("utf-8");
         assert_eq!(
             text,
@@ -741,6 +804,88 @@ mod tests {
                 "ab".repeat(32)
             )
         );
+    }
+
+    #[test]
+    fn an_unreadable_record_of_a_session_says_so_and_reads_back() {
+        let digest = InputDigest::from_hex(&"ab".repeat(32)).expect("valid");
+        let session = SessionId::try_from("sess_01").expect("valid");
+        let input = UnreadableInput::new(digest, 12, "r".to_owned()).in_session(session.clone());
+        let bytes = encode_unreadable(&input, &envelope()).expect("encoded");
+        let text = String::from_utf8(bytes.clone()).expect("utf-8");
+        assert!(text.ends_with(
+            r#""adapter":{"name":"claude-code-events","version":"1.2.0"},"session_id":"sess_01"}"#
+        ));
+        let record = decode_unreadable(&bytes, "loc").expect("decoded");
+        assert_eq!(record.session, Some(session));
+    }
+
+    #[test]
+    fn an_unreadable_record_with_a_session_id_that_is_not_valid_is_refused() {
+        let bad = format!(
+            r#"{{"v":1,"digest":"{}","size":1,"reason":"r","received_at":1,"adapter":{{"name":"a","version":"1"}},"session_id":""}}"#,
+            "0".repeat(64)
+        );
+        assert!(decode_unreadable(bad.as_bytes(), "loc").is_err());
+    }
+
+    #[test]
+    fn a_differing_record_is_named_by_its_fact_and_not_by_its_id_or_its_time() {
+        let received = full_observation();
+        let again = Observation::new(
+            ObservationId::from_uuid(Uuid::from_u128(99)),
+            received.fact().clone(),
+        );
+        assert_eq!(
+            fact_bytes(&received).expect("bytes"),
+            fact_bytes(&again).expect("bytes")
+        );
+        let other = minimal_observation();
+        assert_ne!(
+            fact_bytes(&received).expect("bytes"),
+            fact_bytes(&other).expect("bytes")
+        );
+    }
+
+    /// The bytes that pin the marker of the ledger.
+    const MARKER: &str = include_str!("../../../../tests/golden/ledger-v1.json");
+
+    #[test]
+    fn the_marker_is_the_golden_file_and_reads_back() {
+        assert_eq!(
+            String::from_utf8(encode_marker().expect("encoded")).expect("utf-8"),
+            MARKER
+        );
+        decode_marker(MARKER.as_bytes(), "loc").expect("read");
+    }
+
+    #[test]
+    fn a_marker_of_a_later_version_says_the_ledger_is_newer_whatever_else_it_holds() {
+        match decode_marker(br#"{"v":2,"layout":"other"}"#, "loc") {
+            Err(StoreError::NewerLedger {
+                location,
+                found,
+                known,
+            }) => {
+                assert_eq!((location.as_str(), found, known), ("loc", 2, 1));
+            }
+            other => panic!("expected NewerLedger, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_marker_that_is_not_a_marker_is_unreadable() {
+        for bytes in [
+            &b"not json"[..],
+            br#"{"v":0}"#,
+            br#"{"v":1,"extra":true}"#,
+            br#"{}"#,
+        ] {
+            assert!(matches!(
+                decode_marker(bytes, "loc"),
+                Err(StoreError::Unreadable { .. })
+            ));
+        }
     }
 
     #[test]

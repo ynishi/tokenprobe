@@ -124,6 +124,7 @@ impl Case {
             .expect("the ledger opens")
             .sightings()
             .expect("the sightings are read")
+            .items()
             .len()
     }
 

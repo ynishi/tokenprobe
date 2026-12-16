@@ -26,10 +26,17 @@ fn fresh_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Writes `content` as a file, with a line break at its end as the provider ends
+/// every line it writes: a last piece with none is a line still being written,
+/// which a read skips (ADR-84).
 fn write(dir: &Path, relative: &str, content: &str) {
     let path = dir.join(relative);
     fs::create_dir_all(path.parent().expect("a parent")).expect("created");
-    fs::write(path, content).expect("written");
+    let mut text = content.to_owned();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    fs::write(path, text).expect("written");
 }
 
 fn read(path: &Path) -> TranscriptBatch {

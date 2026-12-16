@@ -2,8 +2,10 @@
 //! `classes` can read (REQ-22, REQ-23; ADR-27).
 //!
 //! ```text
-//! SESSION LABEL
+//! --session ID LABEL
 //!   SessionId::try_from, LabelText::try_from   found before the ledger is opened
+//!   the directory opened to read (a directory that is not a ledger is refused
+//!     and nothing is made in it), then to write
 //!   Ledger::label(session, text) ─> LabelOutcome ─> LabelOutput ─> text | JSON
 //! ```
 //!
@@ -17,7 +19,7 @@
 //!
 //! # Errors
 //!
-//! `LabelSession` and `LabelText` for the words given, `Label` for what the ledger did
+//! `Session` and `LabelText` for the words given, `Label` for what the ledger did
 //! not accept or could not do before it wrote the label, and `LabelRecorded` for
 //! a label that was written and could not be read back: see [`super::error`].
 
@@ -31,7 +33,7 @@ use super::{CliError, Finished, render};
 
 /// The session and the word given, each checked by the core's constructor.
 pub(super) fn words_of(session: &str, label: &str) -> Result<(SessionId, LabelText), CliError> {
-    let session = SessionId::try_from(session).map_err(CliError::LabelSession)?;
+    let session = SessionId::try_from(session).map_err(CliError::Session)?;
     let text = LabelText::try_from(label).map_err(CliError::LabelText)?;
     Ok((session, text))
 }
@@ -63,10 +65,7 @@ mod tests {
     #[test]
     fn a_session_or_a_word_that_is_not_valid_is_refused_by_the_word_that_is_wrong() {
         assert!(words_of("s1", "fix").is_ok());
-        assert!(matches!(
-            words_of("", "fix"),
-            Err(CliError::LabelSession(_))
-        ));
+        assert!(matches!(words_of("", "fix"), Err(CliError::Session(_))));
         assert!(matches!(words_of("s1", ""), Err(CliError::LabelText(_))));
     }
 }

@@ -18,6 +18,7 @@
 //!           Scope::Session(id)      ──> Calls::of_session(&id) ─────> Calls
 //!
 //! kinds.source() ──> ReadCalls::kind_sources, beside the calls
+//! the files the two reads could not read ──> ReadCalls::damaged, beside the calls
 //! ```
 //!
 //! Invariants:
@@ -55,6 +56,7 @@
 use crate::app::ports::{DifferingLog, FactStore, KindReader, KindSource, Scope, StoreError};
 use crate::domain::call::{Calls, CallsError, Received};
 use crate::domain::observation::Observation;
+use crate::domain::uncounted::Damaged;
 
 /// Why the calls of a range could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +74,7 @@ pub enum ReadError {
 pub struct ReadCalls {
     calls: Calls,
     kind_sources: Vec<KindSource>,
+    damaged: Damaged,
 }
 
 impl ReadCalls {
@@ -86,14 +89,22 @@ impl ReadCalls {
         &self.kind_sources
     }
 
+    /// The files of the ledger that could not be read, whatever the range: each
+    /// cost the observation it held, and which session that was cannot be told
+    /// (ADR-85).
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
     /// The calls, without what their kinds were read with.
     pub fn into_calls(self) -> Calls {
         self.calls
     }
 
-    /// The calls and what their kinds were read with, apart.
-    pub(crate) fn into_parts(self) -> (Calls, Vec<KindSource>) {
-        (self.calls, self.kind_sources)
+    /// The calls, what their kinds were read with and the files that could not
+    /// be read, apart.
+    pub(crate) fn into_parts(self) -> (Calls, Vec<KindSource>, Damaged) {
+        (self.calls, self.kind_sources, self.damaged)
     }
 }
 
@@ -107,19 +118,22 @@ pub fn calls(
     kinds: &dyn KindReader,
     scope: &Scope,
 ) -> Result<ReadCalls, ReadError> {
-    let stored = store.all()?;
-    let set_apart = differing.received()?;
-    Ok(calls_of(stored, set_apart, kinds, scope)?)
+    let (stored, mut damaged) = store.all()?.into_parts();
+    let (set_apart, damaged_apart) = differing.received()?.into_parts();
+    damaged.absorb(damaged_apart);
+    Ok(calls_of(stored, set_apart, damaged, kinds, scope)?)
 }
 
 /// The calls of `scope` put together from observations already read: `stored`,
 /// every observation of the store, and `set_apart`, every observation of the
-/// differing log. A use case that reads more of the same observations than
-/// [`calls`] does (the names their facts carry, in [`crate::app::classes`])
-/// reads the ledger once and builds its calls here, the same way.
+/// differing log, with the `damaged` files the two reads met. A use case that
+/// reads more of the same observations than [`calls`] does (the names their
+/// facts carry, in [`crate::app::classes`]) reads the ledger once and builds its
+/// calls here, the same way.
 pub(crate) fn calls_of(
     stored: Vec<Observation>,
     set_apart: Vec<Observation>,
+    damaged: Damaged,
     kinds: &dyn KindReader,
     scope: &Scope,
 ) -> Result<ReadCalls, CallsError> {
@@ -134,6 +148,7 @@ pub(crate) fn calls_of(
     Ok(ReadCalls {
         calls,
         kind_sources: vec![kinds.source().clone()],
+        damaged,
     })
 }
 
@@ -439,6 +454,34 @@ mod tests {
         }
         assert_eq!(kinds.source().adapter().name(), "fake-kinds");
         assert_eq!(kinds.source().measured_with().as_str(), "fake-provider 1");
+    }
+
+    #[test]
+    fn the_damaged_files_of_the_store_and_of_the_log_are_told_beside_the_calls() {
+        let store = FakeStore::with_damaged(&["facts/v1/event/ab/ab.json"]);
+        put(&store, &FactSpec::event("r1"), 1);
+        let differing = FakeDiffering::with_damaged(&["differing/v1/event/cd/cd.json"]);
+        let read = super::calls(&store, &differing, &fake_kinds(), &Scope::All).expect("calls");
+        assert_eq!(read.calls().len(), 1);
+        let located: Vec<&str> = read
+            .damaged()
+            .files()
+            .iter()
+            .map(|file| file.location())
+            .collect();
+        assert_eq!(
+            located,
+            ["facts/v1/event/ab/ab.json", "differing/v1/event/cd/cd.json"]
+        );
+        // The range does not change what could not be read.
+        let one = super::calls(
+            &store,
+            &differing,
+            &fake_kinds(),
+            &Scope::Session(session("s1")),
+        )
+        .expect("calls");
+        assert_eq!(one.damaged().count(), 2);
     }
 
     #[test]

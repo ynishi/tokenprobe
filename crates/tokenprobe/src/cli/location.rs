@@ -43,7 +43,8 @@ impl Platform {
     }
 }
 
-/// The environment variables that decide the location, as read by `main`.
+/// The environment variables that decide the location, as read by `main`, and
+/// the one thing about the process that `setup` shows.
 ///
 /// A variable that is not set is `None`; one that is set and empty is
 /// `Some` of an empty text, which [`resolve`] treats as unset.
@@ -57,6 +58,10 @@ pub(crate) struct Environment {
     pub(crate) home: Option<OsString>,
     /// `APPDATA`.
     pub(crate) appdata: Option<OsString>,
+    /// The absolute path of the running executable, canonicalized, which the
+    /// hook command of `setup --print` is written with; `None` when it could
+    /// not be told. [`resolve`] does not read it.
+    pub(crate) executable: Option<PathBuf>,
 }
 
 /// Which of the three rules decided the location.
@@ -226,6 +231,7 @@ mod tests {
             xdg_data_home: absolute_text("xdg"),
             home: absolute_text("home"),
             appdata: absolute_text("appdata"),
+            executable: None,
         }
     }
 
@@ -420,6 +426,7 @@ mod tests {
             xdg_data_home: text("relative/data"),
             home: text("relative/home"),
             appdata: absolute_text("ignored"),
+            executable: None,
         };
         for environment in [environment, Environment::default()] {
             assert_eq!(

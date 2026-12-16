@@ -3,18 +3,23 @@
 //! ADR-26, ADR-30, ADR-82).
 //!
 //! ```text
-//! MeasureReport::of(account, reconciliation, unreadable_records)
+//! MeasureReport::of(account, unreadable of the range)
 //!   |-- TrustChecks::of            what the measurement itself shows:
-//!   |     calls of the range, calls where the two paths disagree, calls with
-//!   |     tokens or a reported cost absent, unreadable records, commits judged,
-//!   |     links on an estimate, reported cost of the range and of the runs not
-//!   |     settled (unknown + mixed + no link)
+//!   |     calls of the range (the account's own: Reconciliation::of(
+//!   |     account.range_calls())), calls where the two paths disagree, calls
+//!   |     with tokens or a reported cost absent, unreadable records of the range
+//!   |     (and those beside it), commits judged, links on an estimate, reported
+//!   |     cost of the range and of the runs not settled (unknown + mixed + no
+//!   |     link)
 //!   |-- TrustChecks::judge(bounds)  Trusted (the cost of the range, above
 //!   |     zero), or every reason it fails, in one order:
-//!   |     no calls                                  -> no_calls (alone)
+//!   |     no calls                                  -> no_calls (then
+//!   |                                                  unreadable_records, when
+//!   |                                                  there are any, and no
+//!   |                                                  other)
 //!   |     a call the paths disagree on              -> paths_disagree
 //!   |     tokens absent / cost absent               -> tokens_absent / cost_absent
-//!   |     an unreadable record                      -> unreadable_records
+//!   |     an unreadable record of the range         -> unreadable_records
 //!   |     no commit of the range judged             -> nothing_judged
 //!   |     links on an estimate above the share      -> estimate_links
 //!   |     reported cost of the range is zero        -> no_cost
@@ -44,16 +49,23 @@
 //!   [`crate::domain::cost::compare_ratios`], which multiplies no two costs.
 //! - One report is of one definition (REQ-32), named by its id, version, day
 //!   and digest; no baseline of another is read, and none is kept (ADR-25).
-//! - The checks are of the same range as the account: the caller gives the
-//!   reconciliation of the calls the account split, and a reconciliation of
-//!   another number of calls is refused ([`MeasureError::Range`]).
+//! - The checks are of the same range as the account because they take their
+//!   calls from it ([`OutcomeAccount::range_calls`]): the range is chosen once,
+//!   by the account, and there is no second range to be of another size.
+//! - What counts against a range is
+//!   [`UnreadableCounts::against`](crate::domain::uncounted::UnreadableCounts::against)'s
+//!   to say: an unreadable record of a session withholds a measure of that
+//!   session and of the whole ledger; one of no session that could be told, and
+//!   a damaged file, withhold a measure of the whole ledger only, and are told
+//!   beside a measure of a session ([`TrustChecks::unreadable_beside`], ADR-84).
 //!
 //! # The bounds
 //!
 //! The bounds are decided in ADR-82, version 1 first.
 //!
 //! [`TrustBounds::V1`]: no call where the two paths disagree, no token count or
-//! reported cost absent, no unreadable record, at least one commit judged, and
+//! reported cost absent, no unreadable record of the range (ADR-84), at least
+//! one commit judged, and
 //! at most one tenth of the commits judged linked on an estimate and of the
 //! reported cost in runs not settled. One tenth is the most what the checks
 //! cannot vouch for may move a yield, the width ADR-25 asks of a baseline. A
@@ -63,8 +75,7 @@
 //! # Errors
 //!
 //! [`MeasureError`]: a sum or a product of the figures does not fit its type
-//! (see [`crate::domain::totals`]), or the reconciliation is not of the
-//! account's range.
+//! (see [`crate::domain::totals`]).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -80,6 +91,7 @@ use crate::domain::reconcile::{Ratio, Reconciliation};
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::TokenError;
 use crate::domain::totals::ScopeView;
+use crate::domain::uncounted::RangeUnreadable;
 
 /// Why a measure cannot be worked out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -90,14 +102,6 @@ pub enum MeasureError {
     /// A sum or product of costs does not fit.
     #[error("a cost sum failed")]
     Cost(#[from] DecimalError),
-    /// The reconciliation is of another range than the account's.
-    #[error("the reconciliation has {reconciled} calls and the account {split}")]
-    Range {
-        /// The calls reconciled.
-        reconciled: u64,
-        /// The calls the account split.
-        split: u64,
-    },
 }
 
 // ---- shares ---------------------------------------------------------------------
@@ -227,8 +231,9 @@ pub enum Distrust {
         /// The calls.
         calls: u64,
     },
-    /// The ledger keeps inputs that could not be read: what they held is not
-    /// counted anywhere.
+    /// The ledger keeps inputs that could not be read, of this range: what they
+    /// held is not counted anywhere. For a session they are its own records;
+    /// for the whole ledger, every record and every damaged file (ADR-84).
     UnreadableRecords {
         /// The records.
         count: u64,
@@ -289,6 +294,7 @@ pub struct TrustChecks {
     tokens_absent: u64,
     cost_absent: u64,
     unreadable_records: u64,
+    unreadable_beside: u64,
     judged: u64,
     estimate_links: u64,
     cost: Decimal,
@@ -308,26 +314,22 @@ fn cost_of(view: ScopeView<'_>) -> Decimal {
 }
 
 impl TrustChecks {
-    /// The checks of the account's range, with the reconciliation of the same
-    /// calls and the number of records the ledger could not read.
+    /// The checks of the account's range: the paths are reconciled over the
+    /// calls the account holds of the range, the ones it split, so the range is
+    /// chosen once and the two cannot be of different calls (ADR-77); and what
+    /// could not be counted is `unreadable`, as it bears on the range
+    /// ([`UnreadableCounts::against`](crate::domain::uncounted::UnreadableCounts::against)).
     ///
     /// # Errors
     ///
-    /// [`MeasureError`]: a sum does not fit, or the reconciliation is of
-    /// another range.
+    /// [`MeasureError`]: a sum does not fit.
     pub fn of(
         account: &OutcomeAccount,
-        reconciliation: &Reconciliation,
-        unreadable_records: u64,
+        unreadable: RangeUnreadable,
     ) -> Result<TrustChecks, MeasureError> {
         let split = account.runs();
         let all = split.all().totals();
-        if reconciliation.calls() != all.calls() {
-            return Err(MeasureError::Range {
-                reconciled: reconciliation.calls(),
-                split: all.calls(),
-            });
-        }
+        let reconciliation = Reconciliation::of(account.range_calls());
         let disagreeing = Standing::ALL
             .iter()
             .filter(|standing| standing.verdict() == Verdict::Disagree)
@@ -345,7 +347,8 @@ impl TrustChecks {
             agreement: reconciliation.comparable_agreement(),
             tokens_absent: all.tokens().absent(),
             cost_absent: all.reported_cost().absent(),
-            unreadable_records,
+            unreadable_records: unreadable.withholding(),
+            unreadable_beside: unreadable.beside(),
             judged: count(units.len()),
             estimate_links: count(
                 units
@@ -375,7 +378,16 @@ impl TrustChecks {
         bounds: &TrustBounds,
     ) -> Result<Result<Trusted, NonEmpty<Distrust>>, MeasureError> {
         if self.calls == 0 {
-            return Ok(Err(NonEmpty::with_head(Distrust::NoCalls, vec![])));
+            // Nothing is left to measure, and what could not be counted is told
+            // with it: it may be what the range lacks (ADR-84).
+            let unreadable = if self.unreadable_records > 0 {
+                vec![Distrust::UnreadableRecords {
+                    count: self.unreadable_records,
+                }]
+            } else {
+                vec![]
+            };
+            return Ok(Err(NonEmpty::with_head(Distrust::NoCalls, unreadable)));
         }
         let mut reasons = Vec::new();
         if self.disagreeing > 0 {
@@ -459,9 +471,20 @@ impl TrustChecks {
         self.cost_absent
     }
 
-    /// The records the ledger could not read.
+    /// The records the ledger could not read that count against the range: those
+    /// of its session, or for the whole ledger every record and every damaged
+    /// file.
     pub fn unreadable_records(&self) -> u64 {
         self.unreadable_records
+    }
+
+    /// What could not be counted and may be of any session, told beside a
+    /// measure of a session: the records with no session that could be told and
+    /// the damaged files. It does not withhold the measure (ADR-84). It is zero
+    /// for the whole ledger, which counts them in
+    /// [`TrustChecks::unreadable_records`].
+    pub fn unreadable_beside(&self) -> u64 {
+        self.unreadable_beside
     }
 
     /// The commits judged.
@@ -722,20 +745,18 @@ impl MeasureReport {
     /// Judges the checks of the account's range under [`TrustBounds::V1`] and
     /// makes the set when they pass.
     ///
-    /// `reconciliation` is of the calls the account split, and
-    /// `unreadable_records` the number of inputs the ledger could not read.
+    /// `unreadable` is what could not be counted, as it bears on the range
+    /// ([`TrustChecks::of`]).
     ///
     /// # Errors
     ///
-    /// [`MeasureError`]: a sum does not fit, or the reconciliation is of
-    /// another range.
+    /// [`MeasureError`]: a sum does not fit.
     pub fn of(
         account: &OutcomeAccount,
-        reconciliation: &Reconciliation,
-        unreadable_records: u64,
+        unreadable: RangeUnreadable,
     ) -> Result<MeasureReport, MeasureError> {
         let bounds = TrustBounds::V1;
-        let checks = TrustChecks::of(account, reconciliation, unreadable_records)?;
+        let checks = TrustChecks::of(account, unreadable)?;
         let offered = match checks.judge(&bounds)? {
             Err(reasons) => Offered::Withheld(reasons),
             Ok(trusted) => {
@@ -805,6 +826,7 @@ mod tests {
         PullRequestState, RefName, Rule,
     };
     use crate::domain::price::{Pricing, TableDate};
+    use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
 
     fn dec(text: &str) -> Decimal {
         text.parse().expect("a decimal")
@@ -820,6 +842,7 @@ mod tests {
             tokens_absent: 0,
             cost_absent: 0,
             unreadable_records: 0,
+            unreadable_beside: 0,
             judged: 4,
             estimate_links: 0,
             cost: dec("1"),
@@ -862,6 +885,35 @@ mod tests {
             ..passing()
         };
         assert_eq!(reasons(&checks), vec![Distrust::NoCalls]);
+    }
+
+    #[test]
+    fn a_range_with_no_call_and_an_unreadable_record_gives_both_reasons() {
+        let checks = TrustChecks {
+            calls: 0,
+            judged: 0,
+            tokens_absent: 3,
+            unreadable_records: 2,
+            cost: Decimal::zero(),
+            unsettled_cost: Decimal::zero(),
+            ..passing()
+        };
+        // Nothing else is told of a range with no call, but what could not be
+        // read may be what the range lacks.
+        assert_eq!(
+            reasons(&checks),
+            vec![Distrust::NoCalls, Distrust::UnreadableRecords { count: 2 }]
+        );
+    }
+
+    #[test]
+    fn what_is_told_beside_the_range_does_not_withhold_it() {
+        let checks = TrustChecks {
+            unreadable_beside: 5,
+            ..passing()
+        };
+        assert_eq!(reasons(&checks), vec![]);
+        assert_eq!(checks.unreadable_beside(), 5);
     }
 
     #[test]
@@ -1117,17 +1169,60 @@ mod tests {
     }
 
     #[test]
-    fn a_reconciliation_of_another_number_of_calls_is_refused() {
-        let calls = costed(&[("s1", RunRef::Main, "1"), ("s2", RunRef::Main, "1")]);
+    fn the_paths_are_reconciled_over_the_calls_the_account_holds_of_its_range() {
+        let calls = costed(&[
+            ("s1", RunRef::Main, "1"),
+            ("s2", RunRef::Main, "1"),
+            ("s2", agent_run("a1", None), "1"),
+        ]);
         let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
-        let other = costed(&[("s1", RunRef::Main, "1")]);
+        // The account chose the range once; the checks take it from the account.
+        let range = OutcomeAccount::of(
+            costed(&[
+                ("s1", RunRef::Main, "1"),
+                ("s2", RunRef::Main, "1"),
+                ("s2", agent_run("a1", None), "1"),
+            ]),
+            &kept_sightings(vec![]),
+            &Corrections::default(),
+            &by_pull_request(),
+            Some(&SessionId::try_from("s2").expect("valid")),
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(9),
+            present,
+            |_, _| Answer::DoesNotHold,
+        )
+        .expect("fits");
+        assert_eq!(account.range_calls().len(), 3);
+        assert_eq!(range.range_calls().len(), 2);
+        let checks = TrustChecks::of(&range, RangeUnreadable::default()).expect("fits");
+        assert_eq!(checks.calls(), 2);
         assert_eq!(
-            TrustChecks::of(&account, &Reconciliation::of(&other), 0),
-            Err(MeasureError::Range {
-                reconciled: 1,
-                split: 2
-            })
+            TrustChecks::of(&account, RangeUnreadable::default())
+                .expect("fits")
+                .calls(),
+            3
         );
+    }
+
+    #[test]
+    fn what_could_not_be_counted_is_taken_as_it_bears_on_the_range() {
+        let calls = costed(&[("s1", RunRef::Main, "1")]);
+        let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
+        let mut counts = UnreadableCounts::default();
+        counts.add(Some(&SessionId::try_from("s1").expect("valid")));
+        counts.add(None);
+        let mut damaged = Damaged::default();
+        damaged.push(DamagedFile::new("a.json".to_owned(), "cut".to_owned()));
+        let whole = TrustChecks::of(&account, counts.against(None, &damaged)).expect("fits");
+        assert_eq!(
+            (whole.unreadable_records(), whole.unreadable_beside()),
+            (3, 0)
+        );
+        let session = SessionId::try_from("s1").expect("valid");
+        let one =
+            TrustChecks::of(&account, counts.against(Some(&session), &damaged)).expect("fits");
+        assert_eq!((one.unreadable_records(), one.unreadable_beside()), (1, 2));
     }
 
     #[test]
@@ -1163,7 +1258,7 @@ mod tests {
             assert_eq!(standings.get(standing), 1, "{standing:?}");
         }
         let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
-        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
         assert_eq!(checks.calls(), 5);
         // Missing from the record, missing from the events and disagreeing;
         // the call outside the record is not counted.
@@ -1190,7 +1285,6 @@ mod tests {
         ];
         let merged = Condition::PullRequest(PullRequestState::Merged);
         let open = Condition::PullRequest(PullRequestState::Open);
-        let reconciliation = Reconciliation::of(&calls);
         let account = account_of(calls, sightings, |hash, condition| {
             let is = |byte: u8| *hash == commit(byte);
             if is(6) {
@@ -1217,7 +1311,7 @@ mod tests {
                 OutcomePart::NoLink,
             ]
         );
-        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
         assert_eq!(checks.cost(), &dec("63"));
         // Unknown 8, mixed 16 and no link 32; pending (ADR-82) and loss are
         // settled.
@@ -1234,7 +1328,6 @@ mod tests {
         ]);
         let sightings = vec![record(3, &seen("s1"), "t1"), record(4, &seen("s2"), "t2")];
         let merged = Condition::PullRequest(PullRequestState::Merged);
-        let reconciliation = Reconciliation::of(&calls);
         let account = account_of(calls, sightings, |_, condition| {
             if *condition == merged {
                 Answer::Holds(Strength::Record)
@@ -1250,7 +1343,7 @@ mod tests {
         let lowest = CostShare::of(dec("1"), dec("4")).expect("a whole");
         let highest = CostShare::of(dec("2"), dec("2")).expect("a whole");
         assert_eq!(spread.range(), Some(&(lowest, highest)));
-        let checks = TrustChecks::of(&account, &reconciliation, 0).expect("fits");
+        let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
         let share = CostShare::of(dec("3"), dec("6")).expect("a whole");
         let set = MeasureSet::of(&account, &checks, share).expect("fits");
         assert_eq!(set.counts().sessions(), 3);

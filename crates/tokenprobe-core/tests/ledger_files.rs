@@ -9,7 +9,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use tokenprobe_core::app::calls::ReadError;
-use tokenprobe_core::app::ports::{AdapterId, DifferingLog, Envelope, Scope, StoreError};
+use tokenprobe_core::app::ports::{
+    AdapterId, DifferingLog, Envelope, RecordOutcome, Scope, StoreError,
+};
 use tokenprobe_core::domain::attributes::Attributes;
 use tokenprobe_core::domain::call::{FindingKind, Presence};
 use tokenprobe_core::domain::cost::{Currency, Decimal, ReportedCost};
@@ -101,6 +103,16 @@ fn hex_sha256(text: &str) -> String {
 fn the_only<T>(mut items: Vec<T>) -> T {
     assert_eq!(items.len(), 1, "exactly one expected");
     items.remove(0)
+}
+
+/// The digest a differing record of `text` is named by: the SHA-256 of the bytes
+/// of its `fact` member as they are in the file, which come right before
+/// `stored_id`. Taken from the text, not from the writer, so the test does not
+/// agree with the code by sharing it.
+fn fact_digest_in(text: &str) -> String {
+    let start = text.find("\"fact\":").expect("a fact member") + "\"fact\":".len();
+    let end = text.find(",\"stored_id\":").expect("a stored id member");
+    hex_sha256(&text[start..end])
 }
 
 #[test]
@@ -198,9 +210,19 @@ fn a_different_fact_for_the_same_key_is_kept_apart_and_the_first_one_counts() {
     let stored_time = stored["received_at"].as_i64().expect("a time");
     assert!(stored_time > 0);
     assert!(record_time >= stored_time, "received after the stored one");
+    // The record is named by the digest of the fact it holds, under the digest of
+    // its key, and not by its own id.
+    let text = fs::read_to_string(&record_file).expect("readable");
     assert_eq!(
         record_file.file_name().and_then(|name| name.to_str()),
-        Some(format!("{}.json", record["id"].as_str().expect("an id")).as_str())
+        Some(format!("{}.json", fact_digest_in(&text)).as_str())
+    );
+    assert_eq!(
+        record_file
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str()),
+        Some(hex_sha256(&event_key("r1").canonical()).as_str())
     );
 
     // The call is marked and keeps the first observation's values.
@@ -226,7 +248,7 @@ fn a_call_without_a_differing_observation_has_no_mark() {
 }
 
 #[test]
-fn the_same_differing_fact_twice_is_two_records_and_one_difference_in_the_call() {
+fn the_same_differing_fact_twice_is_one_record_the_same_and_one_difference_in_the_call() {
     let dir = fresh_dir("differing_twice");
     let ledger = open(&dir).expect("opened");
     ledger
@@ -240,21 +262,58 @@ fn the_same_differing_fact_twice_is_two_records_and_one_difference_in_the_call()
         assert_eq!(report.differing(), 1);
         ledger.calls(&Scope::All).expect("calls")
     };
+    let record_file = the_only(files_under(&dir.join("differing")));
+    let bytes_before = fs::read(&record_file).expect("readable");
     let report = ledger
         .ingest(&adapter(), [differing.clone()])
         .expect("ingest");
-    assert_eq!(report.differing(), 1);
+    // The same difference again is the record that is there: it is counted as the
+    // same, and no new file is written (ADR-85).
+    assert_eq!(
+        (report.created(), report.same(), report.differing()),
+        (0, 1, 0)
+    );
 
-    assert_eq!(files_under(&dir.join("differing")).len(), 2);
+    assert_eq!(
+        files_under(&dir.join("differing")),
+        vec![record_file.clone()]
+    );
+    assert_eq!(fs::read(&record_file).expect("readable"), bytes_before);
     let log = FileLedger::open(&dir).expect("opened as a log");
     let received = log.received().expect("received");
-    assert_eq!(received.len(), 2, "each record is returned whole");
-    assert!(received.iter().all(|observation| {
+    assert_eq!(received.items().len(), 1, "the record is returned whole");
+    assert!(received.items().iter().all(|observation| {
         observation.key() == &event_key("r1") && observation.fact() == &differing
     }));
-    assert_ne!(received[0].id(), received[1].id());
+    assert!(received.damaged().is_empty());
     // Receiving the same claim again changes nothing in what the call says.
     assert_eq!(ledger.calls(&Scope::All).expect("calls"), once);
+}
+
+#[test]
+fn the_same_difference_received_with_another_id_and_time_is_the_record_that_is_there() {
+    let dir = fresh_dir("differing_other_receipt");
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    let stored = ObservationId::from_uuid(Uuid::from_u128(4));
+    let fields = NonEmpty::new(vec![FactField::Tokens]).expect("one field");
+    let record = |id: u128, time: i64| {
+        let received = Observation::new(
+            ObservationId::from_uuid(Uuid::from_u128(id)),
+            fact(event_key("r1"), "s1", 99),
+        );
+        let envelope = Envelope::new(Timestamp::from_unix_nanos(time), adapter());
+        log.record(&received, &envelope, stored, &fields)
+            .expect("recorded")
+    };
+    assert_eq!(record(5, 7), RecordOutcome::New);
+    assert_eq!(record(6, 8), RecordOutcome::AlreadyThere);
+    assert_eq!(files_under(&dir.join("differing")).len(), 1);
+    let received = log.received().expect("received");
+    assert_eq!(
+        received.items().iter().map(|o| *o.id()).collect::<Vec<_>>(),
+        vec![ObservationId::from_uuid(Uuid::from_u128(5))],
+        "the record of the first receipt stays"
+    );
 }
 
 #[test]
@@ -271,12 +330,14 @@ fn a_differing_record_is_read_back_as_the_observation_it_holds_from_its_file() {
         .join("v1")
         .join("transcript")
         .join(hex_sha256(&key.canonical()))
-        .join("018f0000-0000-7000-8000-000000000003.json");
+        .join(format!("{}.json", fact_digest_in(GOLDEN)));
     fs::create_dir_all(target.parent().expect("a directory")).expect("created");
     fs::write(&target, GOLDEN).expect("placed");
 
     let log = FileLedger::open(&dir).expect("opened as a log");
-    let received = the_only(log.received().expect("received"));
+    let read = log.received().expect("received");
+    assert!(read.damaged().is_empty(), "{:?}", read.damaged());
+    let received = the_only(read.into_parts().0);
     assert_eq!(received.key(), &key);
     assert_eq!(
         received.id().as_uuid().to_string(),
@@ -323,6 +384,7 @@ fn received_are_every_observation_with_a_record_whatever_the_session() {
     let mut keys: Vec<ObservationKey> = log
         .received()
         .expect("received")
+        .items()
         .iter()
         .map(|observation| observation.key().clone())
         .collect();
@@ -374,29 +436,36 @@ fn ledger_with_two_records(name: &str) -> (PathBuf, Ledger, PathBuf, Vec<PathBuf
     (dir, ledger, fact_file, records)
 }
 
+/// The path of `file` below `dir`, as a damaged file names it.
+fn below(dir: &Path, file: &Path) -> String {
+    file.strip_prefix(dir)
+        .expect("the file is in the directory")
+        .display()
+        .to_string()
+}
+
 #[test]
-fn a_damaged_second_record_of_a_key_is_reported_by_received_and_by_calls() {
+fn a_damaged_second_record_of_a_key_is_reported_beside_the_rest_by_received_and_by_calls() {
     let (dir, ledger, _, records) = ledger_with_two_records("damaged_second_record");
     let damaged = records[1].clone();
     fs::write(&damaged, b"{\"v\":1").expect("damaged");
 
     let log = FileLedger::open(&dir).expect("opened as a log");
-    match log.received() {
-        Err(StoreError::Unreadable { location, .. }) => {
-            assert_eq!(location, damaged.display().to_string());
-        }
-        other => panic!("expected an unreadable record, got {other:?}"),
-    }
-    match ledger.calls(&Scope::All) {
-        Err(ReadError::Store(StoreError::Unreadable { location, .. })) => {
-            assert_eq!(location, damaged.display().to_string());
-        }
-        other => panic!("expected an unreadable record, got {other:?}"),
-    }
+    let received = log.received().expect("the read goes on");
+    assert_eq!(received.items().len(), 1, "the other record is read");
+    let files = received.damaged().files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].location(), below(&dir, &damaged));
+    assert!(!files[0].reason().is_empty());
+
+    let read = ledger.read_calls(&Scope::All).expect("the read goes on");
+    assert_eq!(read.damaged().count(), 1);
+    assert_eq!(read.damaged().files()[0].location(), below(&dir, &damaged));
+    assert_eq!(read.calls().len(), 1);
 }
 
 #[test]
-fn a_record_under_the_wrong_digest_directory_is_reported() {
+fn a_record_under_the_wrong_digest_directory_is_a_damaged_file() {
     let (dir, ledger, _, records) = ledger_with_two_records("record_wrong_digest");
     let wrong_dir = dir
         .join("differing")
@@ -407,25 +476,41 @@ fn a_record_under_the_wrong_digest_directory_is_reported() {
     let moved = wrong_dir.join(records[0].file_name().expect("a name"));
     fs::rename(&records[0], &moved).expect("moved");
 
-    match ledger.calls(&Scope::All) {
-        Err(ReadError::Store(StoreError::Unreadable { location, .. })) => {
-            assert_eq!(location, moved.display().to_string());
-        }
-        other => panic!("expected an unreadable record, got {other:?}"),
-    }
+    let read = ledger.read_calls(&Scope::All).expect("the read goes on");
+    assert_eq!(read.damaged().count(), 1);
+    assert_eq!(read.damaged().files()[0].location(), below(&dir, &moved));
 }
 
 #[test]
-fn a_record_under_the_wrong_file_name_is_reported() {
+fn a_record_under_the_wrong_file_name_is_a_damaged_file() {
     let (dir, _, _, records) = ledger_with_two_records("record_wrong_name");
-    let renamed = records[0].with_file_name("00000000-0000-0000-0000-0000000000ff.json");
+    // The name of a record is the digest of its fact: another name is not its own.
+    let renamed = records[0].with_file_name(format!("{}.json", "f".repeat(64)));
     fs::rename(&records[0], &renamed).expect("renamed");
 
     let log = FileLedger::open(&dir).expect("opened as a log");
-    assert!(matches!(
-        log.received(),
-        Err(StoreError::Unreadable { location, .. }) if location == renamed.display().to_string()
-    ));
+    let received = log.received().expect("the read goes on");
+    assert_eq!(received.items().len(), 1);
+    assert_eq!(received.damaged().count(), 1);
+    assert_eq!(
+        received.damaged().files()[0].location(),
+        below(&dir, &renamed)
+    );
+}
+
+#[test]
+fn a_record_named_by_its_own_id_is_a_damaged_file_and_costs_one_record() {
+    let (dir, _, _, records) = ledger_with_two_records("record_named_by_id");
+    let document: Value =
+        serde_json::from_slice(&fs::read(&records[0]).expect("read")).expect("a document");
+    let id = document["id"].as_str().expect("the record's id");
+    let by_id = records[0].with_file_name(format!("{id}.json"));
+    fs::rename(&records[0], &by_id).expect("renamed");
+
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    let received = log.received().expect("the read goes on");
+    assert_eq!(received.damaged().count(), 1);
+    assert_eq!(received.items().len(), 1);
 }
 
 #[test]
@@ -440,13 +525,19 @@ fn recording_the_same_received_observation_twice_keeps_one_record() {
     let stored = ObservationId::from_uuid(Uuid::from_u128(4));
     let fields = NonEmpty::new(vec![FactField::Tokens]).expect("one field");
 
-    log.record(&received, &envelope, stored, &fields)
+    let first = log
+        .record(&received, &envelope, stored, &fields)
         .expect("recorded");
-    log.record(&received, &envelope, stored, &fields)
+    let again = log
+        .record(&received, &envelope, stored, &fields)
         .expect("recorded again");
 
+    assert_eq!(
+        (first, again),
+        (RecordOutcome::New, RecordOutcome::AlreadyThere)
+    );
     assert_eq!(files_under(&dir.join("differing")).len(), 1);
-    assert_eq!(log.received().expect("received").len(), 1);
+    assert_eq!(log.received().expect("received").items().len(), 1);
 }
 
 #[test]
@@ -478,11 +569,17 @@ fn recording_the_same_received_observation_at_once_keeps_one_record_and_fails_fo
             .collect()
     });
 
-    for result in results {
-        result.expect("recorded");
-    }
+    let outcomes: Vec<RecordOutcome> = results
+        .into_iter()
+        .map(|result| result.expect("recorded"))
+        .collect();
+    let created = outcomes
+        .iter()
+        .filter(|outcome| **outcome == RecordOutcome::New)
+        .count();
+    assert_eq!(created, 1, "one writer creates the record");
     assert_eq!(files_under(&dir.join("differing")).len(), 1);
-    assert_eq!(log.received().expect("received").len(), 1);
+    assert_eq!(log.received().expect("received").items().len(), 1);
 }
 
 #[test]
@@ -644,22 +741,48 @@ fn the_values_of_a_fact_survive_the_files() {
 }
 
 #[test]
-fn a_fact_file_cut_in_half_is_reported_with_its_name() {
+fn a_fact_file_cut_in_half_costs_its_fact_and_is_reported_with_its_name() {
     let dir = fresh_dir("truncated");
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(
+            &adapter(),
+            [
+                fact(event_key("r1"), "s1", 10),
+                fact(event_key("r2"), "s1", 10),
+            ],
+        )
+        .expect("ingested");
+    let fact_file = files_under(&dir.join("facts")).remove(0);
+    let bytes = fs::read(&fact_file).expect("readable");
+    fs::write(&fact_file, &bytes[..bytes.len() / 2]).expect("truncated");
+
+    // The read goes on: the one fact is lost, and the file is told beside the
+    // other.
+    let read = ledger.read_calls(&Scope::All).expect("the read goes on");
+    assert_eq!(read.calls().len(), 1);
+    let files = read.damaged().files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].location(), below(&dir, &fact_file));
+    assert!(!files[0].reason().is_empty());
+}
+
+#[test]
+fn a_damaged_file_that_is_not_json_nor_readable_at_all_is_one_damaged_file_each() {
+    let dir = fresh_dir("damaged_kinds");
     let ledger = open(&dir).expect("opened");
     ledger
         .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
         .expect("ingested");
     let fact_file = the_only(files_under(&dir.join("facts")));
-    let bytes = fs::read(&fact_file).expect("readable");
-    fs::write(&fact_file, &bytes[..bytes.len() / 2]).expect("truncated");
+    let beside = fact_file.with_file_name(format!("{}.json", "1".repeat(64)));
+    fs::write(&beside, b"not json").expect("written");
+    let also = fact_file.with_file_name(format!("{}.json", "2".repeat(64)));
+    fs::write(&also, [0xff, 0xfe, 0x00]).expect("written");
 
-    match ledger.calls(&Scope::All) {
-        Err(ReadError::Store(StoreError::Unreadable { location, .. })) => {
-            assert_eq!(location, fact_file.display().to_string());
-        }
-        other => panic!("expected an unreadable file, got {other:?}"),
-    }
+    let read = ledger.read_calls(&Scope::All).expect("the read goes on");
+    assert_eq!(read.calls().len(), 1);
+    assert_eq!(read.damaged().count(), 2);
 }
 
 #[test]
@@ -681,7 +804,7 @@ fn a_damaged_file_is_not_skipped_when_a_fact_is_received_again() {
 }
 
 #[test]
-fn a_file_under_the_wrong_name_is_reported() {
+fn a_file_under_the_wrong_name_is_a_damaged_file() {
     let dir = fresh_dir("wrong_name");
     let ledger = open(&dir).expect("opened");
     ledger
@@ -691,10 +814,183 @@ fn a_file_under_the_wrong_name_is_reported() {
     let renamed = fact_file.with_file_name(format!("{}.json", "0".repeat(64)));
     fs::rename(&fact_file, &renamed).expect("renamed");
 
+    let read = ledger.read_calls(&Scope::All).expect("the read goes on");
+    assert!(read.calls().is_empty());
+    assert_eq!(read.damaged().files()[0].location(), below(&dir, &renamed));
+}
+
+#[test]
+fn the_files_of_a_file_manager_are_passed_over_in_every_directory() {
+    let dir = fresh_dir("system_files");
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(
+            &adapter(),
+            [
+                fact(event_key("r1"), "s1", 10),
+                fact(event_key("r1"), "s1", 99),
+            ],
+        )
+        .expect("ingested");
+    let fact_file = the_only(files_under(&dir.join("facts")));
+    let record_file = the_only(files_under(&dir.join("differing")));
+    let levels = [
+        dir.join("facts").join("v1"),
+        dir.join("facts").join("v1").join("event"),
+        fact_file.parent().expect("a directory").to_path_buf(),
+        record_file.parent().expect("a directory").to_path_buf(),
+        dir.join("unreadable").join("v1"),
+    ];
+    for level in &levels {
+        for name in [".DS_Store", "._shadow", "Thumbs.db"] {
+            fs::write(level.join(name), b"\0\0\0").expect("written");
+        }
+    }
+
+    let read = ledger.read_calls(&Scope::All).expect("read");
+    assert_eq!(read.calls().len(), 1);
+    assert!(read.damaged().is_empty(), "{:?}", read.damaged());
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
+    // A name like these that is a directory is passed over too.
+    fs::create_dir(dir.join("facts").join("v1").join("._dir")).expect("made");
+    assert_eq!(ledger.calls(&Scope::All).expect("calls").len(), 1);
+}
+
+#[test]
+fn a_reading_open_of_a_directory_that_is_not_a_ledger_is_refused_and_makes_nothing() {
+    let empty = fresh_dir("reading_empty");
     assert!(matches!(
-        ledger.calls(&Scope::All),
-        Err(ReadError::Store(StoreError::Unreadable { .. }))
+        FileLedger::open_reading(&empty),
+        Err(StoreError::NotALedger { .. })
     ));
+    assert!(fs::read_dir(&empty).expect("listed").next().is_none());
+
+    let random = fresh_dir("reading_random");
+    fs::write(random.join("notes.txt"), b"hello").expect("written");
+    fs::create_dir(random.join("photos")).expect("made");
+    assert!(matches!(
+        FileLedger::open_reading(&random),
+        Err(StoreError::NotALedger { .. })
+    ));
+    let mut names: Vec<String> = fs::read_dir(&random)
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["notes.txt".to_owned(), "photos".to_owned()]);
+
+    let missing = empty.join("not-there");
+    assert!(matches!(
+        FileLedger::open_reading(&missing),
+        Err(StoreError::NotALedger { .. })
+    ));
+    assert!(!missing.exists(), "a reading open makes no directory");
+}
+
+#[test]
+fn a_writing_open_writes_the_marker_once_and_a_reading_open_reads_the_ledger_it_marks() {
+    const MARKER: &str = include_str!("golden/ledger-v1.json");
+    let dir = fresh_dir("marker");
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+        .expect("ingested");
+    assert_eq!(
+        fs::read_to_string(dir.join("ledger.json")).expect("the marker"),
+        MARKER
+    );
+    let marker_before = fs::metadata(dir.join("ledger.json")).expect("metadata");
+
+    // Opening again does not rewrite it.
+    let _again = open(&dir).expect("reopened");
+    let marker_after = fs::metadata(dir.join("ledger.json")).expect("metadata");
+    assert_eq!(
+        marker_before.modified().expect("a time"),
+        marker_after.modified().expect("a time")
+    );
+
+    let reading = FileLedger::open_reading(&dir).expect("a ledger");
+    assert_eq!(
+        tokenprobe_core::app::ports::FactStore::all(&reading)
+            .expect("read")
+            .items()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_marker_of_a_newer_version_is_refused_by_both_opens_and_nothing_is_made() {
+    let dir = fresh_dir("marker_newer");
+    fs::write(dir.join("ledger.json"), br#"{"v":2}"#).expect("written");
+    assert!(matches!(
+        FileLedger::open(&dir),
+        Err(StoreError::NewerLedger {
+            found: 2,
+            known: 1,
+            ..
+        })
+    ));
+    assert!(matches!(
+        FileLedger::open_reading(&dir),
+        Err(StoreError::NewerLedger { .. })
+    ));
+    assert!(open(&dir).is_err());
+    assert_eq!(
+        files_under(&dir),
+        vec![dir.join("ledger.json")],
+        "no directory was laid out"
+    );
+    assert!(!dir.join("facts").exists());
+}
+
+#[test]
+fn a_directory_with_the_layout_but_no_marker_is_not_a_ledger_to_a_reader() {
+    let dir = fresh_dir("marker_missing");
+    {
+        let ledger = open(&dir).expect("opened");
+        ledger
+            .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+            .expect("ingested");
+    }
+    fs::remove_file(dir.join("ledger.json")).expect("the marker is removed");
+
+    assert!(matches!(
+        FileLedger::open_reading(&dir),
+        Err(StoreError::NotALedger { .. })
+    ));
+    assert!(
+        !dir.join("ledger.json").exists(),
+        "a reading open writes nothing"
+    );
+}
+
+#[test]
+fn a_reader_does_not_fail_for_a_directory_a_writing_open_would_have_made() {
+    let dir = fresh_dir("reader_missing_dirs");
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+        .expect("ingested");
+    fs::remove_dir_all(dir.join("differing")).expect("removed");
+    fs::remove_dir_all(dir.join("unreadable")).expect("removed");
+
+    let reading = FileLedger::open_reading(&dir).expect("marked, so a ledger");
+    let found = tokenprobe_core::app::ports::FactStore::all(&reading).expect("read");
+    assert_eq!(found.items().len(), 1);
+    assert!(reading.received().expect("received").items().is_empty());
+    assert_eq!(
+        tokenprobe_core::app::ports::UnreadableLog::count(&reading)
+            .expect("counted")
+            .total(),
+        0
+    );
 }
 
 #[test]

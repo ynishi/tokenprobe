@@ -48,11 +48,20 @@
 //! - A differing observation is kept whole, apart from the facts, with the id of
 //!   the observation it differs from and the fields in which it differs
 //!   (ADR-40).
-//! - A stored file that cannot be read back is reported, never skipped: a
-//!   figure that silently left out a fact would be wrong without saying so.
+//! - A stored file that cannot be read back is reported, never skipped silently:
+//!   a read returns it beside what it read, as a
+//!   [`DamagedFile`](crate::domain::uncounted::DamagedFile) in a [`Found`], and
+//!   goes on. It costs the fact it held, and every report shows the count beside
+//!   the unreadable inputs (REQ-31, ADR-85). A stray entry the layout does not
+//!   allow is still an error.
 //! - An input that cannot be read as a fact is kept as a record of its digest,
-//!   its size, why it was refused and when, and never as its bytes (ADR-42).
-//!   The same input is one record.
+//!   its size, why it was refused, when, and the session it belonged to when the
+//!   source could tell it, and never as its bytes (ADR-42, ADR-84). The same
+//!   input is one record. The same difference of a fact received again is one
+//!   record of the [`DifferingLog`] too ([`RecordOutcome`], ADR-85).
+//! - A source that finds a last piece of a file with no line break after it, or
+//!   a file that is gone, skips it and says so in [`Skipped`]; neither is an
+//!   unreadable input (ADR-84).
 //! - A [`TranscriptSource`] chooses nothing: it reports every fact it reads, and
 //!   whether a fact is the same as a stored one is decided where it is ingested.
 //!   An [`EventBatch`] is made by an adapter in the same way: it holds every
@@ -77,6 +86,11 @@
 //!   run again; what was stored before the failure stays.
 //! - [`StoreError::Unreadable`]: a stored file cannot be read back; the remedy
 //!   is on the variant.
+//! - [`StoreError::NotALedger`]: a command that only reads was given a directory
+//!   that is not a ledger; it is as it was. Name a ledger's directory.
+//! - [`StoreError::NewerLedger`]: the ledger says it is of a later version of
+//!   the format than this build reads. Use the build that wrote it, or a later
+//!   one.
 //! - [`StoreError::NoFirst`]: the caller set a mark or a sighting apart for a
 //!   key or an identity that holds no first one, and nothing was written. The
 //!   caller is wrong, not a file: it calls `set_mark_apart` and
@@ -103,11 +117,54 @@ pub mod outcome;
 use crate::domain::classify::AgentName;
 use crate::domain::ids::{IdError, ObservationId, SessionId};
 use crate::domain::kind::EventKind;
-use crate::domain::label::{AdmittedLabel, KeptLabel};
-use crate::domain::link::correction::{AdmittedCorrection, KeptCorrection};
+use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
+use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
 use crate::domain::time::Timestamp;
+use crate::domain::uncounted::{Damaged, UnreadableCounts};
+
+/// What a read of the ledger found, and the files it could not read.
+///
+/// A file of the ledger that cannot be read back costs the fact it held and does
+/// not stop the read: it is a [`DamagedFile`](crate::domain::uncounted::DamagedFile)
+/// in `damaged`, counted and reported beside the figures as an unreadable input
+/// is (REQ-31, ADR-85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found<T> {
+    items: Vec<T>,
+    damaged: Damaged,
+}
+
+impl<T> Found<T> {
+    /// What was read, and the files that could not be.
+    pub fn new(items: Vec<T>, damaged: Damaged) -> Self {
+        Self { items, damaged }
+    }
+
+    /// What was read, with no file damaged.
+    pub fn intact(items: Vec<T>) -> Self {
+        Self {
+            items,
+            damaged: Damaged::default(),
+        }
+    }
+
+    /// What was read.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    /// The files that could not be read.
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// What was read and the damaged files, apart.
+    pub fn into_parts(self) -> (Vec<T>, Damaged) {
+        (self.items, self.damaged)
+    }
+}
 
 /// The range of the ledger a read covers.
 ///
@@ -305,6 +362,31 @@ pub enum StoreError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The directory is not a ledger: it holds no `ledger.json` (ADR-85).
+    ///
+    /// `location` names the directory. A command that reads lays out nothing, so
+    /// the directory is as it was. Name the directory of a ledger, or make one
+    /// with a command that writes (an import).
+    #[error("{location} is not a ledger: it has no ledger.json")]
+    NotALedger {
+        /// The directory.
+        location: String,
+    },
+    /// The ledger was written in a later version of the format than this build
+    /// reads (ADR-85).
+    ///
+    /// `location` names the file that says so. Nothing was read or written: a
+    /// ledger read short would give a figure that leaves out what this build
+    /// cannot see. Use the build that wrote it, or a later one.
+    #[error("{location} says the ledger is of version {found}; this build reads version {known}")]
+    NewerLedger {
+        /// The file that names the version.
+        location: String,
+        /// The version it names.
+        found: u64,
+        /// The version this build reads.
+        known: u64,
+    },
     /// A mark or a sighting was set apart for a key or an identity under which
     /// nothing is stored, so there is no first one to set it apart from.
     ///
@@ -346,35 +428,51 @@ pub trait FactStore {
     -> Result<PutOutcome, StoreError>;
 
     /// Every observation, whatever its session, in the order of their keys'
-    /// canonical text.
+    /// canonical text, and the files that could not be read.
     ///
     /// A range is not the store's to choose: it is chosen after the calls are
-    /// put together (ADR-57).
-    fn all(&self) -> Result<Vec<Observation>, StoreError>;
+    /// put together (ADR-57). A file that cannot be read costs the observation it
+    /// held and is reported beside the others (ADR-85).
+    fn all(&self) -> Result<Found<Observation>, StoreError>;
+}
+
+/// What recording a differing observation found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordOutcome {
+    /// The difference was not kept yet, and is now.
+    New,
+    /// The same difference was kept before: nothing was written.
+    AlreadyThere,
 }
 
 /// The keeper of differing observations: received for a key that was taken, by
 /// a fact that is not the same, and set aside whole (ADR-40, ADR-43).
 pub trait DifferingLog {
     /// Keeps `received`, which differs from the stored observation `stored` in
-    /// `fields`. Recording the same received observation twice keeps one record.
+    /// `fields`.
+    ///
+    /// A difference is named by what it says (the fact received), not by the
+    /// receipt, so the same difference received again, under a new id and at
+    /// another time, is [`RecordOutcome::AlreadyThere`] and keeps one record
+    /// (ADR-85).
     fn record(
         &self,
         received: &Observation,
         envelope: &Envelope,
         stored: ObservationId,
         fields: &NonEmpty<FactField>,
-    ) -> Result<(), StoreError>;
+    ) -> Result<RecordOutcome, StoreError>;
 
-    /// Every observation that was recorded, whole, in no particular order.
+    /// Every observation that was recorded, whole, in no particular order, and
+    /// the files that could not be read.
     ///
-    /// The same claim received again and again is recorded again and again, each
-    /// under its own id, and each is returned: telling that they are the same
-    /// is the call builder's, by [`crate::domain::observation::Fact::compare`].
-    /// It does not depend on a scope: a differing observation can differ in the
-    /// session itself (a copy does), and what a call says must not depend on
-    /// which range is asked for.
-    fn received(&self) -> Result<Vec<Observation>, StoreError>;
+    /// The same difference is kept once, but two facts that differ from the
+    /// stored one in different ways are two records, and each is returned:
+    /// telling whether they are the same is the call builder's, by
+    /// [`crate::domain::observation::Fact::compare`]. It does not depend on a
+    /// scope: a differing observation can differ in the session itself (a copy
+    /// does), and what a call says must not depend on which range is asked for.
+    fn received(&self) -> Result<Found<Observation>, StoreError>;
 }
 
 /// The keeper of corrections of links: one under each name, written once and
@@ -394,10 +492,15 @@ pub trait CorrectionStore {
     ) -> Result<PutOutcome<KeptCorrection>, StoreError>;
 
     /// Every correction kept, each with its key and checked to be under the name
-    /// that its commit and the correction it follows give. Whether they make one
-    /// chain for each commit is not the store's to say
+    /// that its commit and the correction it follows give, and the files that
+    /// could not be read. Whether they make one chain for each commit is not the
+    /// store's to say
     /// ([`Corrections::new`](crate::domain::link::correction::Corrections::new)).
-    fn corrections(&self) -> Result<Vec<KeptCorrection>, StoreError>;
+    fn corrections(&self) -> Result<Found<KeptCorrection>, StoreError>;
+
+    /// Where the correction named `key` is kept, as a damaged file of
+    /// [`CorrectionStore::corrections`] names it, whether or not it is there.
+    fn correction_location(&self, key: &CorrectionKey) -> String;
 }
 
 /// The keeper of session labels: one per session and the label it follows,
@@ -414,10 +517,14 @@ pub trait LabelStore {
     ) -> Result<PutOutcome<KeptLabel>, StoreError>;
 
     /// Every label kept, each with its key and checked to be under the name its
-    /// session and the label it follows give. Whether they make one chain for
-    /// each session is not the store's to say
-    /// ([`Labels::new`](crate::domain::label::Labels::new)).
-    fn labels(&self) -> Result<Vec<KeptLabel>, StoreError>;
+    /// session and the label it follows give, and the files that could not be
+    /// read. Whether they make one chain for each session is not the store's to
+    /// say ([`Labels::new`](crate::domain::label::Labels::new)).
+    fn labels(&self) -> Result<Found<KeptLabel>, StoreError>;
+
+    /// Where the label named `key` is kept, as a damaged file of
+    /// [`LabelStore::labels`] names it, whether or not it is there.
+    fn label_location(&self, key: &LabelKey) -> String;
 }
 
 /// The reader of what a fact says of the agent that made it: an adapter, the one
@@ -497,10 +604,12 @@ pub struct UnreadableInput {
     digest: InputDigest,
     size: u64,
     reason: String,
+    session: Option<SessionId>,
 }
 
 impl UnreadableInput {
-    /// An input of `size` bytes with `digest`, refused for `reason`.
+    /// An input of `size` bytes with `digest`, refused for `reason`, whose
+    /// session is not told.
     ///
     /// `reason` says what was wrong with the input and never quotes it.
     pub fn new(digest: InputDigest, size: u64, reason: String) -> Self {
@@ -508,7 +617,24 @@ impl UnreadableInput {
             digest,
             size,
             reason,
+            session: None,
         }
+    }
+
+    /// The same input, said to belong to `session`.
+    ///
+    /// It is said only when the source can tell it: the session of the file a
+    /// transcript line was read from, or a session id that could be read from the
+    /// bytes of a hook input or an event despite the failure (ADR-84).
+    #[must_use]
+    pub fn in_session(mut self, session: SessionId) -> Self {
+        self.session = Some(session);
+        self
+    }
+
+    /// The session the input belongs to, when the source could tell it.
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
     }
 
     /// The digest of the input's bytes.
@@ -535,8 +661,45 @@ pub trait UnreadableLog {
     /// again keeps one record, the first.
     fn record(&self, input: &UnreadableInput, envelope: &Envelope) -> Result<(), StoreError>;
 
-    /// How many records the log holds.
-    fn count(&self) -> Result<u64, StoreError>;
+    /// How many records the log holds, by the session each belongs to and with
+    /// none (ADR-84).
+    ///
+    /// A record that cannot be read back is counted as a record of no session
+    /// that can be told: it stands for an input that could not be read, and which
+    /// session it was of is lost with it.
+    fn count(&self) -> Result<UnreadableCounts, StoreError>;
+}
+
+/// What a source skipped, for it is not whole yet or is not there, and counted
+/// apart so that nothing is dropped unseen (ADR-84).
+///
+/// None of it is an [`UnreadableInput`]: a later import reads what an
+/// incomplete line will be, and a file that is gone has nothing to read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Skipped {
+    incomplete_lines: u64,
+    files_gone: u64,
+}
+
+impl Skipped {
+    /// Counts `incomplete_lines` and `files_gone`.
+    pub fn new(incomplete_lines: u64, files_gone: u64) -> Self {
+        Self {
+            incomplete_lines,
+            files_gone,
+        }
+    }
+
+    /// Last pieces of a file with no line break after them: the source of the
+    /// file is writing them still, and they are read whole by a later import.
+    pub fn incomplete_lines(&self) -> u64 {
+        self.incomplete_lines
+    }
+
+    /// Files that were listed and were gone when they were read.
+    pub fn files_gone(&self) -> u64 {
+        self.files_gone
+    }
 }
 
 /// How many lines a source read yielded no fact of their own, by why.
@@ -601,17 +764,31 @@ pub struct TranscriptBatch {
     facts: Vec<Fact>,
     unreadable: Vec<UnreadableInput>,
     ignored: IgnoredLines,
+    skipped: Skipped,
 }
 
 impl TranscriptBatch {
     /// A batch of the facts read, the inputs that could not be read and the
-    /// lines that were about no call.
+    /// lines that were about no call, with nothing skipped.
     pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredLines) -> Self {
         Self {
             facts,
             unreadable,
             ignored,
+            skipped: Skipped::default(),
         }
+    }
+
+    /// The same batch, with what the source skipped.
+    #[must_use]
+    pub fn with_skipped(mut self, skipped: Skipped) -> Self {
+        self.skipped = skipped;
+        self
+    }
+
+    /// What the source skipped.
+    pub fn skipped(&self) -> Skipped {
+        self.skipped
     }
 
     /// The facts read, in the order they were read.
@@ -807,6 +984,39 @@ mod tests {
         assert_eq!(input.digest(), &digest);
         assert_eq!(input.size(), 12);
         assert_eq!(input.reason(), "why");
+        assert_eq!(input.session(), None);
+    }
+
+    #[test]
+    fn an_unreadable_input_names_its_session_only_when_told() {
+        let digest = InputDigest::from_hex(&"0".repeat(64)).expect("valid");
+        let session = SessionId::try_from("s1").expect("valid");
+        let input = UnreadableInput::new(digest, 12, "why".to_owned()).in_session(session.clone());
+        assert_eq!(input.session(), Some(&session));
+    }
+
+    #[test]
+    fn what_a_read_found_is_given_back_with_the_files_it_could_not_read() {
+        use crate::domain::uncounted::DamagedFile;
+        let mut damaged = Damaged::default();
+        damaged.push(DamagedFile::new(
+            "a.json".to_owned(),
+            "cut short".to_owned(),
+        ));
+        let found = Found::new(vec![1, 2], damaged.clone());
+        assert_eq!(found.items(), [1, 2]);
+        assert_eq!(found.damaged(), &damaged);
+        assert_eq!(found.into_parts(), (vec![1, 2], damaged));
+        assert!(Found::intact(vec![1]).damaged().is_empty());
+    }
+
+    #[test]
+    fn a_batch_of_a_transcript_says_what_was_skipped() {
+        let batch = TranscriptBatch::new(Vec::new(), Vec::new(), IgnoredLines::default());
+        assert_eq!(batch.skipped(), Skipped::default());
+        let batch = batch.with_skipped(Skipped::new(2, 1));
+        assert_eq!(batch.skipped().incomplete_lines(), 2);
+        assert_eq!(batch.skipped().files_gone(), 1);
     }
 
     #[test]

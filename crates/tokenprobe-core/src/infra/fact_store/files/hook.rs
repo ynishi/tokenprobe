@@ -31,8 +31,12 @@
 //!   needs them. Where they are not there, there is nothing to read.
 //! - A file is read only under the name of what it holds: the digest of its key,
 //!   of its identity, of its content, and for a later sighting the digest of the
-//!   identity it is apart from. A stray entry, a later sighting with no first one
-//!   and a file under another name are [`StoreError::Unreadable`], never skipped.
+//!   identity it is apart from. A stray entry is [`StoreError::Unreadable`],
+//!   never skipped. A file that cannot be read, is under another name, or is a
+//!   later sighting with no first one costs the one sighting it holds: it is
+//!   returned beside the sightings as a damaged file, and the walk goes on
+//!   (ADR-85). `mark` is asked for by name and never walked: a mark that cannot
+//!   be read is still an error.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,11 +44,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::app::ports::hook::{MarkStore, SightingRecord, SightingStore};
-use crate::app::ports::{AdapterId, PutOutcome, StoreError};
+use crate::app::ports::{AdapterId, Found, PutOutcome, StoreError};
 use crate::domain::link::sighting::{
     CallKey, CommitSighting, HeadMark, MarkField, SightingContent, SightingField, SightingIdentity,
 };
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::uncounted::{Damaged, DamagedFile};
 
 use super::{
     DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, hook_dto, io_at, list,
@@ -151,15 +156,21 @@ impl SightingStore for FileLedger {
         Ok(())
     }
 
-    fn sightings(&self) -> Result<Vec<SightingRecord>, StoreError> {
+    fn sightings(&self) -> Result<Found<SightingRecord>, StoreError> {
         let mut firsts: Vec<(String, CommitSighting)> = Vec::new();
         let mut laters: BTreeMap<String, Vec<(PathBuf, CommitSighting)>> = BTreeMap::new();
+        let mut damaged = Damaged::default();
         for (part, path) in documents(&self.sightings_root())? {
             match part {
-                Part::First => firsts.push(self.read_first_sighting(&path)?),
+                Part::First => {
+                    let read = self.read_first_sighting(&path);
+                    firsts.extend(self.kept(read, &path, &mut damaged));
+                }
                 Part::Apart => {
-                    let (owner, sighting) = self.read_apart_sighting(&path)?;
-                    laters.entry(owner).or_default().push((path, sighting));
+                    let read = self.read_apart_sighting(&path);
+                    if let Some((owner, sighting)) = self.kept(read, &path, &mut damaged) {
+                        laters.entry(owner).or_default().push((path, sighting));
+                    }
                 }
             }
         }
@@ -171,14 +182,15 @@ impl SightingStore for FileLedger {
             };
             records.push(SightingRecord::new(first, later));
         }
-        // What is left has an identity that no first sighting holds.
-        match laters.into_values().flatten().next() {
-            None => Ok(records),
-            Some((path, _)) => Err(StoreError::Unreadable {
-                location: path.display().to_string(),
-                reason: "no first sighting is kept under the identity this one holds".to_owned(),
-            }),
+        // What is left has an identity that no first sighting holds: each is a
+        // file that cannot be taken in, and costs the one sighting it holds.
+        for (path, _) in laters.into_values().flatten() {
+            damaged.push(DamagedFile::new(
+                self.relative(&path),
+                "no first sighting is kept under the identity this one holds".to_owned(),
+            ));
         }
+        Ok(Found::new(records, damaged))
     }
 }
 
@@ -315,14 +327,7 @@ fn vanished(path: &Path) -> StoreError {
 /// temporary file is skipped. No `root` is no document: nothing was written yet.
 fn documents(root: &Path) -> Result<Vec<(Part, PathBuf)>, StoreError> {
     let mut found = Vec::new();
-    let directories = match list(root, Level::Directories) {
-        Ok(directories) => directories,
-        Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(found);
-        }
-        Err(error) => return Err(error),
-    };
-    for directory in directories {
+    for directory in list(root, Level::Directories)? {
         let part = match directory.path.file_name().and_then(|name| name.to_str()) {
             Some(FIRST) => Part::First,
             Some(APART) => Part::Apart,

@@ -19,7 +19,8 @@
 //!
 //! - It reads [`Reconciliation`] and [`Call::standing`]; the exit code is the
 //!   [`Verdict`] of the [`Reconciliation`] written as a code, and what the
-//!   ledger could not read (`unreadable_records`) does not enter it.
+//!   ledger could not read (`unreadable_records`, `damaged_files`) does not
+//!   enter it.
 //! - The calls are listed in the order of their run (the session as text, then
 //!   the place in it, as `report` orders its runs), and within a run by request
 //!   id, so that the same ledger prints the same output. Which list a call is
@@ -36,7 +37,7 @@ use tokenprobe::infra::ledger::Ledger;
 
 use super::location::Location;
 use super::output::ReconcileOutput;
-use super::{CliError, EXIT_DISAGREE, EXIT_OK, Finished, render, scope};
+use super::{CliError, EXIT_DISAGREE, EXIT_OK, Finished, render, scope, unreadable};
 
 /// The calls whose standing `keep` holds for, in the order of their run and
 /// within a run by request id.
@@ -64,7 +65,7 @@ pub(super) fn run(
     let all: Vec<&Call> = read.calls().iter().collect();
     let not_agreeing = listed(&all, |call| call.standing().verdict() == Verdict::Disagree);
     let noted = listed(&all, |call| call.standing().is_noted());
-    let unreadable_records = ledger.unreadable_count().map_err(CliError::Unreadable)?;
+    let uncounted = unreadable(ledger, read.damaged())?;
     let output = ReconcileOutput::new(
         location,
         session,
@@ -72,7 +73,7 @@ pub(super) fn run(
         &reconciliation,
         &not_agreeing,
         &noted,
-        unreadable_records,
+        uncounted,
     )?;
     let code = match reconciliation.verdict() {
         Verdict::Agree => EXIT_OK,

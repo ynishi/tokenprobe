@@ -148,7 +148,11 @@ fn importing_the_nested_session_stores_four_calls_and_importing_again_stores_non
     assert_eq!(first["differing"], 0);
     assert_eq!(first["unreadable"], 0);
     assert_eq!(first["unreadable_records"], 0);
-    assert_eq!(first["without_prompt"], 0);
+    assert_eq!(first["incomplete_lines"], 0);
+    assert_eq!(first["files_gone"], 0);
+    // The import counts facts; the report counts calls (`without_prompt`).
+    assert_eq!(first["facts_without_prompt"], 0);
+    assert!(first.get("without_prompt").is_none(), "{first}");
     // The three user lines are of another kind than a response.
     assert_eq!(first["lines_not_about_a_call"]["other_kinds"], 3);
     assert_eq!(first["lines_not_about_a_call"]["without_call_key"], 0);
@@ -398,14 +402,65 @@ fn the_text_of_a_report_of_two_sessions_names_the_session_of_each_run() {
 #[test]
 fn a_report_of_an_empty_ledger_succeeds_with_no_calls() {
     let ledger = fresh_dir("report_empty");
+    // A directory with nothing in it is not a ledger; opening it to write
+    // makes one.
+    tokenprobe::infra::ledger::open(&ledger).expect("the ledger is made");
     let report = report(&ledger, &[]);
     assert_eq!(report["calls"], 0);
+    assert_eq!(report["damaged_files"]["count"], 0);
     assert_eq!(report["totals"]["tokens"]["value"], Value::Null);
     assert_eq!(report["totals"]["cache_write_split"]["value"], Value::Null);
     assert_eq!(report["totals"]["reported_cost"]["value"], Value::Null);
     assert_eq!(report["runs"], Value::Array(Vec::new()));
     assert_eq!(report["without_prompt"], 0);
     assert_eq!(report["unreadable_records"], 0);
+}
+
+#[test]
+fn a_fact_file_that_cannot_be_read_is_a_damaged_file_beside_the_figures() {
+    let ledger = imported("report_damaged", "nested");
+    let mut pending = vec![ledger.join("facts")];
+    let mut damaged = None;
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if damaged.is_none() {
+                fs::write(&path, "{").expect("damaged");
+                damaged = Some(path);
+            }
+        }
+    }
+    assert!(damaged.is_some());
+
+    // The fact the file held is not counted; the report goes on and names the
+    // file with its reason, beside the count of unreadable records.
+    let report = report(&ledger, &[]);
+    assert_eq!(report["calls"], 3);
+    assert_eq!(report["unreadable_records"], 0);
+    assert_eq!(report["damaged_files"]["count"], 1);
+    let files = report["damaged_files"]["files"].as_array().expect("a list");
+    assert_eq!(files.len(), 1);
+    let path = files[0]["path"].as_str().expect("a path");
+    assert!(path.starts_with("facts/"), "{path}");
+    assert!(
+        files[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+
+    let text = in_ledger(&ledger, false, &["report"]);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    has_line(&text.stdout, "unreadable records: 0");
+    has_line(&text.stdout, "damaged files: 1");
+    assert!(
+        text.stdout
+            .lines()
+            .any(|line| line.starts_with("  facts/") && line.contains(": ")),
+        "{}",
+        text.stdout
+    );
 }
 
 #[test]
@@ -450,7 +505,7 @@ fn calls_whose_prompt_id_cannot_be_reached_are_counted_without_prompt() {
     ));
     assert_eq!(import["stored"], 6);
     // An unknown parent and a chain that loops: two calls.
-    assert_eq!(import["without_prompt"], 2);
+    assert_eq!(import["facts_without_prompt"], 2);
 
     let report = report(&ledger, &[]);
     assert_eq!(report["calls"], 6);
@@ -500,7 +555,12 @@ fn the_text_output_has_labelled_lines_and_no_json() {
     has_line(&import.stdout, "differing: 0");
     has_line(&import.stdout, "unreadable inputs met: 0");
     has_line(&import.stdout, "unreadable records in the ledger: 0");
-    has_line(&import.stdout, "calls without a prompt id: 0");
+    has_line(
+        &import.stdout,
+        "last lines without a line break, left for a later import: 0",
+    );
+    has_line(&import.stdout, "files gone before they were read: 0");
+    has_line(&import.stdout, "facts without a prompt id: 0");
     has_line(
         &import.stdout,
         "lines not about a call: 3 of other kinds, 0 without a call key, 0 error responses, 0 repeated",
@@ -535,6 +595,7 @@ fn the_text_output_has_labelled_lines_and_no_json() {
     has_line(text, "findings: no findings");
     has_line(text, "calls without a prompt id: 0");
     has_line(text, "unreadable records: 0");
+    has_line(text, "damaged files: 0");
     has_line(text, &format!("run: main (session {NESTED_SESSION})"));
     has_line(
         text,
@@ -672,16 +733,25 @@ fn an_empty_session_id_is_refused_with_exit_2() {
 }
 
 #[test]
-fn a_report_of_a_directory_that_does_not_exist_is_exit_2_and_creates_nothing() {
+fn a_report_of_a_directory_that_is_not_a_ledger_is_exit_2_and_creates_nothing() {
     let parent = fresh_dir("error_no_ledger");
     let ledger = parent.join("absent");
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).expect("a directory");
     for json in [false, true] {
         let run = in_ledger(&ledger, json, &["report"]);
         let line = failure(&run);
-        assert!(line.contains("no ledger"), "{line}");
+        assert!(line.contains("is not a ledger"), "{line}");
         assert!(line.contains("import"), "{line}");
         assert!(line.contains("absent"), "{line}");
         assert!(!ledger.exists(), "{} was created", ledger.display());
+        // A directory that is there and holds nothing is not a ledger either,
+        // and a reading command lays nothing out in it.
+        let run = in_ledger(&empty, json, &["report"]);
+        let line = failure(&run);
+        assert!(line.contains("is not a ledger"), "{line}");
+        assert!(line.contains("empty"), "{line}");
+        assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
     }
     // An import creates it, and then a report of it succeeds.
     let path = fixture("dedupe");
@@ -1156,6 +1226,7 @@ fn report_of(ledger: &Path, table: &Path) -> Value {
 #[test]
 fn a_report_of_an_empty_ledger_with_a_price_table_has_a_computed_cost_of_no_call() {
     let ledger = fresh_dir("prices_empty");
+    tokenprobe::infra::ledger::open(&ledger).expect("the ledger is made");
     let table = prices_fixture("example-2026-12.json");
     let report = report_of(&ledger, &table);
     assert_eq!(report["calls"], 0);
@@ -1318,6 +1389,6 @@ fn a_price_table_in_a_directory_that_does_not_exist_creates_no_ledger() {
     let table = prices_fixture("example-2026-12.json");
     let run = in_ledger(&ledger, true, &["report", "--prices", text_of(&table)]);
     let line = failure(&run);
-    assert!(line.contains("no ledger"), "{line}");
+    assert!(line.contains("is not a ledger"), "{line}");
     assert!(!ledger.exists());
 }

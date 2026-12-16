@@ -30,6 +30,10 @@
 //! - The report's `unreadable` counts the inputs the source gave up, a repeated
 //!   input once for each time it was met; the number of records the log holds is
 //!   what [`UnreadableLog::count`] says.
+//! - What the source skipped is reported apart from what it could not read: a
+//!   last piece with no line break after it (`incomplete_lines`) and a file that
+//!   was gone when it was read (`files_gone`) are no unreadable input, and are
+//!   not recorded (ADR-84).
 //! - The report's `without_prompt` counts the facts handed to the intake whose
 //!   prompt id is absent (ADR-44), so the gap is reported and not hidden.
 //! - Nothing is recorded when the source fails: it is read before anything is
@@ -52,8 +56,8 @@
 use crate::app::ingest::{IngestError, IngestReport};
 use crate::app::intake::{IntakeError, Ports, take_in};
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, DifferingLog, FactStore, IdSource, IgnoredLines, SourceError,
-    StoreError, TranscriptSource, UnreadableLog,
+    AdapterId, Clock, ClockError, DifferingLog, FactStore, IdSource, IgnoredLines, Skipped,
+    SourceError, StoreError, TranscriptSource, UnreadableLog,
 };
 
 /// How a run of [`import`] went.
@@ -62,10 +66,29 @@ pub struct ImportReport {
     ingest: IngestReport,
     unreadable: u64,
     ignored: IgnoredLines,
+    skipped: Skipped,
     without_prompt: u64,
 }
 
 impl ImportReport {
+    /// What the source skipped, and told apart from what it could not read: the
+    /// last pieces of files with no line break after them, and the files that
+    /// were gone when they were read (ADR-84).
+    pub fn skipped(&self) -> Skipped {
+        self.skipped
+    }
+
+    /// The last pieces of files that had no line break after them: not whole
+    /// yet, so skipped, and read whole by a later import.
+    pub fn incomplete_lines(&self) -> u64 {
+        self.skipped.incomplete_lines()
+    }
+
+    /// The files that were listed and were gone when they were read.
+    pub fn files_gone(&self) -> u64 {
+        self.skipped.files_gone()
+    }
+
     /// How the facts read were received: new, the same, or differing.
     pub fn ingest(&self) -> &IngestReport {
         &self.ingest
@@ -124,7 +147,9 @@ pub fn import(
     clock: &dyn Clock,
     adapter: &AdapterId,
 ) -> Result<ImportReport, ImportError> {
-    let (facts, inputs, ignored) = source.read()?.into_parts();
+    let batch = source.read()?;
+    let skipped = batch.skipped();
+    let (facts, inputs, ignored) = batch.into_parts();
     let ports = Ports {
         store,
         differing,
@@ -138,6 +163,7 @@ pub fn import(
         ingest: taken.ingest,
         unreadable: taken.unreadable,
         ignored,
+        skipped,
         without_prompt: taken.without_prompt,
     })
 }
@@ -197,7 +223,7 @@ mod tests {
 
         // The input met twice is one record; the report counts what was met.
         assert_eq!(report.unreadable(), 3);
-        assert_eq!(log.count().expect("count"), 2);
+        assert_eq!(log.count().expect("count").total(), 2);
         let records = log.records();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].0.reason(), "one");
@@ -208,6 +234,30 @@ mod tests {
         assert_eq!(report.ignored().without_call_key(), 2);
         assert_eq!(report.ignored().error_responses(), 3);
         assert_eq!(report.ignored().repeated(), 1);
+    }
+
+    #[test]
+    fn what_the_source_skipped_is_reported_and_is_not_recorded_as_unreadable() {
+        let source = FakeSource::of(
+            TranscriptBatch::new(Vec::new(), Vec::new(), IgnoredLines::default())
+                .with_skipped(Skipped::new(2, 1)),
+        );
+        let log = FakeUnreadable::default();
+        let report = import(
+            &source,
+            &FakeStore::default(),
+            &FakeDiffering::default(),
+            &log,
+            &CounterIds::default(),
+            &clock(),
+            &adapter(),
+        )
+        .expect("imported");
+        assert_eq!(report.incomplete_lines(), 2);
+        assert_eq!(report.files_gone(), 1);
+        assert_eq!(report.skipped(), Skipped::new(2, 1));
+        assert_eq!(report.unreadable(), 0);
+        assert_eq!(log.count().expect("count").total(), 0);
     }
 
     #[test]
@@ -268,7 +318,7 @@ mod tests {
         assert_eq!(store.len(), 2);
         assert_eq!(differing.records().len(), 1);
         assert_eq!(report.unreadable(), 0);
-        assert_eq!(log.count().expect("count"), 0);
+        assert_eq!(log.count().expect("count").total(), 0);
     }
 
     #[test]
@@ -312,7 +362,7 @@ mod tests {
             Err(ImportError::Source(SourceError::NotATranscript { .. }))
         ));
         assert_eq!(store.len(), 0);
-        assert_eq!(log.count().expect("count"), 0);
+        assert_eq!(log.count().expect("count").total(), 0);
     }
 
     #[test]

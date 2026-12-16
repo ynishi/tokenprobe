@@ -92,6 +92,7 @@ use crate::domain::link::sighting::{
 };
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{SeenPlace, SeenRun};
+use crate::domain::uncounted::Damaged;
 
 /// The ports a hook is taken in through, and the adapter it is taken in as.
 pub struct HookPorts<'a> {
@@ -233,14 +234,18 @@ pub fn take_hook(read: HookRead, ports: &HookPorts<'_>) -> Result<HookOutcome, H
 }
 
 /// Reads every sighting back, each first one with the later ones of its
-/// identity, as [`KeptSightings`] takes them.
-pub fn read_sightings(store: &dyn SightingStore) -> Result<KeptSightings, ReadSightingsError> {
+/// identity, as [`KeptSightings`] takes them, and the files that could not be
+/// read (ADR-85).
+pub fn read_sightings(
+    store: &dyn SightingStore,
+) -> Result<(KeptSightings, Damaged), ReadSightingsError> {
+    let (records, damaged) = store.sightings()?.into_parts();
     let mut kept = Vec::new();
-    for record in store.sightings()? {
+    for record in records {
         let (first, later) = record.into_parts();
         kept.push(KeptSighting::new(first, later)?);
     }
-    Ok(KeptSightings::new(kept)?)
+    Ok((KeptSightings::new(kept)?, damaged))
 }
 
 /// The hook before a call: the mark of every journal of HEAD, kept under the key
@@ -1186,7 +1191,8 @@ mod tests {
             SightingRecord::new(other, vec![]),
         ]);
 
-        let kept = read_sightings(&store).expect("read back");
+        let (kept, damaged) = read_sightings(&store).expect("read back");
+        assert!(damaged.is_empty());
 
         let read: Vec<_> = kept
             .iter()
@@ -1203,6 +1209,25 @@ mod tests {
             (SightingName::Identified(key("t2")), Differing::NoneReceived),
         ];
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn the_files_the_store_could_not_read_are_told_beside_the_sightings() {
+        let s1 = seen("s1");
+        let first = sighting_at(1, identified(&s1, "t1", succeeded(&[3]), CallSpan::NoMark));
+        let store = FakeSightingStore::with_damaged(&["sightings/v1/first/ab/ab.json"]);
+        // A store of one damaged file and one sighting read.
+        let held = FakeSightingStore::holding(vec![SightingRecord::new(first, vec![])]);
+        let (kept, damaged) = read_sightings(&store).expect("read back");
+        assert_eq!(kept.iter().count(), 0);
+        assert_eq!(damaged.count(), 1);
+        assert_eq!(
+            damaged.files()[0].location(),
+            "sightings/v1/first/ab/ab.json"
+        );
+        let (kept, damaged) = read_sightings(&held).expect("read back");
+        assert_eq!(kept.iter().count(), 1);
+        assert!(damaged.is_empty());
     }
 
     #[test]

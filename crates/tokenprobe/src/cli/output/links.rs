@@ -78,8 +78,8 @@ use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::{
-    ComputedStatus, CostOutput, Figures, FindingsOutput, Location, NOTICE, ParentName, RatioOutput,
-    RunName, VERSION, figure_lines, ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, Figures, FindingsOutput, Location, NOTICE,
+    ParentName, RatioOutput, RunName, Unreadable, VERSION, figure_lines, ledger_line,
 };
 
 /// The result of `links`.
@@ -100,6 +100,7 @@ pub(crate) struct LinksOutput {
     parts: PartsOutput,
     runs: Vec<LinkRunOutput>,
     unreadable_records: u64,
+    damaged_files: DamagedFilesOutput,
     cost: CostOutput,
     /// What the text calls the policy, from the account's policy like `evidence`.
     #[serde(skip)]
@@ -1477,12 +1478,12 @@ const fn policy_label(policy: EvidencePolicy) -> &'static str {
 
 impl LinksOutput {
     /// The output for the range of one session (or of all) that `account` holds,
-    /// with the number of unreadable-input records the ledger holds.
+    /// with what could not be counted beside it.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         account: &LinkAccount,
-        unreadable_records: u64,
+        unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
         let mut links = Vec::new();
         let mut unlinked = Vec::new();
@@ -1523,7 +1524,8 @@ impl LinksOutput {
                 without_link: ScopeOutput::of(split.part(RunPart::WithoutLink))?,
             },
             runs,
-            unreadable_records,
+            unreadable_records: unreadable.records,
+            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
             cost: CostOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
@@ -1591,6 +1593,7 @@ impl LinksOutput {
         }
         lines.push(format!("notice: {}", self.cost.notice));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
+        self.damaged_files.lines(&mut lines);
         for run in &self.runs {
             lines.push(format!(
                 "run: {} (session {}): {}",

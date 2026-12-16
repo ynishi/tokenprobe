@@ -36,6 +36,9 @@
 //!   through, so that it is never read by position from an array.
 //! - [`rfc3339`]: the one place a date or a time is read from text, written
 //!   back and checked against the calendar.
+//! - `system_files`: the one place that says which names a file manager leaves
+//!   in a directory (`.DS_Store`, `._*`, `Thumbs.db`), which a walk of the
+//!   ledger and a walk of a directory of session records pass over.
 //!
 //! It also holds the vocabulary of the core's edge: the names under which the
 //! core's kinds are written to the outside ([`wire_names`]), shared by every
@@ -58,4 +61,5 @@ mod object;
 pub mod otel_genai;
 pub mod prices;
 pub mod rfc3339;
+mod system_files;
 pub mod wire_names;

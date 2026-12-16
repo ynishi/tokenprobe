@@ -193,6 +193,11 @@ struct Export {
     end: Value,
 }
 
+/// The end line of an export of `calls` calls with no damaged file.
+fn end_of(calls: usize) -> Value {
+    json!({"kind": "end", "calls": calls, "damaged_files": {"count": 0, "files": []}})
+}
+
 /// An export that was written whole: exit 0, nothing on standard error, a
 /// header, a line for each call and an end that counts them.
 fn whole(run: &Run) -> Export {
@@ -376,7 +381,7 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
     let export = whole(&run);
     assert_eq!(export.lines.len(), 6);
     assert_eq!(export.calls.len(), 4);
-    assert_eq!(export.end, json!({"kind": "end", "calls": 4}));
+    assert_eq!(export.end, end_of(4));
     // The lines are the header, the four calls and the end, in that order.
     assert!(export.lines[0].starts_with(r#"{"v":1,"kind":"header","#));
     for line in &export.lines[1..5] {
@@ -385,7 +390,10 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
             "{line}"
         );
     }
-    assert_eq!(export.lines[5], r#"{"kind":"end","calls":4}"#);
+    assert_eq!(
+        export.lines[5],
+        r#"{"kind":"end","calls":4,"damaged_files":{"count":0,"files":[]}}"#
+    );
     // Every line is a line: one JSON value, and no line break inside it.
     assert_eq!(run.stdout.matches('\n').count(), 6);
 
@@ -877,7 +885,7 @@ fn a_session_narrows_the_calls_and_the_header_names_it() {
     let one = whole(&export(&ledger, &["--session", SESSION_A]));
     assert_eq!(one.header["session"], SESSION_A);
     assert_eq!(one.calls.len(), 3);
-    assert_eq!(one.end, json!({"kind": "end", "calls": 3}));
+    assert_eq!(one.end, end_of(3));
     for call in &one.calls {
         assert_eq!(call["session"], SESSION_A);
     }
@@ -894,18 +902,24 @@ fn a_session_with_no_call_is_a_header_and_an_end_of_no_calls() {
     let export = whole(&run);
     assert_eq!(export.lines.len(), 2);
     assert_eq!(export.header["session"], "no-such-session");
-    assert_eq!(export.end, json!({"kind": "end", "calls": 0}));
+    assert_eq!(export.end, end_of(0));
 }
 
 #[test]
 fn an_empty_ledger_is_a_header_and_an_end_of_no_calls() {
     let ledger = fresh_dir("empty");
+    // A directory with nothing in it is not a ledger; opening it to write
+    // makes one.
+    open(&ledger).expect("the ledger is made");
 
     let run = export(&ledger, &[]);
     let export = whole(&run);
     assert_eq!(export.lines.len(), 2);
     assert!(export.calls.is_empty());
-    assert_eq!(export.lines[1], r#"{"kind":"end","calls":0}"#);
+    assert_eq!(
+        export.lines[1],
+        r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
+    );
 
     // With a table, the header says a cost is computed, though there is no call.
     let table = prices_fixture("example-2026-12.json");
@@ -980,14 +994,62 @@ fn a_format_is_required_and_only_the_formats_the_parser_lists_are_known() {
 }
 
 #[test]
-fn a_directory_that_does_not_exist_is_exit_2_and_nothing_is_created() {
+fn a_directory_that_is_not_a_ledger_is_exit_2_and_nothing_is_created() {
     let parent = fresh_dir("no_ledger");
     let ledger = parent.join("absent");
     let run = export(&ledger, &[]);
     let line = failure(&run);
-    assert!(line.contains("no ledger"), "{line}");
+    assert!(line.contains("is not a ledger"), "{line}");
     assert!(line.contains("import"), "{line}");
     assert!(!ledger.exists(), "{} was created", ledger.display());
+    // A directory that is there and holds nothing is not a ledger either, and
+    // nothing is laid out in it.
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).expect("a directory");
+    let line = failure(&export(&empty, &[])).to_owned();
+    assert!(line.contains("is not a ledger"), "{line}");
+    assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+#[test]
+fn a_damaged_file_is_counted_in_the_end_line_and_told_on_standard_error() {
+    let ledger = imported("damaged", "nested");
+    let mut pending = vec![ledger.join("facts")];
+    let mut damaged = None;
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if damaged.is_none() {
+                fs::write(&path, "{").expect("damaged");
+                damaged = Some(path);
+            }
+        }
+    }
+    assert!(damaged.is_some());
+    for arguments in [&["--format", "json"][..], &["--format", "otel-genai"][..]] {
+        let mut all = vec!["export"];
+        all.extend_from_slice(arguments);
+        let run = in_ledger(&ledger, false, &all);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert!(
+            run.stderr
+                .contains("1 file of the ledger could not be read"),
+            "{arguments:?}: {}",
+            run.stderr
+        );
+    }
+    let run = export(&ledger, &[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let last = run.stdout.lines().last().expect("an end line");
+    let end: Value = serde_json::from_str(last).expect("JSON");
+    assert_eq!(end["calls"], 3);
+    assert_eq!(end["damaged_files"]["count"], 1);
+    let path = end["damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("facts/"), "{path}");
 }
 
 #[test]
@@ -1727,6 +1789,7 @@ fn a_session_narrows_the_spans_and_the_global_json_option_changes_nothing() {
 #[test]
 fn an_empty_ledger_and_a_session_with_no_call_are_no_lines() {
     let empty = fresh_dir("otel_empty");
+    open(&empty).expect("the ledger is made");
     let run = export_otel(&empty, &[]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(run.stdout, "");
@@ -1808,7 +1871,7 @@ fn an_export_of_spans_needs_a_ledger_that_exists_and_creates_none() {
     let ledger = parent.join("absent");
     let run = export_otel(&ledger, &[]);
     let line = failure(&run);
-    assert!(line.contains("no ledger"), "{line}");
+    assert!(line.contains("is not a ledger"), "{line}");
     assert!(!ledger.exists(), "{} was created", ledger.display());
 }
 
@@ -1902,7 +1965,7 @@ fn a_large_ledger_is_exported_a_line_for_each_call_in_order() {
     let run = export_priced(large_ledger(), &table, &[]);
     let export = whole(&run);
     assert_eq!(export.lines.len(), MANY + 2);
-    assert_eq!(export.end, json!({"kind": "end", "calls": MANY}));
+    assert_eq!(export.end, end_of(MANY));
     for (number, call) in export.calls.iter().enumerate() {
         assert_eq!(call["request_id"], format!("req_{number:08}"));
         // 1 input, 2 output and 3 cache read in the second period of the table:
