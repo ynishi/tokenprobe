@@ -16,4 +16,4 @@ REQ-36 is met by publishing under MIT OR Apache-2.0. The whole history, from the
 
 Publishing before any release keeps the way a figure is computed readable at every stage of the work, not only once something is distributed.
 
-When the crates are published to a registry is a separate question, left open in ADR-37.
+When the crates are published to a registry is a separate question, decided in ADR-37.

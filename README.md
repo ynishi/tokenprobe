@@ -98,8 +98,8 @@ give a yield while any file or record could not be read, and `measure
 started a subagent is not kept in 0.1.0.
 
 The documentation of every command, every file format and the known limits is
-the crate documentation (`cargo doc --open -p tokenprobe`, or docs.rs once
-published).
+the crate documentation (`cargo doc --open -p tokenprobe`, or
+<https://docs.rs/tokenprobe>).
 
 ## Crates
 
@@ -116,4 +116,4 @@ that does not fit the project is deleted, together with its `arch-lint.toml` sco
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/ynishi/tokenprobe/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/ynishi/tokenprobe/blob/main/LICENSE-MIT) at your option.

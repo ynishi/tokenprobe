@@ -3,12 +3,15 @@ name = "tokenprobe"
 description = "Trace what agent work cost to what it produced, with every number carrying its evidence"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
+# The tests read the fixtures of tokenprobe-core, which are not in this package.
+exclude = ["tests/"]
 
 # One package is the library users depend on and the command they install
 # (`cargo install tokenprobe`). What only the command needs (the argument
