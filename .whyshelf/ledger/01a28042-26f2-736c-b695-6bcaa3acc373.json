@@ -1,0 +1,153 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797448148646,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "5f3828b5dd51b2d94968863b50b9774008249696",
+      "hash": "sha256:c5028dcf421f2ffe83cd5dfa539306b1b865690fbf7b8936d7dce485ee11e844",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aabcf792a22"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "a456a157795209acf7b05b384768c2c478500267",
+      "hash": "sha256:87e9c90e629e8ac04e82543ed97f1494e06965532cbdcf2796b6cff9dee66f3d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab9d27ef016"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "7b7046e7cbe55abccb027d0959c4699e09638788",
+      "hash": "sha256:e3f51857bd58b827bb9b51561cdf410afa4dbfde6559e5da92f387d40af83a0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac0982a1b44"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a28042-26f2-736c-b695-6bcaa3acc373",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is what issue #125 asks for: a sorted entry of outcomes names the commits counted as linked to its run as links names them, or says that the run has none or was not observed, and the document is version 2. It amends ADR-88 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "a99e6b62ac4a2a2a5531991319038b3772c36378",
+  "seen": "sha256:101587588e1adaeee3eeb6dc6d0d0f313fba6995d1e74e402cbc84a9c0edca62",
+  "seen_address": "508bd5f6b0d6e3a885f06f40c413cadad44a4a08",
+  "subject": "01a27ff3-561f-7019-b456-5f646ac165b5",
+  "v": 1,
+  "verb": "approve"
+}

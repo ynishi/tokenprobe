@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797448148754,
+  "expires": null,
+  "frame": [
+    {
+      "address": "639b07109bab6c6ee8d7a6d788fcd7f1ce9d65b0",
+      "hash": "sha256:e9174550efba9c3b45511319821e883822fc62d6fe2c6dff305b76c56656aefc",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "88"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27e66-854e-70bf-827f-4aaf877c279c"
+    },
+    {
+      "address": "508bd5f6b0d6e3a885f06f40c413cadad44a4a08",
+      "hash": "sha256:101587588e1adaeee3eeb6dc6d0d0f313fba6995d1e74e402cbc84a9c0edca62",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "91"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27ff3-561f-7019-b456-5f646ac165b5"
+    }
+  ],
+  "id": "01a28042-2756-7211-a5fe-5e7f7dc15ac8",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The word as ADR-91 extends it: a sorted entry also names the commits counted as linked to its run.",
+  "revision": "a99e6b62ac4a2a2a5531991319038b3772c36378",
+  "seen": "sha256:a2f87f55cdb9b8456a784342ddfa85136462aa991c869b49bd71d16b60a1b641",
+  "seen_address": "2e681522216621c46b7819ad5011a31e74a8242d",
+  "subject": "01a27e66-854e-70bf-827f-4ab1d5a9fd86",
+  "v": 1,
+  "verb": "approve"
+}
