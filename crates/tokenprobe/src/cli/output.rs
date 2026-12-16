@@ -82,6 +82,11 @@
 //!   [`CallCost`] says (`CallCostOutput`), with the table of every computed
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
+//! - The time of a call is written by one function, `time_observed`, in an
+//!   export and in the sorted entries alike: RFC 3339 in UTC through
+//!   [`tokenprobe::infra::rfc3339::time_text`], with the sentence of
+//!   `Conventions` in the header, so the two documents write the same text for
+//!   the same call.
 
 mod classes;
 mod correct;
@@ -104,13 +109,14 @@ use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
 use tokenprobe::domain::reconcile::Reconciliation;
+use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
     ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
 use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::claude_code::HookSettings;
-use tokenprobe::infra::rfc3339::date_text;
+use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
 
 use super::args::HOOK;
@@ -126,8 +132,8 @@ pub(crate) use outcomes::OutcomesOutput;
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
 
 /// The version of every document that has not a version of its own: `classes`,
-/// `outcomes` and `links` are version 2 (each in its own module), and the
-/// sorted entries have theirs.
+/// `outcomes` and `links` are version 2 (each in its own module), the export
+/// is version 2 too (`EXPORT_VERSION`), and the sorted entries have theirs.
 const VERSION: u8 = 1;
 
 /// The sentence every report carries about cost.
@@ -1433,8 +1439,16 @@ impl ReconcileOutput {
 /// The name of the form of the lines of an export, which its header carries.
 const EXPORT_FORMAT: &str = "tokenprobe.calls";
 
+/// The version of the document `tokenprobe.calls`, which is the export. It is
+/// 2 because the time of a call went from nanoseconds in a string to RFC 3339
+/// (ADR-90).
+const EXPORT_VERSION: u8 = 2;
+
 /// What the header says of the tokens of every call that follows (REQ-5).
 const INPUT_CONVENTION: &str = "excludes cache reads and cache writes";
+
+/// What the header says of every time that follows.
+const TIME_CONVENTION: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
 
 /// The `kind` of the first line of an export.
 const HEADER_KIND: &str = "header";
@@ -1446,7 +1460,8 @@ const CALL_KIND: &str = "call";
 const END_KIND: &str = "end";
 
 /// The first line of an export: the version of the whole document, what the
-/// lines are, what the tokens mean and whether a cost was computed.
+/// lines are, what the tokens and the times mean and whether a cost was
+/// computed.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ExportHeader {
     v: u8,
@@ -1466,10 +1481,24 @@ struct LedgerRule {
     from: Source,
 }
 
-/// What the tokens of every call of an export mean.
+/// What the tokens and the time of every call mean: the conventions an export's
+/// header states, and the sorted entries' header states as well (flattened into
+/// theirs). The names `input` and `time` and their sentences are written here
+/// and nowhere else.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Conventions {
     input: &'static str,
+    time: &'static str,
+}
+
+impl Conventions {
+    /// The conventions of a line of a call.
+    fn of_calls() -> Self {
+        Self {
+            input: INPUT_CONVENTION,
+            time: TIME_CONVENTION,
+        }
+    }
 }
 
 impl ExportHeader {
@@ -1477,14 +1506,12 @@ impl ExportHeader {
     /// the location that `from` decided, priced as `pricing` says.
     pub(crate) fn new(from: Source, session: Option<&SessionId>, pricing: &Pricing<'_>) -> Self {
         Self {
-            v: VERSION,
+            v: EXPORT_VERSION,
             kind: HEADER_KIND,
             format: EXPORT_FORMAT,
             ledger: LedgerRule { from },
             session: session.map(|id| id.as_str().to_owned()),
-            conventions: Conventions {
-                input: INPUT_CONVENTION,
-            },
+            conventions: Conventions::of_calls(),
             cost: CostOutput {
                 computed: ComputedStatus::of_pricing(pricing),
                 notice: NOTICE,
@@ -1504,22 +1531,42 @@ struct Observed<T> {
 
 impl<T> Observed<T> {
     /// What the core's [`Measured`] says, with `make` writing a value that is
-    /// there.
-    fn of<V>(
-        measured: &Measured<V>,
-        make: impl FnOnce(&V) -> Result<T, TotalsError>,
-    ) -> Result<Self, TotalsError> {
-        Ok(match measured {
+    /// there. This is the one place a `Measured` is turned into the pair, and
+    /// the one that names the reason of an absent value in a pair
+    /// ([`AbsentName::of`]).
+    fn from_measured<V>(measured: &Measured<V>, make: impl FnOnce(&V) -> T) -> Self {
+        match measured {
             Measured::Present(value) => Self {
-                value: Some(make(value)?),
+                value: Some(make(value)),
                 absent_reason: None,
             },
             Measured::Absent(reason) => Self {
                 value: None,
                 absent_reason: Some(AbsentName::of(*reason)),
             },
+        }
+    }
+
+    /// What [`Observed::from_measured`] makes, for a `make` that can fail: the
+    /// pair is the same, and the failure of `make` is the failure of the
+    /// whole.
+    fn of<V>(
+        measured: &Measured<V>,
+        make: impl FnOnce(&V) -> Result<T, TotalsError>,
+    ) -> Result<Self, TotalsError> {
+        let observed = Observed::from_measured(measured, make);
+        Ok(Self {
+            value: observed.value.transpose()?,
+            absent_reason: observed.absent_reason,
         })
     }
+}
+
+/// The time of a call as the lines of a call write it, in an export and in the
+/// sorted entries: RFC 3339 in UTC, or why it is absent. The form is the one the
+/// header's `conventions.time` says ([`Conventions`]).
+fn time_observed(time: &Measured<Timestamp>) -> Observed<String> {
+    Observed::from_measured(time, |at| time_text(*at))
 }
 
 /// What a table made of a call, as the core's [`CallCost`] says it: `state`
@@ -1619,8 +1666,9 @@ pub(crate) struct ExportCall {
 
 impl ExportCall {
     /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
-    /// written as the nanoseconds since the Unix epoch in a string, so that a
-    /// reader whose numbers are floats loses none of them.
+    /// written as RFC 3339 in UTC, the form the header's `conventions.time`
+    /// states and the text the sorted entries write for the same call
+    /// (`time_observed`); every nanosecond of it is in the fraction.
     pub(crate) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
         Ok(Self {
             kind: CALL_KIND,
@@ -1628,9 +1676,7 @@ impl ExportCall {
             session: call.session().as_str().to_owned(),
             run: RunName::of(call.run()),
             model: call.model().as_str().to_owned(),
-            occurred_at: Observed::of(call.occurred_at(), |time| {
-                Ok(time.as_unix_nanos().to_string())
-            })?,
+            occurred_at: time_observed(call.occurred_at()),
             prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
             presence: PresenceName::of(call.presence()),
             tokens: Observed::of(call.tokens(), TokenValue::of)?,
@@ -3079,7 +3125,7 @@ open connections: cut short";
             session: "s1".to_owned(),
             run: main_run(),
             model: "example-model-small".to_owned(),
-            occurred_at: present("1767225600000000000".to_owned()),
+            occurred_at: present("2026-01-01T00:00:00Z".to_owned()),
             prompt: present("p1".to_owned()),
             presence: PresenceName(Presence::Both),
             tokens: Observed {
@@ -3118,14 +3164,15 @@ open connections: cut short";
     }
 
     #[test]
-    fn the_header_of_an_export_says_the_version_the_form_the_tokens_and_the_cost() {
+    fn the_header_of_an_export_says_the_version_the_form_the_tokens_the_times_and_the_cost() {
         let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
         assert_eq!(
             serde_json::to_string(&without).expect("serializes"),
             concat!(
-                r#"{"v":1,"kind":"header","format":"tokenprobe.calls","#,
+                r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"argument"},"session":null,"#,
-                r#""conventions":{"input":"excludes cache reads and cache writes"},"#,
+                r#""conventions":{"input":"excludes cache reads and cache writes","#,
+                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
                 r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
             )
@@ -3136,9 +3183,10 @@ open connections: cut short";
         assert_eq!(
             serde_json::to_string(&with).expect("serializes"),
             concat!(
-                r#"{"v":1,"kind":"header","format":"tokenprobe.calls","#,
+                r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"environment"},"session":"s1","#,
-                r#""conventions":{"input":"excludes cache reads and cache writes"},"#,
+                r#""conventions":{"input":"excludes cache reads and cache writes","#,
+                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
                 r#""cost":{"computed":{"state":"computed"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
             )
@@ -3150,7 +3198,7 @@ open connections: cut short";
         let expected = concat!(
             r#"{"kind":"call","request_id":"req_ex01","session":"s1","run":{"kind":"main"},"#,
             r#""model":"example-model-small","#,
-            r#""occurred_at":{"value":"1767225600000000000","absent_reason":null},"#,
+            r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
             r#""prompt":{"value":"p1","absent_reason":null},"presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
@@ -3183,6 +3231,69 @@ open connections: cut short";
         assert_eq!(
             serde_json::to_string(&a_call_with_absent_values()).expect("serializes"),
             expected
+        );
+    }
+
+    #[test]
+    fn a_measured_is_turned_into_the_pair_in_one_place_and_of_gives_the_same_pair() {
+        let present_time = Measured::Present(Timestamp::from_unix_nanos(1_767_225_600_000_000_000));
+        let absent_time: Measured<Timestamp> = Measured::Absent(AbsentReason::NotCarried);
+        for measured in [&present_time, &absent_time] {
+            let infallible = Observed::from_measured(measured, |at| at.as_unix_nanos());
+            let fallible = Observed::of(measured, |at| Ok(at.as_unix_nanos())).expect("makes");
+            assert_eq!(infallible, fallible);
+        }
+        let absent = Observed::from_measured(&absent_time, |at| at.as_unix_nanos());
+        assert_eq!(absent.value, None);
+        assert_eq!(
+            absent.absent_reason,
+            Some(AbsentName::of(AbsentReason::NotCarried))
+        );
+        let present = Observed::from_measured(&present_time, |at| at.as_unix_nanos());
+        assert_eq!(present.value, Some(1_767_225_600_000_000_000));
+        assert_eq!(present.absent_reason, None);
+    }
+
+    /// A call that only an event observed, at `nanos`, as the core makes one.
+    fn a_call_at(nanos: i64) -> Call {
+        use tokenprobe::app::ports::IdSource;
+        use tokenprobe::domain::attributes::Attributes;
+        use tokenprobe::domain::call::{Calls, Received};
+        use tokenprobe::domain::ids::{ModelId, RequestId};
+        use tokenprobe::domain::observation::{Fact, Observation, ObservationKey};
+        use tokenprobe::infra::ids::UuidV7Ids;
+        let fact = Fact::new(
+            ObservationKey::Event(RequestId::try_from("req_ex03").expect("valid")),
+            SessionId::try_from("s1").expect("valid session id"),
+            RunRef::Main,
+            Measured::Absent(AbsentReason::NotCarried),
+            ModelId::try_from("example-model-small").expect("valid"),
+            Measured::Present(Timestamp::from_unix_nanos(nanos)),
+            TokenCounts::new(1, 1, 1, 1),
+            Measured::Absent(AbsentReason::NotCarried),
+            Measured::Absent(AbsentReason::NotCarried),
+            Attributes::new(Vec::new()).expect("no name"),
+        );
+        let observation = Observation::new(UuidV7Ids.next(), fact);
+        let calls = Calls::from_evidence(
+            vec![Received::new(observation, |_| EventKind::NotStated)],
+            Vec::new(),
+        )
+        .expect("one call");
+        calls.iter().next().expect("the call").clone()
+    }
+
+    #[test]
+    fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
+        let line =
+            |nanos| ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line");
+        assert_eq!(
+            line(1_767_225_600_000_000_001).occurred_at.value.as_deref(),
+            Some("2026-01-01T00:00:00.000000001Z")
+        );
+        assert_eq!(
+            line(1_767_225_600_000_000_000).occurred_at.value.as_deref(),
+            Some("2026-01-01T00:00:00Z")
         );
     }
 

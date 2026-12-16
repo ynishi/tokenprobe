@@ -522,6 +522,7 @@ fn the_values_of_a_call_are_those_of_an_export_and_the_time_is_rfc_3339() {
             "run",
             "model",
             "prompt",
+            "occurred_at",
             "presence",
             "tokens",
             "cache_write_split",
@@ -531,36 +532,34 @@ fn the_values_of_a_call_are_those_of_an_export_and_the_time_is_rfc_3339() {
         ] {
             assert_eq!(line[member], call[member], "{request} {member}");
         }
-        // The time is the same instant, written as a time and not as a number.
+        // The time is the same text in both documents: RFC 3339 in UTC, or the
+        // reason it is absent.
         let written = &line["occurred_at"];
-        let nanos = &call["occurred_at"];
-        assert_eq!(
-            written["absent_reason"], nanos["absent_reason"],
-            "{request}"
-        );
         match written["value"].as_str() {
             Some(text) => {
                 with_a_time += 1;
-                let at = parse_time(text).expect("an RFC 3339 time");
+                parse_time(text).expect("an RFC 3339 time");
                 assert!(text.ends_with('Z'), "{text}");
-                assert_eq!(
-                    nanos["value"].as_str(),
-                    Some(at.as_unix_nanos().to_string().as_str()),
-                    "{request}"
-                );
             }
-            None => {
-                assert_eq!(nanos["value"], Value::Null, "{request}");
-                assert!(written["absent_reason"].is_string(), "{request}");
-            }
+            None => assert!(written["absent_reason"].is_string(), "{request}"),
         }
     }
     assert!(with_a_time > 0);
-    // What the header says of the time.
+    // What the headers say of the time: the same sentence, in both.
     assert!(
         sorted.header["conventions"]["time"]
             .as_str()
             .is_some_and(|text| text.starts_with("RFC 3339"))
+    );
+    let export_header: Value =
+        serde_json::from_str(exported.stdout.lines().next().expect("a header")).expect("JSON");
+    assert_eq!(
+        export_header["conventions"]["time"],
+        sorted.header["conventions"]["time"]
+    );
+    assert_eq!(
+        export_header["conventions"]["input"],
+        sorted.header["conventions"]["input"]
     );
     assert!(
         sorted.header["conventions"]["not_observed"]

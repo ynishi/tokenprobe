@@ -220,7 +220,7 @@ fn whole(run: &Run) -> Export {
     let end = values.pop().expect("an end line");
     let header = values.remove(0);
     assert_eq!(header["kind"], "header");
-    assert_eq!(header["v"], 1);
+    assert_eq!(header["v"], 2);
     for call in &values {
         assert_eq!(call["kind"], "call");
     }
@@ -292,6 +292,13 @@ const NESTED: [(u64, [u64; 4], [u64; 2], &str); 4] = [
     ),
 ];
 
+/// The time of a call of the nested case as an export writes it: RFC 3339 in
+/// UTC, a whole second, in the minute 04:00 of the 2nd of December 2026, the
+/// second being the distance of `second` from 04:00:00.
+fn nested_time(second: u64) -> String {
+    format!("2026-12-02T04:00:{:02}Z", second - 1_796_184_000)
+}
+
 fn nested_run(index: usize) -> Value {
     match index {
         0 => json!({"kind": "main"}),
@@ -354,10 +361,7 @@ fn assert_nested_calls_from_records(calls: &[Value]) {
         assert_eq!(call["session"], NESTED_SESSION);
         assert_eq!(call["run"], nested_run(index));
         assert_eq!(call["model"], "model-a");
-        assert_eq!(
-            call["occurred_at"],
-            there(json!(format!("{second}000000000")))
-        );
+        assert_eq!(call["occurred_at"], there(json!(nested_time(second))));
         assert_eq!(call["prompt"], there(json!(NESTED_PROMPT)));
         assert_eq!(call["presence"], "transcript_only");
         assert_eq!(call["tokens"], there(token_value(tokens)));
@@ -383,7 +387,7 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
     assert_eq!(export.calls.len(), 4);
     assert_eq!(export.end, end_of(4));
     // The lines are the header, the four calls and the end, in that order.
-    assert!(export.lines[0].starts_with(r#"{"v":1,"kind":"header","#));
+    assert!(export.lines[0].starts_with(r#"{"v":2,"kind":"header","#));
     for line in &export.lines[1..5] {
         assert!(
             line.starts_with(r#"{"kind":"call","request_id":"#),
@@ -415,19 +419,22 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
 }
 
 #[test]
-fn the_header_says_the_version_the_form_the_tokens_and_that_no_cost_was_computed() {
+fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_no_cost_was_computed() {
     let ledger = imported("header", "nested");
 
     let export = whole(&export(&ledger, &[]));
     assert_eq!(
         export.header,
         json!({
-            "v": 1,
+            "v": 2,
             "kind": "header",
             "format": "tokenprobe.calls",
             "ledger": {"from": "argument"},
             "session": null,
-            "conventions": {"input": "excludes cache reads and cache writes"},
+            "conventions": {
+                "input": "excludes cache reads and cache writes",
+                "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"
+            },
             "cost": {
                 "computed": {"state": "not_computed", "reason": "no price table"},
                 "notice": NOTICE
@@ -528,9 +535,11 @@ fn a_value_that_is_absent_is_null_with_its_reason_and_never_0() {
     );
     assert_eq!(export.calls[1]["cache_write_split"], absent("not_carried"));
     assert_eq!(export.calls[1]["tokens"], there(token_value([1, 2, 3, 40])));
+    // 1796205602 seconds after the epoch: 10:00:02 UTC on the 2nd of December
+    // 2026, a whole second, so no fraction.
     assert_eq!(
         export.calls[1]["occurred_at"],
-        there(json!("1796205602000000000"))
+        there(json!("2026-12-02T10:00:02Z"))
     );
     assert_eq!(export.calls[2]["occurred_at"], absent("not_carried"));
     // A value that is absent is written as `null` with a reason; the member of
