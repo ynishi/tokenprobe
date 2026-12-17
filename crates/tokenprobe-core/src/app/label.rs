@@ -8,10 +8,11 @@
 //!          AdmittedLabel::of(session, text, made_at, calls, labels)
 //!            Err(refused) ───> LabelError::Refused          nothing is written
 //!            Ok(admitted)
-//!              put_label  Created ───────────────> read back ─> Kept
+//!              put_label  Created ───────────────> read back ─> KeepOutcome::of(Kept::New, kept)
 //!                         Exists(kept) ─ admitted.against(&kept)
-//!                            Ok ──> AlreadyKept(kept)
+//!                            Ok ──> KeepOutcome::of(Kept::Already, kept)
 //!                            Err ─> LabelError::Refused(RecordedAtOnce)
+//!              (the branch on the put is `app::kept::keep_once`)
 //! ```
 //!
 //! Invariants:
@@ -35,9 +36,10 @@
 use std::collections::BTreeSet;
 
 use crate::app::calls::{ReadError, calls};
+use crate::app::kept::{KeepOutcome, keep_once};
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, DifferingLog, FactStore, KindReader, LabelStore, PutOutcome,
-    Scope, StoreError,
+    AdapterId, Clock, ClockError, DifferingLog, FactStore, KindReader, LabelStore, Scope,
+    StoreError,
 };
 use crate::domain::ids::SessionId;
 use crate::domain::label::{
@@ -59,16 +61,6 @@ pub struct LabelPorts<'a> {
     pub clock: &'a dyn Clock,
     /// The adapter the label is kept as.
     pub adapter: &'a AdapterId,
-}
-
-/// What giving a label came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LabelOutcome {
-    /// The label is kept, as the next of its session's chain.
-    Kept(KeptLabel),
-    /// Another command kept the same label after the same one first: that one is
-    /// the label, and nothing was written.
-    AlreadyKept(KeptLabel),
 }
 
 /// Why the labels could not be read.
@@ -157,26 +149,25 @@ pub fn label(
     session: SessionId,
     text: LabelText,
     ports: &LabelPorts<'_>,
-) -> Result<LabelOutcome, LabelError> {
+) -> Result<KeepOutcome<KeptLabel>, LabelError> {
     let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
     let (labels, _) = read_labels(ports.labels)?;
     let made_at = ports.clock.now()?;
     let admitted = AdmittedLabel::of(session, text, made_at, &every_call, &labels)?;
-    match ports.labels.put_label(&admitted, ports.adapter)? {
-        PutOutcome::Created => {
+    let put = ports.labels.put_label(&admitted, ports.adapter)?;
+    keep_once(
+        put,
+        || {
             let (now, _) = read_labels(ports.labels).map_err(LabelError::KeptUnread)?;
             let wanted = admitted.label();
             now.chain(wanted.session())
                 .iter()
                 .find(|kept| kept.label().after() == wanted.after())
-                .map(|kept| LabelOutcome::Kept(kept.clone()))
+                .cloned()
                 .ok_or(LabelError::Lost)
-        }
-        PutOutcome::Exists(kept) => {
-            admitted.against(&kept)?;
-            Ok(LabelOutcome::AlreadyKept(kept))
-        }
-    }
+        },
+        |found| admitted.against(found).map_err(LabelError::from),
+    )
 }
 
 #[cfg(test)]
@@ -185,6 +176,7 @@ mod tests {
     use crate::app::fakes::{
         CountingClock, FakeDiffering, FakeKinds, FakeLabelStore, FakeStore, FixedClock,
     };
+    use crate::app::kept::Kept;
     use crate::app::ports::{Envelope, KindSource, ProviderVersion};
     use crate::domain::label::{LabelKey, SessionLabel};
     use crate::domain::observation::fixtures::FactSpec;
@@ -236,11 +228,9 @@ mod tests {
             adapter: &adapter,
         };
         let first = label(session("s1"), text("feature"), &ports).expect("kept");
-        assert!(matches!(first, LabelOutcome::Kept(_)));
+        assert_eq!(first.kept(), Kept::New);
         let second = label(session("s1"), text("fix"), &ports).expect("kept");
-        let LabelOutcome::Kept(second) = second else {
-            panic!("kept");
-        };
+        let second = record_of(second);
         assert!(second.label().after().is_some());
         let (now, damaged) = read_labels(&labels).expect("read");
         assert!(damaged.is_empty());
@@ -279,7 +269,7 @@ mod tests {
         clock: &dyn Clock,
         session_id: &str,
         word: &str,
-    ) -> Result<LabelOutcome, LabelError> {
+    ) -> Result<KeepOutcome<KeptLabel>, LabelError> {
         let store = store_with_session("s1");
         let differing = FakeDiffering::default();
         let kinds = kinds();
@@ -299,6 +289,19 @@ mod tests {
         FixedClock(Ok(Timestamp::from_unix_nanos(5)))
     }
 
+    /// The outcome of a label kept already by another command: the one place a
+    /// test builds it.
+    fn kept_already(kept: KeptLabel) -> KeepOutcome<KeptLabel> {
+        KeepOutcome::of(Kept::Already, kept)
+    }
+
+    /// The label of an outcome that kept it new, or a panic that says what it
+    /// was instead.
+    fn record_of(outcome: KeepOutcome<KeptLabel>) -> KeptLabel {
+        assert_eq!(outcome.kept(), Kept::New);
+        outcome.into_record()
+    }
+
     /// A label of `s1` after nothing, kept under the key made of `n`.
     fn kept_of(n: u8, word: &str) -> KeptLabel {
         KeptLabel::new(
@@ -316,9 +319,7 @@ mod tests {
     fn the_label_written_is_the_one_read_back_with_the_time_the_clock_said() {
         let labels = FakeLabelStore::default();
         let outcome = run_with(&labels, &clock(), "s1", "feature").expect("kept");
-        let LabelOutcome::Kept(kept) = outcome else {
-            panic!("not kept: {outcome:?}");
-        };
+        let kept = record_of(outcome);
         assert_eq!(kept.label().after(), None);
         assert_eq!(kept.label().text(), &text("feature"));
         assert_eq!(kept.label().made_at(), Timestamp::from_unix_nanos(5));
@@ -333,7 +334,7 @@ mod tests {
         let ahead = kept_of(9, "feature");
         let labels = FakeLabelStore::racing(ahead.clone());
         let same = run_with(&labels, &clock(), "s1", "feature").expect("same");
-        assert_eq!(same, LabelOutcome::AlreadyKept(ahead.clone()));
+        assert_eq!(same, kept_already(ahead.clone()));
         assert_eq!(labels.kept(), vec![ahead.clone()]);
 
         let labels = FakeLabelStore::racing(ahead.clone());
@@ -353,9 +354,7 @@ mod tests {
 
         // Run again, the label follows the one kept first.
         let next = run_with(&labels, &clock(), "s1", "fix").expect("kept");
-        let LabelOutcome::Kept(next) = next else {
-            panic!("not kept: {next:?}");
-        };
+        let next = record_of(next);
         assert_eq!(next.label().after(), Some(ahead.key()));
     }
 

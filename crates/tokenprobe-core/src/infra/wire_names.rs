@@ -1,7 +1,9 @@
 //! The names under which the core's kinds are written to the outside.
 //!
 //! A kind of finding, a reason a value is absent, a reason a call is unpriced
-//! and the others are enums of the domain. When a program writes them for
+//! and the others are enums of the domain; how a label or a correction was kept
+//! is the result of a use case that a command writes
+//! ([`crate::app::kept::Kept`]). When a program writes them for
 //! another program to read, each has one name, and every output takes it from
 //! here: the member of a JSON document, the value of a field, a key of an
 //! attribute. A name is machine-readable and stable; what a person reads
@@ -9,7 +11,7 @@
 //! kept here.
 //!
 //! ```text
-//! domain kind --exhaustive match--> &'static str --> an output
+//! domain kind or use-case result --exhaustive match--> &'static str --> an output
 //!
 //! finding            FindingKind     absent             AbsentReason
 //! presence           Presence        call_field         CallField
@@ -32,6 +34,7 @@
 //! run_place          RunPlace        share              Share
 //! share_slot         ShareSlot       distrust           Distrust
 //! baseline           Baseline
+//! kept               Kept
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -41,8 +44,8 @@
 //! Invariants:
 //!
 //! - Every function is an exhaustive `match` on the kind, so a kind the domain
-//!   adds does not compile until it is named here, and no output keeps a name of
-//!   its own for a kind.
+//!   or a use case adds does not compile until it is named here, and no output
+//!   keeps a name of its own for a kind.
 //! - A name is the same wherever it is written: the name of a kind in a member
 //!   of one document is its name in a value of another.
 //! - The names of one kind differ from each other.
@@ -50,6 +53,7 @@
 //! The shape of what is written around a name (the object of a run, the order
 //! of the members) belongs to the output that writes it.
 
+use crate::app::kept::Kept;
 use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
 use crate::domain::classify::{RunPlace, Share, ShareSlot};
 use crate::domain::cost::Currency;
@@ -429,6 +433,15 @@ pub const fn distrust(reason: &Distrust) -> &'static str {
 pub const fn baseline(baseline: Baseline) -> &'static str {
     match baseline {
         Baseline::NotKept => "not_kept",
+    }
+}
+
+/// The name of how a record of a chain was kept: the value of the member `kept`
+/// of `label` and `correct`.
+pub const fn kept(kept: Kept) -> &'static str {
+    match kept {
+        Kept::New => "new",
+        Kept::Already => "already",
     }
 }
 
@@ -1188,6 +1201,13 @@ mod tests {
         ];
         assert_eq!(answers, ["holds", "does_not_hold", "unreadable", "off"]);
         assert!(all_distinct(&answers));
+    }
+
+    #[test]
+    fn how_a_record_was_kept_is_named_and_the_names_differ() {
+        let names = [kept(Kept::New), kept(Kept::Already)];
+        assert_eq!(names, ["new", "already"]);
+        assert!(all_distinct(&names));
     }
 
     #[test]

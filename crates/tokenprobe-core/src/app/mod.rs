@@ -56,6 +56,8 @@
 //! - [`label`]: give a session a word for its kind of work, as a label that
 //!   follows the last label of the session, and read the labels back as one
 //!   chain for each session ([`ports::LabelStore`]).
+//! - [`kept`]: what keeping a record of a chain once came to, for [`label`] and
+//!   [`correction`].
 //! - [`classes`]: read every observation and label and hand the calls of the
 //!   range, the agents' names their facts carry ([`ports::TraitReader`]) and the
 //!   labels, with a set of rules, to
@@ -75,6 +77,7 @@ pub mod hook;
 pub mod import;
 pub mod ingest;
 mod intake;
+pub mod kept;
 pub mod label;
 pub mod links;
 pub mod measure;

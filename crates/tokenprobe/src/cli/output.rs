@@ -109,6 +109,7 @@ mod sorted;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokenprobe::app::import::ImportReport;
+use tokenprobe::app::kept::Kept;
 use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::call::{
     Bearing, Call, Finding, FindingCounts, FindingKind, Presence, SameResponse, Standing,
@@ -1134,6 +1135,27 @@ struct PresenceName(Presence);
 impl Serialize for PresenceName {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(wire_names::presence(self.0))
+    }
+}
+
+/// How a record was kept, written as `wire_names::kept` names it, and said in the
+/// text as `<what> kept` or `<what> already kept`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeptName(Kept);
+
+impl Serialize for KeptName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::kept(self.0))
+    }
+}
+
+impl KeptName {
+    /// The words of the text.
+    fn said(self, what: &str) -> String {
+        match self.0 {
+            Kept::New => format!("{what} kept"),
+            Kept::Already => format!("{what} already kept"),
+        }
     }
 }
 

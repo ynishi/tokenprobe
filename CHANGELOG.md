@@ -47,6 +47,8 @@ and this project adheres to
   - `NonEmpty::first`: the first element, which always exists.
   - `domain::measure::unsettled_parts`: the parts whose runs a measure counts
     as not settled (ADR-82), in the order of `OutcomePart::ALL`.
+  - `app::kept`: `KeepOutcome<T>` and `Kept`, what keeping a record of a chain
+    once came to; `infra::wire_names::kept`, the names `new` and `already`.
 
 ### Changed
 
@@ -109,6 +111,17 @@ and this project adheres to
     `domain::classed`.
   - `OutcomeAccount::part_of` returns an `Option`: none for a run with no call
     in the range, which it no longer reads as `OutcomePart::NoLink`.
+  - `app::label::label`, `app::correction::correct`,
+    `infra::ledger::Ledger::label` and `Ledger::correct` return
+    `app::kept::KeepOutcome<KeptLabel>` and `KeepOutcome<KeptCorrection>`: the
+    record kept, and whether it was kept new or already kept (`Kept`). The
+    output of `tokenprobe label` and `tokenprobe correct` does not change, and
+    no version is raised.
+
+### Removed
+
+- `tokenprobe-core`: `app::label::LabelOutcome` and
+  `app::correction::CorrectOutcome`, replaced by `app::kept::KeepOutcome`.
 
 ### Fixed
 

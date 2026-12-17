@@ -86,13 +86,12 @@ use crate::app::classed_outcomes::{
     ClassedPorts, ReadClassedError, ReadClassedOutcomes, classed_outcomes,
 };
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
-use crate::app::correction::{CorrectError, CorrectOutcome, CorrectPorts, correct};
+use crate::app::correction::{CorrectError, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
 use crate::app::import::{ImportError, ImportReport, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
-use crate::app::label::{
-    LabelError, LabelOutcome, LabelPorts, ReadLabelsError, label, read_labels,
-};
+use crate::app::kept::KeepOutcome;
+use crate::app::label::{LabelError, LabelPorts, ReadLabelsError, label, read_labels};
 use crate::app::links::{ReadLinks, ReadLinksError, links};
 use crate::app::measure::{MeasurePorts, ReadMeasure, ReadMeasureError, measure};
 use crate::app::outcomes::{OutcomePorts, ReadOutcomes, ReadOutcomesError, outcomes};
@@ -102,8 +101,8 @@ use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
 use crate::domain::ids::SessionId;
-use crate::domain::label::{LabelText, Labels};
-use crate::domain::link::correction::Proposal;
+use crate::domain::label::{KeptLabel, LabelText, Labels};
+use crate::domain::link::correction::{KeptCorrection, Proposal};
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::Definition;
@@ -396,7 +395,7 @@ impl Ledger {
     /// not, as a fact that follows the last correction of the commit. Nothing is
     /// changed or removed; a correction the ledger does not accept writes
     /// nothing.
-    pub fn correct(&self, proposal: Proposal) -> Result<CorrectOutcome, CorrectError> {
+    pub fn correct(&self, proposal: Proposal) -> Result<KeepOutcome<KeptCorrection>, CorrectError> {
         correct(
             proposal,
             &CorrectPorts {
@@ -414,7 +413,11 @@ impl Ledger {
     /// Gives `session` the label `text`, after the last label of the session.
     /// Nothing is changed or removed; a label the ledger does not accept writes
     /// nothing.
-    pub fn label(&self, session: SessionId, text: LabelText) -> Result<LabelOutcome, LabelError> {
+    pub fn label(
+        &self,
+        session: SessionId,
+        text: LabelText,
+    ) -> Result<KeepOutcome<KeptLabel>, LabelError> {
         label(
             session,
             text,
