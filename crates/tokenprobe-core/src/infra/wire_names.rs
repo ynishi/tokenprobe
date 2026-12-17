@@ -14,14 +14,14 @@
 //! domain kind or use-case result --exhaustive match--> &'static str --> an output
 //!
 //! finding            FindingKind     absent             AbsentReason
-//! presence           Presence        call_field         CallField
+//! presence           ObservedBy      call_field         CallField
 //! run_kind           RunRef          parent_kind        Parent
 //! unpriced           UnpricedKind    currency           Currency
 //! call_cost_state    CallCost        scope_cost_state   ScopeCost
 //! pricing_state      Pricing         standing           Standing
 //! same_response      SameResponse    call_kind          CallKind
 //! evidence           Evidence        strength           Strength
-//! evidence_policy    EvidencePolicy  unlinked_reason    UnlinkedReason
+//! row_evidence       ConditionKind   unlinked_reason    UnlinkedReason
 //! short_reason       ShortReason     unread             Unread
 //! run_part           RunPart         followed           Followed
 //! sighting_field     SightingField   seen_place         SeenPlace
@@ -34,7 +34,9 @@
 //! run_place          RunPlace        share              Share
 //! share_slot         ShareSlot       distrust           Distrust
 //! baseline           Baseline        unlinked_run       UnlinkedRun
-//! kept               Kept
+//! kept               Kept            kind_place         KindPlace
+//! kind_slot          KindSlot        run_kind_of        RunKind
+//! unit_kind          UnitKind        made_by            MadeBy
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -49,17 +51,24 @@
 //! - A name is the same wherever it is written: the name of a kind in a member
 //!   of one document is its name in a value of another.
 //! - The names of one kind differ from each other.
+//! - The names of the places of the axis of kinds that are not a kind are the
+//!   domain's ([`NotAKind::name`]), because a kind's name is refused when it is
+//!   one (ADR-100); every place of the axis is named through [`kind_place`],
+//!   which the three functions that read a place type call.
 //!
 //! The shape of what is written around a name (the object of a run, the order
 //! of the members) belongs to the output that writes it.
 
 use crate::app::kept::Kept;
-use crate::domain::call::{CallField, FindingKind, Presence, SameResponse, Standing};
-use crate::domain::classify::{RunPlace, Share, ShareSlot};
+use crate::domain::call::{CallField, FindingKind, ObservedBy, SameResponse, Standing};
+use crate::domain::classed::UnitKind;
+use crate::domain::classify::{
+    ClassRules, KindName, KindPlace, KindSlot, NotAKind, RunKind, RunPlace, Share, ShareSlot,
+};
 use crate::domain::cost::Currency;
 use crate::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use crate::domain::kind::{CallKind, EventKind};
-use crate::domain::link::correction::{Says, Unlinking};
+use crate::domain::link::correction::{MadeBy, Says, Unlinking};
 use crate::domain::link::evidence::{Evidence, Strength};
 use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
 use crate::domain::link::replacement::{Followed, Stop};
@@ -69,8 +78,8 @@ use crate::domain::measure::{Baseline, Distrust};
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
-    Answer, Basis, Condition, OutcomePart, OutcomeState, PullRequestState, RunOutcome,
-    UnknownReason,
+    Answer, Basis, Condition, ConditionKind, OutcomePart, OutcomeState, PullRequestState,
+    RunOutcome, UnknownReason,
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::totals::ScopeCost;
@@ -132,11 +141,11 @@ pub const fn absent(reason: AbsentReason) -> &'static str {
 }
 
 /// The name of which paths observed a call.
-pub const fn presence(presence: Presence) -> &'static str {
-    match presence {
-        Presence::EventOnly => "event_only",
-        Presence::TranscriptOnly => "transcript_only",
-        Presence::Both => "both",
+pub const fn presence(observed_by: ObservedBy) -> &'static str {
+    match observed_by {
+        ObservedBy::EventOnly => "event_only",
+        ObservedBy::TranscriptOnly => "transcript_only",
+        ObservedBy::Both => "both",
     }
 }
 
@@ -186,12 +195,14 @@ pub const fn seen_place(place: &SeenPlace) -> &'static str {
     .name()
 }
 
-/// The name of the kind of a run's parent: the main run, or an agent.
+/// The name of the kind of a run's parent: the main run, or an agent. It is the
+/// name [`run_kind`] gives the run that is the parent.
 pub const fn parent_kind(parent: &Parent) -> &'static str {
     match parent {
-        Parent::Main => "main",
-        Parent::Agent(_) => "agent",
+        Parent::Main => PlaceKind::Main,
+        Parent::Agent(_) => PlaceKind::Agent,
     }
+    .name()
 }
 
 /// The name of the reason a call is unpriced.
@@ -228,14 +239,6 @@ pub const fn strength(strength: Strength) -> &'static str {
     match strength {
         Strength::Record => "record",
         Strength::Estimate => "estimate",
-    }
-}
-
-/// The name of whether estimates count: what a document says its evidence is.
-pub const fn evidence_policy(policy: EvidencePolicy) -> &'static str {
-    match policy {
-        EvidencePolicy::RecordsOnly => "records_only",
-        EvidencePolicy::WithEstimates => "with_estimates",
     }
 }
 
@@ -285,13 +288,19 @@ pub const fn outcome_state(state: OutcomeState) -> &'static str {
     }
 }
 
+/// The name of a kind of evidence a row asks about, as a definition's file
+/// writes it.
+pub const fn row_evidence(kind: ConditionKind) -> &'static str {
+    match kind {
+        ConditionKind::Reachable => "reachable",
+        ConditionKind::Reverted => "reverted",
+        ConditionKind::PullRequest => "pull_request",
+    }
+}
+
 /// The name of a row's kind of evidence, as a definition's file writes it.
 pub const fn condition_kind(condition: &Condition) -> &'static str {
-    match condition {
-        Condition::Reachable(_) => "reachable",
-        Condition::Reverted(_) => "reverted",
-        Condition::PullRequest(_) => "pull_request",
-    }
+    row_evidence(condition.kind())
 }
 
 /// The name of where a run sits, as a rules file writes it in a condition. It
@@ -323,34 +332,56 @@ pub const fn share_slot(slot: ShareSlot) -> &'static str {
 }
 
 /// What the output writes for a call no row of an axis covers: on the axis of
-/// kinds [`KindSlot::Unclassified`](crate::domain::classify::KindSlot::Unclassified),
+/// kinds [`KindSlot::Unclassified`],
 /// on the axis of shares [`ShareSlot::Unclassified`]. A run, and a commit of
 /// that run, all of whose calls no kind row covers is of this kind too.
 ///
-/// It, [`NOT_OBSERVED`], [`MIXED`] and [`NO_CALLS`] are what the output writes
-/// where no kind is, so none of the four can be the name of a kind a rules file
-/// lists, which [`crate::infra::classes`] refuses.
-pub const UNCLASSIFIED: &str = "unclassified";
+/// The name the domain gives [`NotAKind::Unclassified`]. It, [`NOT_OBSERVED`],
+/// `mixed` and `no_calls` ([`NotAKind::name`]) are what the output writes where
+/// no kind is, so none of the four can be the name of a kind a set of rules
+/// lists, which [`ClassRules::new`] refuses (ADR-100). The axis of shares and
+/// the split of runs by links write the same two places by these two names.
+pub const UNCLASSIFIED: &str = NotAKind::Unclassified.name();
 
 /// What the output writes for a call whose place on an axis cannot be told
 /// because what a row asks about was not observed of it (a call with no hook
 /// event has no purpose to read): on the axis of kinds
-/// [`KindSlot::NotObserved`](crate::domain::classify::KindSlot::NotObserved), on
+/// [`KindSlot::NotObserved`], on
 /// the axis of shares [`ShareSlot::NotObserved`]. A run whose calls are in no
 /// more than one place and has such a call is of this kind too.
-pub const NOT_OBSERVED: &str = "not_observed";
+///
+/// The name the domain gives [`NotAKind::NotObserved`], which [`ClassRules::new`]
+/// refuses as a kind's name (ADR-100).
+pub const NOT_OBSERVED: &str = NotAKind::NotObserved.name();
 
-/// What the output writes for the kind of a run whose calls are in more than
-/// one place on the axis of kinds, unclassified counted as one
-/// ([`RunKind::Mixed`](crate::domain::classify::RunKind::Mixed)), and for a
-/// commit of such a run.
-pub const MIXED: &str = "mixed";
+/// The name of a place on the axis of kinds under `rules`: the kind's name, or
+/// the name the domain gives the place that is not a kind (ADR-100). A kind
+/// index the rules do not have (a place of other rules) is written as
+/// unclassified, as before; [`ClassRules::new`] and `Classified::of` make no
+/// such place.
+pub fn kind_place(rules: &ClassRules, place: KindPlace) -> &str {
+    match place {
+        KindPlace::Kind(index) => rules
+            .kind_name(KindSlot::Kind(index))
+            .map_or(NotAKind::Unclassified.name(), KindName::as_str),
+        KindPlace::NotAKind(place) => place.name(),
+    }
+}
 
-/// What the output writes for the kind of a judged commit whose run has no call
-/// in the range: a link to a run the ledger has no call of, or a run outside
-/// the range ([`UnitKind::NoCalls`](crate::domain::classed::UnitKind::NoCalls)).
-/// No call is of this kind.
-pub const NO_CALLS: &str = "no_calls";
+/// The name of where a call is on the axis of kinds.
+pub fn kind_slot(rules: &ClassRules, slot: KindSlot) -> &str {
+    kind_place(rules, slot.place())
+}
+
+/// The name of the kind of a run.
+pub fn run_kind_of(rules: &ClassRules, kind: RunKind) -> &str {
+    kind_place(rules, kind.place())
+}
+
+/// The name of where a judged commit is counted on the axis of kinds.
+pub fn unit_kind(rules: &ClassRules, unit: UnitKind) -> &str {
+    kind_place(rules, unit.place())
+}
 
 /// The name of a pull request's state, as a definition's file writes it.
 pub const fn pull_request_state(state: PullRequestState) -> &'static str {
@@ -360,7 +391,9 @@ pub const fn pull_request_state(state: PullRequestState) -> &'static str {
     }
 }
 
-/// The name of the switch of estimates, as a definition's file writes it.
+/// The name of whether estimates count, in every document that says it and in a
+/// definition's file (ADR-99): `excluded` when only a record counts, `counted`
+/// when an estimate counts too.
 pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
     match policy {
         EvidencePolicy::RecordsOnly => "excluded",
@@ -418,10 +451,10 @@ pub const fn unknown_reason(reason: UnknownReason) -> &'static str {
         UnknownReason::Forked => FORKED,
         UnknownReason::Uncounted => UNCOUNTED,
         UnknownReason::Returns => RETURNS,
-        UnknownReason::Missing => "not_in_repository",
-        UnknownReason::Unreadable => "evidence_unreadable",
-        UnknownReason::Off => "adapter_off",
-        UnknownReason::EstimateExcluded => "estimate_excluded",
+        UnknownReason::Missing => NOT_IN_REPOSITORY,
+        UnknownReason::Unreadable => EVIDENCE_UNREADABLE,
+        UnknownReason::Off => ADAPTER_OFF,
+        UnknownReason::EstimateExcluded => ESTIMATE_EXCLUDED,
         UnknownReason::Defined => "defined",
     }
 }
@@ -461,12 +494,12 @@ pub const fn kept(kept: Kept) -> &'static str {
 pub const fn basis(basis: &Basis) -> &'static str {
     match basis {
         Basis::NotFollowed(_) => "not_followed",
-        Basis::Missing(_) => "not_in_repository",
+        Basis::Missing(_) => NOT_IN_REPOSITORY,
         Basis::PresenceUnreadable { .. } => "presence_unreadable",
         Basis::Row { .. } => "row",
-        Basis::Unreadable { .. } => "evidence_unreadable",
-        Basis::Off { .. } => "adapter_off",
-        Basis::EstimateExcluded { .. } => "estimate_excluded",
+        Basis::Unreadable { .. } => EVIDENCE_UNREADABLE,
+        Basis::Off { .. } => ADAPTER_OFF,
+        Basis::EstimateExcluded { .. } => ESTIMATE_EXCLUDED,
         Basis::Otherwise => "otherwise",
     }
 }
@@ -492,6 +525,23 @@ pub const fn run_part(part: RunPart) -> &'static str {
         RunPart::Unlinked(place) => unlinked_run(place),
     }
 }
+
+// The names of the stops of a judgement that make the reason a commit is
+// unknown are written once, here: `basis` gives them, and `unknown_reason` gives
+// the reason the basis makes the same name (`Basis::unknown_reason`), so
+// `basis.kind` and `unknown_reasons` name one stop alike.
+
+/// The name of a commit the repository does not have, as a basis and as the
+/// reason it makes.
+const NOT_IN_REPOSITORY: &str = "not_in_repository";
+/// The name of evidence that could not be read, as a basis and as the reason it
+/// makes.
+const EVIDENCE_UNREADABLE: &str = "evidence_unreadable";
+/// The name of an adapter that is off, as a basis and as the reason it makes.
+const ADAPTER_OFF: &str = "adapter_off";
+/// The name of a row only an estimate held while estimates are excluded, as a
+/// basis and as the reason it makes.
+const ESTIMATE_EXCLUDED: &str = "estimate_excluded";
 
 // The names of where following stopped (`Stop`) are written once, here: `stop`
 // gives them, and `unknown_reason` gives the reason a stop makes the same name,
@@ -532,14 +582,17 @@ pub const fn sighting_field(field: SightingField) -> &'static str {
     }
 }
 
-/// What a link says it was made by: the sightings of the hook. A link of another
-/// origin has another value, so a reader that does not know the value reads the
-/// link as not drawn from a sighting.
-pub const MADE_BY_SIGHTINGS: &str = "sightings";
-
-/// What a link says it was made by when a correction made it: a person's
-/// correction, not a sighting (ADR-79).
-pub const MADE_BY_CORRECTION: &str = "correction";
+/// What a link says it was made by: `sightings` for a link the rule made from
+/// the sightings of the hook, and `correction` for one a person's correction
+/// made, not a sighting (ADR-79). A link of another origin has another value,
+/// so a reader that does not know the value reads the link as not drawn from a
+/// sighting.
+pub const fn made_by(made: MadeBy) -> &'static str {
+    match made {
+        MadeBy::Sightings => "sightings",
+        MadeBy::Correction => "correction",
+    }
+}
 
 /// The name of the kind of evidence a link a correction made rests on. It is not
 /// in [`evidence`], which names the evidence of a sighting.
@@ -793,9 +846,9 @@ mod tests {
     #[test]
     fn the_paths_that_observed_a_call_are_named() {
         let names = [
-            presence(Presence::EventOnly),
-            presence(Presence::TranscriptOnly),
-            presence(Presence::Both),
+            presence(ObservedBy::EventOnly),
+            presence(ObservedBy::TranscriptOnly),
+            presence(ObservedBy::Both),
         ];
         assert_eq!(names, ["event_only", "transcript_only", "both"]);
         assert!(all_distinct(&names));
@@ -976,12 +1029,6 @@ mod tests {
         let strengths = [strength(Strength::Record), strength(Strength::Estimate)];
         assert_eq!(strengths, ["record", "estimate"]);
         assert!(all_distinct(&strengths));
-        let policies = [
-            evidence_policy(EvidencePolicy::RecordsOnly),
-            evidence_policy(EvidencePolicy::WithEstimates),
-        ];
-        assert_eq!(policies, ["records_only", "with_estimates"]);
-        assert!(all_distinct(&policies));
     }
 
     #[test]
@@ -1192,8 +1239,9 @@ mod tests {
         let said = [says(Says::Made), says(Says::NotMade)];
         assert_eq!(said, ["made", "not_made"]);
         assert!(all_distinct(&said));
-        assert_eq!(MADE_BY_CORRECTION, "correction");
-        assert_ne!(MADE_BY_CORRECTION, MADE_BY_SIGHTINGS);
+        assert_eq!(made_by(MadeBy::Correction), "correction");
+        assert_eq!(made_by(MadeBy::Sightings), "sightings");
+        assert_ne!(made_by(MadeBy::Correction), made_by(MadeBy::Sightings));
         // The name of a link a correction made is not the name of a kind of
         // evidence of a sighting.
         let evidence_names = [
@@ -1374,6 +1422,61 @@ mod tests {
     }
 
     #[test]
+    fn a_basis_has_the_name_of_the_reason_it_makes_a_commit_unknown_where_both_are_one_stop() {
+        use crate::domain::outcome::Presence as InRepository;
+
+        let stands = Followed::Stands {
+            now: commit(1),
+            through: vec![],
+        };
+        // Each verdict is judged by the domain, so its reason is the one its
+        // basis makes (`Basis::unknown_reason`), not one written here.
+        let judged = [
+            definition().judge(&stands, |_| InRepository::Missing, |_, _| Answer::Off),
+            definition().judge(
+                &stands,
+                |_| InRepository::Present,
+                |_, _| Answer::Unreadable("why".to_owned()),
+            ),
+            definition().judge(&stands, |_| InRepository::Present, |_, _| Answer::Off),
+            definition().judge(
+                &stands,
+                |_| InRepository::Present,
+                |_, _| Answer::Holds(Strength::Estimate),
+            ),
+        ];
+        let named: Vec<(&str, &str)> = judged
+            .iter()
+            .map(|verdict| {
+                let reason = verdict.unknown_reason().expect("each is unknown");
+                (basis(verdict.basis()), unknown_reason(reason))
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("not_in_repository", "not_in_repository"),
+                ("evidence_unreadable", "evidence_unreadable"),
+                ("adapter_off", "adapter_off"),
+                ("estimate_excluded", "estimate_excluded"),
+            ]
+        );
+
+        // A presence the repository could not say has a name of its own, and
+        // makes the reason of evidence that could not be read.
+        let unsaid = definition().judge(
+            &stands,
+            |_| InRepository::Unreadable("why".to_owned()),
+            |_, _| Answer::Off,
+        );
+        assert_eq!(basis(unsaid.basis()), "presence_unreadable");
+        assert_eq!(
+            unknown_reason(unsaid.unknown_reason().expect("unknown")),
+            "evidence_unreadable"
+        );
+    }
+
+    #[test]
     fn how_a_record_was_kept_is_named_and_the_names_differ() {
         let names = [kept(Kept::New), kept(Kept::Already)];
         assert_eq!(names, ["new", "already"]);
@@ -1390,7 +1493,7 @@ mod tests {
             ["direct", "indirect", "unclassified", "not_observed"]
         );
         assert!(all_distinct(&slots));
-        assert!(all_distinct(&[UNCLASSIFIED, NOT_OBSERVED, MIXED, NO_CALLS]));
+        assert!(all_distinct(&NotAKind::ALL.map(NotAKind::name)));
     }
 
     #[test]

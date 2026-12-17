@@ -118,7 +118,13 @@
 //! the figures of a range can
 //! be trusted ([`measure::TrustChecks::judge`]), and which of the records that
 //! could not be read count against a range
-//! ([`uncounted::UnreadableCounts::against`]). The totals and the
+//! ([`uncounted::UnreadableCounts::against`]), whether a place on the axis of
+//! kinds is a kind ([`classify::KindSlot::place`], [`classify::RunKind::place`],
+//! [`classed::UnitKind::place`]), which names a kind cannot have
+//! ([`classify::ClassRules::new`], [`classify::NotAKind`]), what a settled commit
+//! comes to and what made its link ([`link::correction::Settled::settles`]), and
+//! which kind of evidence a row asks after ([`outcome::Condition::kind`]). The
+//! totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!

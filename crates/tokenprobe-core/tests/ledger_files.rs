@@ -13,7 +13,7 @@ use tokenprobe_core::app::ports::{
     AdapterId, DifferingLog, Envelope, RecordOutcome, Scope, StoreError,
 };
 use tokenprobe_core::domain::attributes::Attributes;
-use tokenprobe_core::domain::call::{FindingKind, Presence};
+use tokenprobe_core::domain::call::{FindingKind, ObservedBy};
 use tokenprobe_core::domain::cost::{Currency, Decimal, ReportedCost};
 use tokenprobe_core::domain::ids::{
     MessageId, ModelId, ObservationId, PromptId, RequestId, SessionId,
@@ -695,13 +695,13 @@ fn the_event_and_the_transcript_of_one_request_are_one_call_present_on_both_path
     assert_eq!(calls.len(), 2);
     let first = calls.iter().next().expect("a call");
     assert_eq!(first.request_id().as_str(), "r1");
-    assert_eq!(first.presence(), Presence::Both);
+    assert_eq!(first.observed_by(), ObservedBy::Both);
 
     let session = SessionId::try_from("s1").expect("valid session id");
     let of_session = ledger.calls(&Scope::Session(session)).expect("calls");
     let call = the_only(of_session.iter().collect());
     assert_eq!(call.request_id().as_str(), "r1");
-    assert_eq!(call.presence(), Presence::Both);
+    assert_eq!(call.observed_by(), ObservedBy::Both);
 }
 
 #[test]

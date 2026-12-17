@@ -14,7 +14,8 @@
 //! The time a label was made is a `Moment`, stated by `conventions.time`.
 //!
 //! It writes what the core holds and decides nothing; every kind of the core is
-//! named by [`wire_names`], and every kind of work by the name the rules give it.
+//! named by [`wire_names`], and every kind of work by the name the rules give it
+//! and every place of the axis by `wire_names::kind_place`.
 //! A place `not_observed` is written like any other place, with its figures,
 //! 0 included: whether a call is in it is the core's
 //! ([`tokenprobe::domain::classify::ClassAccount`]), and the text says why it is
@@ -25,7 +26,7 @@ use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::app::kept::KeepOutcome;
 use tokenprobe::domain::classed::{KindStates, UnitKind};
-use tokenprobe::domain::classify::{ClassRules, KindSlot, RulesRef, RunKind, ShareSlot};
+use tokenprobe::domain::classify::{ClassRules, KindSlot, RulesRef, ShareSlot};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::label::KeptLabel;
 use tokenprobe::domain::outcome::{OutcomePart, OutcomeState};
@@ -72,27 +73,6 @@ impl RulesOutput {
 /// of a run may be `not_observed`, and `direct` no longer holds a call whose
 /// purpose no event observed (ADR-89).
 const CLASSES_VERSION: u8 = 2;
-
-/// The name of a place on the axis of kinds: the kind's, `unclassified` or
-/// `not_observed`. The sorted entries write a place the same way.
-pub(super) fn kind_name(rules: &ClassRules, slot: KindSlot) -> String {
-    let name = match slot {
-        KindSlot::NotObserved => wire_names::NOT_OBSERVED,
-        KindSlot::Kind(_) | KindSlot::Unclassified => rules
-            .kind_name(slot)
-            .map_or(wire_names::UNCLASSIFIED, |kind| kind.as_str()),
-    };
-    name.to_owned()
-}
-
-/// The name of the kind of a run: its one kind (`not_observed` included), or
-/// `mixed`. The sorted entries write the kind of a run the same way.
-pub(super) fn run_kind_name(rules: &ClassRules, kind: RunKind) -> String {
-    match kind {
-        RunKind::One(slot) => kind_name(rules, slot),
-        RunKind::Mixed => wire_names::MIXED.to_owned(),
-    }
-}
 
 /// The calls of one kind.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -182,7 +162,7 @@ impl ClassesOutput {
         let mut kinds = Vec::new();
         for slot in rules.kind_slots() {
             kinds.push(KindOutput {
-                kind: kind_name(rules, slot),
+                kind: wire_names::kind_slot(rules, slot).to_owned(),
                 scope: ScopeOutput::of(account.by_kind().part(slot))?,
             });
         }
@@ -195,7 +175,7 @@ impl ClassesOutput {
             .map(|(run, kind)| RunKindOutput {
                 session: run.session().as_str().to_owned(),
                 run: RunName::of(run.place()),
-                kind: run_kind_name(rules, kind),
+                kind: wire_names::run_kind_of(rules, kind).to_owned(),
             })
             .collect();
         let all = account.totals();
@@ -419,25 +399,19 @@ impl KindsOutput {
                     .collect(),
             )
         };
-        let mut by_kind: Vec<(String, StateCounts)> = rules
-            .kind_slots()
-            .map(|slot| {
-                let kind = UnitKind::Run(RunKind::One(slot));
-                (kind_name(rules, slot), counts(kind))
-            })
+        let by_kind: Vec<(String, StateCounts)> = UnitKind::all(rules)
+            .map(|unit| (wire_names::unit_kind(rules, unit).to_owned(), counts(unit)))
             .collect();
-        by_kind.push((
-            wire_names::MIXED.to_owned(),
-            counts(UnitKind::Run(RunKind::Mixed)),
-        ));
-        by_kind.push((wire_names::NO_CALLS.to_owned(), counts(UnitKind::NoCalls)));
         let mut calls_by_kind = Vec::new();
         for slot in rules.kind_slots() {
             let mut parts = Vec::new();
             for part in OutcomePart::ALL {
                 parts.push((part, ScopeOutput::of(states.figure(slot, part))?));
             }
-            calls_by_kind.push((kind_name(rules, slot), PartFigures(parts)));
+            calls_by_kind.push((
+                wire_names::kind_slot(rules, slot).to_owned(),
+                PartFigures(parts),
+            ));
         }
         Ok(Self {
             rules: RulesOutput::of(rules.reference()),

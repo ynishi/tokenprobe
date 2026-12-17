@@ -448,7 +448,7 @@ pub trait FactStore {
 ///
 /// It is the answer of a port, not a comparison: a record is named by the digest
 /// of the fact received, so a name already taken is the same record and nothing
-/// is compared (ADR-85). It is not [`PutOutcome`]: a key taken there holds a value
+/// is compared (ADR-85, ADR-98). It is not [`PutOutcome`]: a key taken there holds a value
 /// that may say otherwise, which is why `Exists` carries it and this carries
 /// nothing. It is not [`Kept`](crate::app::kept::Kept): `Already` follows a
 /// judgement of the domain, and this follows the name alone (ADR-94).
@@ -469,7 +469,7 @@ pub trait DifferingLog {
     /// A difference is named by what it says (the fact received), not by the
     /// receipt, so the same difference received again, under a new id and at
     /// another time, is [`RecordOutcome::AlreadyThere`] and keeps one record
-    /// (ADR-85).
+    /// (ADR-85, ADR-98).
     fn record(
         &self,
         received: &Observation,

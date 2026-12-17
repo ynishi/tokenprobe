@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use tokenprobe_core::app::ports::Scope;
 use tokenprobe_core::domain::call::{
-    CallField, Calls, Finding, FindingKind, Presence, SameResponse, Standing, Verdict,
+    CallField, Calls, Finding, FindingKind, ObservedBy, SameResponse, Standing, Verdict,
 };
 use tokenprobe_core::domain::ids::SessionId;
 use tokenprobe_core::domain::nonempty::NonEmpty;
@@ -192,7 +192,7 @@ fn a_fork_is_one_agreeing_call_whether_its_record_is_imported_before_or_after_th
         let whole = calls_in(ledger, &Scope::All);
         assert_eq!(whole.len(), 1, "{name}");
         let call = whole.iter().next().expect("one call");
-        assert_eq!(call.presence(), Presence::Both, "{name}");
+        assert_eq!(call.observed_by(), ObservedBy::Both, "{name}");
         assert_eq!(call.standing(), Standing::AgreesMarked, "{name}");
         assert_eq!(call.session(), &session(ORIGINAL), "{name}");
         assert_eq!(
@@ -382,7 +382,7 @@ fn a_copy_in_a_ledger_of_the_record_alone_says_no_direction_and_is_missing_from_
         let calls = calls_in(&ledger, &Scope::All);
         assert_eq!(calls.len(), 1, "{name}");
         let call = calls.iter().next().expect("one call");
-        assert_eq!(call.presence(), Presence::TranscriptOnly, "{name}");
+        assert_eq!(call.observed_by(), ObservedBy::TranscriptOnly, "{name}");
         assert_eq!(call.standing(), Standing::MissingFromEvents, "{name}");
         // Which session the call belongs to follows the order of the imports
         // (a limit of a ledger made of the record alone, ADR-56).

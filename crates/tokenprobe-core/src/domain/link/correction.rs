@@ -19,10 +19,13 @@
 //!   NotMade(R)  person := none when it was R,  R enters removed
 //!
 //! settle(rule, chain, ledger runs, policy) --> Settled { decision, corrections }
-//!   person R, the rule links the commit to R        Confirmed { by, judgement }
+//!   person R, the rule links the commit to R        Confirmed { by, link }
 //!   person R, otherwise                             Corrected { by, bind(R, estimate) }
 //!   no person, the rule links it to a removed R     Corrected { by, Removed }
 //!   otherwise                                       Rule(judgement)
+//!
+//! Settled::settles()   Linked(MadeLink: Sightings | Correction)
+//!                      | Unlinked(Unmade: Rule | Corrections)
 //! ```
 //!
 //! The corrections of a commit are one chain: a correction is named by its
@@ -71,7 +74,7 @@ use crate::domain::time::Timestamp;
 use super::evidence::Strength;
 use super::links::{
     Bound, Claim, ClaimIndex, EvidencePolicy, Judgement, KeptSightings, Link, LinkedRun, Resolved,
-    SightingRun, bind, ledger_runs, resolve,
+    SightingRun, UnlinkedReason, bind, ledger_runs, resolve,
 };
 
 /// What a correction says of a commit and a run.
@@ -336,8 +339,10 @@ pub enum CorrectionRefused {
     },
 }
 
-/// `the main run of session s1`, `agent a1 of session s1`.
-fn run_words(run: &SeenRun) -> String {
+/// How a person is told a run a hook named: `the main run of session s1`,
+/// `agent a1 of session s1`. The refusals of a correction say a run so, and so
+/// do the texts of `links` and `outcomes`.
+pub fn run_words(run: &SeenRun) -> String {
     match run.place() {
         SeenPlace::Main => format!("the main run of session {}", run.session().as_str()),
         SeenPlace::Agent(id) => {
@@ -550,25 +555,109 @@ impl Settled {
         &self.corrections
     }
 
-    /// The run the commit is linked to by the decision, with the strength of
-    /// what it rests on; none when it is not linked. The one place that says
-    /// which run, and how strongly.
-    pub fn linked(&self) -> Option<(&LinkedRun, Strength)> {
+    /// What the commit comes to after the rule and the corrections: linked to a
+    /// run, with what made the link, or not linked, with why. The one place the
+    /// decision is told as a link or as no link, and a link as the rule's or as
+    /// the corrections' (ADR-79).
+    pub fn settles(&self) -> Settles<'_> {
         match &self.decision {
-            Decision::Rule(Judgement::Linked(link))
-            | Decision::Confirmed {
-                judgement: Judgement::Linked(link),
-                ..
-            } => Some((link.run(), link.evidence().strength())),
-            Decision::Corrected {
-                by,
-                outcome: CorrectedOutcome::Linked { run, .. },
-            } => Some((run, by.correction().strength())),
-            Decision::Rule(Judgement::Unlinked(_))
-            | Decision::Confirmed { .. }
-            | Decision::Corrected { .. } => None,
+            Decision::Rule(Judgement::Linked(link)) | Decision::Confirmed { link, .. } => {
+                Settles::Linked(MadeLink::Sightings(link))
+            }
+            Decision::Rule(Judgement::Unlinked(reason)) => Settles::Unlinked(Unmade::Rule(reason)),
+            Decision::Corrected { by, outcome } => match outcome.split() {
+                Corrected::Links(run) => Settles::Linked(MadeLink::Correction { run, by }),
+                Corrected::Unlinks(unlinks) => {
+                    Settles::Unlinked(Unmade::Corrections { by, unlinks })
+                }
+            },
         }
     }
+
+    /// The run the commit is linked to by the decision, with the strength of
+    /// what it rests on; none when it is not linked. Told from
+    /// [`Settled::settles`]: the one place that says which run, and how
+    /// strongly.
+    pub fn linked(&self) -> Option<(&LinkedRun, Strength)> {
+        match self.settles() {
+            Settles::Linked(made) => Some((made.run(), made.strength())),
+            Settles::Unlinked(_) => None,
+        }
+    }
+}
+
+/// What made a link (ADR-79): the rule, from the sightings, whether or not a
+/// correction checked it; or the corrections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MadeBy {
+    /// The rule made it, from the sightings.
+    Sightings,
+    /// The corrections made it.
+    Correction,
+}
+
+/// A link of a settled commit, with what made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MadeLink<'a> {
+    /// The rule's link, from the sightings; a correction that agrees checked it.
+    Sightings(&'a Link),
+    /// The run the corrections say made the commit, as an estimate.
+    Correction {
+        /// The run.
+        run: &'a LinkedRun,
+        /// The correction that made the link.
+        by: &'a KeptCorrection,
+    },
+}
+
+impl<'a> MadeLink<'a> {
+    /// What made the link.
+    pub fn made_by(&self) -> MadeBy {
+        match self {
+            Self::Sightings(_) => MadeBy::Sightings,
+            Self::Correction { .. } => MadeBy::Correction,
+        }
+    }
+
+    /// The run the commit is linked to.
+    pub fn run(&self) -> &'a LinkedRun {
+        match *self {
+            Self::Sightings(link) => link.run(),
+            Self::Correction { run, .. } => run,
+        }
+    }
+
+    /// The strength of what it rests on: the evidence of the sightings, or the
+    /// correction's.
+    pub fn strength(&self) -> Strength {
+        match self {
+            Self::Sightings(link) => link.evidence().strength(),
+            Self::Correction { by, .. } => by.correction().strength(),
+        }
+    }
+}
+
+/// Why a settled commit has no link: the rule's reason, or the corrections'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmade<'a> {
+    /// The rule judged it unlinked.
+    Rule(&'a UnlinkedReason),
+    /// The corrections decided it is not linked.
+    Corrections {
+        /// The correction that decided it.
+        by: &'a KeptCorrection,
+        /// Why and how the corrections leave it unlinked.
+        unlinks: Unlinks<'a>,
+    },
+}
+
+/// What a commit comes to after the rule and the corrections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settles<'a> {
+    /// The commit is linked to a run, by what [`MadeLink::made_by`] says.
+    Linked(MadeLink<'a>),
+    /// The commit is not linked.
+    Unlinked(Unmade<'a>),
 }
 
 /// What decided a commit.
@@ -576,13 +665,13 @@ impl Settled {
 pub enum Decision {
     /// No correction decides it: the rule's judgement stands.
     Rule(Judgement),
-    /// A correction says what the rule says: the rule's judgement stands, checked
-    /// by a person.
+    /// A correction says what the rule says: the rule's link stands, checked by a
+    /// person. A correction checks only a link.
     Confirmed {
         /// The correction that says it.
         by: KeptCorrection,
-        /// The rule's judgement, which stands.
-        judgement: Judgement,
+        /// The rule's link, which stands.
+        link: Link,
     },
     /// The corrections decide otherwise than the rule.
     Corrected {
@@ -780,13 +869,15 @@ fn decide(
 ) -> Decision {
     let folded = Folded::of(chain);
     if let Some((run, by)) = folded.person {
-        let agrees = matches!(&rule, Judgement::Linked(link) if names(link.run(), run));
-        if agrees {
-            return Decision::Confirmed {
-                by: by.clone(),
-                judgement: rule,
-            };
-        }
+        let rule = match rule {
+            Judgement::Linked(link) if names(link.run(), run) => {
+                return Decision::Confirmed {
+                    by: by.clone(),
+                    link,
+                };
+            }
+            rule => rule,
+        };
         let outcome = match bind(run, by.correction().strength(), ledger, policy) {
             Bound::Counted(linked) => CorrectedOutcome::Linked {
                 run: linked,
@@ -829,10 +920,10 @@ fn decide(
 mod tests {
     use super::*;
     use crate::domain::commit::fixtures::{commit, made, object};
+    use crate::domain::link::links::Links;
     use crate::domain::link::links::fixtures::{
         adding, agent_run, identified, kept_sightings, ledger, seen, seen_agent, succeeded,
     };
-    use crate::domain::link::links::{Links, UnlinkedReason};
     use crate::domain::link::sighting::{CallSpan, SightingContent};
     use crate::domain::observation::RunRef;
 
@@ -1102,6 +1193,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_run_a_hook_named_is_said_as_the_main_run_of_its_session_or_as_an_agent_of_it() {
+        let (main, agent) = (seen("s1"), seen_agent("s1", "a1"));
+        assert_eq!(run_words(&main), "the main run of session s1");
+        assert_eq!(run_words(&agent), "agent a1 of session s1");
+    }
+
     // ---- settle ----------------------------------------------------------------
 
     use EvidencePolicy::{RecordsOnly, WithEstimates};
@@ -1122,11 +1220,10 @@ mod tests {
         let corrections = chain_of(vec![kept(1, 3, None, &main, Says::Made)]);
         for policy in [RecordsOnly, WithEstimates] {
             let links = links_with(&corrections, policy);
-            let Decision::Confirmed { by, judgement } = decision_of(&links, 3) else {
+            let Decision::Confirmed { by, .. } = decision_of(&links, 3) else {
                 panic!("not confirmed: {:?}", decision_of(&links, 3));
             };
             assert_eq!(by.key(), &key(1));
-            assert!(matches!(judgement, Judgement::Linked(_)));
             // The rule's link, a record, still counts under records only.
             let (_, strength) = links.commits()[&commit(3)].linked().expect("linked");
             assert_eq!(strength, Strength::Record);
@@ -1347,6 +1444,204 @@ mod tests {
         ]);
         let links = links_with(&corrections, WithEstimates);
         assert!(matches!(decision_of(&links, 4), Decision::Rule(_)));
+    }
+
+    #[test]
+    fn the_run_and_strength_a_commit_is_linked_with_are_told_from_each_decision() {
+        let session = crate::domain::link::links::fixtures::session;
+        let main_run = LinkedRun::Ledger(Run::new(session("s1"), RunRef::Main));
+        let agent_run_a1 = LinkedRun::Ledger(Run::new(session("s1"), agent_run("a1", None)));
+        let (agent, main) = (seen_agent("s1", "a1"), seen("s1"));
+        let linked_of = |links: &Links, byte: u8| {
+            links.commits()[&commit(byte)]
+                .linked()
+                .map(|(run, strength)| (run.clone(), strength))
+        };
+
+        // The rule links it and no correction decides: the run of the rule's
+        // link, a record.
+        let links = links_with(&Corrections::default(), RecordsOnly);
+        assert!(matches!(
+            decision_of(&links, 3),
+            Decision::Rule(Judgement::Linked(_))
+        ));
+        assert_eq!(
+            linked_of(&links, 3),
+            Some((main_run.clone(), Strength::Record))
+        );
+
+        // The rule leaves it unlinked, for two runs claiming it: no link.
+        let both = kept_sightings(vec![
+            identified(&seen("s1"), "t1", succeeded(&[5]), CallSpan::NoMark),
+            identified(&seen("s2"), "t2", succeeded(&[5]), CallSpan::NoMark),
+        ]);
+        let unclaimed = Links::of(&runs(), &both, &Corrections::default(), RecordsOnly);
+        assert!(matches!(
+            decision_of(&unclaimed, 5),
+            Decision::Rule(Judgement::Unlinked(_))
+        ));
+        assert_eq!(linked_of(&unclaimed, 5), None);
+
+        // A correction checks the rule's link: the same run and strength.
+        let checked = chain_of(vec![kept(1, 3, None, &main, Says::Made)]);
+        let links = links_with(&checked, RecordsOnly);
+        assert!(matches!(decision_of(&links, 3), Decision::Confirmed { .. }));
+        assert_eq!(
+            linked_of(&links, 3),
+            Some((main_run.clone(), Strength::Record))
+        );
+
+        // The corrections link it to another run, as an estimate that counts.
+        let made_by_agent = chain_of(vec![kept(1, 3, None, &agent, Says::Made)]);
+        let links = links_with(&made_by_agent, WithEstimates);
+        assert!(matches!(
+            decision_of(&links, 3),
+            Decision::Corrected {
+                outcome: CorrectedOutcome::Linked { .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            linked_of(&links, 3),
+            Some((agent_run_a1.clone(), Strength::Estimate))
+        );
+
+        // The same correction under records only: an estimate that does not count.
+        let links = links_with(&made_by_agent, RecordsOnly);
+        assert!(matches!(
+            decision_of(&links, 3),
+            Decision::Corrected {
+                outcome: CorrectedOutcome::NotCounted { .. },
+                ..
+            }
+        ));
+        assert_eq!(linked_of(&links, 3), None);
+
+        // The run the corrections name is two runs of the ledger.
+        let two = ledger(&[
+            ("s1", RunRef::Main),
+            ("s1", agent_run("a1", None)),
+            ("s1", agent_run("a1", Some("p"))),
+        ]);
+        let links = Links::of(
+            &two,
+            &kept_sightings(vec![record()]),
+            &made_by_agent,
+            WithEstimates,
+        );
+        assert!(matches!(
+            decision_of(&links, 3),
+            Decision::Corrected {
+                outcome: CorrectedOutcome::RunAmbiguous { .. },
+                ..
+            }
+        ));
+        assert_eq!(linked_of(&links, 3), None);
+
+        // The corrections remove the rule's link.
+        let removed = chain_of(vec![kept(1, 3, None, &main, Says::NotMade)]);
+        let links = links_with(&removed, WithEstimates);
+        assert!(matches!(
+            decision_of(&links, 3),
+            Decision::Corrected {
+                outcome: CorrectedOutcome::Removed { .. },
+                ..
+            }
+        ));
+        assert_eq!(linked_of(&links, 3), None);
+    }
+
+    #[test]
+    fn settles_tells_a_link_and_what_made_it_or_why_there_is_none_from_each_decision() {
+        fn settles_of(links: &Links, byte: u8) -> Settles<'_> {
+            links.commits()[&commit(byte)].settles()
+        }
+        let (agent, main) = (seen_agent("s1", "a1"), seen("s1"));
+
+        // The rule links it and no correction decides: the sightings made it.
+        let links = links_with(&Corrections::default(), RecordsOnly);
+        let Settles::Linked(made) = settles_of(&links, 3) else {
+            panic!("the rule links it");
+        };
+        assert!(matches!(made, MadeLink::Sightings(_)));
+        assert_eq!(made.made_by(), MadeBy::Sightings);
+        assert_eq!(made.strength(), Strength::Record);
+
+        // The rule leaves it unlinked, for two runs claiming it: the rule's reason.
+        let both = kept_sightings(vec![
+            identified(&seen("s1"), "t1", succeeded(&[5]), CallSpan::NoMark),
+            identified(&seen("s2"), "t2", succeeded(&[5]), CallSpan::NoMark),
+        ]);
+        let unclaimed = Links::of(&runs(), &both, &Corrections::default(), RecordsOnly);
+        assert!(matches!(
+            settles_of(&unclaimed, 5),
+            Settles::Unlinked(Unmade::Rule(_))
+        ));
+
+        // A correction checks the rule's link: the sightings still made it.
+        let checked = chain_of(vec![kept(1, 3, None, &main, Says::Made)]);
+        let links = links_with(&checked, RecordsOnly);
+        let Settles::Linked(made) = settles_of(&links, 3) else {
+            panic!("the rule's link stands");
+        };
+        assert!(matches!(made, MadeLink::Sightings(_)));
+        assert_eq!(made.made_by(), MadeBy::Sightings);
+        assert_eq!(made.strength(), Strength::Record);
+
+        // The corrections link it to another run, as an estimate that counts:
+        // the correction made it.
+        let made_by_agent = chain_of(vec![kept(1, 3, None, &agent, Says::Made)]);
+        let links = links_with(&made_by_agent, WithEstimates);
+        let Settles::Linked(made) = settles_of(&links, 3) else {
+            panic!("the corrections link it");
+        };
+        assert!(matches!(
+            made,
+            MadeLink::Correction { by, .. } if by.key() == &key(1)
+        ));
+        assert_eq!(made.made_by(), MadeBy::Correction);
+        assert_eq!(made.strength(), Strength::Estimate);
+
+        // The same correction under records only: an estimate that does not count.
+        let links = links_with(&made_by_agent, RecordsOnly);
+        assert!(matches!(
+            settles_of(&links, 3),
+            Settles::Unlinked(Unmade::Corrections {
+                by,
+                unlinks: Unlinks::NotCounted { .. },
+            }) if by.key() == &key(1)
+        ));
+
+        // The run the corrections name is two runs of the ledger.
+        let two = ledger(&[
+            ("s1", RunRef::Main),
+            ("s1", agent_run("a1", None)),
+            ("s1", agent_run("a1", Some("p"))),
+        ]);
+        let links = Links::of(
+            &two,
+            &kept_sightings(vec![record()]),
+            &made_by_agent,
+            WithEstimates,
+        );
+        assert!(matches!(
+            settles_of(&links, 3),
+            Settles::Unlinked(Unmade::Corrections {
+                unlinks: Unlinks::RunAmbiguous { .. },
+                ..
+            })
+        ));
+
+        // The corrections remove the rule's link.
+        let removed = chain_of(vec![kept(1, 3, None, &main, Says::NotMade)]);
+        let links = links_with(&removed, WithEstimates);
+        assert!(matches!(
+            settles_of(&links, 3),
+            Settles::Unlinked(Unmade::Corrections {
+                unlinks: Unlinks::Removed { .. },
+                ..
+            })
+        ));
     }
 
     // ---- the range of a session ------------------------------------------------

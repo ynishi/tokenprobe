@@ -21,6 +21,7 @@ use tokenprobe::domain::classed::KindStates;
 use tokenprobe::domain::classify::ClassRules;
 use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::link::correction::run_words;
 use tokenprobe::domain::link::evidence::Strength;
 use tokenprobe::domain::link::links::LinkedRun;
 use tokenprobe::domain::link::replacement::Followed;
@@ -34,7 +35,7 @@ use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
 use super::classes::KindsOutput;
-use super::links::{ScopeOutput, run_in_session, strength_phrase};
+use super::links::{ScopeOutput, strength_phrase};
 use super::{
     ComputedStatus, CostOutput, DamagedFilesOutput, EstimatesName, Location, Moment, NOTICE,
     RunName, TimeConvention, Unreadable, ledger_line,
@@ -347,7 +348,7 @@ impl Serialize for UnitRun {
                 map.serialize_entry("calls", &true)?;
             }
             LinkedRun::NoCalls(seen) => {
-                map.serialize_entry("seen", &run_in_session(seen))?;
+                map.serialize_entry("seen", &run_words(seen))?;
                 map.serialize_entry("calls", &false)?;
             }
         }
@@ -364,7 +365,7 @@ impl UnitRun {
                 run.session().as_str()
             ),
             LinkedRun::NoCalls(seen) => {
-                format!("{}, which has no calls in the ledger", run_in_session(seen))
+                format!("{}, which has no calls in the ledger", run_words(seen))
             }
         }
     }

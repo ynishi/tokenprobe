@@ -463,6 +463,15 @@ fn now_line(lines: &[String], digit: char) -> &str {
         .expect("a link says where following ended")
 }
 
+/// The line `link: …` of the commit 40 times `digit` in the text of `links`.
+fn link_line(lines: &[String], digit: char) -> &str {
+    let prefix = format!("link: {} ", hash(digit));
+    lines
+        .iter()
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no link of commit {digit}: {lines:?}"))
+}
+
 /// One replacement as the text the program writes it.
 fn step(before: char, after: char, strength: &str) -> String {
     format!(
@@ -478,19 +487,19 @@ fn step(before: char, after: char, strength: &str) -> String {
 fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
     let ledger = reasons_ledger("record");
     let doc = links(&ledger, &[]);
-    assert_eq!(doc["v"], 4);
+    assert_eq!(doc["v"], 5);
     assert_eq!(doc["session"], Value::Null);
-    assert_eq!(doc["evidence"], "records_only");
+    assert_eq!(doc["estimates"], "excluded");
     assert_eq!(
         doc["conventions"],
         serde_json::json!({"time": TIME_SENTENCE})
     );
-    // `conventions` is written right after `evidence`, in the order of the text.
+    // `conventions` is written right after `estimates`, in the order of the text.
     let raw = in_ledger(&ledger, true, &["links"]).stdout;
-    let evidence = raw.find(r#""evidence":"records_only""#).expect("evidence");
+    let estimates = raw.find(r#""estimates":"excluded""#).expect("estimates");
     let conventions = raw.find(r#""conventions":"#).expect("conventions");
     let share = raw.find(r#""share":"#).expect("share");
-    assert!(evidence < conventions && conventions < share, "{raw}");
+    assert!(estimates < conventions && conventions < share, "{raw}");
 
     let link = item(&doc, "links", '1');
     assert_eq!(link["made_by"], "sightings");
@@ -555,7 +564,7 @@ fn an_estimate_is_not_a_link_by_default_and_is_one_with_estimates_and_the_output
     );
 
     let estimates = links(&ledger, &["--estimates"]);
-    assert_eq!(estimates["evidence"], "with_estimates");
+    assert_eq!(estimates["estimates"], "counted");
     let link = item(&estimates, "links", '2');
     assert_eq!(link["evidence"], "added_only");
     assert_eq!(link["strength"], "estimate");
@@ -566,6 +575,36 @@ fn an_estimate_is_not_a_link_by_default_and_is_one_with_estimates_and_the_output
     assert!(lines.contains(&"evidence: records and estimates (--estimates)".to_owned()));
     let lines = text_lines(&ledger, &[]);
     assert!(lines.contains(&"evidence: records only".to_owned()));
+}
+
+#[test]
+fn the_text_of_a_link_the_rule_made_is_one_line_with_the_run_the_strength_and_the_evidence() {
+    let ledger = reasons_ledger("link_lines");
+    // A record the sightings name and add.
+    let records = links(&ledger, &[]);
+    assert_eq!(item(&records, "links", '1')["made_by"], "sightings");
+    let lines = text_lines(&ledger, &[]);
+    assert_eq!(
+        link_line(&lines, '1'),
+        format!(
+            "link: {} to main (session {SESSION_A}): record, named in the output and added to a \
+             journal",
+            hash('1')
+        )
+    );
+    // An estimate, a link only with `--estimates`: the sightings add the commit
+    // and do not name it.
+    let estimates = links(&ledger, &["--estimates"]);
+    assert_eq!(item(&estimates, "links", '2')["made_by"], "sightings");
+    let lines = text_lines(&ledger, &["--estimates"]);
+    assert_eq!(
+        link_line(&lines, '2'),
+        format!(
+            "link: {} to agent {AGENT_A}, started by main (session {SESSION_A}): estimate, added \
+             to a journal, and not named in the output",
+            hash('2')
+        )
+    );
 }
 
 #[test]

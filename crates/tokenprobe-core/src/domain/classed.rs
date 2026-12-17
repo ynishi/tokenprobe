@@ -42,7 +42,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::domain::classify::{AgentNames, ClassRules, Classified, KindSlot, RunKind};
+use crate::domain::classify::{
+    AgentNames, ClassRules, Classified, KindPlace, KindSlot, NotAKind, RunKind,
+};
 use crate::domain::label::Labels;
 use crate::domain::link::links::LinkedRun;
 use crate::domain::outcome::{OutcomeAccount, OutcomePart, OutcomeState};
@@ -58,6 +60,26 @@ pub enum UnitKind {
     /// The run has no call in range (a link to a run the ledger has no call of,
     /// or a run outside the range).
     NoCalls,
+}
+
+impl UnitKind {
+    /// What the place of the commit is (exhaustive): its run's, or `NoCalls`.
+    pub const fn place(self) -> KindPlace {
+        match self {
+            Self::Run(kind) => kind.place(),
+            Self::NoCalls => KindPlace::NotAKind(NotAKind::NoCalls),
+        }
+    }
+
+    /// Every place a judged commit can be counted in under `rules`, in order:
+    /// each place of the axis of kinds ([`ClassRules::kind_slots`]), then a run
+    /// of several kinds, then a run with no call in range.
+    pub fn all(rules: &ClassRules) -> impl Iterator<Item = UnitKind> + '_ {
+        rules
+            .kind_slots()
+            .map(|slot| UnitKind::Run(RunKind::One(slot)))
+            .chain([UnitKind::Run(RunKind::Mixed), UnitKind::NoCalls])
+    }
 }
 
 /// Outcomes by kind of work (REQ-26): the states of judged commits, counted
@@ -397,6 +419,71 @@ mod tests {
         assert_eq!(states.count(s1_main, OutcomeState::Yield), 1);
         let s2_main = UnitKind::Run(RunKind::One(KindSlot::Unclassified));
         assert_eq!(states.count(s2_main, OutcomeState::Pending), 1);
+    }
+
+    fn rules_of_kinds(names: &[&str]) -> ClassRules {
+        ClassRules::new(
+            reference(),
+            names.iter().map(|name| kind(name)).collect(),
+            vec![],
+            vec![],
+        )
+        .expect("rules")
+    }
+
+    #[test]
+    fn the_places_a_judged_commit_is_counted_in_reach_each_place_that_is_not_a_kind_once_in_the_order_of_the_list()
+     {
+        for names in [&["a"][..], &["a", "b", "c"][..]] {
+            let rules = rules_of_kinds(names);
+            // The places that are not a kind, reached by the compiler's match of
+            // each place type, are the places of the list, in its order, each once.
+            assert_eq!(
+                UnitKind::all(&rules)
+                    .filter_map(|kind| match kind.place() {
+                        KindPlace::NotAKind(place) => Some(place),
+                        KindPlace::Kind(_) => None,
+                    })
+                    .collect::<Vec<_>>(),
+                NotAKind::ALL
+            );
+            // Each kind of the rules first, in order, then the places that are
+            // not a kind, and nothing else.
+            let places: Vec<KindPlace> = UnitKind::all(&rules).map(UnitKind::place).collect();
+            let expected: Vec<KindPlace> = (0..names.len())
+                .map(KindPlace::Kind)
+                .chain(NotAKind::ALL.map(KindPlace::NotAKind))
+                .collect();
+            assert_eq!(places, expected);
+        }
+    }
+
+    #[test]
+    fn a_unit_kind_is_a_kind_or_a_place_that_is_not_a_kind() {
+        assert_eq!(
+            UnitKind::Run(RunKind::One(KindSlot::Kind(2))).place(),
+            KindPlace::Kind(2)
+        );
+        assert_eq!(
+            UnitKind::Run(RunKind::One(KindSlot::Unclassified)).place(),
+            KindPlace::NotAKind(NotAKind::Unclassified)
+        );
+        assert_eq!(
+            UnitKind::Run(RunKind::One(KindSlot::NotObserved)).place(),
+            KindPlace::NotAKind(NotAKind::NotObserved)
+        );
+        assert_eq!(
+            UnitKind::Run(RunKind::Mixed).place(),
+            KindPlace::NotAKind(NotAKind::Mixed)
+        );
+        assert_eq!(
+            UnitKind::NoCalls.place(),
+            KindPlace::NotAKind(NotAKind::NoCalls)
+        );
+        assert_eq!(
+            UnitKind::Run(RunKind::One(KindSlot::Kind(0))).place(),
+            KindPlace::Kind(0)
+        );
     }
 
     #[test]

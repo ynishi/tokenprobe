@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797519064664,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    }
+  ],
+  "id": "01a2847c-3ee9-7295-bed0-4255b9d67628",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It states what the ledger does: a differing record is named from the digest of the fact received alone, so the same difference received again is one file, which is what ADR-85 meant. No behaviour changes. It amends ADR-85 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "3d489c4f66d3fbbee38ba9b16d64d5cf33699cd6",
+  "seen": "sha256:89c0b560ed9817bb36481d11b48e5c727dae6268b2edd58f5f1a21b41a97403a",
+  "seen_address": "d74fdbf89d70d8f1e144438bee42423f15fa6c0a",
+  "subject": "01a2842f-7ab3-7c1d-a220-e5f09a5cabce",
+  "v": 1,
+  "verb": "approve"
+}

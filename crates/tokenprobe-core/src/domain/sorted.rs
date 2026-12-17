@@ -277,7 +277,7 @@ mod tests {
             vec![
                 ShareRule::new(
                     when(ConditionParts {
-                        purpose: Some("compact".to_owned()),
+                        purpose: Some(KindLabel::new("compact")),
                         ..ConditionParts::default()
                     }),
                     Share::Indirect,

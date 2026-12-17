@@ -293,6 +293,12 @@ pub enum EvidencePolicy {
     WithEstimates,
 }
 
+impl EvidencePolicy {
+    /// Both policies, in the order the output lists them.
+    pub const ALL: [EvidencePolicy; 2] =
+        [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates];
+}
+
 /// Whether evidence of one strength counts under a policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {

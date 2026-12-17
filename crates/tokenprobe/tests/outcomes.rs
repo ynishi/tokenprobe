@@ -2293,6 +2293,34 @@ fn a_run_with_no_link_and_a_run_not_observed_say_so_and_name_no_commit() {
     }
 }
 
+#[test]
+fn links_and_outcomes_write_whether_estimates_count_in_the_same_words() {
+    // One ledger and one definition for each switch, with `--estimates` given
+    // exactly when the definition counts estimates (ADR-99).
+    let fixture = reverted("links_estimates");
+    for (definition, flag, words) in [
+        (&fixture.excluded, None, "excluded"),
+        (&fixture.counted, Some("--estimates"), "counted"),
+    ] {
+        let outcomes = document(&in_ledger(
+            &fixture.ledger,
+            true,
+            &[
+                "outcomes",
+                "--definition",
+                text_of(definition),
+                "--repository",
+                text_of(&fixture.repo),
+            ],
+        ));
+        let mut arguments = vec!["links"];
+        arguments.extend(flag);
+        let links = document(&in_ledger(&fixture.ledger, true, &arguments));
+        assert_eq!(links["estimates"], outcomes["estimates"], "{words}");
+        assert_eq!(links["estimates"], words);
+    }
+}
+
 // ---- the places of a run by its link, in the words of each document -----------------
 
 /// The word `"part":"…"` of the text of a run of `runs`, written after the run
@@ -2385,6 +2413,49 @@ fn the_parts_of_outcomes_are_written_in_this_order_and_these_words() {
         said_parts,
         ["yield", "no link", "not observed", "not observed"]
     );
+}
+
+/// The entries of `text`, an object whose every member is an object that
+/// opens with the member `yield`, are exactly `names`, each written at the
+/// place its name stands in `names`.
+fn assert_entries_are(text: &str, names: &[&str]) {
+    members::assert_members_are(text, names);
+    let mut from = 0;
+    for name in names {
+        let key = format!("\"{name}\":{{\"yield\":");
+        let at = text[from..]
+            .find(&key)
+            .unwrap_or_else(|| panic!("{name} is not an entry after byte {from} in {text}"));
+        from += at + key.len();
+    }
+}
+
+#[test]
+fn the_places_of_the_axis_of_kinds_are_written_in_this_order_and_these_words() {
+    let (ledger, repo) = seen_in_a_only("kinds_places_raw");
+    let stdout = judged_text(&ledger, &repo);
+    let top: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(&stdout).expect("a document of members");
+    let kinds: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(top["kinds"].get()).expect("members");
+    // The kinds of the template in the order its `kinds` lists them.
+    let listed = [
+        "feat", "fix", "refactor", "docs", "test", "chore", "research", "planning",
+    ];
+    // The commits of each state: the kinds, what no row covers, what no event
+    // observed, a run of several kinds, and a commit whose run has no call in
+    // range.
+    let commits: Vec<&str> = listed
+        .into_iter()
+        .chain(["unclassified", "not_observed", "mixed", "no_calls"])
+        .collect();
+    assert_entries_are(kinds["by_kind"].get(), &commits);
+    // The calls: the kinds, what no row covers and what no event observed.
+    let calls: Vec<&str> = listed
+        .into_iter()
+        .chain(["unclassified", "not_observed"])
+        .collect();
+    assert_entries_are(kinds["calls_by_kind"].get(), &calls);
 }
 
 #[test]

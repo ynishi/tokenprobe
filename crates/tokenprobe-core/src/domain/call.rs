@@ -49,7 +49,7 @@
 //!              Copied                a class holds several sessions
 //!
 //! Call::standing -> Standing   where the call stands between the paths, by
-//!                              the bearing of its findings, its presence and,
+//!                              the bearing of its findings, `observed_by` and,
 //!                              for a call only the events observed, its kind
 //!
 //! Call::run()     -> RunRef   the place in the call's session
@@ -135,7 +135,7 @@ use super::tokens::{CacheWriteSplit, TokenCounts, TokenDiff, TokenError};
 
 /// Which paths observed a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Presence {
+pub enum ObservedBy {
     /// Only the event path observed it.
     EventOnly,
     /// Only the transcript path observed it.
@@ -508,11 +508,11 @@ pub(crate) fn increment(counter: &mut u64) {
 /// One call: what the observations of one request id add up to.
 ///
 /// It is the unit that is counted (TERM-1) and it is not a fact. Its
-/// `findings` and `presence` say what its values rest on.
+/// `findings` and `observed_by` say what its values rest on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     request_id: RequestId,
-    presence: Presence,
+    observed_by: ObservedBy,
     kind: CallKind,
     tokens: Measured<TokenCounts>,
     cache_write_split: Measured<CacheWriteSplit>,
@@ -532,8 +532,8 @@ impl Call {
     }
 
     /// Which paths observed the call.
-    pub fn presence(&self) -> Presence {
-        self.presence
+    pub fn observed_by(&self) -> ObservedBy {
+        self.observed_by
     }
 
     /// The kind of the call: its event's, or [`CallKind::NoEvent`] when no event
@@ -617,12 +617,12 @@ impl Call {
         if self.findings.has_disagreement() {
             return Standing::Disagrees;
         }
-        match (self.presence, self.findings.is_empty()) {
-            (Presence::Both, true) => Standing::Agrees,
-            (Presence::Both, false) => Standing::AgreesMarked,
-            (Presence::EventOnly, _) if self.kind.is_outside_record() => Standing::OutsideRecord,
-            (Presence::EventOnly, _) => Standing::MissingFromRecord,
-            (Presence::TranscriptOnly, _) => Standing::MissingFromEvents,
+        match (self.observed_by, self.findings.is_empty()) {
+            (ObservedBy::Both, true) => Standing::Agrees,
+            (ObservedBy::Both, false) => Standing::AgreesMarked,
+            (ObservedBy::EventOnly, _) if self.kind.is_outside_record() => Standing::OutsideRecord,
+            (ObservedBy::EventOnly, _) => Standing::MissingFromRecord,
+            (ObservedBy::TranscriptOnly, _) => Standing::MissingFromEvents,
         }
     }
 }
@@ -1083,10 +1083,10 @@ fn build_call(
     let copies = CopySet::of(&transcripts, &apart_transcripts);
     let event_session = event.map(|observation| observation.fact().session());
 
-    let presence = match (event.is_some(), transcripts.is_empty()) {
-        (true, false) => Presence::Both,
-        (true, true) => Presence::EventOnly,
-        (false, _) => Presence::TranscriptOnly,
+    let observed_by = match (event.is_some(), transcripts.is_empty()) {
+        (true, false) => ObservedBy::Both,
+        (true, true) => ObservedBy::EventOnly,
+        (false, _) => ObservedBy::TranscriptOnly,
     };
 
     // The tokens and the split are taken together from one observation.
@@ -1191,7 +1191,7 @@ fn build_call(
 
     Ok(Call {
         request_id,
-        presence,
+        observed_by,
         kind,
         tokens,
         cache_write_split,
@@ -1341,7 +1341,7 @@ mod tests {
     #[test]
     fn event_only_call_takes_tokens_and_split_from_the_event() {
         let call = only_call(&[FactSpec::event("r1").tokens(10, 5, 3, 2).split(1, 1)]);
-        assert_eq!(call.presence(), Presence::EventOnly);
+        assert_eq!(call.observed_by(), ObservedBy::EventOnly);
         assert_eq!(
             call.tokens(),
             &Measured::Present(TokenCounts::new(10, 5, 3, 2))
@@ -1357,7 +1357,7 @@ mod tests {
         let call = only_call(&[FactSpec::transcript("m1", "r1")
             .tokens(7, 6, 5, 4)
             .split(3, 1)]);
-        assert_eq!(call.presence(), Presence::TranscriptOnly);
+        assert_eq!(call.observed_by(), ObservedBy::TranscriptOnly);
         assert_eq!(
             call.tokens(),
             &Measured::Present(TokenCounts::new(7, 6, 5, 4))
@@ -1376,7 +1376,7 @@ mod tests {
                 .split(10, 10),
             FactSpec::event("r1").tokens(10, 5, 3, 2).split(1, 1),
         ]);
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert_eq!(
             call.tokens(),
             &Measured::Present(TokenCounts::new(10, 5, 3, 2))
@@ -2012,7 +2012,7 @@ mod tests {
         );
         assert_eq!(findings_of(&call), vec![copied_into(&["sb"])]);
         assert_eq!(call.session().as_str(), "sa");
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert_eq!(call.standing(), Standing::AgreesMarked);
     }
 
@@ -2153,7 +2153,7 @@ mod tests {
             &[FactSpec::transcript("m1", "r1").session("sb")],
         );
         assert_eq!(findings_of(&call), vec![also_in(&["sb"])]);
-        assert_eq!(call.presence(), Presence::TranscriptOnly);
+        assert_eq!(call.observed_by(), ObservedBy::TranscriptOnly);
         assert_eq!(call.standing(), Standing::MissingFromEvents);
         // Which session the call belongs to is the one stored first, so it
         // follows the order of the imports: a limit of a ledger of the record
@@ -2295,7 +2295,7 @@ mod tests {
         assert_eq!(ids(&in_b), ["r2"]);
         assert_eq!(all.of_session(&session("none")).len(), 0);
         let call = in_a.iter().next().expect("one call");
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert!(call.findings().has(FindingKind::FieldsDiffer));
     }
 
@@ -2400,7 +2400,7 @@ mod tests {
     #[test]
     fn a_call_in_both_paths_with_no_finding_agrees() {
         let call = only_call(&[FactSpec::event("r1"), FactSpec::transcript("m1", "r1")]);
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert!(call.findings().is_empty());
         assert_eq!(call.standing(), Standing::Agrees);
     }
@@ -2422,7 +2422,7 @@ mod tests {
         // stand in disagreement and not as missing from a path.
         let event = only_call(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)]);
         assert!(event.findings().has(FindingKind::SplitMismatch));
-        assert_eq!(event.presence(), Presence::EventOnly);
+        assert_eq!(event.observed_by(), ObservedBy::EventOnly);
         assert_eq!(event.standing(), Standing::Disagrees);
         let transcript = only_call(&[
             FactSpec::transcript("m1", "r1"),
@@ -2433,7 +2433,7 @@ mod tests {
                 .findings()
                 .has(FindingKind::SeveralTranscriptObservations)
         );
-        assert_eq!(transcript.presence(), Presence::TranscriptOnly);
+        assert_eq!(transcript.observed_by(), ObservedBy::TranscriptOnly);
         assert_eq!(transcript.standing(), Standing::Disagrees);
     }
 
@@ -2443,7 +2443,7 @@ mod tests {
             FactSpec::event("r1").tokens(1, 1, 1, 1),
             FactSpec::transcript("m1", "r1").tokens(2, 1, 1, 1),
         ]);
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert_eq!(call.standing(), Standing::Disagrees);
     }
 
@@ -2579,7 +2579,7 @@ mod tests {
         ];
         for (kind, expected) in cases {
             let call = only_call_of_kind(&[FactSpec::event("r1")], &kind);
-            assert_eq!(call.presence(), Presence::EventOnly);
+            assert_eq!(call.observed_by(), ObservedBy::EventOnly);
             assert!(call.findings().is_empty());
             assert_eq!(call.standing(), expected, "{kind:?}");
         }

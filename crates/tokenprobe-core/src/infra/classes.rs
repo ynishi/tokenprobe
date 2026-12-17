@@ -50,7 +50,7 @@
 //! | `id` | the name of the rules across their writings; the rules of an id: not empty, at most 256 bytes, no control character |
 //! | `version` | the name of this writing, with the rules of an id |
 //! | `date` | the day it was written, `YYYY-MM-DD` |
-//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified`, `not_observed`, `mixed` and `no_calls` are refused, being what the output writes for a call no row covers, a call a row could not be read against, a run of several kinds and a commit whose run has no call in range |
+//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified`, `not_observed`, `mixed` and `no_calls` are refused by the rules (ADR-89, ADR-100), being what the output writes for a call no row covers, a call a row could not be read against, a run of several kinds and a commit whose run has no call in range |
 //! | `kind_rules` | rows read in the order of the file; the first that holds gives the call its kind |
 //! | `share_rules` | rows read in the order of the file; the first that holds gives the call `direct` or `indirect` |
 //!
@@ -108,12 +108,15 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::classify::{
     AgentName, Axis, ClassRules, ClassRulesError, Condition, ConditionParts, KindName, KindRule,
-    RulesDigest, RulesId, RulesRef, RulesVersion, RunPlace, Share, ShareRule,
+    NotAKind, RulesDigest, RulesId, RulesRef, RulesVersion, RunPlace, Share, ShareRule,
+    reserved_kind_reason,
 };
 use crate::domain::ids::{IdError, ModelId};
+use crate::domain::kind::KindLabel;
 use crate::domain::label::LabelText;
 use crate::infra::claude_code::GENERIC_AGENT;
 use crate::infra::object::Obj;
+use crate::infra::quoted_alternatives;
 use crate::infra::rfc3339::{TimeTextError, parse_date};
 use crate::infra::wire_names;
 
@@ -251,18 +254,8 @@ pub fn rules_of(path: &Path, bytes: &[u8]) -> Result<ClassRules, ClassesFileErro
     })?;
     let mut kinds = Vec::with_capacity(dto.kinds.len());
     for (index, text) in dto.kinds.iter().enumerate() {
-        if [
-            wire_names::UNCLASSIFIED,
-            wire_names::NOT_OBSERVED,
-            wire_names::MIXED,
-            wire_names::NO_CALLS,
-        ]
-        .contains(&text.as_str())
-        {
-            return Err(refused(format!(
-                "`kinds[{index}]` is \"{text}\", which the output writes for what no kind is; \
-                 give the kind another name"
-            )));
+        if NotAKind::named(text).is_some() {
+            return Err(refused(reserved_kind_reason(index, text)));
         }
         kinds.push(KindName::try_from(text.as_str()).map_err(id_error(format!("kinds[{index}]")))?);
     }
@@ -281,7 +274,8 @@ pub fn rules_of(path: &Path, bytes: &[u8]) -> Result<ClassRules, ClassesFileErro
             .find(|share| wire_names::share(*share) == row.share)
         else {
             return Err(refused(format!(
-                "`share_rules[{index}].share` is \"direct\" or \"indirect\""
+                "`share_rules[{index}].share` is {}",
+                quoted_alternatives(&Share::ALL.map(wire_names::share), "or")
             )));
         };
         share_rows.push(ShareRule::new(when, share));
@@ -315,10 +309,15 @@ fn condition_of(
     let run = match text(&when.run) {
         None => None,
         Some(name) => Some(
-            [RunPlace::Main, RunPlace::Agent]
+            RunPlace::ALL
                 .into_iter()
                 .find(|place| wire_names::run_place(*place) == name)
-                .ok_or_else(|| refused("`run` is \"main\" or \"agent\"".to_owned()))?,
+                .ok_or_else(|| {
+                    refused(format!(
+                        "`run` is {}",
+                        quoted_alternatives(&RunPlace::ALL.map(wire_names::run_place), "or")
+                    ))
+                })?,
         ),
     };
     let id_at = |field: &str| {
@@ -350,7 +349,7 @@ fn condition_of(
         agent,
         model,
         model_prefix: text(&when.model_prefix),
-        purpose: text(&when.purpose),
+        purpose: text(&when.purpose).map(KindLabel::new),
         label,
     };
     Condition::new(parts, axis, index).map_err(|error| match error {
@@ -502,11 +501,12 @@ mod tests {
             rules.kind_name(unlabelled.kind()).map(KindName::as_str),
             Some("research")
         );
+        let compact = KindLabel::new("compact");
         let main = rules.classify(&CallTraits {
             run: RunPlace::Main,
             agents: &none,
             model: &model,
-            purpose: Purpose::Stated("compact"),
+            purpose: Purpose::Stated(&compact),
             label: None,
         });
         assert_eq!(main.kind(), KindSlot::Unclassified);
@@ -599,6 +599,72 @@ mod tests {
             .contains("share_rules[0]")
         );
         assert!(!reason(&with(r#""a""#, "", "").replace(r#", "share_rules": []"#, "")).is_empty());
+    }
+
+    #[test]
+    fn a_word_that_is_not_one_of_the_values_the_file_lists_is_refused_with_the_values_in_full() {
+        // A place of a run.
+        assert_eq!(
+            reason(&with(
+                r#""a""#,
+                r#"{"when": {"run": "side"}, "kind": "a"}"#,
+                ""
+            )),
+            "`kind_rules[0].when`: `run` is \"main\" or \"agent\""
+        );
+        // A share.
+        assert_eq!(
+            reason(&with(
+                r#""a""#,
+                "",
+                r#"{"when": {"run": "main"}, "share": "half"}"#
+            )),
+            "`share_rules[0].share` is \"direct\" or \"indirect\""
+        );
+    }
+
+    #[test]
+    fn a_kind_named_as_a_place_that_is_no_kind_is_refused_with_these_exact_words() {
+        for word in ["unclassified", "not_observed", "mixed", "no_calls"] {
+            let refused = of(&with(&format!("\"{word}\""), "", ""))
+                .expect_err("a place that is no kind is not a kind");
+            assert!(
+                matches!(refused, ClassesFileError::Format { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the rules r.json have the wrong form: `kinds[0]` is \"{word}\", which the \
+                     output writes for what no kind is; give the kind another name"
+                ),
+                "{word}"
+            );
+        }
+        // The place of the word in the list is named, and a word is refused
+        // among kinds that are fine.
+        assert_eq!(
+            reason(&with(r#""fix", "no_calls""#, "", "")),
+            "`kinds[1]` is \"no_calls\", which the output writes for what no kind is; give the \
+             kind another name"
+        );
+    }
+
+    #[test]
+    fn a_reserved_kind_is_refused_before_a_later_kind_that_is_not_an_id() {
+        // The second kind has a control character, which the ledger does not
+        // accept as a name; the first kind is refused first.
+        assert_eq!(
+            reason(&with(r#""mixed", "bad\u0001""#, "", "")),
+            "`kinds[0]` is \"mixed\", which the output writes for what no kind is; give the \
+             kind another name"
+        );
+        // Listed twice, a reserved word is refused as reserved.
+        assert_eq!(
+            reason(&with(r#""mixed", "mixed""#, "", "")),
+            "`kinds[0]` is \"mixed\", which the output writes for what no kind is; give the \
+             kind another name"
+        );
     }
 
     #[test]

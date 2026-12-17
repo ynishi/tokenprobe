@@ -34,7 +34,8 @@
 //!   holds the copy of an earlier response, and importing it again receives the
 //!   same difference each time. The log names it by what it says, answers
 //!   [`RecordOutcome::AlreadyThere`] the second time, and the report counts it
-//!   as `same`, so `differing` does not grow with every import (ADR-85, ADR-97).
+//!   as `same`, so `differing` does not grow with every import (ADR-85, ADR-97,
+//!   ADR-98).
 //! - The comparison is [`Comparison`] as for marks and sightings. The receipt is
 //!   not the hook's [`Receipt`](crate::app::hook::Receipt): a difference kept
 //!   by an earlier receipt is counted here as the same, and a hook tells it as

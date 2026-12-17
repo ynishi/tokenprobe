@@ -7,10 +7,10 @@
 //! ```text
 //! ClassRules { reference, kinds, kind rows, share rows }
 //!
-//! a call ─> Purpose::of(call kind)   NotObserved | NotStated | Stated(text)
+//! a call ─> Purpose::of(call kind)   NotObserved | NotStated | Stated(label)
 //!        ─> CallTraits { run, agent names, model, purpose, label }
 //!   Condition::holds(traits)  a member that reads the purpose is
-//!     Stated(p)      holds when p is the text, fails when it is not
+//!     Stated(p)      holds when p is the label, fails when it is not
 //!     NotStated      fails (the event said nothing, and that was observed)
 //!     NotObserved    undecided
 //!     the others hold or fail; a condition fails when one member fails,
@@ -79,7 +79,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Calls};
 use crate::domain::ids::{ModelId, RequestId, SessionId, id_newtype};
-use crate::domain::kind::CallKind;
+use crate::domain::kind::{CallKind, KindLabel};
 use crate::domain::label::{LabelText, Labels};
 use crate::domain::observation::{Run, RunRef};
 use crate::domain::price::{Pricing, TableDate};
@@ -186,6 +186,11 @@ pub enum RunPlace {
     Agent,
 }
 
+impl RunPlace {
+    /// Both places, in order.
+    pub const ALL: [RunPlace; 2] = [RunPlace::Main, RunPlace::Agent];
+}
+
 /// What a call was for, as a rule reads it: the event's words, the event's
 /// silence, or no event at all (REQ-25, REQ-31).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +200,7 @@ pub enum Purpose<'a> {
     /// An event observed the call and stated no purpose.
     NotStated,
     /// The event stated this.
-    Stated(&'a str),
+    Stated(&'a KindLabel),
 }
 
 impl<'a> Purpose<'a> {
@@ -204,7 +209,7 @@ impl<'a> Purpose<'a> {
         match kind {
             CallKind::NoEvent => Purpose::NotObserved,
             CallKind::Event(event) => match event.label() {
-                Some(label) => Purpose::Stated(label.as_str()),
+                Some(label) => Purpose::Stated(label),
                 None => Purpose::NotStated,
             },
         }
@@ -267,7 +272,7 @@ pub struct Condition {
     agent: Option<AgentName>,
     model: Option<ModelId>,
     model_prefix: Option<String>,
-    purpose: Option<String>,
+    purpose: Option<KindLabel>,
     label: Option<LabelText>,
 }
 
@@ -283,7 +288,7 @@ pub struct ConditionParts {
     /// The model's name starts with this text.
     pub model_prefix: Option<String>,
     /// The call's event says it was for exactly this.
-    pub purpose: Option<String>,
+    pub purpose: Option<KindLabel>,
     /// The session's label is exactly this one.
     pub label: Option<LabelText>,
 }
@@ -354,7 +359,7 @@ impl Condition {
         let purpose = match &self.purpose {
             None => Truth::Holds,
             Some(wanted) => match traits.purpose {
-                Purpose::Stated(stated) => Truth::decided(stated == wanted.as_str()),
+                Purpose::Stated(stated) => Truth::decided(stated == wanted),
                 Purpose::NotStated => Truth::Fails,
                 Purpose::NotObserved => Truth::Undecided,
             },
@@ -460,18 +465,27 @@ pub enum ClassRulesError {
     /// The list of kinds is empty.
     #[error("`kinds` lists no kind; list the kinds the rows give")]
     NoKind,
+    /// A kind is named as a place that is not a kind (ADR-100).
+    #[error("{}", reserved_kind_reason(*.index, .kind.as_str()))]
+    ReservedKind {
+        /// The kind, counted from 0 in the list.
+        index: usize,
+        /// The kind.
+        kind: KindName,
+    },
     /// A kind is listed twice.
-    #[error("`kinds` lists \"{0}\" twice; list each kind once")]
-    DuplicateKind(String),
+    #[error("`kinds` lists \"{}\" twice; list each kind once", .0.as_str())]
+    DuplicateKind(KindName),
     /// A row gives a kind the list does not have.
     #[error(
-        "`kind_rules[{row}]` gives \"{kind}\", which `kinds` does not list; list it, or give a listed kind"
+        "`kind_rules[{row}]` gives \"{}\", which `kinds` does not list; list it, or give a listed kind",
+        .kind.as_str()
     )]
     UnlistedKind {
         /// The row, counted from 0.
         row: usize,
         /// The kind.
-        kind: String,
+        kind: KindName,
     },
     /// A row names no member, and would hold of every call.
     #[error("`{}[{row}].when` names no member; name one or more, since a row that holds of every call would fold what no other row covers into it", .axis.list_name())]
@@ -491,6 +505,75 @@ pub enum ClassRulesError {
     },
 }
 
+/// A place on the axis of kinds that is not a kind: a call no row covers, a
+/// call a row could not be read against, a run of several kinds, a judged
+/// commit whose run has no call in range. Each has a name, written in the
+/// column where the names of the kinds are written, so no kind may have it
+/// (ADR-100): the places of one axis have one name each, as two kinds do
+/// ([`ClassRulesError::DuplicateKind`]). Every place of the axis is a kind or
+/// one of these ([`KindPlace`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NotAKind {
+    /// No row covers the call ([`KindSlot::Unclassified`]).
+    Unclassified,
+    /// What a row read was not observed ([`KindSlot::NotObserved`], ADR-89).
+    NotObserved,
+    /// The calls of the run are in two places or more ([`RunKind::Mixed`]).
+    Mixed,
+    /// The judged commit's run has no call in range
+    /// ([`crate::domain::classed::UnitKind::NoCalls`]).
+    NoCalls,
+}
+
+impl NotAKind {
+    /// Every place that is not a kind, in the order the output writes them
+    /// after the kinds.
+    pub const ALL: [NotAKind; 4] = [
+        Self::Unclassified,
+        Self::NotObserved,
+        Self::Mixed,
+        Self::NoCalls,
+    ];
+
+    /// The name of the place: the one place it is written (ADR-100).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unclassified => "unclassified",
+            Self::NotObserved => "not_observed",
+            Self::Mixed => "mixed",
+            Self::NoCalls => "no_calls",
+        }
+    }
+
+    /// The place named `text`, none when no place that is not a kind has that
+    /// name.
+    pub fn named(text: &str) -> Option<NotAKind> {
+        Self::ALL.into_iter().find(|place| place.name() == text)
+    }
+}
+
+/// What a place on the axis of kinds is: a kind the rules list, by its index in
+/// [`ClassRules::kinds`], or a place that is not a kind. Every place type of the
+/// axis comes to one of these by an exhaustive match, so a place added later
+/// does not compile until it is told to be one or the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindPlace {
+    /// The kind at this index of the rules.
+    Kind(usize),
+    /// A place that is not a kind.
+    NotAKind(NotAKind),
+}
+
+/// Why a kind may not be named as the output names a place that is not a kind:
+/// the text of [`ClassRulesError::ReservedKind`], which the reader of a rules
+/// file also gives, before it makes the name, for `kinds[index]` of `text`.
+pub(crate) fn reserved_kind_reason(index: usize, text: &str) -> String {
+    format!(
+        "`kinds[{index}]` is \"{text}\", which the output writes for what no kind is; \
+         give the kind another name"
+    )
+}
+
 /// Where a call is on the axis of kinds: a kind, by its place in the list of
 /// kinds, unclassified, or not observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -503,6 +586,18 @@ pub enum KindSlot {
     /// of the call: which kind it is was not observed (ADR-89). Not a kind, and
     /// not unclassified.
     NotObserved,
+}
+
+impl KindSlot {
+    /// What the place is (exhaustive): `Kind(i)` is the kind `i`, `Unclassified`
+    /// and `NotObserved` are places that are not a kind.
+    pub const fn place(self) -> KindPlace {
+        match self {
+            Self::Kind(index) => KindPlace::Kind(index),
+            Self::Unclassified => KindPlace::NotAKind(NotAKind::Unclassified),
+            Self::NotObserved => KindPlace::NotAKind(NotAKind::NotObserved),
+        }
+    }
 }
 
 /// Where a call is on the axis of shares.
@@ -611,8 +706,10 @@ impl ClassRules {
     ///
     /// # Errors
     ///
-    /// [`ClassRulesError::NoKind`], [`ClassRulesError::DuplicateKind`] and
-    /// [`ClassRulesError::UnlistedKind`]: the list of kinds and the kinds the
+    /// [`ClassRulesError::NoKind`], [`ClassRulesError::ReservedKind`] (a kind
+    /// named as a place that is not a kind, ADR-100, checked before the same
+    /// kind is checked for being listed twice), [`ClassRulesError::DuplicateKind`]
+    /// and [`ClassRulesError::UnlistedKind`]: the list of kinds and the kinds the
     /// rows give do not fit.
     pub fn new(
         reference: RulesRef,
@@ -624,16 +721,22 @@ impl ClassRules {
             return Err(ClassRulesError::NoKind);
         }
         let mut seen = BTreeSet::new();
-        for kind in &kinds {
+        for (index, kind) in kinds.iter().enumerate() {
+            if NotAKind::named(kind.as_str()).is_some() {
+                return Err(ClassRulesError::ReservedKind {
+                    index,
+                    kind: kind.clone(),
+                });
+            }
             if !seen.insert(kind) {
-                return Err(ClassRulesError::DuplicateKind(kind.as_str().to_owned()));
+                return Err(ClassRulesError::DuplicateKind(kind.clone()));
             }
         }
         for (row, rule) in kind_rows.iter().enumerate() {
             if !seen.contains(&rule.kind) {
                 return Err(ClassRulesError::UnlistedKind {
                     row,
-                    kind: rule.kind.as_str().to_owned(),
+                    kind: rule.kind.clone(),
                 });
             }
         }
@@ -667,9 +770,9 @@ impl ClassRules {
 
     /// The kind at `slot`, none for unclassified and for not observed.
     pub fn kind_name(&self, slot: KindSlot) -> Option<&KindName> {
-        match slot {
-            KindSlot::Kind(index) => self.kinds.get(index),
-            KindSlot::Unclassified | KindSlot::NotObserved => None,
+        match slot.place() {
+            KindPlace::Kind(index) => self.kinds.get(index),
+            KindPlace::NotAKind(_) => None,
         }
     }
 
@@ -738,6 +841,16 @@ pub enum RunKind {
     One(KindSlot),
     /// The calls of the run were given two places or more that were observed.
     Mixed,
+}
+
+impl RunKind {
+    /// What the kind of the run is (exhaustive): its one place, or `Mixed`.
+    pub const fn place(self) -> KindPlace {
+        match self {
+            Self::One(slot) => slot.place(),
+            Self::Mixed => KindPlace::NotAKind(NotAKind::Mixed),
+        }
+    }
 }
 
 /// The places of the calls of one run on the axis of kinds, and the one rule
@@ -1039,7 +1152,7 @@ impl ClassAccount {
 mod tests {
     use super::*;
     use crate::domain::call::Received;
-    use crate::domain::kind::{EventKind, KindLabel};
+    use crate::domain::kind::EventKind;
     use crate::domain::label::{KeptLabel, LabelKey, SessionLabel};
     use crate::domain::observation::Parent;
     use crate::domain::observation::fixtures::{FactSpec, agent};
@@ -1093,7 +1206,7 @@ mod tests {
             vec![
                 ShareRule::new(
                     when(ConditionParts {
-                        purpose: Some("compact".to_owned()),
+                        purpose: Some(KindLabel::new("compact")),
                         ..ConditionParts::default()
                     }),
                     Share::Indirect,
@@ -1161,11 +1274,12 @@ mod tests {
         assert_eq!(by_model.share(), ShareSlot::Share(Share::Direct));
         assert_eq!(by_model.share_row(), Some(1));
 
+        let compacting = KindLabel::new("compact");
         let compact = rules.classify(&traits(
             RunPlace::Main,
             &none,
             &fable,
-            Purpose::Stated("compact"),
+            Purpose::Stated(&compacting),
             None,
         ));
         assert_eq!(compact.share(), ShareSlot::Share(Share::Indirect));
@@ -1214,6 +1328,86 @@ mod tests {
         );
     }
 
+    /// The refusal of a kind listed twice.
+    fn duplicate_kind(name: &str) -> ClassRulesError {
+        ClassRulesError::DuplicateKind(kind(name))
+    }
+
+    /// The refusal of a row that gives a kind the list does not have.
+    fn unlisted_kind(row: usize, name: &str) -> ClassRulesError {
+        ClassRulesError::UnlistedKind {
+            row,
+            kind: kind(name),
+        }
+    }
+
+    /// Whether `condition` holds of a call in the main run, of a model, with no
+    /// agent and no label, whose event is of `kind`: the purpose is read from
+    /// the kind, as `ClassRules::classify` reads it.
+    fn holds_of_the_purpose_of(condition: &Condition, kind: &CallKind) -> Truth {
+        let none = BTreeSet::new();
+        let model = ModelId::try_from("claude-fable-5-2").expect("valid");
+        condition.holds(&traits(
+            RunPlace::Main,
+            &none,
+            &model,
+            Purpose::of(kind),
+            None,
+        ))
+    }
+
+    fn event_stating(word: &str) -> CallKind {
+        CallKind::Event(EventKind::Unlisted(KindLabel::new(word)))
+    }
+
+    #[test]
+    fn a_purpose_holds_only_of_the_exact_words_the_event_stated() {
+        let asks = |word: &str| {
+            when(ConditionParts {
+                purpose: Some(KindLabel::new(word)),
+                ..ConditionParts::default()
+            })
+        };
+        let compact = asks("compact");
+        assert_eq!(
+            holds_of_the_purpose_of(&compact, &event_stating("compact")),
+            Truth::Holds
+        );
+        // A word that differs only in case is another word.
+        assert_eq!(
+            holds_of_the_purpose_of(&compact, &event_stating("Compact")),
+            Truth::Fails
+        );
+        // The empty label is a label: an event that states it holds of a row
+        // that asks for it, and not of a row that asks for another word.
+        let empty = asks("");
+        assert_eq!(
+            holds_of_the_purpose_of(&empty, &event_stating("")),
+            Truth::Holds
+        );
+        assert_eq!(
+            holds_of_the_purpose_of(&empty, &event_stating("compact")),
+            Truth::Fails
+        );
+        assert_eq!(
+            holds_of_the_purpose_of(&compact, &event_stating("")),
+            Truth::Fails
+        );
+    }
+
+    #[test]
+    fn what_a_refused_set_of_rules_says_is_pinned_word_for_word() {
+        assert_eq!(
+            duplicate_kind("a").to_string(),
+            "`kinds` lists \"a\" twice; list each kind once"
+        );
+        assert_eq!(
+            unlisted_kind(0, "b").to_string(),
+            "`kind_rules[0]` gives \"b\", which `kinds` does not list; list it, or give a \
+             listed kind"
+        );
+    }
+
     #[test]
     fn rules_that_do_not_fit_are_refused() {
         assert_eq!(
@@ -1222,7 +1416,7 @@ mod tests {
         );
         assert_eq!(
             ClassRules::new(reference(), vec![kind("a"), kind("a")], vec![], vec![]),
-            Err(ClassRulesError::DuplicateKind("a".to_owned()))
+            Err(duplicate_kind("a"))
         );
         let row = KindRule::new(
             when(ConditionParts {
@@ -1233,10 +1427,7 @@ mod tests {
         );
         assert_eq!(
             ClassRules::new(reference(), vec![kind("a")], vec![row], vec![]),
-            Err(ClassRulesError::UnlistedKind {
-                row: 0,
-                kind: "b".to_owned()
-            })
+            Err(unlisted_kind(0, "b"))
         );
         assert_eq!(
             Condition::new(ConditionParts::default(), Axis::Share, 3),
@@ -1259,6 +1450,78 @@ mod tests {
                 row: 1
             })
         );
+    }
+
+    #[test]
+    fn the_places_that_are_not_a_kind_have_one_name_each_and_are_found_by_it() {
+        let names: Vec<&str> = NotAKind::ALL.iter().map(|place| place.name()).collect();
+        assert_eq!(names, ["unclassified", "not_observed", "mixed", "no_calls"]);
+        let distinct: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(distinct.len(), NotAKind::ALL.len());
+        for place in NotAKind::ALL {
+            assert_eq!(NotAKind::named(place.name()), Some(place));
+        }
+        assert_eq!(NotAKind::named("feat"), None);
+        assert_eq!(NotAKind::named("Mixed"), None);
+        assert_eq!(NotAKind::named(""), None);
+    }
+
+    #[test]
+    fn a_kind_named_as_a_place_that_is_not_a_kind_is_refused_however_the_rules_are_made() {
+        for place in NotAKind::ALL {
+            assert_eq!(
+                ClassRules::new(
+                    reference(),
+                    vec![kind("a"), kind(place.name()), kind("b")],
+                    vec![],
+                    vec![]
+                ),
+                Err(ClassRulesError::ReservedKind {
+                    index: 1,
+                    kind: kind(place.name())
+                }),
+                "{}",
+                place.name()
+            );
+        }
+        // The reserved name is refused before the same kind is found twice.
+        assert_eq!(
+            ClassRules::new(
+                reference(),
+                vec![kind("mixed"), kind("mixed")],
+                vec![],
+                vec![]
+            ),
+            Err(ClassRulesError::ReservedKind {
+                index: 0,
+                kind: kind("mixed")
+            })
+        );
+        // A kind whose name only contains one of the names is a kind.
+        assert!(ClassRules::new(reference(), vec![kind("mixed_up")], vec![], vec![]).is_ok());
+    }
+
+    #[test]
+    fn each_place_type_of_the_axis_of_kinds_is_a_kind_or_a_place_that_is_not_a_kind() {
+        assert_eq!(KindSlot::Kind(3).place(), KindPlace::Kind(3));
+        assert_eq!(
+            KindSlot::Unclassified.place(),
+            KindPlace::NotAKind(NotAKind::Unclassified)
+        );
+        assert_eq!(
+            KindSlot::NotObserved.place(),
+            KindPlace::NotAKind(NotAKind::NotObserved)
+        );
+        assert_eq!(RunKind::One(KindSlot::Kind(1)).place(), KindPlace::Kind(1));
+        assert_eq!(
+            RunKind::One(KindSlot::Unclassified).place(),
+            KindPlace::NotAKind(NotAKind::Unclassified)
+        );
+        assert_eq!(
+            RunKind::One(KindSlot::NotObserved).place(),
+            KindPlace::NotAKind(NotAKind::NotObserved)
+        );
+        assert_eq!(RunKind::Mixed.place(), KindPlace::NotAKind(NotAKind::Mixed));
     }
 
     fn calls_of(specs: &[(FactSpec, Option<&str>)]) -> Calls {
@@ -1439,8 +1702,10 @@ mod tests {
         let unlisted = CallKind::Event(EventKind::Unlisted(KindLabel::new("other")));
         assert_eq!(Purpose::of(&no_event), Purpose::NotObserved);
         assert_eq!(Purpose::of(&silent), Purpose::NotStated);
-        assert_eq!(Purpose::of(&listed), Purpose::Stated("compact"));
-        assert_eq!(Purpose::of(&unlisted), Purpose::Stated("other"));
+        let compact = KindLabel::new("compact");
+        let other = KindLabel::new("other");
+        assert_eq!(Purpose::of(&listed), Purpose::Stated(&compact));
+        assert_eq!(Purpose::of(&unlisted), Purpose::Stated(&other));
     }
 
     fn holds_of(parts: ConditionParts, run: RunPlace, purpose: Purpose<'_>) -> Truth {
@@ -1452,16 +1717,18 @@ mod tests {
     #[test]
     fn a_condition_fails_when_a_member_fails_and_is_undecided_only_when_none_fails() {
         let compact = || ConditionParts {
-            purpose: Some("compact".to_owned()),
+            purpose: Some(KindLabel::new("compact")),
             ..ConditionParts::default()
         };
+        let said_compact = KindLabel::new("compact");
+        let said_other = KindLabel::new("other");
         let main = RunPlace::Main;
         assert_eq!(
-            holds_of(compact(), main, Purpose::Stated("compact")),
+            holds_of(compact(), main, Purpose::Stated(&said_compact)),
             Truth::Holds
         );
         assert_eq!(
-            holds_of(compact(), main, Purpose::Stated("other")),
+            holds_of(compact(), main, Purpose::Stated(&said_other)),
             Truth::Fails
         );
         // The event stated nothing, and that was observed.
@@ -1485,11 +1752,11 @@ mod tests {
             Truth::Undecided
         );
         assert_eq!(
-            holds_of(in_agent(), main, Purpose::Stated("compact")),
+            holds_of(in_agent(), main, Purpose::Stated(&said_compact)),
             Truth::Fails
         );
         assert_eq!(
-            holds_of(in_agent(), RunPlace::Agent, Purpose::Stated("compact")),
+            holds_of(in_agent(), RunPlace::Agent, Purpose::Stated(&said_compact)),
             Truth::Holds
         );
 
@@ -1501,7 +1768,7 @@ mod tests {
         for purpose in [
             Purpose::NotObserved,
             Purpose::NotStated,
-            Purpose::Stated("compact"),
+            Purpose::Stated(&said_compact),
         ] {
             assert_eq!(holds_of(in_main(), main, purpose), Truth::Holds);
         }
@@ -1511,7 +1778,7 @@ mod tests {
     fn purpose_rules() -> ClassRules {
         let parts = |run: Option<RunPlace>, purpose: Option<&str>| ConditionParts {
             run,
-            purpose: purpose.map(str::to_owned),
+            purpose: purpose.map(KindLabel::new),
             ..ConditionParts::default()
         };
         ClassRules::new(
@@ -1587,8 +1854,14 @@ mod tests {
             )
         );
         // An event that stated the purpose gives the places it always gave.
+        let said_compact = KindLabel::new("compact");
+        let said_other = KindLabel::new("other");
         assert_eq!(
-            places(classify(RunPlace::Agent, Purpose::Stated("compact"), None)),
+            places(classify(
+                RunPlace::Agent,
+                Purpose::Stated(&said_compact),
+                None
+            )),
             (
                 KindSlot::Kind(1),
                 Some(1),
@@ -1597,7 +1870,7 @@ mod tests {
             )
         );
         assert_eq!(
-            places(classify(RunPlace::Main, Purpose::Stated("other"), None)),
+            places(classify(RunPlace::Main, Purpose::Stated(&said_other), None)),
             (
                 KindSlot::Kind(2),
                 Some(2),
@@ -1709,7 +1982,7 @@ mod tests {
                 ),
                 KindRule::new(
                     when(ConditionParts {
-                        purpose: Some("compact".to_owned()),
+                        purpose: Some(KindLabel::new("compact")),
                         ..ConditionParts::default()
                     }),
                     kind("compaction"),

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use tokenprobe_core::app::calls::ReadCalls;
 use tokenprobe_core::app::ports::Scope;
-use tokenprobe_core::domain::call::{Call, Presence, Standing, Verdict};
+use tokenprobe_core::domain::call::{Call, ObservedBy, Standing, Verdict};
 use tokenprobe_core::domain::ids::SessionId;
 use tokenprobe_core::domain::kind::{CallKind, EventKind, KindLabel};
 use tokenprobe_core::domain::reconcile::Reconciliation;
@@ -234,11 +234,11 @@ fn a_call_with_a_record_and_no_event_has_no_kind_and_one_with_both_has_its_event
     let read = ledger.read_calls(&Scope::All).expect("calls");
     assert_eq!(read.calls().len(), 2);
     let transcript_only = call_of(&read, 1);
-    assert_eq!(transcript_only.presence(), Presence::TranscriptOnly);
+    assert_eq!(transcript_only.observed_by(), ObservedBy::TranscriptOnly);
     assert_eq!(transcript_only.kind(), &CallKind::NoEvent);
     assert_eq!(transcript_only.standing(), Standing::MissingFromEvents);
     let both = call_of(&read, 2);
-    assert_eq!(both.presence(), Presence::Both);
+    assert_eq!(both.observed_by(), ObservedBy::Both);
     assert_eq!(
         both.kind(),
         &CallKind::Event(EventKind::Unrecorded(label("compact")))
