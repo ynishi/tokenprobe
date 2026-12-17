@@ -408,6 +408,7 @@ mod tests {
         adding, identified, kept_sightings, ledger, seen, succeeded, unidentified,
     };
     use crate::domain::link::links::{Judgement, LinkedRun};
+    use crate::domain::link::replacement::Stop;
     use crate::domain::link::sighting::{CallEnd, CallSpan, Printed, SightingContent};
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::time::Timestamp;
@@ -666,7 +667,13 @@ mod tests {
                 .find(|judged| judged.commit() == &commit(1))
                 .map(|judged| judged.followed().clone());
             match (policy, of_first) {
-                (EvidencePolicy::RecordsOnly, Some(Followed::Uncounted { at, .. })) => {
+                (
+                    EvidencePolicy::RecordsOnly,
+                    Some(Followed::Stopped {
+                        stop: Stop::Uncounted { at, .. },
+                        ..
+                    }),
+                ) => {
                     assert_eq!(at, commit(1));
                 }
                 (EvidencePolicy::WithEstimates, Some(Followed::Stands { now, .. })) => {

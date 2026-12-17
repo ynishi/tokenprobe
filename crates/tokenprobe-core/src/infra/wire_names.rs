@@ -29,7 +29,7 @@
 //! outcome_state      OutcomeState    estimates_switch   EvidencePolicy
 //! outcome_part       OutcomePart     unknown_reason     UnknownReason
 //! run_links          RunOutcome      answer             Answer
-//! basis              Basis
+//! basis              Basis           stop               Stop
 //! condition_kind     Condition       pull_request_state PullRequestState
 //! run_place          RunPlace        share              Share
 //! share_slot         ShareSlot       distrust           Distrust
@@ -62,7 +62,7 @@ use crate::domain::kind::{CallKind, EventKind};
 use crate::domain::link::correction::{Says, Unlinking};
 use crate::domain::link::evidence::{Evidence, Strength};
 use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
-use crate::domain::link::replacement::Followed;
+use crate::domain::link::replacement::{Followed, Stop};
 use crate::domain::link::sighting::SightingField;
 use crate::domain::link_account::{RunPart, UnlinkedRun};
 use crate::domain::measure::{Baseline, Distrust};
@@ -403,9 +403,9 @@ pub const fn run_links(outcome: RunOutcome<'_>) -> &'static str {
 /// The name of why a commit is unknown.
 pub const fn unknown_reason(reason: UnknownReason) -> &'static str {
     match reason {
-        UnknownReason::Forked => "forked",
-        UnknownReason::Uncounted => "uncounted",
-        UnknownReason::Returns => "returns",
+        UnknownReason::Forked => FORKED,
+        UnknownReason::Uncounted => UNCOUNTED,
+        UnknownReason::Returns => RETURNS,
         UnknownReason::Missing => "not_in_repository",
         UnknownReason::Unreadable => "evidence_unreadable",
         UnknownReason::Off => "adapter_off",
@@ -480,13 +480,32 @@ pub const fn run_part(part: RunPart) -> &'static str {
     }
 }
 
-/// The name of where following the replacements from a commit ended.
+// The names of where following stopped (`Stop`) are written once, here: `stop`
+// gives them, and `unknown_reason` gives the reason a stop makes the same name,
+// so `followed`, `basis.stopped` and `unknown_reasons` name one stop alike.
+
+/// The name of a stop at a fork, and of the reason it makes.
+const FORKED: &str = "forked";
+/// The name of a stop at a replacement not counted, and of the reason it makes.
+const UNCOUNTED: &str = "uncounted";
+/// The name of a stop where the chain came back, and of the reason it makes.
+const RETURNS: &str = "returns";
+
+/// The name of where following the replacements from a commit stopped.
+pub const fn stop(stop: &Stop) -> &'static str {
+    match stop {
+        Stop::Forked { .. } => FORKED,
+        Stop::Uncounted { .. } => UNCOUNTED,
+        Stop::Returns { .. } => RETURNS,
+    }
+}
+
+/// The name of where following the replacements from a commit ended: `stands`,
+/// or the name of where it stopped.
 pub const fn followed(followed: &Followed) -> &'static str {
     match followed {
         Followed::Stands { .. } => "stands",
-        Followed::Forked { .. } => "forked",
-        Followed::Uncounted { .. } => "uncounted",
-        Followed::Returns { .. } => "returns",
+        Followed::Stopped { stop: stopped, .. } => stop(stopped),
     }
 }
 
@@ -595,15 +614,24 @@ mod tests {
 
     use super::*;
     use crate::domain::call::{Calls, Received};
+    use crate::domain::commit::fixtures::{amended, commit, made};
     use crate::domain::commit::{CommitHash, EntryKind, JournalEntry, ObjectHash};
     use crate::domain::ids::{AgentId, ModelId, SessionId};
     use crate::domain::journal::{
         HeadMarks, JournalId, JournalMark, JournalPlace, JournalsNow, PlacedEntry, Position, Tail,
     };
     use crate::domain::kind::KindLabel;
+    use crate::domain::link::correction::Corrections;
+    use crate::domain::link::links::fixtures::{
+        adding, identified, kept_sightings, ledger, seen, succeeded,
+    };
+    use crate::domain::link_account::LinkAccount;
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::FactSpec;
-    use crate::domain::outcome::{NotFollowed, RefName, RefPrefix, RefTarget};
+    use crate::domain::outcome::{
+        Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion, RefName,
+        RefPrefix, RefTarget, Rule,
+    };
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
         TableVersion,
@@ -1006,19 +1034,119 @@ mod tests {
                 now: at.clone(),
                 through: vec![],
             }),
-            followed(&Followed::Forked {
-                at: at.clone(),
-                first: at.clone(),
-                rest: others,
+            followed(&Followed::Stopped {
+                stop: Stop::Forked {
+                    at: at.clone(),
+                    first: at.clone(),
+                    rest: others,
+                },
                 through: vec![],
             }),
-            followed(&Followed::Returns {
-                at,
+            followed(&uncounted()),
+            followed(&Followed::Stopped {
+                stop: Stop::Returns { at },
                 through: vec![],
             }),
         ];
-        assert_eq!(ended, ["stands", "forked", "returns"]);
+        assert_eq!(ended, ["stands", "forked", "uncounted", "returns"]);
         assert!(all_distinct(&ended));
+    }
+
+    /// Where following stopped at a replacement the policy does not count: commit
+    /// 1 is a record, and commit 2 amends it and is only added, not named, so the
+    /// replacement is an estimate and not followed under records only. A
+    /// `Replacement` has no public constructor, so the value comes from the
+    /// account that follows, as it does in a program.
+    fn uncounted() -> Followed {
+        let s1 = seen("s1");
+        let first = identified(&s1, "t1", succeeded(&[1]), adding(vec![made(Some(2), 1)]));
+        let amend = identified(&s1, "t2", succeeded(&[]), adding(vec![amended(1, 2)]));
+        let account = LinkAccount::of(
+            ledger(&[("s1", RunRef::Main)]),
+            &kept_sightings(vec![first, amend]),
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            None,
+            &Pricing::NoTable,
+        )
+        .expect("fits");
+        let followed = account
+            .commits()
+            .find(|judged| judged.commit() == &commit(1))
+            .map(|judged| judged.followed().clone())
+            .expect("commit 1 is linked");
+        assert!(
+            matches!(
+                followed,
+                Followed::Stopped {
+                    stop: Stop::Uncounted { .. },
+                    ..
+                }
+            ),
+            "{followed:?}"
+        );
+        followed
+    }
+
+    /// A definition of one row, estimates excluded, to judge a followed end.
+    fn definition() -> Definition {
+        Definition::new(
+            DefinitionRef::new(
+                DefinitionId::try_from("test").expect("valid"),
+                DefinitionVersion::try_from("1").expect("valid"),
+                TableDate::new(20_800).expect("in range"),
+                DefinitionDigest::from_sha256(&[7; 32]),
+            ),
+            EvidencePolicy::RecordsOnly,
+            vec![Rule::new(
+                Condition::PullRequest(PullRequestState::Merged),
+                OutcomeState::Yield,
+            )],
+            OutcomeState::Pending,
+        )
+        .expect("rows")
+    }
+
+    #[test]
+    fn a_stop_has_one_name_as_an_end_and_as_a_reason() {
+        let forked = Followed::Stopped {
+            stop: Stop::Forked {
+                at: commit(4),
+                first: commit(5),
+                rest: NonEmpty::with_head(commit(6), vec![]),
+            },
+            through: vec![],
+        };
+        let returns = Followed::Stopped {
+            stop: Stop::Returns { at: commit(4) },
+            through: vec![],
+        };
+        let stops = [
+            (forked, "forked"),
+            (uncounted(), "uncounted"),
+            (returns, "returns"),
+        ];
+        for (stop, name) in stops {
+            let verdict = definition().judge(
+                &stop,
+                |_| crate::domain::outcome::Presence::Present,
+                |_, _| Answer::Off,
+            );
+            let reason = verdict.unknown_reason().expect("a stop is unknown");
+            assert_eq!(followed(&stop), name, "{stop:?}");
+            assert_eq!(unknown_reason(reason), name, "{stop:?}");
+            assert_eq!(followed(&stop), unknown_reason(reason), "{stop:?}");
+            // The stop itself, named by the one mapping and by `stop` alone.
+            let Followed::Stopped { stop: ended, .. } = &stop else {
+                panic!("a stop was expected: {stop:?}");
+            };
+            assert_eq!(
+                super::stop(ended),
+                unknown_reason(UnknownReason::of_stop(ended)),
+                "{ended:?}"
+            );
+            assert_eq!(followed(&stop), super::stop(ended), "{ended:?}");
+        }
     }
 
     #[test]
@@ -1155,7 +1283,11 @@ mod tests {
             ObjectHash::try_from("4".repeat(40).as_str()).expect("40 hex digits"),
         );
         let bases = [
-            basis(&Basis::NotFollowed(NotFollowed::Forked(at.clone()))),
+            basis(&Basis::NotFollowed(Stop::Forked {
+                at: at.clone(),
+                first: at.clone(),
+                rest: NonEmpty::with_head(at.clone(), vec![]),
+            })),
             basis(&Basis::Missing(at.clone())),
             basis(&Basis::PresenceUnreadable {
                 now: at,

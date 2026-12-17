@@ -49,6 +49,8 @@ and this project adheres to
     as not settled (ADR-82), in the order of `OutcomePart::ALL`.
   - `app::kept`: `KeepOutcome<T>` and `Kept`, what keeping a record of a chain
     once came to; `infra::wire_names::kept`, the names `new` and `already`.
+  - `infra::wire_names::stop`: the name of where following stopped, the name
+    `followed` gives the end and `unknown_reason` gives the reason it makes.
 
 ### Changed
 
@@ -117,6 +119,15 @@ and this project adheres to
     record kept, and whether it was kept new or already kept (`Kept`). The
     output of `tokenprobe label` and `tokenprobe correct` does not change, and
     no version is raised.
+  - `domain::link::replacement::Followed` has two variants: `Stands`, and
+    `Stopped { stop, through }` for following that stopped short of a commit
+    that stands. Where and why it stopped is the new `Stop`: `Forked { at,
+    first, rest }`, `Uncounted { at, next }` or `Returns { at }`, with
+    `Stop::at`. A `match` on `Followed::Forked`, `Uncounted` or `Returns`
+    becomes a match on `Followed::Stopped { stop: Stop::… , .. }`.
+  - `domain::outcome::NotFollowed` is removed: `Basis::NotFollowed` holds the
+    `Stop`, with what it carries in `Followed` (the afters of a fork, the
+    replacement not counted).
 
 ### Removed
 

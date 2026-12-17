@@ -425,6 +425,47 @@ fn raw_items(stdout: &str, list: &str) -> Vec<String> {
     items.iter().map(|item| item.get().to_owned()).collect()
 }
 
+/// The member `now` of the item of `links` of the commit 40 times `digit`, as
+/// the text the program wrote, so that the order of its members is seen. `now` is
+/// the last member of an item.
+fn raw_now(ledger: &Path, arguments: &[&str], digit: char) -> String {
+    let mut all = vec!["links"];
+    all.extend_from_slice(arguments);
+    let stdout = in_ledger(ledger, true, &all).stdout;
+    let prefix = format!(r#"{{"commit":"{}","#, hash(digit));
+    let item = raw_items(&stdout, "links")
+        .into_iter()
+        .find(|item| item.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no commit {digit} in links: {stdout}"));
+    let (_, now) = item.split_once(r#","now":"#).expect("an item has a now");
+    now.strip_suffix('}')
+        .expect("now is the last member of an item")
+        .to_owned()
+}
+
+/// The line `  now: …` of the link of the commit 40 times `digit` in the text of
+/// `links`.
+fn now_line(lines: &[String], digit: char) -> &str {
+    let prefix = format!("link: {} ", hash(digit));
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no link of commit {digit}: {lines:?}"));
+    lines[at..]
+        .iter()
+        .find(|line| line.starts_with("  now: "))
+        .expect("a link says where following ended")
+}
+
+/// One replacement as the text the program writes it.
+fn step(before: char, after: char, strength: &str) -> String {
+    format!(
+        r#"{{"before":"{}","after":"{}","strength":"{strength}"}}"#,
+        hash(before),
+        hash(after)
+    )
+}
+
 // ---- the acceptance: a record, an estimate, each reason ------------------------
 
 #[test]
@@ -917,6 +958,21 @@ fn a_commit_that_two_commits_replaced_is_a_fork_whatever_their_strength() {
             "through": []
         })
     );
+    // The members are written in this order, and the text says it as a fork.
+    assert_eq!(
+        raw_now(&ledger, &[], '3'),
+        format!(
+            r#"{{"state":"forked","at":"{}","afters":["{}","{}"],"through":[]}}"#,
+            hash('3'),
+            hash('4'),
+            hash('5')
+        )
+    );
+    let lines = text_lines(&ledger, &[]);
+    assert_eq!(
+        now_line(&lines, '3'),
+        format!("  now: fork at {}", hash('3'))
+    );
 }
 
 #[test]
@@ -932,6 +988,21 @@ fn a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count() {
             "through": []
         })
     );
+    // The members are written in this order, and the text says the strength of
+    // the replacement that was not followed.
+    assert_eq!(
+        raw_now(&ledger, &[], '6'),
+        format!(
+            r#"{{"state":"uncounted","at":"{}","next":{},"through":[]}}"#,
+            hash('6'),
+            step('6', '7', "estimate")
+        )
+    );
+    let lines = text_lines(&ledger, &[]);
+    assert_eq!(
+        now_line(&lines, '6'),
+        format!("  now: not followed past {} (estimate)", hash('6'))
+    );
     let estimates = links(&ledger, &["--estimates"]);
     assert_eq!(
         item(&estimates, "links", '6')["now"],
@@ -941,6 +1012,129 @@ fn a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count() {
             "through": [{"before": hash('6'), "after": hash('7'), "strength": "estimate"}]
         })
     );
+}
+
+/// A ledger of session A, main run, with the ends of following that come after a
+/// replacement, each call adding one entry:
+///
+/// | commits | what the journals say |
+/// |---------|-----------------------|
+/// | a, b | b amended a in one call, and a amended b in another: the chain comes back |
+/// | 1, 2, 3, 4 | 1 was made, 2 amended it, and both 3 and 4 amended 2: a fork after one step |
+/// | 5, 6, 7 | 5 was made, 6 amended it, and 7 amended 6 but was added and not named: not counted after one step |
+/// | c, d, e | c was made, d amended it and e amended d: a chain of two steps |
+fn stops_ledger(name: &str) -> PathBuf {
+    let ledger = imported(name, "two_sessions");
+    let hook = Hook::at(&ledger);
+    let main_a = named(SESSION_A, None);
+    let steps: [(&str, char, JournalEntry); 12] = [
+        ("toolu_d1", 'b', amended('a', 'b')),
+        ("toolu_d2", 'a', amended('b', 'a')),
+        ("toolu_d3", '1', made('1')),
+        ("toolu_d4", '2', amended('1', '2')),
+        ("toolu_d5", '3', amended('2', '3')),
+        ("toolu_d6", '4', amended('2', '4')),
+        ("toolu_d7", '5', made('5')),
+        ("toolu_d8", '6', amended('5', '6')),
+        ("toolu_d9", ' ', amended('6', '7')),
+        ("toolu_d10", 'c', made('c')),
+        ("toolu_d11", 'd', amended('c', 'd')),
+        ("toolu_d12", 'e', amended('d', 'e')),
+    ];
+    for (id, named_digit, entry) in steps {
+        let printed = if named_digit == ' ' {
+            vec![]
+        } else {
+            vec![named_digit]
+        };
+        hook.keep(call(&main_a, id, &printed, adding(vec![entry])));
+    }
+    ledger
+}
+
+#[test]
+fn where_following_stopped_is_written_as_bytes_and_as_text_for_every_end() {
+    let ledger = stops_ledger("stops_after_replacements");
+    let lines = text_lines(&ledger, &[]);
+    let record = |before, after| step(before, after, "record");
+    let cases: Vec<(char, String, String)> = vec![
+        // The chain a to b and b to a comes back to where it began, from either.
+        (
+            'a',
+            format!(
+                r#"{{"state":"returns","at":"{}","through":[{},{}]}}"#,
+                hash('a'),
+                record('a', 'b'),
+                record('b', 'a')
+            ),
+            format!("  now: returns to {}", hash('a')),
+        ),
+        (
+            'b',
+            format!(
+                r#"{{"state":"returns","at":"{}","through":[{},{}]}}"#,
+                hash('b'),
+                record('b', 'a'),
+                record('a', 'b')
+            ),
+            format!("  now: returns to {}", hash('b')),
+        ),
+        // A fork after one step keeps the step.
+        (
+            '1',
+            format!(
+                r#"{{"state":"forked","at":"{}","afters":["{}","{}"],"through":[{}]}}"#,
+                hash('2'),
+                hash('3'),
+                hash('4'),
+                record('1', '2')
+            ),
+            format!("  now: fork at {}", hash('2')),
+        ),
+        // A replacement not counted, after one step, keeps the step.
+        (
+            '5',
+            format!(
+                r#"{{"state":"uncounted","at":"{}","next":{},"through":[{}]}}"#,
+                hash('6'),
+                step('6', '7', "estimate"),
+                record('5', '6')
+            ),
+            format!("  now: not followed past {} (estimate)", hash('6')),
+        ),
+        // The commit that stands, after one step and after two.
+        (
+            'd',
+            format!(
+                r#"{{"state":"stands","commit":"{}","through":[{}]}}"#,
+                hash('e'),
+                record('d', 'e')
+            ),
+            format!("  now: replaced, now {} (1 replacement)", hash('e')),
+        ),
+        (
+            'c',
+            format!(
+                r#"{{"state":"stands","commit":"{}","through":[{},{}]}}"#,
+                hash('e'),
+                record('c', 'd'),
+                record('d', 'e')
+            ),
+            format!("  now: replaced, now {} (2 replacements)", hash('e')),
+        ),
+        (
+            'e',
+            format!(
+                r#"{{"state":"stands","commit":"{}","through":[]}}"#,
+                hash('e')
+            ),
+            "  now: stands".to_owned(),
+        ),
+    ];
+    for (digit, written, said) in cases {
+        assert_eq!(raw_now(&ledger, &[], digit), written, "commit {digit}");
+        assert_eq!(now_line(&lines, digit), said, "commit {digit}");
+    }
 }
 
 // ---- the parts and their sum ------------------------------------------------------
