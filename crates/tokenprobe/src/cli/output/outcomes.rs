@@ -19,6 +19,7 @@ use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::evidence::Strength;
 use tokenprobe::domain::link::links::LinkedRun;
+use tokenprobe::domain::link_account::UnlinkedRun;
 use tokenprobe::domain::outcome::{
     Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
     RefTarget, Shadowed,
@@ -436,8 +437,12 @@ pub(super) const fn part_label(part: OutcomePart) -> &'static str {
         OutcomePart::State(OutcomeState::Pending) => "runs whose commits are pending",
         OutcomePart::State(OutcomeState::Unknown) => "runs whose commits are unknown",
         OutcomePart::Mixed => "runs whose commits differ in state (not split)",
-        OutcomePart::NoLink => "runs with no linked commit (not attributed)",
-        OutcomePart::NotObserved => "runs not observed (no commit sighting of their session)",
+        OutcomePart::Unlinked(UnlinkedRun::Sighted) => {
+            "runs with no linked commit (not attributed)"
+        }
+        OutcomePart::Unlinked(UnlinkedRun::NotObserved) => {
+            "runs not observed (no commit sighting of their session)"
+        }
     }
 }
 
@@ -506,7 +511,11 @@ impl OutcomesOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
-            has_not_observed: split.part(OutcomePart::NotObserved).totals().calls() > 0,
+            has_not_observed: split
+                .part(OutcomePart::Unlinked(UnlinkedRun::NotObserved))
+                .totals()
+                .calls()
+                > 0,
         })
     }
 

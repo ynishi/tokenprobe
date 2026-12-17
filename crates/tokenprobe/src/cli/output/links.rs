@@ -71,7 +71,7 @@ use tokenprobe::domain::link::links::{
 use tokenprobe::domain::link::replacement::{Followed, Replacement, Stop};
 use tokenprobe::domain::link::share::{LinkShare, SharePart};
 use tokenprobe::domain::link::sighting::SightingName;
-use tokenprobe::domain::link_account::{LinkAccount, RunPart};
+use tokenprobe::domain::link_account::{LinkAccount, RunPart, UnlinkedRun};
 use tokenprobe::domain::nonempty::NonEmpty;
 use tokenprobe::domain::observation::{Run, RunRef, SeenPlace, SeenRun};
 use tokenprobe::domain::reconcile::Ratio;
@@ -1440,11 +1440,11 @@ impl Serialize for PartsOutput {
         let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry(wire_names::run_part(RunPart::WithLink), &self.with_link)?;
         map.serialize_entry(
-            wire_names::run_part(RunPart::WithoutLink),
+            wire_names::run_part(RunPart::Unlinked(UnlinkedRun::Sighted)),
             &self.without_link,
         )?;
         map.serialize_entry(
-            wire_names::run_part(RunPart::NotObserved),
+            wire_names::run_part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
             &self.not_observed,
         )?;
         map.end()
@@ -1470,8 +1470,8 @@ struct LinkRunOutput {
 const fn part_label(part: RunPart) -> &'static str {
     match part {
         RunPart::WithLink => "with a link",
-        RunPart::WithoutLink => "without a link",
-        RunPart::NotObserved => "not observed",
+        RunPart::Unlinked(UnlinkedRun::Sighted) => "without a link",
+        RunPart::Unlinked(UnlinkedRun::NotObserved) => "not observed",
     }
 }
 
@@ -1530,8 +1530,10 @@ impl LinksOutput {
             totals: ScopeOutput::of(all)?,
             parts: PartsOutput {
                 with_link: ScopeOutput::of(split.part(RunPart::WithLink))?,
-                without_link: ScopeOutput::of(split.part(RunPart::WithoutLink))?,
-                not_observed: ScopeOutput::of(split.part(RunPart::NotObserved))?,
+                without_link: ScopeOutput::of(split.part(RunPart::Unlinked(UnlinkedRun::Sighted)))?,
+                not_observed: ScopeOutput::of(
+                    split.part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
+                )?,
             },
             runs,
             unreadable_records: unreadable.records,
@@ -1586,8 +1588,14 @@ impl LinksOutput {
         self.totals.lines(&mut lines, "");
         for (part, scope) in [
             (RunPart::WithLink, &self.parts.with_link),
-            (RunPart::WithoutLink, &self.parts.without_link),
-            (RunPart::NotObserved, &self.parts.not_observed),
+            (
+                RunPart::Unlinked(UnlinkedRun::Sighted),
+                &self.parts.without_link,
+            ),
+            (
+                RunPart::Unlinked(UnlinkedRun::NotObserved),
+                &self.parts.not_observed,
+            ),
         ] {
             lines.push(format!(
                 "runs {} ({}):",

@@ -164,6 +164,7 @@ mod tests {
         adding, agent_run as link_agent_run, identified, kept_sightings, ledger, seen, succeeded,
     };
     use crate::domain::link::sighting::{CallSpan, SightingContent};
+    use crate::domain::link_account::UnlinkedRun;
     use crate::domain::measured::Measured;
     use crate::domain::observation::fixtures::{FactSpec, agent};
     use crate::domain::observation::{Fact, Parent, RunRef};
@@ -585,8 +586,8 @@ mod tests {
         // Both the run that is not observed and the run with no link are here.
         let parts: BTreeSet<OutcomePart> =
             entries.iter().map(|entry| entry.outcome().part()).collect();
-        assert!(parts.contains(&OutcomePart::NoLink));
-        assert!(parts.contains(&OutcomePart::NotObserved));
+        assert!(parts.contains(&OutcomePart::Unlinked(UnlinkedRun::Sighted)));
+        assert!(parts.contains(&OutcomePart::Unlinked(UnlinkedRun::NotObserved)));
         assert!(parts.contains(&OutcomePart::State(OutcomeState::Yield)));
 
         for part in OutcomePart::ALL {

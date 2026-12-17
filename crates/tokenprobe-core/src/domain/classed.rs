@@ -214,6 +214,7 @@ mod tests {
         adding, agent_run as link_agent_run, identified, kept_sightings, ledger, seen, succeeded,
     };
     use crate::domain::link::sighting::SightingContent;
+    use crate::domain::link_account::UnlinkedRun;
     use crate::domain::observation::RunRef;
     use crate::domain::outcome::{
         self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
@@ -360,13 +361,28 @@ mod tests {
         assert_eq!(calls_in(KindSlot::Kind(0), yielded), 1);
         assert_eq!(calls_in(KindSlot::Unclassified, pending), 1);
         // r3 is in s2, where the hook was seen: no commit is linked to its run.
-        assert_eq!(calls_in(KindSlot::Kind(1), OutcomePart::NoLink), 1);
-        // r4 is in s3, where it was not: whether it made a commit is not observed.
         assert_eq!(
-            calls_in(KindSlot::Unclassified, OutcomePart::NotObserved),
+            calls_in(
+                KindSlot::Kind(1),
+                OutcomePart::Unlinked(UnlinkedRun::Sighted)
+            ),
             1
         );
-        assert_eq!(calls_in(KindSlot::Unclassified, OutcomePart::NoLink), 0);
+        // r4 is in s3, where it was not: whether it made a commit is not observed.
+        assert_eq!(
+            calls_in(
+                KindSlot::Unclassified,
+                OutcomePart::Unlinked(UnlinkedRun::NotObserved)
+            ),
+            1
+        );
+        assert_eq!(
+            calls_in(
+                KindSlot::Unclassified,
+                OutcomePart::Unlinked(UnlinkedRun::Sighted)
+            ),
+            0
+        );
         assert_eq!(calls_in(KindSlot::Kind(1), yielded), 0);
         // Each call lands where its kind and the part of its run say.
         for call in outcomes.range_calls().iter() {

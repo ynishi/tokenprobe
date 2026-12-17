@@ -307,10 +307,9 @@ pub struct TrustChecks {
 /// "settled" of the link domain. A run whose commits are a yield, a loss or
 /// pending is settled, since its state is what the definition says of it now. A
 /// run whose commits are unknown or differ in state is not settled, and neither
-/// is a run that no commit is linked to, whether the hook was seen in its
-/// session (`NoLink`) or not (`NotObserved`, ADR-89). The match is exhaustive,
-/// with no wildcard arm, so a part the core adds does not compile until it is
-/// decided here.
+/// is a run that no counted commit is linked to, whatever place the links gave
+/// it (ADR-89). The match is exhaustive over the parts, with no wildcard arm on
+/// them, so a part the core adds does not compile until it is decided here.
 const fn counts_as_settled(part: OutcomePart) -> bool {
     match part {
         OutcomePart::State(OutcomeState::Yield | OutcomeState::Loss | OutcomeState::Pending) => {
@@ -318,8 +317,7 @@ const fn counts_as_settled(part: OutcomePart) -> bool {
         }
         OutcomePart::State(OutcomeState::Unknown)
         | OutcomePart::Mixed
-        | OutcomePart::NoLink
-        | OutcomePart::NotObserved => false,
+        | OutcomePart::Unlinked(_) => false,
     }
 }
 
@@ -844,6 +842,7 @@ mod tests {
         adding, agent_run, identified, kept_sightings, seen, succeeded,
     };
     use crate::domain::link::sighting::{CallSpan, SightingContent};
+    use crate::domain::link_account::UnlinkedRun;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::outcome::{
@@ -1338,8 +1337,8 @@ mod tests {
                 OutcomePart::State(OutcomeState::Pending),
                 OutcomePart::State(OutcomeState::Unknown),
                 OutcomePart::Mixed,
-                OutcomePart::NotObserved,
-                OutcomePart::NoLink,
+                OutcomePart::Unlinked(UnlinkedRun::NotObserved),
+                OutcomePart::Unlinked(UnlinkedRun::Sighted),
             ]
         );
         let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
@@ -1369,7 +1368,7 @@ mod tests {
                 "{part:?} is out of the order of ALL"
             );
         }
-        assert!(unsettled.contains(&OutcomePart::NotObserved));
+        assert!(unsettled.contains(&OutcomePart::Unlinked(UnlinkedRun::NotObserved)));
     }
 
     #[test]
