@@ -11,9 +11,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokenprobe::infra::ledger::open;
 use tokenprobe::infra::rfc3339::parse_time;
+
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod members;
 
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
@@ -503,9 +510,26 @@ fn the_run_of_a_line_is_a_run_of_the_report_and_every_run_is_there() {
 }
 
 #[test]
+fn the_members_of_a_line_are_written_in_this_order() {
+    let (_, ledger, rules) = built("order");
+    let run = classes_sorted(&ledger, &rules, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let mut entries = 0;
+    for line in run.stdout.lines() {
+        let value: Value = serde_json::from_str(line).expect("a line is one JSON value");
+        if value["kind"] == "sorted_entry" {
+            entries += 1;
+            members::assert_members_are(line, &members::classes_members());
+        }
+    }
+    assert!(entries > 0, "{}", run.stdout);
+}
+
+#[test]
 fn the_values_of_a_call_are_those_of_an_export_and_the_time_is_rfc_3339() {
     let (_, ledger, rules) = built("values");
-    let sorted = sorted(&classes_sorted(&ledger, &rules, &[]));
+    let classes = classes_sorted(&ledger, &rules, &[]);
+    let sorted = sorted(&classes);
     let exported = in_ledger(&ledger, false, &["export", "--format", "json"]);
     assert_eq!(exported.code, Some(0), "stderr: {}", exported.stderr);
     let calls: Vec<Value> = exported
@@ -516,23 +540,48 @@ fn the_values_of_a_call_are_those_of_an_export_and_the_time_is_rfc_3339() {
         .collect();
     assert_eq!(calls.len(), sorted.entries.len());
 
+    // The raw lines of both documents by request id, member by member: a
+    // `Value` keeps its keys sorted, so only the bytes see the order of the
+    // members inside `tokens`, `computed_cost`, `run` or a mark.
+    let raw_entries: BTreeMap<String, BTreeMap<&str, &RawValue>> = classes
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str::<BTreeMap<&str, &RawValue>>(line).expect("JSON"))
+        .filter(|line| line["kind"].get() == r#""sorted_entry""#)
+        .map(|line| {
+            let request: String =
+                serde_json::from_str(line["request_id"].get()).expect("a request");
+            (request, line)
+        })
+        .collect();
+    let raw_calls: Vec<BTreeMap<&str, &RawValue>> = exported
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str::<BTreeMap<&str, &RawValue>>(line).expect("JSON"))
+        .filter(|line| {
+            line.get("kind")
+                .is_some_and(|kind| kind.get() == r#""call""#)
+        })
+        .collect();
+    assert_eq!(raw_entries.len(), raw_calls.len());
+    for raw_call in &raw_calls {
+        let request: String =
+            serde_json::from_str(raw_call["request_id"].get()).expect("a request");
+        let raw_entry = &raw_entries[&request];
+        for member in members::shared_members() {
+            assert_eq!(
+                raw_call[member].get(),
+                raw_entry[member].get(),
+                "{request} {member}"
+            );
+        }
+    }
+
     let mut with_a_time = 0;
     for call in &calls {
         let request = call["request_id"].as_str().expect("a request");
         let line = entry(&sorted, request);
-        for member in [
-            "session",
-            "run",
-            "model",
-            "prompt",
-            "occurred_at",
-            "presence",
-            "tokens",
-            "cache_write_split",
-            "reported_cost",
-            "computed_cost",
-            "marks",
-        ] {
+        for member in members::shared_members() {
             assert_eq!(line[member], call[member], "{request} {member}");
         }
         // The time is the same text in both documents: RFC 3339 in UTC, or the
