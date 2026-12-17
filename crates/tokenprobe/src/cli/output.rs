@@ -89,8 +89,14 @@
 //!   lists no member of a call again.
 //! - A time is written by one value, `Moment`, in every document: RFC 3339 in
 //!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
-//!   states the form does so with `TimeConvention`. A call's time that may be
-//!   absent is `time_observed`, an `Observed<Moment>`.
+//!   writes a `Moment` states the form with `TimeConvention`: a document of one
+//!   object holds it as its member `conventions`, and a document of lines in the
+//!   `conventions` of its header. No document writes a time without it. A call's
+//!   time that may be absent is `time_observed`, an `Observed<Moment>`. The test
+//!   `every_json_document_that_writes_a_time_states_its_form_as_the_export_does`
+//!   in `crates/tokenprobe/tests/outcomes.rs` runs every command that prints JSON
+//!   and checks this rule; a command added to the program fails it until the
+//!   test walks it or lists it with a reason.
 
 mod call;
 mod classes;
@@ -1490,7 +1496,8 @@ struct LedgerRule {
 }
 
 /// What a document says of every time it writes. The wire name `time` and its
-/// sentence are written here and nowhere else.
+/// sentence are written here and nowhere else. Every document that writes a
+/// `Moment` holds one (see the module's rules).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct TimeConvention {
     time: &'static str,

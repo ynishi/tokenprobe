@@ -10,6 +10,14 @@ and this project adheres to
 
 ### Added
 
+- `tokenprobe label --json`, `tokenprobe measure --json` and
+  `tokenprobe outcomes --json` state the form of their times in
+  `conventions.time`, the sentence of `export`, the sorted entries, `links` and
+  `correct`. Their times are unchanged (RFC 3339 in UTC: `made_at` of a label,
+  `judged_at`). The versions are not raised (`label` and `measure` stay 1,
+  `outcomes` 2): only a member is added, and a reader that ignores members it
+  does not know stays correct. Every JSON document of tokenprobe's own form that
+  writes a time now says its form in the document.
 - `tokenprobe classes --sorted` and `tokenprobe outcomes --sorted` (with
   `--rules` or `--rules-template`): the sorted entries as JSON Lines, the
   document `tokenprobe.sorted_entries`. One line for each call, with the kind and

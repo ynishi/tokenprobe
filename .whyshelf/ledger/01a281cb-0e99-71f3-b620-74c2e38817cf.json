@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797473898072,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9c84bb0669f8cf0fb6f5c14cc8afcbb9f3f92eac",
+      "hash": "sha256:dd7f683e269948fc98ccef020e4b1efc552221fa75e82d0fc8d11a7f764a24df",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "20"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab3adfc8f09"
+    },
+    {
+      "address": "46f42816e4b62d064b036a53d9a5728af7d76b26",
+      "hash": "sha256:b17d61a648a92b6cc52593b5ffcb197ec5f3f15c3c4f017851909c1444037710",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab5673b0d59"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a281cb-0e99-71f3-b620-74c2e38817cf",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is what issue #132 asks for: label, measure and outcomes state in the document the form of the times they write, with the sentence the other documents use, and no version is raised because no member a reader reads changes. It amends ADR-92, settles how an added member bears on the version, and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "80d8a9f7b0ce36e0734e832fa60331c1cb548698",
+  "seen": "sha256:6451e7b84950ee3f17bcff6abcca36e12eb7c6aef363db964dfec7813c166e81",
+  "seen_address": "9c138d3fd011b45a5416afa1689e984509674311",
+  "subject": "01a281bb-417f-73d5-a71f-8a03f48e86bd",
+  "v": 1,
+  "verb": "approve"
+}

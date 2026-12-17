@@ -12,6 +12,8 @@
 //! share over nothing is `null` (REQ-31). When the figures cannot be trusted
 //! `measure` is `null` and `reasons` says why; there is no member a yield could
 //! be read from.
+//!
+//! `judged_at` is a `Moment`, stated by `conventions.time`.
 
 use serde::Serialize;
 use tokenprobe::app::measure::ReadMeasure;
@@ -24,7 +26,10 @@ use tokenprobe::domain::reconcile::Ratio;
 use tokenprobe::infra::wire_names;
 
 use super::outcomes::{DefinitionOutput, estimates_line};
-use super::{DamagedFilesOutput, Location, Moment, NOTICE, VERSION, calls_phrase, ledger_line};
+use super::{
+    DamagedFilesOutput, Location, Moment, NOTICE, TimeConvention, VERSION, calls_phrase,
+    ledger_line,
+};
 
 /// The result of `measure`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -36,6 +41,7 @@ pub(crate) struct MeasureOutput {
     estimates: &'static str,
     judged_at: Moment,
     github: Option<String>,
+    conventions: TimeConvention,
     bounds: BoundsOutput,
     checks: ChecksOutput,
     /// The files of the ledger that could not be read; for a measure of the
@@ -398,6 +404,7 @@ impl MeasureOutput {
             estimates: wire_names::estimates_switch(report.estimates()),
             judged_at: Moment::of(report.judged_at()),
             github: github.map(str::to_owned),
+            conventions: TimeConvention::new(),
             bounds: BoundsOutput {
                 version: bounds.version(),
                 share_at_most: CountShareOutput {
