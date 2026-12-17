@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokenprobe::app::ports::AdapterId;
 use tokenprobe::app::ports::hook::SightingStore;
@@ -986,6 +987,153 @@ fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
     }
     assert!(!absent.exists());
     assert_eq!(fs::read_dir(&empty).expect("a directory").count(), 0);
+}
+
+// ---- where following stopped ----------------------------------------------------------
+
+/// A call of `run` that added to journal 1 an entry by which `new` took the place
+/// of `replaced`, and printed the short hash of `new` when `named`: a record when
+/// named, an estimate when not.
+fn amended_by(run: &SeenRun, id: &str, replaced: &str, new: &str, named: bool) -> SightingContent {
+    let hash = hash_of(new);
+    let printed = if named {
+        let short = ShortHash::try_from(&new[..7]).expect("7 hex digits");
+        vec![Printed::Answered(
+            HashLookup::new(short, vec![Candidate::Commit(hash.clone())]).expect("a prefix"),
+        )]
+    } else {
+        vec![]
+    };
+    let place = JournalPlace::new(std::num::NonZeroU64::new(3).expect("1 or more"));
+    let journal = JournalId::from_sha256(&[1; 32]);
+    let newest = JournalEntry::new(hash_of(&"0".repeat(40)), EntryKind::Other { old: None });
+    let mark = JournalMark::Kept(Position::new(place, newest.clone()));
+    let marks = HeadMarks::new(NonEmpty::with_head((journal, mark), vec![])).expect("one journal");
+    let now = JournalsNow::new(vec![]).expect("none listed");
+    let entry = JournalEntry::new(
+        hash,
+        EntryKind::Amend {
+            replaced: hash_of(replaced),
+        },
+    );
+    let spans = marks.since(&now, |_| Tail::Entries(vec![newest.clone(), entry.clone()]));
+    SightingContent::new(
+        run.clone(),
+        SightedCall::Identified {
+            id: ToolCallId::try_from(id).expect("valid"),
+            end: CallEnd::Succeeded(printed),
+            span: CallSpan::Journals(spans),
+        },
+    )
+}
+
+/// The commit 40 times `digit`.
+fn forty(digit: char) -> String {
+    digit.to_string().repeat(40)
+}
+
+/// A ledger and a repository, with these commits made and amended by session A's
+/// main run, every call its own, none of them in the repository:
+///
+/// | commits | what the calls say | following from the first |
+/// |---------|--------------------|--------------------------|
+/// | 1, 2, 3 | 1 was made, and both 2 and 3 amended it, as records | a fork at 1 |
+/// | 4, 5 | 4 was made as a record, and 5 amended it, added and not named: an estimate | not counted at 4 |
+/// | a, b | b amended a in one call, and a amended b in another, as records | returns, from a and from b |
+///
+/// Commits 2 and 3 stand, and 5 is no link under records only.
+fn stopped(name: &str) -> (PathBuf, Repo) {
+    let dir = fresh_dir(name);
+    let ledger = imported(&dir);
+    let repo = repository(&dir);
+    let run = run_of(SESSION_A, None);
+    keep(
+        &ledger,
+        vec![
+            made_by(&run, "t1", &forty('1')),
+            amended_by(&run, "t2", &forty('1'), &forty('2'), true),
+            amended_by(&run, "t3", &forty('1'), &forty('3'), true),
+            made_by(&run, "t4", &forty('4')),
+            amended_by(&run, "t5", &forty('4'), &forty('5'), false),
+            amended_by(&run, "t6", &forty('a'), &forty('b'), true),
+            amended_by(&run, "t7", &forty('b'), &forty('a'), true),
+        ],
+    );
+    (ledger, repo)
+}
+
+#[test]
+fn a_commit_whose_following_stopped_is_unknown_with_where_and_why() {
+    let (ledger, repo) = stopped("stopped");
+    let arguments = [
+        "outcomes",
+        "--template",
+        "default-branch",
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    let stopped = [
+        ('1', "forked"),
+        ('4', "uncounted"),
+        ('a', "returns"),
+        ('b', "returns"),
+    ];
+
+    // The bytes: each stopped commit writes the same word as its `followed`, as
+    // `basis.stopped` and, counted, as a member of `unknown_reasons`.
+    let run = in_ledger(&ledger, true, &arguments);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let document: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(&run.stdout).expect("a document of members");
+    assert_eq!(
+        document["unknown_reasons"].get(),
+        r#"{"forked":1,"uncounted":1,"returns":2,"not_in_repository":2}"#
+    );
+    let commits: Vec<Box<RawValue>> =
+        serde_json::from_str(document["commits"].get()).expect("a list of commits");
+    for (digit, word) in stopped {
+        let at = forty(digit);
+        let prefix = format!(r#"{{"commit":"{at}","#);
+        let item = commits
+            .iter()
+            .map(|item| item.get())
+            .find(|item| item.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{at} is listed"));
+        let rest = format!(
+            r#""link":"record","followed":"{word}","now":null,"state":"unknown","basis":{{"kind":"not_followed","at":"{at}","stopped":"{word}"}},"rows":[]}}"#
+        );
+        assert!(item.ends_with(&rest), "{item}");
+    }
+
+    // The text: the block of reasons, and the line that says what decided each.
+    let run = in_ledger(&ledger, false, &arguments);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| *line == "unknown by reason:")
+        .expect("the reasons are listed");
+    assert_eq!(
+        lines[header + 1..header + 5],
+        [
+            "  forked: 1",
+            "  uncounted: 1",
+            "  returns: 2",
+            "  not in repository: 2"
+        ]
+    );
+    for (digit, word) in stopped {
+        let at = forty(digit);
+        let prefix = format!("commit {at}: unknown, ");
+        let line = lines
+            .iter()
+            .position(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{at} is told: {lines:?}"));
+        assert_eq!(
+            lines[line + 1],
+            format!("  decided by: not followed ({word}) at {at}")
+        );
+    }
 }
 
 // ---- what no commit sighting observed -------------------------------------------------
