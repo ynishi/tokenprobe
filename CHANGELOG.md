@@ -40,13 +40,14 @@ and this project adheres to
 
 ### Changed
 
-- The JSON of `classes`, `outcomes` and `links` is version 2. A call whose
-  purpose no event observed, and a run with no counted link in a session the
-  ledger holds no commit sighting of, are put in a place of their own,
-  `not_observed`, and are no longer counted as `direct`, `no_link` or
-  `without_link`. These three keep their names and mean less than they did, so a
-  reader that ignores members it does not know must read them again. The text of
-  the three commands says when a place is not observed.
+- The JSON of `classes` and `outcomes` is version 2, and that of `links` is
+  version 3 (the times of `links` changed too: the bullet on `links --json`
+  below says how). A call whose purpose no event observed, and a run with no
+  counted link in a session the ledger holds no commit sighting of, are put in
+  a place of their own, `not_observed`, and are no longer counted as `direct`,
+  `no_link` or `without_link`. These three keep their names and mean less than
+  they did, so a reader that ignores members it does not know must read them
+  again. The text of the three commands says when a place is not observed.
 - `tokenprobe export --format json` is version 2 (`v` of its header). The time
   of a call, `occurred_at.value`, is RFC 3339 in UTC
   (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the text the sorted entries write for the
@@ -65,6 +66,22 @@ and this project adheres to
 
   `tokenprobe export --format otel-genai` is unchanged: its times are still the
   nanoseconds in a string.
+- `tokenprobe links --json` is version 3 and `tokenprobe correct --json` is
+  version 2 (`v`). The time an unidentified sighting was seen (`seen_at`) and
+  the time a correction was made (`made_at`, in `links` and in `correct`) are
+  RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the form of `export` and
+  the sorted entries. They are no longer nanoseconds since the Unix epoch in a
+  string. Both documents state the form in `conventions.time`. Both forms are
+  strings, so a reader of the earlier version reads the new one without an error
+  and gets a wrong time. A reader must:
+  - check `v` (3 for `links`, 2 for `correct`);
+  - read `seen_at` and `made_at` as RFC 3339 times, not as integers;
+  - to get the count, take the seconds since the epoch times 10^9 plus the
+    fraction written out to 9 digits (nothing is lost);
+  - not order times by their text.
+
+  The text of `links` now writes `seen at` of an unidentified sighting as a
+  moment, not a count of nanoseconds. The text of `correct` is unchanged.
 - Rules file: `not_observed` is a reserved name, as `unclassified`, `mixed` and
   `no_calls` are. A rules file with a kind of that name is refused when it is
   read; give the kind another name.

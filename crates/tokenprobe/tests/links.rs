@@ -35,6 +35,7 @@ use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::infra::fact_store::files::FileLedger;
 use tokenprobe::infra::ledger::open;
+use tokenprobe::infra::rfc3339::{parse_time, time_text};
 
 /// The two sessions of the fixture `two_sessions`, each with a main run and one
 /// agent.
@@ -48,6 +49,9 @@ const TWICE: &str = "a7777777777777777";
 const NO_CALLS: &str = "a9999999999999999";
 
 const NOTICE: &str = "Neither the reported cost nor a computed cost is a bill.";
+
+/// What `conventions.time` says of every time the document writes.
+const TIME_SENTENCE: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
 
 // ---- running the program ------------------------------------------------------
 
@@ -427,9 +431,19 @@ fn raw_items(stdout: &str, list: &str) -> Vec<String> {
 fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
     let ledger = reasons_ledger("record");
     let doc = links(&ledger, &[]);
-    assert_eq!(doc["v"], 2);
+    assert_eq!(doc["v"], 3);
     assert_eq!(doc["session"], Value::Null);
     assert_eq!(doc["evidence"], "records_only");
+    assert_eq!(
+        doc["conventions"],
+        serde_json::json!({"time": TIME_SENTENCE})
+    );
+    // `conventions` is written right after `evidence`, in the order of the text.
+    let raw = in_ledger(&ledger, true, &["links"]).stdout;
+    let evidence = raw.find(r#""evidence":"records_only""#).expect("evidence");
+    let conventions = raw.find(r#""conventions":"#).expect("conventions");
+    let share = raw.find(r#""share":"#).expect("share");
+    assert!(evidence < conventions && conventions < share, "{raw}");
 
     let link = item(&doc, "links", '1');
     assert_eq!(link["made_by"], "sightings");
@@ -603,8 +617,32 @@ fn an_estimate_that_does_not_count_says_where_it_would_link_and_what_claimed_it(
         claim["sighting"]["run"],
         serde_json::json!({"kind": "main"})
     );
-    assert!(claim["sighting"]["seen_at"].as_str().is_some());
+    // The time is an RFC 3339 moment in UTC, the form `conventions.time` states,
+    // and it is the instant the hook's clock gave (consecutive nanoseconds from
+    // 1_700_000_000_000_000_000, so the fraction has nine digits).
+    let seen_at = claim["sighting"]["seen_at"].as_str().expect("a moment");
+    assert!(seen_at.ends_with('Z'), "{seen_at}");
+    let seen = parse_time(seen_at).expect("an RFC 3339 moment");
+    assert_eq!(time_text(seen), seen_at);
+    assert!(seen.as_unix_nanos() >= 1_700_000_000_000_000_000);
+    assert!(seen_at.starts_with("2023-11-14T22:13:20"), "{seen_at}");
     assert!(claim["sighting"].get("call").is_none());
+}
+
+#[test]
+fn the_text_of_links_writes_the_moment_the_json_writes() {
+    let ledger = reasons_ledger("not_counted_text");
+    let doc = links(&ledger, &[]);
+    let named_only = item(&doc, "unlinked", '6');
+    let seen_at = named_only["claims"][0]["claims"][0]["sighting"]["seen_at"]
+        .as_str()
+        .expect("a moment");
+    let wanted = format!("a call with no id, seen at {seen_at} in main (session {SESSION_A})");
+    let lines = text_lines(&ledger, &[]);
+    assert!(
+        lines.iter().any(|line| line.contains(&wanted)),
+        "no line holds {wanted}: {lines:?}"
+    );
 }
 
 #[test]

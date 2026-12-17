@@ -20,9 +20,8 @@
 //! [`wire_names::run_links`], and the output only writes the commits of the
 //! variant that has them, as `links` writes where following a commit's
 //! replacements ended. The values of a call are written as `export` writes them
-//! (`Observed`), the time included: RFC 3339 in UTC
-//! ([`tokenprobe::infra::rfc3339::time_text`]), by the one function both
-//! documents call.
+//! (`Observed`), the time included: a `Moment`, RFC 3339 in UTC, by the one
+//! function both documents call.
 //!
 //! Invariants:
 //!
@@ -50,14 +49,13 @@ use tokenprobe::domain::outcome::{OutcomeAccount, RunOutcome};
 use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
-use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::classes::{RulesOutput, kind_name, run_kind_name};
 use super::outcomes::DefinitionOutput;
 use super::{
     CallCostOutput, ComputedStatus, Conventions, CostOutput, CostValue, DamagedFilesOutput,
-    END_KIND, FindingOutput, HEADER_KIND, KindSourceOutput, LedgerRule, NOTICE, Observed,
+    END_KIND, FindingOutput, HEADER_KIND, KindSourceOutput, LedgerRule, Moment, NOTICE, Observed,
     PresenceName, RunName, Source, SplitValue, TokenValue, Unreadable, time_observed,
 };
 
@@ -96,7 +94,7 @@ pub(crate) struct DefinitionHeader {
     #[serde(flatten)]
     named: DefinitionOutput,
     estimates: &'static str,
-    judged_at: String,
+    judged_at: Moment,
     github: Option<String>,
 }
 
@@ -107,7 +105,7 @@ impl DefinitionHeader {
         Self {
             named: DefinitionOutput::of(account.definition()),
             estimates: wire_names::estimates_switch(account.estimates()),
-            judged_at: time_text(account.judged_at()),
+            judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
         }
     }
@@ -282,7 +280,7 @@ pub(crate) struct SortedEntryLine<O> {
     agent_types: Vec<String>,
     prompt: Observed<String>,
     model: String,
-    occurred_at: Observed<String>,
+    occurred_at: Observed<Moment>,
     presence: PresenceName,
     class: ClassPlaces,
     #[serde(flatten)]
@@ -578,7 +576,7 @@ mod tests {
         let named = DefinitionHeader {
             named: DefinitionOutput::of(&reference()),
             estimates: "excluded",
-            judged_at: "2026-12-16T10:00:00Z".to_owned(),
+            judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
         };
         let value = header_value(Some(named));
@@ -624,7 +622,7 @@ mod tests {
         let outcomes = header_value(Some(DefinitionHeader {
             named: DefinitionOutput::of(&reference()),
             estimates: "excluded",
-            judged_at: "2026-12-16T10:00:00Z".to_owned(),
+            judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
         }));
         for value in [&value, &outcomes] {

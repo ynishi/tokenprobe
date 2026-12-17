@@ -22,13 +22,13 @@ use tokenprobe::domain::outcome::{
     OutcomeState, RefTarget, Shadowed,
 };
 use tokenprobe::domain::totals::TotalsError;
-use tokenprobe::infra::rfc3339::{date_text, time_text};
+use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
 use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Location, NOTICE, RunName, Unreadable,
+    ComputedStatus, CostOutput, DamagedFilesOutput, Location, Moment, NOTICE, RunName, Unreadable,
     ledger_line,
 };
 
@@ -50,7 +50,7 @@ pub(crate) struct OutcomesOutput {
     session: Option<String>,
     definition: DefinitionOutput,
     estimates: &'static str,
-    judged_at: String,
+    judged_at: Moment,
     github: Option<String>,
     states: StatesOutput,
     unknown_reasons: ReasonsOutput,
@@ -469,7 +469,7 @@ impl OutcomesOutput {
             session: session.map(|id| id.as_str().to_owned()),
             definition: DefinitionOutput::of(account.definition()),
             estimates: wire_names::estimates_switch(account.estimates()),
-            judged_at: time_text(account.judged_at()),
+            judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
             states: StatesOutput(
                 OutcomeState::ALL
