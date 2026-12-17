@@ -8,6 +8,8 @@
 //! named by [`wire_names`]. The part `not_observed` is written like any other
 //! part, with its figures, 0 included; the line of the text that says why it is
 //! there is written when the core has a run in it.
+//!
+//! `judged_at` is a `Moment`, stated by `conventions.time`.
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -28,8 +30,8 @@ use tokenprobe::infra::wire_names;
 use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Location, Moment, NOTICE, RunName, Unreadable,
-    ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, Location, Moment, NOTICE, RunName,
+    TimeConvention, Unreadable, ledger_line,
 };
 
 /// The version of the document of `outcomes`: 2, since the part of a run may be
@@ -52,6 +54,7 @@ pub(crate) struct OutcomesOutput {
     estimates: &'static str,
     judged_at: Moment,
     github: Option<String>,
+    conventions: TimeConvention,
     states: StatesOutput,
     unknown_reasons: ReasonsOutput,
     shadowed_rows: Vec<ShadowedOutput>,
@@ -471,6 +474,7 @@ impl OutcomesOutput {
             estimates: wire_names::estimates_switch(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
+            conventions: TimeConvention::new(),
             states: StatesOutput(
                 OutcomeState::ALL
                     .into_iter()

@@ -896,8 +896,9 @@
 //! | `session` | the session asked for, or `null` for all |
 //! | `definition` | the definition judged under: `id`, `version`, `date` and `sha256` (the digest of its text) |
 //! | `estimates` | the definition's switch: `excluded` (records only) or `counted` |
-//! | `judged_at` | the time of the judgement, UTC |
+//! | `judged_at` | the time of the judgement, RFC 3339 in UTC, as `conventions.time` says |
 //! | `github` | the `OWNER/NAME` asked of with `--github`, `null` when off (nothing is sent) |
+//! | `conventions` | what the times mean: `time` says how a time is written, the sentence of the header of `export`, of the sorted entries, of `links` and of `correct` |
 //! | `states` | how many commits are in each state: `yield`, `loss`, `pending`, `unknown`, every state written, 0 included |
 //! | `unknown_reasons` | how many commits are `unknown` for each reason there is at least one of: `forked`, `uncounted`, `returns`, `not_in_repository`, `evidence_unreadable`, `adapter_off`, `estimate_excluded`, `defined`; `{}` when none is unknown |
 //! | `shadowed_rows` | each row an earlier row covers, `row` and `by` (the row that holds wherever it does): it never gives its own state, but can still end the reading as `unknown`, as an exact ref under an earlier prefix row does when the ref is missing |
@@ -1025,7 +1026,7 @@
 //! | `v` | the version of the document, 1 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
-//! | `definition`, `estimates`, `judged_at`, `github` | as in `outcomes` |
+//! | `definition`, `estimates`, `judged_at`, `github`, `conventions` | as in `outcomes` |
 //! | `bounds` | what the figures are trusted under: its `version` and `share_at_most`, a share of counts (1 of 10 as `numerator` 1 and `denominator` 10): the most the commits judged on an estimate and the reported cost not settled may be |
 //! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged`; `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed`, `no_link` and `not_observed`, a decimal text) |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"): their `count` and the files; whether they withhold the measure or are told beside it is in `checks` |
@@ -1058,9 +1059,11 @@
 //! ```
 //!
 //! With `--json` the output is one document, `LabelOutput` in
-//! `src/cli/output/classes.rs`: `{"v":1,"ledger":…,"kept":"new" | "already","label":{"key",
-//! "session","label","follows","made_at"}}`, `follows` being the key of the
-//! label it follows, or `null` for the first.
+//! `src/cli/output/classes.rs`: `{"v":1,"ledger":…,"kept":"new" | "already",
+//! "conventions":{"time":"RFC 3339 in UTC: …"},"label":{"key","session","label",
+//! "follows","made_at"}}`, `follows` being the key of the label it follows, or
+//! `null` for the first, and `made_at` the time the label was made, RFC 3339 in
+//! UTC, as `conventions.time` says.
 //!
 //! ## `classes --rules <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--sorted]`
 //!
@@ -1774,6 +1777,12 @@
 //! prints nothing on standard output at all, except what `--help` and `--version`
 //! print.
 //!
+//! Every JSON document that writes a time says in `conventions.time` how a time
+//! is written, with the same sentence: a document of one object among its
+//! members, and `export --format json`, `classes --sorted` and
+//! `outcomes --sorted` in their header. `export --format otel-genai` is not a
+//! document of tokenprobe's own form and does not.
+//!
 //! Standard error holds the error, when there is one, and a notice:
 //! `export --format otel-genai` writes the line
 //! `tokenprobe: notice: <sentence>` after its output when it left out calls that
@@ -1842,6 +1851,15 @@
 //! either string without an error, and only `v` tells them apart. To get the
 //! count back, parse the text.
 //!
+//! `label`, `measure` and `outcomes` gained `conventions` (its `time`) without
+//! raising `v` (ADR-93): their times were RFC 3339 in UTC already, no member
+//! changed its meaning or type, and a reader that ignores the member stays
+//! correct. The rule above, that a member is added without raising `v` only when
+//! such a reader stays correct, does not forbid this addition, and ADR-93 decides
+//! that the condition is enough for a member added only to state what already
+//! held, which changes the meaning, the type and the text of no member;
+//! `outcomes` stays 2 by that decision, though no release carried 2.
+//!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
 //! as the stream of `export` is, made of all its lines: its version, 2, is the
 //! `v` of the header line, and it is its own: a change of `export` does not
@@ -1853,7 +1871,9 @@
 //! `conventions.links` in the header, so a reader of 1 that ignores the members
 //! it does not know stays correct; `v` is raised to mark that the lines
 //! changed. The header of `classes --sorted` reads 2 as well, with its lines
-//! unchanged. Version 1 was in no release.
+//! unchanged. Version 1 was in no release. The raise was made because the issue
+//! asked that the version mark that the lines changed (ADR-91); adding a member
+//! does not by itself raise `v` (ADR-93).
 //!
 //! The stream of `export` is one document, made of all its lines, and its version, 2,
 //! is the `v` of the header line; a line of a call or the end has none, and a

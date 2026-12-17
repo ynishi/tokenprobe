@@ -6,10 +6,12 @@
 //! ```text
 //! ReadClasses  ─ClassesOutput::new─> { rules, kind_sources[], totals, kinds[], shares{},
 //!                                      runs[], labels{ <session>: <label> } }
-//! LabelOutcome ─LabelOutput::new───> { kept: new | already, label }
+//! LabelOutcome ─LabelOutput::new───> { kept: new | already, conventions, label }
 //! KindStates   ─KindsOutput::of────> { rules, by_kind{ <kind>: { <state>: n } },
 //!                                      calls_by_kind{ <kind>: { <part>: figures } } }
 //! ```
+//!
+//! The time a label was made is a `Moment`, stated by `conventions.time`.
 //!
 //! It writes what the core holds and decides nothing; every kind of the core is
 //! named by [`wire_names`], and every kind of work by the name the rules give it.
@@ -35,7 +37,7 @@ use super::links::ScopeOutput;
 use super::outcomes::part_label;
 use super::{
     ComputedStatus, CostOutput, DamagedFilesOutput, KindSourceOutput, Location, Moment, NOTICE,
-    RunName, Unreadable, VERSION, ledger_line,
+    RunName, TimeConvention, Unreadable, VERSION, ledger_line,
 };
 
 /// What names the rules (REQ-23).
@@ -306,6 +308,7 @@ pub(crate) struct LabelOutput {
     v: u8,
     ledger: Location,
     kept: &'static str,
+    conventions: TimeConvention,
     label: LabelHeld,
 }
 
@@ -320,6 +323,7 @@ impl LabelOutput {
             v: VERSION,
             ledger: location,
             kept,
+            conventions: TimeConvention::new(),
             label: LabelHeld::of(label),
         }
     }

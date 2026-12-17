@@ -30,6 +30,7 @@ use tokenprobe::domain::observation::{SeenPlace, SeenRun};
 use tokenprobe::domain::time::Timestamp;
 use tokenprobe::infra::definition::{DEFAULT_BRANCH, MERGED_PULL_REQUEST, TAG, TEMPLATE_NAMES};
 use tokenprobe::infra::fact_store::files::FileLedger;
+use tokenprobe::infra::rfc3339::{parse_time, time_text};
 
 #[allow(
     dead_code,
@@ -1685,4 +1686,266 @@ fn the_header_says_how_the_commits_of_a_run_add_up() {
     let said = header["conventions"]["links"].as_str().expect("a sentence");
     assert!(said.contains("links[].commit"), "{said}");
     assert!(said.contains("once for each"), "{said}");
+}
+
+// ---- a document that writes a time says its form --------------------------------------
+
+/// What a command printed: the one object of a document, or the lines of a
+/// stream. In both the statement of the form is in the first value, as
+/// `conventions.time`: among the members of the object, or in the header.
+struct Walked {
+    name: &'static str,
+    values: Vec<Value>,
+}
+
+impl Walked {
+    fn statement(&self) -> &Value {
+        &self.values[0]["conventions"]["time"]
+    }
+
+    fn moments(&self) -> usize {
+        self.values.iter().map(moments).sum()
+    }
+}
+
+/// How many strings of `value`, at any depth, are a moment: a text that
+/// `parse_time` reads and `time_text` writes back as it is. A date, a hash or an
+/// id is not.
+fn moments(value: &Value) -> usize {
+    match value {
+        Value::String(text) => {
+            usize::from(parse_time(text).is_ok_and(|moment| time_text(moment) == *text))
+        }
+        Value::Array(items) => items.iter().map(moments).sum(),
+        Value::Object(members) => members.values().map(moments).sum(),
+        _ => 0,
+    }
+}
+
+/// The document of a run that ends with one of `codes`.
+fn printed_one(name: &'static str, run: &Run, codes: &[i32]) -> Walked {
+    assert!(
+        run.code.is_some_and(|code| codes.contains(&code)),
+        "{name}: code {:?}, stderr: {}",
+        run.code,
+        run.stderr
+    );
+    let value = serde_json::from_str(&run.stdout).expect("standard output is one JSON document");
+    Walked {
+        name,
+        values: vec![value],
+    }
+}
+
+/// The document `name` of those walked.
+fn walked_one<'a>(walked: &'a [Walked], name: &str) -> &'a Walked {
+    walked
+        .iter()
+        .find(|document| document.name == name)
+        .expect("walked")
+}
+
+/// The lines of a stream of a run that succeeded.
+fn printed_lines(name: &'static str, run: &Run) -> Walked {
+    assert_eq!(run.code, Some(0), "{name}: stderr: {}", run.stderr);
+    let values = run
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+        .collect();
+    Walked { name, values }
+}
+
+/// The names of the commands the program lists under `Commands:` of its help.
+fn commands_of_the_program() -> Vec<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+        .arg("--help")
+        .output()
+        .expect("the program runs");
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).expect("the help is text");
+    help.lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .map(|line| line.split_whitespace().next().expect("a name").to_owned())
+        .collect()
+}
+
+#[test]
+fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
+    let (ledger, repo, definition) = built("times_stated");
+    let definition = text_of(&definition);
+    let repository = text_of(&repo.dir);
+
+    // The sentence is the program's, read from the header of the export, and is
+    // not written again here.
+    let exported = in_ledger(&ledger, false, &["export", "--format", "json"]);
+    let export = printed_lines("export", &exported);
+    let sentence = export.statement().clone();
+    assert!(
+        sentence.as_str().is_some_and(|text| !text.is_empty()),
+        "{sentence}"
+    );
+
+    let label_run = in_ledger(&ledger, true, &["label", "--session", SESSION_B, "fix"]);
+    let outcomes_run = in_ledger(
+        &ledger,
+        true,
+        &[
+            "outcomes",
+            "--definition",
+            definition,
+            "--repository",
+            repository,
+            "--rules-template",
+            "conventional",
+        ],
+    );
+    let measure_run = in_ledger(
+        &ledger,
+        true,
+        &[
+            "measure",
+            "--definition",
+            definition,
+            "--repository",
+            repository,
+        ],
+    );
+    let fixture_again = fixture("two_sessions");
+    let mut walked = vec![
+        printed_one(
+            "import",
+            &in_ledger(&ledger, true, &["import", text_of(&fixture_again)]),
+            &[0],
+        ),
+        printed_one("report", &in_ledger(&ledger, true, &["report"]), &[0]),
+        printed_one(
+            "reconcile",
+            &in_ledger(&ledger, true, &["reconcile"]),
+            &[0, 1],
+        ),
+        printed_one("label", &label_run, &[0]),
+        printed_one(
+            "classes",
+            &in_ledger(&ledger, true, &["classes", "--template", "conventional"]),
+            &[0],
+        ),
+        printed_one("outcomes", &outcomes_run, &[0]),
+        printed_one("measure", &measure_run, &[0, 1]),
+        export,
+        printed_lines(
+            "classes --sorted",
+            &in_ledger(
+                &ledger,
+                false,
+                &["classes", "--template", "conventional", "--sorted"],
+            ),
+        ),
+        printed_lines("outcomes --sorted", &sorted_run(&ledger, &repo, &[])),
+        printed_one(
+            "setup",
+            &in_ledger(&ledger, true, &["setup", "--print"]),
+            &[0],
+        ),
+    ];
+    // After the others: a correction changes what `outcomes` and `links` count.
+    walked.push(printed_one(
+        "correct",
+        &in_ledger(
+            &ledger,
+            true,
+            &[
+                "correct",
+                "not-made",
+                repo.on_main.as_str(),
+                "--session",
+                SESSION_A,
+            ],
+        ),
+        &[0],
+    ));
+    walked.push(printed_one(
+        "links",
+        &in_ledger(&ledger, true, &["links"]),
+        &[0],
+    ));
+
+    // The rule: a document that writes a moment states the form with the
+    // export's sentence. (A document with no moment may state it as well.)
+    for document in &walked {
+        if document.moments() > 0 {
+            assert_eq!(
+                document.statement(),
+                &sentence,
+                "{} writes a time and does not state its form",
+                document.name
+            );
+        }
+    }
+
+    // Not vacuous: these write moments, which also shows that no time changed
+    // its form.
+    for name in ["label", "measure", "outcomes", "export"] {
+        assert!(
+            walked_one(&walked, name).moments() > 0,
+            "{name} writes no moment"
+        );
+    }
+
+    // The versions were not raised for the member.
+    assert_eq!(walked_one(&walked, "label").values[0]["v"], 1);
+    assert_eq!(walked_one(&walked, "measure").values[0]["v"], 1);
+    assert_eq!(walked_one(&walked, "outcomes").values[0]["v"], 2);
+
+    // Where the member stands, in the text. The members searched for are found
+    // by their first `"name":` after the one before, so each must not occur
+    // nested before its top-level place: the members before them hold only
+    // `v`, `path` and `from` (the ledger), `id`, `version`, `date` and `sha256`
+    // (the definition), a time, a word, a name or `null`, and the sentence has
+    // no `"name":` in it.
+    members::assert_members_in_order(&label_run.stdout, &["kept", "conventions", "label"]);
+    members::assert_members_in_order(&measure_run.stdout, &["github", "conventions", "bounds"]);
+    members::assert_members_in_order(&outcomes_run.stdout, &["github", "conventions", "states"]);
+
+    // No command is missed: each is walked above, or has its reason here.
+    let not_walked = [
+        ("hook", "prints nothing on standard output"),
+        (
+            "listen",
+            "its two documents hold an endpoint and counts, and it needs a port \
+             and a signal; tests/listen.rs covers it",
+        ),
+        ("help", "clap's own"),
+    ];
+    // The command of a document is the first word of its name
+    // (`classes --sorted` is `classes`), so the walked commands are not written
+    // out a second time.
+    let walked_commands: BTreeSet<&str> = walked
+        .iter()
+        .map(|document| {
+            document
+                .name
+                .split_whitespace()
+                .next()
+                .expect("a document has a name")
+        })
+        .collect();
+    for (name, _) in &not_walked {
+        assert!(
+            !walked_commands.contains(name),
+            "{name} is walked and also listed as not walked"
+        );
+    }
+    let commands = commands_of_the_program();
+    assert!(commands.len() >= walked_commands.len(), "{commands:?}");
+    for command in &commands {
+        assert!(
+            walked_commands.contains(command.as_str())
+                || not_walked.iter().any(|(name, _)| name == command),
+            "the command {command} is neither walked nor listed with a reason"
+        );
+    }
 }

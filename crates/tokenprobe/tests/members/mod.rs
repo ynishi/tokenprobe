@@ -86,7 +86,8 @@ pub fn shared_members() -> Vec<&'static str> {
 }
 
 /// The members are in the text of the line in this order, as members of the
-/// line's own object.
+/// line's own object. `outcomes.rs` uses it also for the top-level members of a
+/// document of one object, whose text is one line.
 pub fn assert_members_in_order(line: &str, members: &[&str]) {
     let mut from = 0;
     for member in members {
