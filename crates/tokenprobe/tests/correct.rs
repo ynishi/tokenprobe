@@ -415,8 +415,8 @@ fn a_correction_that_a_run_did_not_make_a_commit_removes_the_link_under_every_po
         assert_eq!(removed["replaced"]["made_by"], "sightings");
         assert_eq!(number(&doc["share"]["unlinked"]["by_correction"]), 1);
         // The parts still add up to the totals.
-        let parts = number(&doc["parts"]["with_link"]["calls"])
-            + number(&doc["parts"]["without_link"]["calls"])
+        let parts = number(&doc["parts"]["linked"]["calls"])
+            + number(&doc["parts"]["no_link"]["calls"])
             + number(&doc["parts"]["not_observed"]["calls"]);
         assert_eq!(parts, number(&doc["totals"]["calls"]));
         // Commit 8, which no correction decides, is as it was.

@@ -644,8 +644,8 @@
 //! add up to the share of the whole ledger (see Limitations).
 //!
 //! A run has a link when a commit that counts is linked to it, whatever else it
-//! claimed: all the cost of the run is in the part `with_link`. A run with no
-//! such link is in `without_link` when the ledger holds a commit sighting of its
+//! claimed: all the cost of the run is in the part `linked`. A run with no
+//! such link is in `no_link` when the ledger holds a commit sighting of its
 //! session (the hook was there to see a commit, and none was counted for the
 //! run: it made none, or only claimed what does not count), and in
 //! `not_observed` when it holds none: whether the run made a commit was never
@@ -656,6 +656,17 @@
 //! sums, and `totals` is what `report` gives for the same ledger, the same
 //! `--session` and the same `--prices`: its `calls`, `without_prompt`, `totals`
 //! and `findings`.
+//!
+//! The words of `links` that are about runs are `parts.linked`, `parts.no_link`,
+//! `parts.not_observed` and a run's `part`; those about commits are `links[]`,
+//! `unlinked[]`, `share.unlinked` and `linked_without_calls`, so `linked` and
+//! `unlinked` appear for both, and they do not name the same things. The three
+//! words of a run are the words `outcomes` and the sorted entries write for the
+//! same places (ADR-96): with the same `--session` and with `--estimates` given
+//! exactly when the definition counts estimates, the runs in `no_link` and in
+//! `not_observed` are those `outcomes` puts in its parts of those names, and the
+//! runs in `linked` are those it puts in a state or in `mixed` and whose sorted
+//! entries say `kind: linked`.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger links
@@ -730,7 +741,7 @@
 //! `report`, and the other forms are below:
 //!
 //! ```text
-//! {"v":3,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//! {"v":4,"ledger":{"path":"ledger","from":"argument"},"session":null,
 //!  "evidence":"records_only",
 //!  "conventions":{"time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},
 //!  "share":{"commits":2,
@@ -754,11 +765,11 @@
 //!                "no_position_no_entries":0,"no_position_unreadable":0,
 //!                "unmarked_on":0,"unmarked_unreadable":0}},
 //!  "totals":{"calls":4,"without_prompt":0,<figures>,"findings":{<findings>}},
-//!  "parts":{"with_link":{"calls":1,"without_prompt":0,<figures>,"findings":{<findings>}},
-//!           "without_link":{"calls":3,"without_prompt":0,<figures>,"findings":{<findings>}},
+//!  "parts":{"linked":{"calls":1,"without_prompt":0,<figures>,"findings":{<findings>}},
+//!           "no_link":{"calls":3,"without_prompt":0,<figures>,"findings":{<findings>}},
 //!           "not_observed":{"calls":0,"without_prompt":0,<figures>,"findings":{<findings>}}},
 //!  "runs":[{"session":"e1000000-0000-4000-8000-000000000000","run":{"kind":"main"},
-//!           "part":"with_link","calls":1,"without_prompt":0,<figures>,"findings":{<findings>}}, …],
+//!           "part":"linked","calls":1,"without_prompt":0,<figures>,"findings":{<findings>}}, …],
 //!  "unreadable_records":0,"damaged_files":{"count":0,"files":[]},
 //!  "cost":{"computed":{"state":"not_computed","reason":"no price table"},
 //!          "notice":"Neither the reported cost nor a computed cost is a bill."}}
@@ -816,13 +827,13 @@
 //! | `short_hashes` | the printed short hashes that name no commit, by why: `not_found`, `several` (two or more objects), `not_a_commit` (a tree, a blob or a tag), `unanswered` (the repository could not be asked or its answer could not be read); each sighting's short hash counts once, so one printed by two calls counts twice (ADR-73) |
 //! | `readings` | what the sightings could not read (ADR-72, ADR-75): `no_call_id`, `no_mark`, `mark_elsewhere` and `repository_unread` count the sightings that read no journal, each under its reason; `journals_read` counts the journals read, with entries added or none, and `journals_unread` the journals that gave no span, by why, every reason named. A commit made in a journal that could not be read is missing without being counted as missing, which is why these are reported (REQ-31). With `--session` they are the counts of that session's sightings |
 //! | `totals` | the figures over every call of the range, as `report` gives them: `calls`, `without_prompt`, the three figures, `computed_cost` with `--prices` and `findings` |
-//! | `parts` | `with_link`, `without_link` and `not_observed`: the same members for the calls of the runs with a link, of the runs without one, and of the runs whose session has no commit sighting in the ledger. The three add up to `totals` in everything it holds: `calls`, `without_prompt`, the tokens, the split, the reported cost, the computed cost (its value, `counted`, `absent` and each reason) and each finding |
+//! | `parts` | `linked`, `no_link` and `not_observed`: the same members for the calls of the runs with a link, of the runs without one, and of the runs whose session has no commit sighting in the ledger. The three add up to `totals` in everything it holds: `calls`, `without_prompt`, the tokens, the split, the reported cost, the computed cost (its value, `counted`, `absent` and each reason) and each finding |
 //! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run` (as in `report`), the `part` it is in, and its figures, as an entry of `report` has them with `without_prompt`; the part is the core's, and the figures of the runs of a part add up to that part |
 //! | `unreadable_records`, `damaged_files`, `cost` | as in `report`. A sighting file or a correction file that cannot be read back is a damaged file, and the sighting or the correction it held is not counted: `links` goes on and its exit code is as without it, and the file is named beside the figures |
 //!
 //! `--session` of an id the ledger holds no sighting of gives no link and no
 //! commit, but for the commits that a correction naming a run of that session
-//! decides, and the calls of the session in `without_link` when the ledger holds
+//! decides, and the calls of the session in `no_link` when the ledger holds
 //! a sighting of it, in `not_observed` when it holds none. A ledger with no
 //! sighting at all gives `commits` 0, every ratio `null` and every run in
 //! `not_observed`.
@@ -861,7 +872,11 @@
 //! holds none: whether the run made a commit was not observed, and it is not
 //! counted as a run that made none (the sighting that tells is any sighting of
 //! the session in the whole ledger, as in `links`). The seven parts add up to
-//! `totals`, which are those of `report` for the same range.
+//! `totals`, which are those of `report` for the same range. With the same
+//! `--session` and the definition's `estimates` the same as `--estimates` in
+//! `links`, the runs in `no_link` and in `not_observed` are those `links` puts
+//! in its parts of those names, and the runs in a state or in `mixed` are those
+//! `links` puts in `linked` (ADR-96).
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger outcomes --template default-branch
@@ -1820,7 +1835,7 @@
 //! The `v` member of each JSON document is its version: 1, but for the documents
 //! of `classes`, `outcomes`, `export --format json`, `correct` and the sorted
 //! entries of `classes` and `outcomes`, whose version is 2, and `links`, whose
-//! version is 3. A member may be added without raising `v` only when a reader
+//! version is 4. A member may be added without raising `v` only when a reader
 //! that ignores members it does not know stays correct. A member's meaning or
 //! type changes only with `v` raised. The text output is for a person and
 //! carries no such promise: read the JSON.
@@ -1851,6 +1866,15 @@
 //! string and are RFC 3339 in UTC (ADR-92). A reader of the earlier version reads
 //! either string without an error, and only `v` tells them apart. To get the
 //! count back, parse the text.
+//!
+//! The version of `links` was raised from 3 to 4 because two members and two
+//! values were renamed, so that one place of a run has one word in every
+//! document (ADR-96): `parts.with_link` is `parts.linked`, `parts.without_link`
+//! is `parts.no_link`, and a run's `part` is `linked` or `no_link` where it was
+//! `with_link` or `without_link`. `not_observed` is as it was. A reader of 3 that
+//! ignores a member it does not know would lose a part, and its parts would no
+//! longer add up to `totals`. Read the new names. `outcomes` and the sorted
+//! entries already wrote these words and are not changed.
 //!
 //! `label`, `measure` and `outcomes` gained `conventions` (its `time`) without
 //! raising `v` (ADR-93): their times were RFC 3339 in UTC already, no member
@@ -2097,9 +2121,9 @@
 //!   no option to keep them; the ledger holds its digest, size and reason.
 //! - The cost of a run that has no link is a cost per run: `links` does not give
 //!   the cost of a commit that is left unlinked, and does not share the cost of
-//!   the work between commits. A run with a link in `with_link` has all its
+//!   the work between commits. A run with a link in `linked` has all its
 //!   cost there, even when it also claimed commits that are not linked, and a
-//!   run that made no commit is in `without_link` when the ledger holds a
+//!   run that made no commit is in `no_link` when the ledger holds a
 //!   commit sighting of its session, and in `not_observed` when it holds none.
 //! - The share of a session is not part of the share of the whole ledger: a
 //!   commit that two sessions claim is in the range of both and is counted in

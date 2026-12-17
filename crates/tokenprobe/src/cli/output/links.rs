@@ -84,11 +84,14 @@ use super::{
     ledger_line,
 };
 
-/// The version of the document of `links`: 3, since the part of a run may be
-/// `not_observed`, and `without_link` no longer holds a run of a session the
-/// ledger holds no commit sighting of (ADR-89), and since `seen_at` and
-/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92).
-const LINKS_VERSION: u8 = 3;
+/// The version of the document of `links`: 4, since the part of a run may be
+/// `not_observed`, and the part with no link no longer holds a run of a session
+/// the ledger holds no commit sighting of (ADR-89), since `seen_at` and
+/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92), and since
+/// the parts and a run's `part` are written `linked`, `no_link` and
+/// `not_observed`, where version 3 wrote `with_link` and `without_link`
+/// (ADR-96).
+const LINKS_VERSION: u8 = 4;
 
 /// The result of `links`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -1430,18 +1433,18 @@ impl ScopeOutput {
 /// observed, named as `wire_names::run_part` names the three.
 #[derive(Debug, PartialEq, Eq)]
 struct PartsOutput {
-    with_link: ScopeOutput,
-    without_link: ScopeOutput,
+    linked: ScopeOutput,
+    no_link: ScopeOutput,
     not_observed: ScopeOutput,
 }
 
 impl Serialize for PartsOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(3))?;
-        map.serialize_entry(wire_names::run_part(RunPart::WithLink), &self.with_link)?;
+        map.serialize_entry(wire_names::run_part(RunPart::WithLink), &self.linked)?;
         map.serialize_entry(
             wire_names::run_part(RunPart::Unlinked(UnlinkedRun::Sighted)),
-            &self.without_link,
+            &self.no_link,
         )?;
         map.serialize_entry(
             wire_names::run_part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
@@ -1529,8 +1532,8 @@ impl LinksOutput {
             readings: ReadingsOutput::of(account.readings()),
             totals: ScopeOutput::of(all)?,
             parts: PartsOutput {
-                with_link: ScopeOutput::of(split.part(RunPart::WithLink))?,
-                without_link: ScopeOutput::of(split.part(RunPart::Unlinked(UnlinkedRun::Sighted)))?,
+                linked: ScopeOutput::of(split.part(RunPart::WithLink))?,
+                no_link: ScopeOutput::of(split.part(RunPart::Unlinked(UnlinkedRun::Sighted)))?,
                 not_observed: ScopeOutput::of(
                     split.part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
                 )?,
@@ -1587,11 +1590,8 @@ impl LinksOutput {
         self.readings.lines(&mut lines);
         self.totals.lines(&mut lines, "");
         for (part, scope) in [
-            (RunPart::WithLink, &self.parts.with_link),
-            (
-                RunPart::Unlinked(UnlinkedRun::Sighted),
-                &self.parts.without_link,
-            ),
+            (RunPart::WithLink, &self.parts.linked),
+            (RunPart::Unlinked(UnlinkedRun::Sighted), &self.parts.no_link),
             (
                 RunPart::Unlinked(UnlinkedRun::NotObserved),
                 &self.parts.not_observed,

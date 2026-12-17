@@ -33,7 +33,7 @@
 //! condition_kind     Condition       pull_request_state PullRequestState
 //! run_place          RunPlace        share              Share
 //! share_slot         ShareSlot       distrust           Distrust
-//! baseline           Baseline
+//! baseline           Baseline        unlinked_run       UnlinkedRun
 //! kept               Kept
 //! ```
 //!
@@ -368,23 +368,36 @@ pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
     }
 }
 
-/// What the output writes for the part of a run with no counted link, when the
-/// ledger holds a commit sighting of its session (the part
-/// `OutcomePart::Unlinked(UnlinkedRun::Sighted)`), and for the kind of the links
-/// of such a run ([`run_links`]).
+/// What the output writes for the place of a run with no counted link, when the
+/// ledger holds a commit sighting of its session ([`UnlinkedRun::Sighted`]), in
+/// every document that writes it: the parts and a run's part of `links` and of
+/// `outcomes`, and the part and the kind of the links of a sorted entry
+/// (ADR-96).
 pub const NO_LINK: &str = "no_link";
 
-/// What the output writes for the kind of the links of a run with one or more
-/// counted links ([`RunOutcome::Linked`]).
+/// What the output writes for the place of a run with one or more counted
+/// links, in every document that writes it: the parts and a run's part of
+/// `links`, and the kind of the links of a sorted entry
+/// ([`RunOutcome::Linked`], ADR-96). `outcomes` splits that place by the state of
+/// its commits and has no part of this name.
 pub const LINKED: &str = "linked";
+
+/// The name of the place of a run that no counted link names, the same in every
+/// document that writes it (ADR-96): [`NO_LINK`] when the ledger holds a commit
+/// sighting of its session, [`NOT_OBSERVED`] when it holds none.
+pub const fn unlinked_run(place: UnlinkedRun) -> &'static str {
+    match place {
+        UnlinkedRun::Sighted => NO_LINK,
+        UnlinkedRun::NotObserved => NOT_OBSERVED,
+    }
+}
 
 /// The name of the part a run's calls go to by the state of its commits.
 pub const fn outcome_part(part: OutcomePart) -> &'static str {
     match part {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
-        OutcomePart::Unlinked(UnlinkedRun::Sighted) => NO_LINK,
-        OutcomePart::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
+        OutcomePart::Unlinked(place) => unlinked_run(place),
     }
 }
 
@@ -395,8 +408,7 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
 pub const fn run_links(outcome: RunOutcome<'_>) -> &'static str {
     match outcome {
         RunOutcome::Linked(_) => LINKED,
-        RunOutcome::Unlinked(UnlinkedRun::Sighted) => NO_LINK,
-        RunOutcome::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
+        RunOutcome::Unlinked(place) => unlinked_run(place),
     }
 }
 
@@ -469,14 +481,15 @@ pub const fn answer(answer: &Answer) -> &'static str {
     }
 }
 
-/// The name of whether the calls of a run are of a run that has a link, of a
-/// run the hook was seen of and that has none, or of a run the hook was not
-/// seen of.
+/// The name of whether the calls of a run are of a run that has a link
+/// ([`LINKED`]), of a run the hook was seen of and that has none ([`NO_LINK`]),
+/// or of a run the hook was not seen of ([`NOT_OBSERVED`]): the words the kind
+/// of the links of a sorted entry writes for the same places and, for the two
+/// places with no link, the words of the parts of `outcomes` (ADR-96).
 pub const fn run_part(part: RunPart) -> &'static str {
     match part {
-        RunPart::WithLink => "with_link",
-        RunPart::Unlinked(UnlinkedRun::Sighted) => "without_link",
-        RunPart::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
+        RunPart::WithLink => LINKED,
+        RunPart::Unlinked(place) => unlinked_run(place),
     }
 }
 
@@ -1013,7 +1026,7 @@ mod tests {
             run_part(RunPart::Unlinked(UnlinkedRun::Sighted)),
             run_part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
         ];
-        assert_eq!(parts, ["with_link", "without_link", "not_observed"]);
+        assert_eq!(parts, ["linked", "no_link", "not_observed"]);
         assert!(all_distinct(&parts));
 
         let fields = [
