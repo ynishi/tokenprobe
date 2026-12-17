@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, SightingOutcome};
+use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, Receipt, SightingOutcome};
 use tokenprobe_core::app::ports::hook::{SightingRecord, SightingStore};
+use tokenprobe_core::domain::compare::Comparison;
 use tokenprobe_core::domain::link::sighting::{CallEnd, CallSpan, SightedCall};
 use tokenprobe_core::infra::fact_store::files::FileLedger;
 use tokenprobe_core::infra::ledger::{Ledger, open};
@@ -175,14 +176,17 @@ fn a_call_that_made_a_commit_leaves_one_sighting() {
 
     let before = case.take(&ledger, &case.pre("toolu_commit"));
     assert!(
-        matches!(before, HookOutcome::Before(MarkOutcome::Stored)),
+        matches!(
+            before,
+            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+        ),
         "{before:?}"
     );
     let printed = case.sandbox.commit(&case.repo, "second");
     let after = case.take(&ledger, &case.post("toolu_commit", &printed, ""));
     match after {
         HookOutcome::After { sighting, problems } => {
-            assert_eq!(sighting, SightingOutcome::Stored);
+            assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
             assert!(problems.is_empty(), "{problems:?}");
         }
         other => panic!("expected the hook after a call, got {other:?}"),
@@ -212,7 +216,10 @@ fn a_call_that_did_nothing_leaves_no_sighting() {
 
     let before = case.take(&ledger, &case.pre("toolu_status"));
     assert!(
-        matches!(before, HookOutcome::Before(MarkOutcome::Stored)),
+        matches!(
+            before,
+            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+        ),
         "{before:?}"
     );
     let status = case.sandbox.git(&case.repo, &["status"]);
@@ -278,7 +285,7 @@ fn a_call_that_made_a_commit_and_failed_leaves_a_sighting_that_ends_as_failed() 
         matches!(
             after,
             HookOutcome::After {
-                sighting: SightingOutcome::Stored,
+                sighting: SightingOutcome::Receipt(Receipt::Stored),
                 ..
             }
         ),
@@ -309,7 +316,7 @@ fn a_response_that_is_a_text_ends_the_call_as_failed_with_its_span() {
         matches!(
             after,
             HookOutcome::After {
-                sighting: SightingOutcome::Stored,
+                sighting: SightingOutcome::Receipt(Receipt::Stored),
                 ..
             }
         ),
@@ -356,7 +363,7 @@ fn the_files_of_the_ledger_hold_nothing_of_the_command_the_output_the_author_or_
         matches!(
             first,
             HookOutcome::After {
-                sighting: SightingOutcome::Stored,
+                sighting: SightingOutcome::Receipt(Receipt::Stored),
                 ..
             }
         ),
@@ -364,7 +371,10 @@ fn the_files_of_the_ledger_hold_nothing_of_the_command_the_output_the_author_or_
     );
     let again = case.take(&ledger, &pre);
     assert!(
-        matches!(again, HookOutcome::Before(MarkOutcome::Differs(_))),
+        matches!(
+            again,
+            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(_))))
+        ),
         "{again:?}"
     );
     let again = case.take(&ledger, &post);
@@ -372,7 +382,7 @@ fn the_files_of_the_ledger_hold_nothing_of_the_command_the_output_the_author_or_
         matches!(
             again,
             HookOutcome::After {
-                sighting: SightingOutcome::Same,
+                sighting: SightingOutcome::Receipt(Receipt::Found(Comparison::Same)),
                 ..
             }
         ),

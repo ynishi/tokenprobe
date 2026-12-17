@@ -25,6 +25,7 @@ use tokenprobe_core::app::ports::{
 use tokenprobe_core::domain::commit::{
     Candidate, CommitHash, EntryKind, HashLookup, JournalEntry, ObjectHash, ShortHash,
 };
+use tokenprobe_core::domain::compare::Comparison;
 use tokenprobe_core::domain::ids::{AgentId, SessionId, ToolCallId};
 use tokenprobe_core::domain::journal::{
     HeadMarks, JournalId, JournalMark, JournalPlace, JournalSpans, KeptOutcome, Lost,
@@ -32,8 +33,8 @@ use tokenprobe_core::domain::journal::{
 };
 use tokenprobe_core::domain::link::links::Differing;
 use tokenprobe_core::domain::link::sighting::{
-    CallEnd, CallKey, CallSpan, CommitSighting, HeadMark, MarkComparison, MarkField, Printed,
-    SightedCall, SightingComparison, SightingContent, SightingField,
+    CallEnd, CallKey, CallSpan, CommitSighting, HeadMark, MarkField, Printed, SightedCall,
+    SightingContent, SightingField,
 };
 use tokenprobe_core::domain::nonempty::NonEmpty;
 use tokenprobe_core::domain::observation::{SeenPlace, SeenRun};
@@ -457,17 +458,17 @@ fn golden_apart() -> CommitSighting {
     )
 }
 
-fn fields_of(comparison: SightingComparison) -> NonEmpty<SightingField> {
+fn fields_of(comparison: Comparison<SightingField>) -> NonEmpty<SightingField> {
     match comparison {
-        SightingComparison::Differs(fields) => fields,
-        SightingComparison::Same => panic!("the sightings were expected to differ"),
+        Comparison::Differs(fields) => fields.fields().clone(),
+        Comparison::Same => panic!("the sightings were expected to differ"),
     }
 }
 
-fn mark_fields_of(comparison: MarkComparison) -> NonEmpty<MarkField> {
+fn mark_fields_of(comparison: Comparison<MarkField>) -> NonEmpty<MarkField> {
     match comparison {
-        MarkComparison::Differs(fields) => fields,
-        MarkComparison::Same => panic!("the marks were expected to differ"),
+        Comparison::Differs(fields) => fields.fields().clone(),
+        Comparison::Same => panic!("the marks were expected to differ"),
     }
 }
 
@@ -1912,6 +1913,52 @@ fn sightings_set_apart_at_once_are_one_file() {
         result.expect("set apart");
     }
     assert_eq!(files_under(&sightings_root(&dir)).len(), 2);
+}
+
+#[test]
+fn a_sighting_set_apart_again_at_another_time_is_still_one_file() {
+    let (dir, ledger) = opened("sighting_apart_again");
+    ledger
+        .put_sighting(&golden_no_mark(), &adapter())
+        .expect("put");
+    let fields = fields_of(golden_no_mark().content().compare(golden_apart().content()));
+    let later = identified(
+        SEEN_AT + 9_000_000_000,
+        "toolu_01",
+        CallEnd::Failed,
+        CallSpan::RepositoryUnread,
+    );
+    assert_ne!(later.seen_at(), golden_apart().seen_at());
+    assert_eq!(later.content(), golden_apart().content());
+
+    ledger
+        .set_sighting_apart(&golden_apart(), &adapter(), &fields)
+        .expect("set apart");
+    ledger
+        .set_sighting_apart(&later, &adapter(), &fields)
+        .expect("set apart again");
+
+    // The first one and the one set apart.
+    assert_eq!(files_under(&sightings_root(&dir)).len(), 2);
+}
+
+#[test]
+fn a_mark_set_apart_again_by_another_adapter_is_still_one_file() {
+    let (dir, ledger) = opened("mark_apart_again");
+    ledger.put_mark(&golden_mark(), &adapter()).expect("put");
+    let fields = mark_fields_of(golden_mark().compare(&golden_mark_apart()));
+    let other_adapter = AdapterId::new("other-reader", "2.0.0").expect("a valid adapter");
+    assert_ne!(other_adapter, adapter());
+
+    ledger
+        .set_mark_apart(&golden_mark_apart(), &adapter(), &fields)
+        .expect("set apart");
+    ledger
+        .set_mark_apart(&golden_mark_apart(), &other_adapter, &fields)
+        .expect("set apart again");
+
+    // The first one and the one set apart.
+    assert_eq!(files_under(&marks_root(&dir)).len(), 2);
 }
 
 // ---- what is kept ---------------------------------------------------------------------

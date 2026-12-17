@@ -123,14 +123,13 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::compare::Comparison;
 use super::cost::ReportedCost;
 use super::ids::{ModelId, PromptId, RequestId, SessionId};
 use super::kind::{CallKind, EventKind};
 use super::measured::{AbsentReason, Measured};
 use super::nonempty::NonEmpty;
-use super::observation::{
-    Comparison, Fact, FactField, Observation, ObservationKey, Run, RunRef, SourcePath,
-};
+use super::observation::{Fact, FactField, Observation, ObservationKey, Run, RunRef, SourcePath};
 use super::time::Timestamp;
 use super::tokens::{CacheWriteSplit, TokenCounts, TokenDiff, TokenError};
 

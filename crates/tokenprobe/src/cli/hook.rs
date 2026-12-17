@@ -196,7 +196,7 @@ mod tests {
     use std::io::{self, Cursor};
 
     use clap::Parser;
-    use tokenprobe::app::hook::{MarkOutcome, SightingOutcome};
+    use tokenprobe::app::hook::{MarkOutcome, Receipt, SightingOutcome};
     use tokenprobe::app::ports::hook::{RepositoryError, RepositoryStep};
 
     use super::super::args::Args;
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn an_outcome_that_went_well_has_nothing_to_say() {
         for outcome in [
-            HookOutcome::Before(MarkOutcome::Stored),
+            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored)),
             HookOutcome::Before(MarkOutcome::NoCallId),
             HookOutcome::NotTaken,
             after(Vec::new()),

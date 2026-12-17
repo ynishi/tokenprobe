@@ -12,10 +12,12 @@
 //! ```text
 //! nonempty ids time measured tokens cost attributes hex values with rules
 //!    |                \
-//!    `-- commit        \          git's facts: hashes, a short hash and its
-//!          |            \         resolution, an entry of a journal of HEAD
-//!          `-- journal   \        the position in each journal of HEAD before a
-//!                         \       call, and what each says after it
+//!    +-- compare       \          the result of comparing two values of one
+//!    |                  \         kind: the same, or the fields that differ
+//!    `-- commit          \        git's facts: hashes, a short hash and its
+//!          |              \       resolution, an entry of a journal of HEAD
+//!          `-- journal     \      the position in each journal of HEAD before a
+//!                           \     call, and what each says after it
 //!                   observation   Fact (what one path said), Observation (a
 //!                      |          received fact with its id), ObservationKey,
 //!                      |          RunRef (a place in a session), Run (a
@@ -64,9 +66,11 @@
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
-//! ([`observation::Fact::compare`]), whether two token counts are the same
-//! ([`tokens::TokenCounts::diff`]), which observations are one call and what
-//! the call rests on ([`call::Calls::from_evidence`]), whether the record
+//! ([`observation::Fact::compare`]), the shape and order of a difference of two
+//! values of one kind ([`compare::Comparison::of`]), whether two token counts
+//! are the same ([`tokens::TokenCounts::diff`]), which observations are one
+//! call and what the call rests on
+//! ([`call::Calls::from_evidence`]), whether the record
 //! carries a call of a kind ([`kind::EventKind::is_outside_record`]), which way
 //! a finding points ([`call::FindingKind::bearing`]), where a call stands
 //! between the paths ([`call::Call::standing`]), what a range answers
@@ -126,6 +130,7 @@ pub mod call;
 pub mod classed;
 pub mod classify;
 pub mod commit;
+pub mod compare;
 pub mod cost;
 pub mod hex;
 pub mod ids;

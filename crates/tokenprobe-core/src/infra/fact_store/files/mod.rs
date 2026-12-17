@@ -103,7 +103,7 @@
 //! difference received again (a session forked twice, a transcript imported
 //! again) is a success that keeps one record: one link creates it, and every
 //! other finds it there and is told [`RecordOutcome::AlreadyThere`], which the
-//! use case counts as the same (ADR-85). Two differences in one key are two
+//! use case counts as the same (ADR-85, ADR-97). Two differences in one key are two
 //! records, as their facts are.
 //!
 //! `record` of an unreadable input follows it too, with the digest of the input

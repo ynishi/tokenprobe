@@ -324,6 +324,14 @@ impl Envelope {
 /// What a put found under the key of the value: [`FactStore::put`] of an
 /// observation, and the puts of a mark and of a sighting in [`hook`], and of a
 /// correction ([`CorrectionStore::put_correction`]).
+///
+/// It is the store's answer and never a comparison: `Exists` says only that the
+/// key is taken. Whether what is there is the same is the domain's
+/// ([`Comparison`](crate::domain::compare::Comparison), or a record's `against`),
+/// and what a use case makes of both is the use case's
+/// ([`Receipt`](crate::app::hook::Receipt),
+/// [`KeepOutcome`](crate::app::kept::KeepOutcome), the counts of
+/// [`ingest`](crate::app::ingest::ingest)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutOutcome<T = Observation> {
     /// The key was free and the value is stored.
@@ -437,6 +445,13 @@ pub trait FactStore {
 }
 
 /// What recording a differing observation found.
+///
+/// It is the answer of a port, not a comparison: a record is named by the digest
+/// of the fact received, so a name already taken is the same record and nothing
+/// is compared (ADR-85). It is not [`PutOutcome`]: a key taken there holds a value
+/// that may say otherwise, which is why `Exists` carries it and this carries
+/// nothing. It is not [`Kept`](crate::app::kept::Kept): `Already` follows a
+/// judgement of the domain, and this follows the name alone (ADR-94).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordOutcome {
     /// The difference was not kept yet, and is now.

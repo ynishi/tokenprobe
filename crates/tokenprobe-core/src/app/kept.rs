@@ -43,7 +43,9 @@
 //!
 //! The record of a differing observation is not this. It is named by the
 //! received fact, so a taken name is the same fact and nothing is compared; its
-//! answer is the port's ([`super::ports::RecordOutcome`]).
+//! answer is the port's ([`super::ports::RecordOutcome`]). Nor is the receipt of
+//! a mark or a sighting ([`super::hook::Receipt`]): a differing one there is
+//! set apart, not refused.
 
 use crate::app::ports::PutOutcome;
 

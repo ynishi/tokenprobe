@@ -13,10 +13,11 @@
 //!   open(dir)  NotARepository | OtherObjectNames ───> NotInRepository | OtherObjectNames
 //!              Err ───────────────────────────────> Err(HookError::Repository)
 //!              Repository: HeadMark::new(key, marks)
-//!                put_mark   Created ───────────────> Stored
+//!                put_mark ─ receive_once:
+//!                           Created ───────────────> Receipt::Stored
 //!                           Exists(first) ─ first.compare(mark)
-//!                                Same ────────────> Same
-//!                                Differs(f) ──────> set_mark_apart ──> Differs(f)
+//!                                Same ────────────> Found(Same)
+//!                                Differs(f) ──────> set_mark_apart ──> Found(Differs(f))
 //!
 //! after:
 //!   open(dir)  NotARepository | OtherObjectNames ───> nothing kept
@@ -30,8 +31,10 @@
 //!                         mark.marks().taken_in(lasting)  Elsewhere ─> MarkElsewhere
 //!                                                         Here ─> Journals(since(..))
 //!   SightingContent::keeping   Empty ─────────────────> NothingSeen
-//!                              Keep ─ put_sighting   Created ─> Stored
-//!                                     Exists(first) ─ compare ─> Same | set apart, Differs
+//!                              Keep ─ put_sighting ─ receive_once:
+//!                                     Created ─> Receipt::Stored
+//!                                     Exists(first) ─ compare ─> Found(Same)
+//!                                                     | set_sighting_apart, Found(Differs(f))
 //!
 //! unreadable input ─ clock.now() once ─> Envelope ─> unreadable.record ─> Unreadable
 //! read_sightings:   store.sightings() ─> KeptSighting::new each ─> KeptSightings::new
@@ -81,14 +84,15 @@ use crate::app::ports::{
     AdapterId, Clock, ClockError, Envelope, PutOutcome, StoreError, UnreadableLog,
 };
 use crate::domain::commit::{HashLookup, HashLookupError, ShortHash};
+use crate::domain::compare::Comparison;
 use crate::domain::ids::{SessionId, ToolCallId};
 use crate::domain::journal::MarkOrigin;
 use crate::domain::link::links::{
     KeptSighting, KeptSightingError, KeptSightings, KeptSightingsError,
 };
 use crate::domain::link::sighting::{
-    CallEnd, CallKey, CallSpan, CommitSighting, HeadMark, Keeping, MarkComparison, MarkField,
-    Printed, SightedCall, SightingComparison, SightingContent, SightingField,
+    CallEnd, CallKey, CallSpan, CommitSighting, HeadMark, Keeping, MarkField, Printed, SightedCall,
+    SightingContent, SightingField,
 };
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{SeenPlace, SeenRun};
@@ -129,16 +133,41 @@ pub enum HookOutcome {
     Unreadable,
 }
 
+/// What came of receiving a mark or a sighting under its key or its identity: one
+/// rule for both (ADR-43, ADR-71, ADR-97).
+///
+/// [`Receipt::Stored`] is the store's answer that the name was free.
+/// [`Receipt::Found`] carries the domain's comparison with the first one,
+/// unchanged; when it differs, the new one was set apart whole and the first
+/// stays. A difference received again is `Found(Differs)` again: the store keeps
+/// one file for it and does not say that it had one (ADR-97).
+///
+/// It is not the receipt of an observation. There a difference goes on to
+/// [`DifferingLog::record`](crate::app::ports::DifferingLog::record), whose answer
+/// says whether it was kept already, and [`ingest`](crate::app::ingest::ingest)
+/// counts one that was as the same (ADR-97). It is not a [`Comparison`] either:
+/// `Stored` compared nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Receipt<F> {
+    /// The name was free, and the value is stored under it.
+    Stored,
+    /// A value was stored under the name; this is how the new one compares with
+    /// it.
+    Found(Comparison<F>),
+}
+
 /// What came of the mark before a call.
+///
+/// It is not a comparison carried outward. It is what one hook input before a
+/// call came to: receiving the mark ([`Receipt`]) is one result, and the reasons
+/// no mark was taken are the others. It is not [`SightingOutcome`] either. A hook
+/// input without the id of its call takes no mark, while a sighting without one
+/// is kept by its content (ADR-60), and only a sighting can be worth nothing to
+/// keep (ADR-75).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkOutcome {
-    /// The mark is stored under its key.
-    Stored,
-    /// A mark was stored under the key, and is the same: nothing was written.
-    Same,
-    /// A mark was stored under the key, and differs in these fields: the new one
-    /// was set apart whole (ADR-43, ADR-71).
-    Differs(NonEmpty<MarkField>),
+    /// The mark was received under its key.
+    Receipt(Receipt<MarkField>),
     /// The input had no id of the tool call: no mark can be found by it later, so
     /// none was taken.
     NoCallId,
@@ -150,16 +179,15 @@ pub enum MarkOutcome {
 }
 
 /// What came of the sighting after a call.
+///
+/// It is not a comparison carried outward. It is what one hook input after a call
+/// came to: receiving the sighting ([`Receipt`]) is one result, and the reasons
+/// no sighting was kept are the others. It is not [`MarkOutcome`], whose reasons
+/// differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SightingOutcome {
-    /// The sighting is stored under its identity.
-    Stored,
-    /// A sighting was stored under the identity, and is the same: nothing was
-    /// written.
-    Same,
-    /// A sighting was stored under the identity, and differs in these fields: the
-    /// new one was set apart whole (ADR-43, ADR-71).
-    Differs(NonEmpty<SightingField>),
+    /// The sighting was received under its identity.
+    Receipt(Receipt<SightingField>),
     /// The call named no short hash, added no entry and left nothing that could
     /// hide a commit untold: no sighting is kept (ADR-75).
     NothingSeen,
@@ -261,16 +289,13 @@ fn before(input: &BeforeInput, ports: &HookPorts<'_>) -> Result<MarkOutcome, Hoo
     };
     let key = CallKey::new(input.session().clone(), call.clone());
     let mark = HeadMark::new(key, repository.marks()?);
-    match ports.marks.put_mark(&mark, ports.adapter)? {
-        PutOutcome::Created => Ok(MarkOutcome::Stored),
-        PutOutcome::Exists(first) => match first.compare(&mark) {
-            MarkComparison::Same => Ok(MarkOutcome::Same),
-            MarkComparison::Differs(fields) => {
-                ports.marks.set_mark_apart(&mark, ports.adapter, &fields)?;
-                Ok(MarkOutcome::Differs(fields))
-            }
-        },
-    }
+    let put = ports.marks.put_mark(&mark, ports.adapter)?;
+    let received = receive_once(
+        put,
+        |first| first.compare(&mark),
+        |fields| ports.marks.set_mark_apart(&mark, ports.adapter, fields),
+    )?;
+    Ok(MarkOutcome::Receipt(received))
 }
 
 /// The hook after a call: what the call named, what its journals said, and the
@@ -408,24 +433,43 @@ fn keep(content: SightingContent, ports: &HookPorts<'_>) -> Result<SightingOutco
         Keeping::Empty => Ok(SightingOutcome::NothingSeen),
         Keeping::Keep => {
             let sighting = CommitSighting::new(ports.clock.now()?, content);
-            match ports.sightings.put_sighting(&sighting, ports.adapter)? {
-                PutOutcome::Created => Ok(SightingOutcome::Stored),
-                PutOutcome::Exists(first) => match first.content().compare(sighting.content()) {
-                    SightingComparison::Same => Ok(SightingOutcome::Same),
-                    SightingComparison::Differs(fields) => {
-                        ports
-                            .sightings
-                            .set_sighting_apart(&sighting, ports.adapter, &fields)?;
-                        Ok(SightingOutcome::Differs(fields))
-                    }
+            let put = ports.sightings.put_sighting(&sighting, ports.adapter)?;
+            let received = receive_once(
+                put,
+                |first| first.content().compare(sighting.content()),
+                |fields| {
+                    ports
+                        .sightings
+                        .set_sighting_apart(&sighting, ports.adapter, fields)
                 },
+            )?;
+            Ok(SightingOutcome::Receipt(received))
+        }
+    }
+}
+
+/// Receives one value once: the one `match` on the store's answer for marks and
+/// sightings (ADR-97). `compare` is the domain's; `set_apart` is the store's.
+fn receive_once<T, F>(
+    put: PutOutcome<T>,
+    compare: impl FnOnce(&T) -> Comparison<F>,
+    set_apart: impl FnOnce(&NonEmpty<F>) -> Result<(), StoreError>,
+) -> Result<Receipt<F>, StoreError> {
+    match put {
+        PutOutcome::Created => Ok(Receipt::Stored),
+        PutOutcome::Exists(first) => {
+            let comparison = compare(&first);
+            if let Comparison::Differs(fields) = &comparison {
+                set_apart(fields.fields())?;
             }
+            Ok(Receipt::Found(comparison))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     use super::*;
@@ -437,6 +481,7 @@ mod tests {
     use crate::app::ports::{InputDigest, UnreadableInput};
     use crate::domain::commit::Candidate;
     use crate::domain::commit::fixtures::{commit, made, object, short_of};
+    use crate::domain::compare::Differences;
     use crate::domain::journal::fixtures::placed;
     use crate::domain::journal::{
         HeadMarks, JournalMark, JournalReading, JournalsNow, Lost, NoPositionAtMark, NotRead,
@@ -620,6 +665,19 @@ mod tests {
         NonEmpty::with_head(field, Vec::new())
     }
 
+    /// The difference in the one field `field`, as the domain's comparison makes it.
+    fn one_difference<F: Ord>(field: F) -> Differences<F> {
+        match Comparison::of(BTreeSet::from([field])) {
+            Comparison::Differs(differences) => differences,
+            Comparison::Same => panic!("a field was given, so the values differ"),
+        }
+    }
+
+    /// What receiving a value that differs in the one field `field` came to.
+    fn found_differing<F: Ord>(field: F) -> Receipt<F> {
+        Receipt::Found(Comparison::Differs(one_difference(field)))
+    }
+
     // ---- before ------------------------------------------------------------
 
     #[test]
@@ -661,7 +719,7 @@ mod tests {
         let repository = repository();
         let rig = Rig::in_repository(&repository);
         let outcome = marked(rig.take(hook_before(Some("t1"))));
-        assert_eq!(outcome, MarkOutcome::Stored);
+        assert_eq!(outcome, MarkOutcome::Receipt(Receipt::Stored));
         assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
         assert_eq!(rig.marks.adapters(), vec![adapter()]);
         assert_eq!(rig.repositories.opened(), vec![PathBuf::from("work")]);
@@ -674,7 +732,9 @@ mod tests {
         let rig = Rig::in_repository(&repository());
         let first = marked(rig.take(hook_before(Some("t1"))));
         let again = marked(rig.take(hook_before(Some("t1"))));
-        assert_eq!((first, again), (MarkOutcome::Stored, MarkOutcome::Same));
+        let stored = MarkOutcome::Receipt(Receipt::Stored);
+        let same = MarkOutcome::Receipt(Receipt::Found(Comparison::Same));
+        assert_eq!((first, again), (stored, same));
         assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
         assert!(rig.marks.apart().is_empty());
     }
@@ -691,10 +751,39 @@ mod tests {
         let outcome = marked(rig.take(hook_before(Some("t1"))));
 
         let differing = MarkField::Journal(journal(2));
-        assert_eq!(outcome, MarkOutcome::Differs(one_field(differing)));
+        assert_eq!(outcome, MarkOutcome::Receipt(found_differing(differing)));
         assert_eq!(rig.marks.stored(), vec![mark_here("t1")]);
         let set_apart = HeadMark::new(key("t1"), other);
         assert_eq!(rig.marks.apart(), vec![(set_apart, vec![differing])]);
+    }
+
+    #[test]
+    fn a_mark_differing_in_two_journals_is_set_apart_with_both_in_the_order_of_the_journals() {
+        let off = JournalMark::NoPosition(NoPositionAtMark::Off);
+        let stored = HeadMark::new(
+            key("t1"),
+            marks_of(vec![(1, kept_at_three()), (2, kept_at_three())]),
+        );
+        let other = marks_of(vec![(1, off.clone()), (2, kept_at_three()), (3, off)]);
+        let now = now_of(1, vec![(1, NowState::On)]);
+        let repository = FakeRepository::new(other.clone(), now);
+        let rig = Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(stored));
+
+        let outcome = marked(rig.take(hook_before(Some("t1"))));
+
+        let expected = [
+            MarkField::Journal(journal(1)),
+            MarkField::Journal(journal(3)),
+        ];
+        let MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(fields))) = outcome else {
+            panic!("the marks differ");
+        };
+        assert_eq!(fields.as_slice(), &expected);
+        let set_apart = HeadMark::new(key("t1"), other);
+        let apart = rig.marks.apart();
+        assert_eq!(apart.len(), 1);
+        assert_eq!(apart[0].0, set_apart);
+        assert_eq!(apart[0].1.as_slice(), &expected);
     }
 
     #[test]
@@ -784,7 +873,7 @@ mod tests {
         let rig = Rig::in_repository(&repository);
         let end = AfterEnd::Succeeded(vec![short(4), short(3)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         assert_eq!(repository.asked().candidates, vec![short(4), short(3)]);
         let answers = vec![answer(4, vec![]), answer(3, names_commit_three())];
@@ -800,7 +889,7 @@ mod tests {
         let rig = Rig::in_repository(&repository);
         let end = AfterEnd::Succeeded(vec![short(3), short(4)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(
             matches!(
                 problems.as_slice(),
@@ -829,7 +918,7 @@ mod tests {
         let rig = Rig::in_repository(&repository);
         let end = AfterEnd::Succeeded(vec![short(3)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         let answers = vec![Printed::Unanswered(short(3))];
         let expected = content(CallSpan::NoMark, CallEnd::Succeeded(answers));
@@ -846,7 +935,7 @@ mod tests {
             Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(mark_here("t1")));
         let read = hook_after(None, Some("t1"), AfterEnd::Failed);
         let (sighting, problems) = sighted(rig.take(read));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         assert!(repository.asked().candidates.is_empty());
 
@@ -869,7 +958,7 @@ mod tests {
         let rig = Rig::in_repository(&repository);
         let end = AfterEnd::Succeeded(vec![short(3), short(3)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         assert_eq!(repository.asked().candidates, vec![short(3), short(3)]);
     }
@@ -910,7 +999,11 @@ mod tests {
                 assert!(rig.the_sighting().is_none(), "{name}");
                 continue;
             };
-            assert_eq!(sighting, SightingOutcome::Stored, "{name}");
+            assert_eq!(
+                sighting,
+                SightingOutcome::Receipt(Receipt::Stored),
+                "{name}"
+            );
             let kept = rig.the_sighting().expect("a sighting is kept");
             let SightedCall::Identified {
                 end,
@@ -933,7 +1026,7 @@ mod tests {
         let rig = Rig::in_repository(&repository);
         let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
         let (sighting, problems) = sighted(rig.take(read));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         let expected = content(CallSpan::NoMark, CallEnd::Succeeded(vec![]));
         assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
@@ -947,7 +1040,7 @@ mod tests {
         let rig = Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(elsewhere));
         let read = hook_after(None, Some("t1"), AfterEnd::Succeeded(vec![]));
         let (sighting, problems) = sighted(rig.take(read));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(problems.is_empty());
         let expected = content(CallSpan::MarkElsewhere, CallEnd::Succeeded(vec![]));
         assert_eq!(rig.the_sighting(), Some(seen_at(100, expected)));
@@ -971,7 +1064,7 @@ mod tests {
                 Some("t1"),
                 true,
                 vec![short(3)],
-                SightingOutcome::Stored,
+                SightingOutcome::Receipt(Receipt::Stored),
                 Some(content(CallSpan::RepositoryUnread, unanswered())),
             ),
             (
@@ -979,7 +1072,7 @@ mod tests {
                 Some("t1"),
                 false,
                 vec![],
-                SightingOutcome::Stored,
+                SightingOutcome::Receipt(Receipt::Stored),
                 Some(content(CallSpan::NoMark, CallEnd::Succeeded(vec![]))),
             ),
             (
@@ -987,7 +1080,7 @@ mod tests {
                 None,
                 false,
                 vec![short(3)],
-                SightingOutcome::Stored,
+                SightingOutcome::Receipt(Receipt::Stored),
                 Some(no_id(unanswered())),
             ),
             (
@@ -1036,7 +1129,7 @@ mod tests {
             Rig::in_repository(&repository).with_marks(FakeMarkStore::holding(mark_here("t1")));
         let end = AfterEnd::Succeeded(vec![short(3)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, Some("t1"), end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert!(
             matches!(
                 problems.as_slice(),
@@ -1064,7 +1157,7 @@ mod tests {
         let rig = Rig::over(FakeRepositories::failing()).with_marks(marks);
         let end = AfterEnd::Succeeded(vec![short(3)]);
         let (sighting, problems) = sighted(rig.take(hook_after(None, None, end)));
-        assert_eq!(sighting, SightingOutcome::Stored);
+        assert_eq!(sighting, SightingOutcome::Receipt(Receipt::Stored));
         assert_eq!(problems.len(), 1);
         assert_eq!(rig.marks.calls(), 0);
     }
@@ -1089,8 +1182,10 @@ mod tests {
             sighted(rig.take_at(300, more())).0,
         ];
 
-        let differs = SightingOutcome::Differs(one_field(SightingField::End));
-        let expected = [SightingOutcome::Stored, SightingOutcome::Same, differs];
+        let stored = SightingOutcome::Receipt(Receipt::Stored);
+        let same = SightingOutcome::Receipt(Receipt::Found(Comparison::Same));
+        let differs = SightingOutcome::Receipt(found_differing(SightingField::End));
+        let expected = [stored, same, differs];
         assert_eq!(outcomes, expected);
         let first_end = CallEnd::Succeeded(vec![answer(3, names_commit_three())]);
         let later_end =
@@ -1101,6 +1196,25 @@ mod tests {
         let apart = vec![(later, vec![SightingField::End])];
         assert_eq!(rig.sightings.apart(), apart);
         assert_eq!(rig.sightings.adapters(), vec![adapter(); 4]);
+
+        // The same difference again, seen at another time: told as differing on the
+        // same field again, and the fake keeps the one it has.
+        let again = sighted(rig.take_at(400, more())).0;
+        assert_eq!(
+            again,
+            SightingOutcome::Receipt(found_differing(SightingField::End))
+        );
+        let apart_still = vec![(
+            seen_at(
+                300,
+                content(
+                    CallSpan::NoMark,
+                    CallEnd::Succeeded(vec![answer(3, names_commit_three()), answer(4, vec![])]),
+                ),
+            ),
+            vec![SightingField::End],
+        )];
+        assert_eq!(rig.sightings.apart(), apart_still);
     }
 
     #[test]
@@ -1110,8 +1224,11 @@ mod tests {
         let read = || hook_after(None, None, AfterEnd::Succeeded(vec![short(3)]));
         let first = sighted(rig.take_at(100, read())).0;
         let again = sighted(rig.take_at(200, read())).0;
-        assert_eq!(first, SightingOutcome::Stored);
-        assert_eq!(again, SightingOutcome::Same);
+        assert_eq!(first, SightingOutcome::Receipt(Receipt::Stored));
+        assert_eq!(
+            again,
+            SightingOutcome::Receipt(Receipt::Found(Comparison::Same))
+        );
         let end = CallEnd::Succeeded(vec![answer(3, names_commit_three())]);
         let run = SeenRun::new(session("s1"), SeenPlace::Main);
         let call = SightedCall::Unidentified { end };
@@ -1144,7 +1261,11 @@ mod tests {
             let rig = Rig::in_repository(&repository());
             let read = hook_after(agent_id, Some("t1"), AfterEnd::Succeeded(vec![]));
             let (sighting, _) = sighted(rig.take(read));
-            assert_eq!(sighting, SightingOutcome::Stored, "{name}");
+            assert_eq!(
+                sighting,
+                SightingOutcome::Receipt(Receipt::Stored),
+                "{name}"
+            );
             let kept = rig.the_sighting().expect("a sighting is kept");
             let expected = SeenRun::new(session("s1"), place);
             assert_eq!(kept.content().run(), &expected, "{name}");
