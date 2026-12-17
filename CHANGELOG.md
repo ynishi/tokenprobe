@@ -54,19 +54,31 @@ and this project adheres to
     once came to; `infra::wire_names::kept`, the names `new` and `already`.
   - `infra::wire_names::stop`: the name of where following stopped, the name
     `followed` gives the end and `unknown_reason` gives the reason it makes.
+  - `domain::classify::NotAKind`, the places of the axis of kinds that are not a
+    kind, with their names (ADR-100), and `KindPlace`; `KindSlot::place`,
+    `RunKind::place` and `UnitKind::place`;
+    `RunPlace::ALL`.
+  - `domain::classed::UnitKind::all`.
+  - `domain::link::correction::{Settles, MadeLink, MadeBy, Unmade}` and
+    `Settled::settles`: what a commit comes to after the corrections, and what
+    made its link (ADR-79); `domain::link::correction::run_words`.
+  - `domain::outcome::ConditionKind` and `Condition::kind`;
+    `PullRequestState::ALL`; `EvidencePolicy::ALL`.
+  - `infra::wire_names::{kind_place, kind_slot, run_kind_of, unit_kind, made_by,
+    row_evidence}`.
 
 ### Changed
 
 - The JSON of `classes` and `outcomes` is version 2, and that of `links` is
-  version 4 (the times of `links` changed too, and then the words of its parts:
-  the bullets on `links --json` below say how). A call whose purpose no event
-  observed, and a run with no counted link in a session the ledger holds no
-  commit sighting of, are put in a place of their own, `not_observed`, and are
-  no longer counted as `direct`, `no_link`, or `without_link`, the word `links`
-  wrote for `no_link` until version 4. `direct` and `no_link` keep their names
-  and mean less than they did, so a reader that ignores members it does not
-  know must read them again. The text of the three commands says when a place
-  is not observed.
+  version 5 (the times of `links` changed too, then the words of its parts, then
+  the word for whether estimates count: the bullets on `links --json` below say
+  how). A call whose purpose no event observed, and a run with no counted link
+  in a session the ledger holds no commit sighting of, are put in a place of
+  their own, `not_observed`, and are no longer counted as `direct`, `no_link`,
+  or `without_link`, the word `links` wrote for `no_link` until version 4.
+  `direct` and `no_link` keep their names and mean less than they did, so a
+  reader that ignores members it does not know must read them again. The text
+  of the three commands says when a place is not observed.
 - `tokenprobe export --format json` is version 2 (`v` of its header). The time
   of a call, `occurred_at.value`, is RFC 3339 in UTC
   (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the text the sorted entries write for the
@@ -86,7 +98,7 @@ and this project adheres to
   `tokenprobe export --format otel-genai` is unchanged: its times are still the
   nanoseconds in a string.
 - The times of `tokenprobe links --json` changed at its version 3 (it is
-  version 4: see the next bullet), and `tokenprobe correct --json` is version 2
+  version 5: see the next bullets), and `tokenprobe correct --json` is version 2
   (`v`). The time an unidentified sighting was seen (`seen_at`) and the time a
   correction was made (`made_at`, in `links` and in `correct`) are RFC 3339 in
   UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the form of `export` and the sorted
@@ -94,7 +106,7 @@ and this project adheres to
   documents state the form in `conventions.time`. Both forms are strings, so a
   reader of the earlier version reads the new one without an error and gets a
   wrong time. A reader must:
-  - check `v` (4 for `links`, 2 for `correct`);
+  - check `v` (5 for `links`, 2 for `correct`);
   - read `seen_at` and `made_at` as RFC 3339 times, not as integers;
   - to get the count, take the seconds since the epoch times 10^9 plus the
     fraction written out to 9 digits (nothing is lost);
@@ -102,18 +114,26 @@ and this project adheres to
 
   The text of `links` now writes `seen at` of an unidentified sighting as a
   moment, not a count of nanoseconds. The text of `correct` is unchanged.
-- `tokenprobe links --json` is version 4 (`v`). Its parts and the part of each
-  run are written with the words `outcomes` and the sorted entries write for the
-  same places (ADR-96): `parts.with_link` is `parts.linked`,
+- `tokenprobe links --json` writes its parts and the part of each run with the
+  words `outcomes` and the sorted entries write for the same places (ADR-96; it
+  is version 5: see the next bullet): `parts.with_link` is `parts.linked`,
   `parts.without_link` is `parts.no_link`, and the `part` of a run is `linked`
   or `no_link` where it was `with_link` or `without_link`. `not_observed` is
-  unchanged. A reader of an earlier version must check that `v` is 4 and read
+  unchanged. A reader of an earlier version must check that `v` is 5 and read
   the new names: a reader that ignores a member it does not know loses a part,
   and its parts no longer add up to `totals`. With the same `--session` and
   with `--estimates` given exactly when the definition counts estimates, the
   runs in `no_link` and `not_observed` are the runs `outcomes` puts in its
   parts of those names, and the runs in `linked` are those it puts in a state
   or `mixed`. The text of `links` and every other document are unchanged.
+- `tokenprobe links --json` is version 5 (`v`). Whether estimates count is
+  written `estimates`, as `outcomes`, the sorted entries, `measure` and the
+  definition file write it (ADR-99): the member `evidence` is `estimates`, at
+  the same place, and its values `records_only` and `with_estimates` are
+  `excluded` and `counted`. A reader of an earlier version must check that `v`
+  is 5 and read `estimates`: a reader that ignores a member it does not know
+  loses the switch. The `evidence` of each link and claim is unchanged, as is
+  the text of `links` and every other document.
 - Rules file: `not_observed` is a reserved name, as `unclassified`, `mixed` and
   `no_calls` are. A rules file with a kind of that name is refused when it is
   read; give the kind another name.
@@ -163,11 +183,34 @@ and this project adheres to
     and `Differs`, and the receipt is `Receipt::Stored` or
     `Receipt::Found(Comparison<F>)` (ADR-97). Nothing a command writes
     changes.
+  - `domain::call::Presence` is `domain::call::ObservedBy`, and
+    `Call::presence()` is `Call::observed_by()`. The member `presence` the
+    documents write is unchanged.
+  - `Purpose::Stated` holds a `&KindLabel`, and `ConditionParts::purpose` is an
+    `Option<KindLabel>`.
+  - `LabelRefused`, `ClassRulesError::DuplicateKind` and
+    `ClassRulesError::UnlistedKind` hold a `SessionId`, `LabelText` or
+    `KindName` where they held a `String`. Their messages are unchanged.
+  - `ClassRules::new` refuses a kind named `unclassified`, `not_observed`,
+    `mixed` or `no_calls` (`ClassRulesError::ReservedKind`, ADR-100), as the
+    rules file always did. `ClassRulesError` is not `#[non_exhaustive]`, so an
+    exhaustive `match` on it needs a new arm.
+  - `domain::link::correction::Decision::Confirmed` holds the rule's `Link`, in
+    `link`, where it held a `Judgement`, in `judgement`: a correction checks
+    only a link. A `match` on `Decision::Confirmed { judgement, .. }` becomes
+    one on `Decision::Confirmed { link, .. }`.
+  - `infra::wire_names::UNCLASSIFIED` and `NOT_OBSERVED` are the names of
+    `domain::classify::NotAKind` (same bytes).
+  - `infra::wire_names::condition_kind` reads `Condition::kind`.
 
 ### Removed
 
 - `tokenprobe-core`: `app::label::LabelOutcome` and
   `app::correction::CorrectOutcome`, replaced by `app::kept::KeepOutcome`.
+- `tokenprobe-core`: `infra::wire_names::evidence_policy` (`estimates_switch`
+  names the switch everywhere); `infra::wire_names::MADE_BY_SIGHTINGS` and
+  `MADE_BY_CORRECTION` (`made_by` names what made a link);
+  `infra::wire_names::MIXED` and `NO_CALLS` (`NotAKind::name`).
 
 ### Fixed
 
