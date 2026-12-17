@@ -155,6 +155,14 @@ and this project adheres to
   - `domain::outcome::NotFollowed` is removed: `Basis::NotFollowed` holds the
     `Stop`, with what it carries in `Followed` (the afters of a fork, the
     replacement not counted).
+  - The comparison of facts, marks and sightings is one generic type,
+    `domain::compare::Comparison<F>`, in place of `observation::Comparison`,
+    `link::sighting::MarkComparison` and `SightingComparison`; its `Differs`
+    holds a `Differences<F>`, read with `as_slice()`. `MarkOutcome` and
+    `SightingOutcome` hold `Receipt(Receipt<F>)` in place of `Stored`, `Same`
+    and `Differs`, and the receipt is `Receipt::Stored` or
+    `Receipt::Found(Comparison<F>)` (ADR-97). Nothing a command writes
+    changes.
 
 ### Removed
 

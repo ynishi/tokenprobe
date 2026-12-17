@@ -40,6 +40,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::commit::{CommitHash, EntryKind, HashLookup, Resolved, ShortHash};
+use crate::domain::compare::Comparison;
 use crate::domain::ids::{SessionId, ToolCallId};
 use crate::domain::journal::{
     HeadMarks, JournalId, JournalReading, JournalSpans, Lost, NoPositionAtMark, NotRead, NowState,
@@ -110,23 +111,20 @@ impl HeadMark {
     /// [`Fact::compare`](crate::domain::observation::Fact::compare) lists
     /// `FactField::Key`, not an error: the caller decides what two marks under
     /// different keys mean.
-    pub fn compare(&self, other: &HeadMark) -> MarkComparison {
-        let mut differing = Vec::new();
+    pub fn compare(&self, other: &HeadMark) -> Comparison<MarkField> {
+        let mut differing = BTreeSet::new();
         if self.key != other.key {
-            differing.push(MarkField::Key);
+            differing.insert(MarkField::Key);
         }
         let ours = self.marks.marks();
         let theirs = other.marks.marks();
         let journals: BTreeSet<&JournalId> = ours.keys().chain(theirs.keys()).collect();
         for journal in journals {
             if ours.get(journal) != theirs.get(journal) {
-                differing.push(MarkField::Journal(*journal));
+                differing.insert(MarkField::Journal(*journal));
             }
         }
-        match NonEmpty::new(differing) {
-            Some(fields) => MarkComparison::Differs(fields),
-            None => MarkComparison::Same,
-        }
+        Comparison::of(differing)
     }
 }
 
@@ -137,16 +135,6 @@ pub enum MarkField {
     Key,
     /// The mark of this journal, or whether it is marked at all.
     Journal(JournalId),
-}
-
-/// The result of comparing two marks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MarkComparison {
-    /// Every field is equal.
-    Same,
-    /// These differ: `Key` first, then the journals in the order of the
-    /// identifiers.
-    Differs(NonEmpty<MarkField>),
 }
 
 /// What the hook saw after one tool call (TERM-24): an observation, kept as
@@ -257,28 +245,25 @@ impl SightingContent {
     }
 
     /// Every field in which two contents differ (ADR-43, ADR-71), in the order the
-    /// fields are declared; none is [`SightingComparison::Same`].
+    /// fields are declared; none is [`Comparison::Same`].
     ///
     /// The time a sighting was seen is not a field of the content, so it is never
     /// compared.
-    pub fn compare(&self, other: &SightingContent) -> SightingComparison {
-        let mut differing = Vec::new();
+    pub fn compare(&self, other: &SightingContent) -> Comparison<SightingField> {
+        let mut differing = BTreeSet::new();
         if self.run != other.run {
-            differing.push(SightingField::Run);
+            differing.insert(SightingField::Run);
         }
         if self.call.id() != other.call.id() {
-            differing.push(SightingField::Call);
+            differing.insert(SightingField::Call);
         }
         if self.call.end() != other.call.end() {
-            differing.push(SightingField::End);
+            differing.insert(SightingField::End);
         }
         if self.call.span() != other.call.span() {
-            differing.push(SightingField::Span);
+            differing.insert(SightingField::Span);
         }
-        match NonEmpty::new(differing) {
-            Some(fields) => SightingComparison::Differs(fields),
-            None => SightingComparison::Same,
-        }
+        Comparison::of(differing)
     }
 
     /// What identifies the sighting (ADR-60): its key when the hook input carried
@@ -649,15 +634,6 @@ pub enum SightingField {
     Span,
 }
 
-/// The result of comparing two sightings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SightingComparison {
-    /// Every field is equal.
-    Same,
-    /// These fields differ, in the order the fields are declared.
-    Differs(NonEmpty<SightingField>),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -968,7 +944,7 @@ mod tests {
 
         use SightingField::{Call, End, Run, Span};
         let cases = [
-            (base(), SightingComparison::Same),
+            (base(), Comparison::Same),
             (other_run, differs(vec![Run])),
             (other_id, differs(vec![Call])),
             (other_end, differs(vec![End])),
@@ -981,8 +957,34 @@ mod tests {
         }
     }
 
-    fn differs(fields: Vec<SightingField>) -> SightingComparison {
-        SightingComparison::Differs(NonEmpty::new(fields).expect("a field"))
+    fn differs(fields: Vec<SightingField>) -> Comparison<SightingField> {
+        Comparison::of(BTreeSet::from_iter(fields))
+    }
+
+    #[test]
+    fn two_contents_differ_in_every_field_in_the_order_declared() {
+        let base = identified(succeeded(vec![answered(3)]), CallSpan::NoMark);
+        let every = SightingContent::new(
+            run("s2"),
+            SightedCall::Identified {
+                id: tool("toolu_2"),
+                end: CallEnd::Failed,
+                span: one_journal(vec![]),
+            },
+        );
+
+        let Comparison::Differs(fields) = base.compare(&every) else {
+            panic!("the contents differ");
+        };
+        assert_eq!(
+            fields.as_slice(),
+            &[
+                SightingField::Run,
+                SightingField::Call,
+                SightingField::End,
+                SightingField::Span
+            ]
+        );
     }
 
     #[test]
@@ -992,10 +994,7 @@ mod tests {
         let later = CommitSighting::new(at(2), content());
         assert_ne!(first.seen_at(), later.seen_at());
         assert_eq!(first.content(), later.content());
-        assert_eq!(
-            first.content().compare(later.content()),
-            SightingComparison::Same
-        );
+        assert_eq!(first.content().compare(later.content()), Comparison::Same);
     }
 
     #[test]
@@ -1038,8 +1037,8 @@ mod tests {
         JournalMark::NoPosition(NoPositionAtMark::Off)
     }
 
-    fn marks_differ(fields: Vec<MarkField>) -> MarkComparison {
-        MarkComparison::Differs(NonEmpty::new(fields).expect("a field"))
+    fn marks_differ(fields: Vec<MarkField>) -> Comparison<MarkField> {
+        Comparison::of(BTreeSet::from_iter(fields))
     }
 
     #[test]
@@ -1052,7 +1051,7 @@ mod tests {
 
         use MarkField::{Journal, Key};
         let cases = [
-            (base(), MarkComparison::Same),
+            (base(), Comparison::Same),
             (other_key, marks_differ(vec![Key])),
             (other_mark, marks_differ(vec![Journal(journal(2))])),
             (other_set, marks_differ(vec![Journal(journal(2))])),
@@ -1070,6 +1069,22 @@ mod tests {
         for (index, (mark, expected)) in cases.into_iter().enumerate() {
             assert_eq!(base().compare(&mark), expected, "case {index}");
         }
+
+        // The equality above is to a value written in the order given; the order
+        // itself is pinned by a literal slice.
+        let everything = head_mark("s2", vec![(1, kept_at_three()), (3, off())]);
+        let Comparison::Differs(fields) = base().compare(&everything) else {
+            panic!("the marks differ");
+        };
+        assert_eq!(
+            fields.as_slice(),
+            &[
+                Key,
+                Journal(journal(1)),
+                Journal(journal(2)),
+                Journal(journal(3))
+            ]
+        );
     }
 
     #[test]

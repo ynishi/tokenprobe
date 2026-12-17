@@ -76,6 +76,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Calls, increment};
 use crate::domain::commit::{CommitHash, ObjectHash, UnresolvedReason};
+use crate::domain::compare::Comparison;
 use crate::domain::ids::SessionId;
 use crate::domain::journal::{JournalReading, PlacedEntry, Unread};
 use crate::domain::nonempty::NonEmpty;
@@ -84,8 +85,8 @@ use crate::domain::observation::{Run, RunMatch, SeenRun};
 use super::correction::{Corrections, Decision, Settled, settle};
 use super::evidence::{Evidence, ShortClaim, SightingClaims, Strength};
 use super::sighting::{
-    CallKey, CommitSighting, JournalsRead, SightingComparison, SightingContent, SightingField,
-    SightingIdentity, SightingName,
+    CallKey, CommitSighting, JournalsRead, SightingContent, SightingField, SightingIdentity,
+    SightingName,
 };
 use super::span::{SpanIndex, Standing};
 
@@ -118,8 +119,8 @@ impl KeptSighting {
                 return Err(KeptSightingError::OtherIdentity(index));
             }
             match first.content().compare(other.content()) {
-                SightingComparison::Same => {}
-                SightingComparison::Differs(differing) => {
+                Comparison::Same => {}
+                Comparison::Differs(differing) => {
                     fields.extend(differing.as_slice().iter().copied());
                 }
             }
@@ -149,6 +150,11 @@ impl KeptSighting {
 /// received. Only a sighting identified by its call can have received one: two
 /// sightings identified by their content and of one identity have equal
 /// contents.
+///
+/// It is not a [`Comparison`]. It folds the
+/// comparisons of the first sighting with every later one of its identity into
+/// whether any differed and in which fields, which is what a link is marked by
+/// (ADR-43).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Differing {
     /// No later sighting differed.

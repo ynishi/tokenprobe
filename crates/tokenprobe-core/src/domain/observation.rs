@@ -11,8 +11,7 @@
 //! ```text
 //! received Fact + ObservationId --Observation::new--> Observation
 //!
-//! Fact::compare(a, b) --> Same
-//!                     \-> Differs(NonEmpty<FactField>)   every field that differs
+//! Fact::compare(a, b) --> Comparison::of: Same | Differs(fields in field order)
 //!
 //! ObservationKey ::= Event(RequestId)
 //!                  | Transcript(MessageId, RequestId)    what a ledger looks up by
@@ -65,6 +64,7 @@
 use std::collections::BTreeSet;
 
 use super::attributes::Attributes;
+use super::compare::Comparison;
 use super::cost::ReportedCost;
 use super::ids::{AgentId, MessageId, ModelId, ObservationId, PromptId, RequestId, SessionId};
 use super::measured::Measured;
@@ -345,15 +345,6 @@ pub enum FactField {
     Attributes,
 }
 
-/// The result of comparing two facts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Comparison {
-    /// Every field is equal.
-    Same,
-    /// These fields differ, in the order the fields are declared.
-    Differs(NonEmpty<FactField>),
-}
-
 /// What one path said about one call, as values and nothing more.
 ///
 /// The id a fact is given on receipt, when it was received and which adapter
@@ -461,42 +452,39 @@ impl Fact {
     /// received again, this decides whether it is the same, not `==`. A different key
     /// is a difference like any other, listed as [`FactField::Key`], not an
     /// error: the caller decides what two facts under different keys mean.
-    pub fn compare(&self, other: &Fact) -> Comparison {
-        let mut differing = Vec::new();
+    pub fn compare(&self, other: &Fact) -> Comparison<FactField> {
+        let mut differing = BTreeSet::new();
         if self.key != other.key {
-            differing.push(FactField::Key);
+            differing.insert(FactField::Key);
         }
         if self.session != other.session {
-            differing.push(FactField::Session);
+            differing.insert(FactField::Session);
         }
         if self.run != other.run {
-            differing.push(FactField::Run);
+            differing.insert(FactField::Run);
         }
         if self.prompt != other.prompt {
-            differing.push(FactField::Prompt);
+            differing.insert(FactField::Prompt);
         }
         if self.model != other.model {
-            differing.push(FactField::Model);
+            differing.insert(FactField::Model);
         }
         if self.occurred_at != other.occurred_at {
-            differing.push(FactField::OccurredAt);
+            differing.insert(FactField::OccurredAt);
         }
         if self.tokens != other.tokens {
-            differing.push(FactField::Tokens);
+            differing.insert(FactField::Tokens);
         }
         if self.cache_write_split != other.cache_write_split {
-            differing.push(FactField::CacheWriteSplit);
+            differing.insert(FactField::CacheWriteSplit);
         }
         if self.reported_cost != other.reported_cost {
-            differing.push(FactField::ReportedCost);
+            differing.insert(FactField::ReportedCost);
         }
         if self.attributes != other.attributes {
-            differing.push(FactField::Attributes);
+            differing.insert(FactField::Attributes);
         }
-        match NonEmpty::new(differing) {
-            Some(fields) => Comparison::Differs(fields),
-            None => Comparison::Same,
-        }
+        Comparison::of(differing)
     }
 }
 
@@ -683,8 +671,8 @@ mod tests {
     use crate::domain::attributes::{AttributeName, AttributeValue};
     use crate::domain::measured::AbsentReason;
 
-    fn differs(fields: &[FactField]) -> Comparison {
-        Comparison::Differs(NonEmpty::new(fields.to_vec()).expect("at least one field"))
+    fn differs(fields: &[FactField]) -> Comparison<FactField> {
+        Comparison::of(fields.iter().copied().collect::<BTreeSet<_>>())
     }
 
     #[test]
@@ -753,6 +741,27 @@ mod tests {
         assert_eq!(
             base.build().compare(&changed.build()),
             differs(&[FactField::Model, FactField::Tokens])
+        );
+    }
+
+    #[test]
+    fn the_fields_that_differ_are_listed_in_the_order_declared() {
+        let base = FactSpec::event("r1");
+        let mut changed = base.clone();
+        changed.attributes = Attributes::new(vec![(
+            AttributeName::try_from("k").expect("valid"),
+            AttributeValue::Boolean(true),
+        )])
+        .expect("no duplicate");
+        changed.model = ModelId::try_from("other").expect("valid");
+        changed.key = ObservationKey::Event(request("r2"));
+
+        let Comparison::Differs(fields) = base.build().compare(&changed.build()) else {
+            panic!("the facts differ");
+        };
+        assert_eq!(
+            fields.as_slice(),
+            &[FactField::Key, FactField::Model, FactField::Attributes]
         );
     }
 

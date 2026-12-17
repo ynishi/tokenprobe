@@ -34,7 +34,11 @@
 //!   holds the copy of an earlier response, and importing it again receives the
 //!   same difference each time. The log names it by what it says, answers
 //!   [`RecordOutcome::AlreadyThere`] the second time, and the report counts it
-//!   as `same`, so `differing` does not grow with every import (ADR-85).
+//!   as `same`, so `differing` does not grow with every import (ADR-85, ADR-97).
+//! - The comparison is [`Comparison`] as for marks and sightings. The receipt is
+//!   not the hook's [`Receipt`](crate::app::hook::Receipt): a difference kept
+//!   by an earlier receipt is counted here as the same, and a hook tells it as
+//!   differing again (ADR-97).
 //! - Each fact takes one id and one reading of the clock, in the order the facts
 //!   arrive.
 //!
@@ -51,7 +55,8 @@ use crate::app::ports::{
     AdapterId, Clock, ClockError, DifferingLog, Envelope, FactStore, IdSource, PutOutcome,
     RecordOutcome, StoreError,
 };
-use crate::domain::observation::{Comparison, Fact, Observation};
+use crate::domain::compare::Comparison;
+use crate::domain::observation::{Fact, Observation};
 
 /// How a run of [`ingest`] went, fact by fact.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,7 +81,7 @@ impl IngestReport {
 
     /// How many facts were received before, and are the same as what is stored,
     /// with the differences received again that an earlier receipt kept apart
-    /// (ADR-85).
+    /// (ADR-85, ADR-97).
     pub fn same(&self) -> u64 {
         self.same
     }
@@ -128,13 +133,18 @@ pub fn ingest(
                     report.same = report.same.saturating_add(1);
                 }
                 Comparison::Differs(fields) => {
-                    match differing.record(&observation, &envelope, *stored.id(), &fields)? {
+                    match differing.record(
+                        &observation,
+                        &envelope,
+                        *stored.id(),
+                        fields.fields(),
+                    )? {
                         RecordOutcome::New => {
                             report.differing = report.differing.saturating_add(1);
                         }
                         // The same difference was kept by an earlier receipt (a
                         // forked session imported again): it is a fact received
-                        // before and already told, so it is the same (ADR-85).
+                        // before and already told, so it is the same (ADR-85, ADR-97).
                         RecordOutcome::AlreadyThere => {
                             report.same = report.same.saturating_add(1);
                         }
