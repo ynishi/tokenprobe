@@ -28,6 +28,7 @@
 //!
 //! a call ──ExportCall::of──> one line, written as soon as it is made
 //! a SortedEntry ──SortedEntryLine::of_classes | of_outcomes──> one line, likewise
+//!        both lines take the values of the call from CallValues::of (output/call.rs)
 //! ```
 //!
 //! Invariants:
@@ -82,11 +83,16 @@
 //!   [`CallCost`] says (`CallCostOutput`), with the table of every computed
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
+//! - The values of a call are made once, by `CallValues::of` (`output/call.rs`),
+//!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
+//!   parts, so the two documents write the same bytes for the same call. A line
+//!   lists no member of a call again.
 //! - A time is written by one value, `Moment`, in every document: RFC 3339 in
 //!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
 //!   states the form does so with `TimeConvention`. A call's time that may be
 //!   absent is `time_observed`, an `Observed<Moment>`.
 
+mod call;
 mod classes;
 mod correct;
 mod links;
@@ -117,6 +123,8 @@ use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
+
+use call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
 
 use super::args::HOOK;
 use super::error::CliError;
@@ -1581,7 +1589,8 @@ impl<T> Observed<T> {
 
 /// The time of a call as the lines of a call write it, in an export and in the
 /// sorted entries: RFC 3339 in UTC, or why it is absent. The form is the one the
-/// header's `conventions.time` says ([`TimeConvention`]).
+/// header's `conventions.time` says ([`TimeConvention`]). `CallValues::of`
+/// calls it (`output/call.rs`), and whoever else writes a time of a call.
 fn time_observed(time: &Measured<Timestamp>) -> Observed<Moment> {
     Observed::from_measured(time, |at| Moment::of(*at))
 }
@@ -1692,18 +1701,16 @@ impl CallCostOutput {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ExportCall {
     kind: &'static str,
-    request_id: String,
-    session: String,
-    run: RunName,
-    model: String,
-    occurred_at: Observed<Moment>,
-    prompt: Observed<String>,
-    presence: PresenceName,
-    tokens: Observed<TokenValue>,
-    cache_write_split: Observed<SplitValue>,
-    reported_cost: Observed<CostValue>,
-    computed_cost: CallCostOutput,
-    marks: Vec<FindingOutput>,
+    #[serde(flatten)]
+    identity: CallIdentity,
+    #[serde(flatten)]
+    origin: CallOrigin,
+    #[serde(flatten)]
+    prompt: CallPrompt,
+    #[serde(flatten)]
+    presence: CallPresence,
+    #[serde(flatten)]
+    measures: CallMeasures,
 }
 
 impl ExportCall {
@@ -1712,29 +1719,27 @@ impl ExportCall {
     /// states and the text the sorted entries write for the same call
     /// (`time_observed`); every nanosecond of it is in the fraction.
     pub(crate) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
-        Ok(Self {
+        Ok(Self::assemble(CallValues::of(call, cost)?))
+    }
+
+    /// The line of an export holding `values`: the one place the parts go into
+    /// the line. `of` and the tests' fixtures call it.
+    fn assemble(values: CallValues) -> Self {
+        let CallValues {
+            identity,
+            origin,
+            prompt,
+            presence,
+            measures,
+        } = values;
+        Self {
             kind: CALL_KIND,
-            request_id: call.request_id().as_str().to_owned(),
-            session: call.session().as_str().to_owned(),
-            run: RunName::of(call.run()),
-            model: call.model().as_str().to_owned(),
-            occurred_at: time_observed(call.occurred_at()),
-            prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
-            presence: PresenceName::of(call.presence()),
-            tokens: Observed::of(call.tokens(), TokenValue::of)?,
-            cache_write_split: Observed::of(call.cache_write_split(), |split| {
-                Ok(SplitValue::of(split))
-            })?,
-            reported_cost: Observed::of(call.reported_cost(), |reported| {
-                Ok(CostValue::of(reported.currency(), reported.amount()))
-            })?,
-            computed_cost: CallCostOutput::of(cost),
-            marks: call
-                .findings()
-                .iter()
-                .map(FindingOutput::of)
-                .collect::<Result<_, _>>()?,
-        })
+            identity,
+            origin,
+            prompt,
+            presence,
+            measures,
+        }
     }
 }
 
@@ -3161,50 +3166,53 @@ open connections: cut short";
     }
 
     fn a_call_with_every_value() -> ExportCall {
-        ExportCall {
-            kind: CALL_KIND,
-            request_id: "req_ex01".to_owned(),
-            session: "s1".to_owned(),
-            run: main_run(),
-            model: "example-model-small".to_owned(),
-            occurred_at: present(Moment::of(Timestamp::from_unix_nanos(
-                1_767_225_600_000_000_000,
-            ))),
-            prompt: present("p1".to_owned()),
-            presence: PresenceName(Presence::Both),
-            tokens: Observed {
-                value: tokens(10, 20, 300, 40),
-                absent_reason: None,
-            },
-            cache_write_split: Observed {
-                value: split(40, 0),
-                absent_reason: None,
-            },
-            reported_cost: Observed {
-                value: cost("0.000123"),
-                absent_reason: None,
-            },
-            computed_cost: priced_cost("0.00021"),
-            marks: Vec::new(),
-        }
+        ExportCall::assemble(CallValues {
+            identity: CallIdentity::new("req_ex01", "s1", main_run()),
+            origin: CallOrigin::new(
+                "example-model-small",
+                present(Moment::of(Timestamp::from_unix_nanos(
+                    1_767_225_600_000_000_000,
+                ))),
+            ),
+            prompt: CallPrompt::new(present("p1".to_owned())),
+            presence: CallPresence::new(PresenceName(Presence::Both)),
+            measures: CallMeasures::new(
+                Observed {
+                    value: tokens(10, 20, 300, 40),
+                    absent_reason: None,
+                },
+                Observed {
+                    value: split(40, 0),
+                    absent_reason: None,
+                },
+                Observed {
+                    value: cost("0.000123"),
+                    absent_reason: None,
+                },
+                priced_cost("0.00021"),
+                Vec::new(),
+            ),
+        })
     }
 
     fn a_call_with_absent_values() -> ExportCall {
-        ExportCall {
-            kind: CALL_KIND,
-            request_id: "req_ex02".to_owned(),
-            session: "s2".to_owned(),
-            run: agent_run("a1", Parent::Agent(agent("a0"))),
-            model: "example-model-large".to_owned(),
-            occurred_at: missing(AbsentReason::NotCarried),
-            prompt: missing(AbsentReason::NotCarried),
-            presence: PresenceName(Presence::TranscriptOnly),
-            tokens: missing(AbsentReason::AmbiguousTranscript),
-            cache_write_split: missing(AbsentReason::AmbiguousTranscript),
-            reported_cost: missing(AbsentReason::NotCarried),
-            computed_cost: unpriced_cost("tokens_absent", Some(AbsentReason::AmbiguousTranscript)),
-            marks: vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
-        }
+        ExportCall::assemble(CallValues {
+            identity: CallIdentity::new(
+                "req_ex02",
+                "s2",
+                agent_run("a1", Parent::Agent(agent("a0"))),
+            ),
+            origin: CallOrigin::new("example-model-large", missing(AbsentReason::NotCarried)),
+            prompt: CallPrompt::new(missing(AbsentReason::NotCarried)),
+            presence: CallPresence::new(PresenceName(Presence::TranscriptOnly)),
+            measures: CallMeasures::new(
+                missing(AbsentReason::AmbiguousTranscript),
+                missing(AbsentReason::AmbiguousTranscript),
+                missing(AbsentReason::NotCarried),
+                unpriced_cost("tokens_absent", Some(AbsentReason::AmbiguousTranscript)),
+                vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
+            ),
+        })
     }
 
     #[test]
@@ -3329,23 +3337,19 @@ open connections: cut short";
 
     #[test]
     fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
-        let line =
-            |nanos| ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line");
+        let line = |nanos| {
+            serde_json::to_value(
+                ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line"),
+            )
+            .expect("serializes")
+        };
         assert_eq!(
-            line(1_767_225_600_000_000_001)
-                .occurred_at
-                .value
-                .map(|moment| moment.to_string())
-                .as_deref(),
-            Some("2026-01-01T00:00:00.000000001Z")
+            line(1_767_225_600_000_000_001)["occurred_at"]["value"],
+            "2026-01-01T00:00:00.000000001Z"
         );
         assert_eq!(
-            line(1_767_225_600_000_000_000)
-                .occurred_at
-                .value
-                .map(|moment| moment.to_string())
-                .as_deref(),
-            Some("2026-01-01T00:00:00Z")
+            line(1_767_225_600_000_000_000)["occurred_at"]["value"],
+            "2026-01-01T00:00:00Z"
         );
     }
 

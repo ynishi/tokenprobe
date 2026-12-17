@@ -19,7 +19,9 @@
 //! `outcomes` write): the `kind` of the links of a run is
 //! [`wire_names::run_links`], and the output only writes the commits of the
 //! variant that has them, as `links` writes where following a commit's
-//! replacements ended. The values of a call are written as `export` writes them
+//! replacements ended. The values of a call are the parts of the one
+//! `CallValues` (`output/call.rs`), made by `CallValues::of`, which `ExportCall`
+//! holds as well, so they are written as `export` writes them, byte for byte
 //! (`Observed`), the time included: a `Moment`, RFC 3339 in UTC, by the one
 //! function both documents call.
 //!
@@ -51,12 +53,12 @@ use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::wire_names;
 
+use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
 use super::classes::{RulesOutput, kind_name, run_kind_name};
 use super::outcomes::DefinitionOutput;
 use super::{
-    CallCostOutput, ComputedStatus, Conventions, CostOutput, CostValue, DamagedFilesOutput,
-    END_KIND, FindingOutput, HEADER_KIND, KindSourceOutput, LedgerRule, Moment, NOTICE, Observed,
-    PresenceName, RunName, Source, SplitValue, TokenValue, Unreadable, time_observed,
+    ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, HEADER_KIND,
+    KindSourceOutput, LedgerRule, Moment, NOTICE, Source, Unreadable,
 };
 
 /// The version of the document `tokenprobe.sorted_entries`.
@@ -274,22 +276,20 @@ pub(crate) struct WithOutcome<'a> {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct SortedEntryLine<O> {
     kind: &'static str,
-    request_id: String,
-    session: String,
-    run: RunName,
+    #[serde(flatten)]
+    identity: CallIdentity,
     agent_types: Vec<String>,
-    prompt: Observed<String>,
-    model: String,
-    occurred_at: Observed<Moment>,
-    presence: PresenceName,
+    #[serde(flatten)]
+    prompt: CallPrompt,
+    #[serde(flatten)]
+    origin: CallOrigin,
+    #[serde(flatten)]
+    presence: CallPresence,
     class: ClassPlaces,
     #[serde(flatten)]
     outcome: O,
-    tokens: Observed<TokenValue>,
-    cache_write_split: Observed<SplitValue>,
-    reported_cost: Observed<CostValue>,
-    computed_cost: CallCostOutput,
-    marks: Vec<FindingOutput>,
+    #[serde(flatten)]
+    measures: CallMeasures,
 }
 
 impl SortedEntryLine<NoOutcome> {
@@ -327,37 +327,46 @@ impl<O> SortedEntryLine<O> {
         outcome: O,
         cost: &CallCost<'_>,
     ) -> Result<Self, TotalsError> {
-        let call = entry.call();
-        Ok(Self {
-            kind: ENTRY_KIND,
-            request_id: call.request_id().as_str().to_owned(),
-            session: call.session().as_str().to_owned(),
-            run: RunName::of(call.run()),
-            agent_types: entry
-                .agents()
-                .iter()
-                .map(|name| name.as_str().to_owned())
-                .collect(),
-            prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
-            model: call.model().as_str().to_owned(),
-            occurred_at: time_observed(call.occurred_at()),
-            presence: PresenceName::of(call.presence()),
-            class: ClassPlaces::of(entry.class(), entry.run_kind(), rules),
+        let agent_types = entry
+            .agents()
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        let class = ClassPlaces::of(entry.class(), entry.run_kind(), rules);
+        Ok(Self::assemble(
+            CallValues::of(entry.call(), cost)?,
+            agent_types,
+            class,
             outcome,
-            tokens: Observed::of(call.tokens(), TokenValue::of)?,
-            cache_write_split: Observed::of(call.cache_write_split(), |split| {
-                Ok(SplitValue::of(split))
-            })?,
-            reported_cost: Observed::of(call.reported_cost(), |reported| {
-                Ok(CostValue::of(reported.currency(), reported.amount()))
-            })?,
-            computed_cost: CallCostOutput::of(cost),
-            marks: call
-                .findings()
-                .iter()
-                .map(FindingOutput::of)
-                .collect::<Result<_, _>>()?,
-        })
+        ))
+    }
+
+    /// The line of a sorted entry holding `values`: the one place the parts go
+    /// into the line. `of` and the tests' fixtures call it.
+    fn assemble(
+        values: CallValues,
+        agent_types: Vec<String>,
+        class: ClassPlaces,
+        outcome: O,
+    ) -> Self {
+        let CallValues {
+            identity,
+            origin,
+            prompt,
+            presence,
+            measures,
+        } = values;
+        Self {
+            kind: ENTRY_KIND,
+            identity,
+            agent_types,
+            prompt,
+            origin,
+            presence,
+            class,
+            outcome,
+            measures,
+        }
     }
 }
 
@@ -402,6 +411,10 @@ mod tests {
     use tokenprobe::domain::uncounted::Damaged;
     use tokenprobe::infra::classes::{rules_of, template};
 
+    use super::super::{
+        AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PresenceName, RunName,
+        SplitValue, TableRefOutput, TokenValue, time_observed,
+    };
     use super::*;
 
     fn conventional() -> ClassRules {
@@ -477,47 +490,116 @@ mod tests {
         list.into_iter().collect()
     }
 
-    fn line<O>(run: RunName, agents: &[&str], outcome: O) -> SortedEntryLine<O> {
-        SortedEntryLine {
-            kind: ENTRY_KIND,
-            request_id: "req_1".to_owned(),
-            session: "s1".to_owned(),
-            run,
-            agent_types: agents.iter().map(|name| (*name).to_owned()).collect(),
-            prompt: Observed {
+    /// The values of a call of the run `run`, with `measures` as what was
+    /// measured of it.
+    fn values(run: RunName, measures: CallMeasures) -> CallValues {
+        CallValues {
+            identity: CallIdentity::new("req_1", "s1", run),
+            origin: CallOrigin::new(
+                "m",
+                time_observed(&Measured::Present(Timestamp::from_unix_nanos(
+                    1_767_225_600_000_000_000,
+                ))),
+            ),
+            prompt: CallPrompt::new(Observed {
                 value: Some("p1".to_owned()),
                 absent_reason: None,
-            },
-            model: "m".to_owned(),
-            occurred_at: time_observed(&Measured::Present(Timestamp::from_unix_nanos(
-                1_767_225_600_000_000_000,
-            ))),
-            presence: PresenceName::of(tokenprobe::domain::call::Presence::Both),
-            class: ClassPlaces {
-                kind: "fix".to_owned(),
-                kind_row: Some(1),
-                share: "not_observed",
-                share_row: None,
-                run_kind: "not_observed".to_owned(),
-            },
-            outcome,
-            tokens: Observed {
+            }),
+            presence: CallPresence::new(PresenceName::of(tokenprobe::domain::call::Presence::Both)),
+            measures,
+        }
+    }
+
+    fn places() -> ClassPlaces {
+        ClassPlaces {
+            kind: "fix".to_owned(),
+            kind_row: Some(1),
+            share: "not_observed",
+            share_row: None,
+            run_kind: "not_observed".to_owned(),
+        }
+    }
+
+    fn agent_types(agents: &[&str]) -> Vec<String> {
+        agents.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn line<O>(run: RunName, agents: &[&str], outcome: O) -> SortedEntryLine<O> {
+        let measures = CallMeasures::new(
+            Observed {
                 value: None,
-                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+                absent_reason: Some(AbsentName::of(AbsentReason::NotCarried)),
             },
-            cache_write_split: Observed {
+            Observed {
                 value: None,
-                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+                absent_reason: Some(AbsentName::of(AbsentReason::NotCarried)),
             },
-            reported_cost: Observed::<CostValue> {
+            Observed::<CostValue> {
                 value: None,
-                absent_reason: Some(super::super::AbsentName::of(AbsentReason::NotCarried)),
+                absent_reason: Some(AbsentName::of(AbsentReason::NotCarried)),
             },
-            computed_cost: CallCostOutput::NotComputed {
+            CallCostOutput::NotComputed {
                 state: "not_computed",
             },
-            marks: Vec::new(),
-        }
+            Vec::new(),
+        );
+        SortedEntryLine::assemble(
+            values(run, measures),
+            agent_types(agents),
+            places(),
+            outcome,
+        )
+    }
+
+    /// A line as `line` makes one, but with every value present: tokens, the
+    /// split, a reported cost, a computed cost of a table, and one mark.
+    fn line_with_every_value<O>(run: RunName, agents: &[&str], outcome: O) -> SortedEntryLine<O> {
+        let measures = CallMeasures::new(
+            Observed {
+                value: Some(TokenValue {
+                    input: 10,
+                    output: 20,
+                    cache_read: 300,
+                    cache_write: 40,
+                    total: 370,
+                }),
+                absent_reason: None,
+            },
+            Observed {
+                value: Some(SplitValue {
+                    five_minutes: 40,
+                    one_hour: 0,
+                }),
+                absent_reason: None,
+            },
+            Observed {
+                value: Some(CostValue {
+                    currency: "usd",
+                    amount: "0.000123".to_owned(),
+                }),
+                absent_reason: None,
+            },
+            CallCostOutput::Priced {
+                state: "priced",
+                table: TableRefOutput {
+                    version: "example-2026-12".to_owned(),
+                    date: "2026-12-01".to_owned(),
+                    currency: "usd",
+                    sha256: format!("ab{}0f", "00".repeat(30)),
+                },
+                value: CostValue {
+                    currency: "usd",
+                    amount: "0.00021".to_owned(),
+                },
+            },
+            vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
+        );
+        SortedEntryLine::assemble(
+            values(run, measures),
+            agent_types(agents),
+            places(),
+            outcome,
+        )
     }
 
     #[test]
@@ -568,6 +650,62 @@ mod tests {
                 r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_line_of_classes_is_written_byte_for_byte() {
+        let expected = concat!(
+            r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
+            r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
+            r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
+            r#""tokens":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""cache_write_split":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""computed_cost":{"state":"not_computed"},"marks":[]}"#,
+        );
+        assert_eq!(
+            serde_json::to_string(&line(RunName(RunRef::Main), &[], NoOutcome {}))
+                .expect("serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_line_of_outcomes_with_every_value_is_written_byte_for_byte() {
+        let run = RunName(RunRef::Agent {
+            id: AgentId::try_from("a1").expect("valid"),
+            parent: Parent::Main,
+        });
+        let expected = concat!(
+            r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","#,
+            r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
+            r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
+            r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
+            r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"#,
+            r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
+            r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
+            r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
+            r#""computed_cost":{"state":"priced","table":TABLE,"value":{"currency":"usd","amount":"0.00021"}},"#,
+            r#""marks":[{"kind":"several_transcript_observations","count":2}]}"#,
+        )
+        .replace(
+            "TABLE",
+            &format!(
+                r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"ab{}0f"}}"#,
+                "00".repeat(30)
+            ),
+        );
+        assert_eq!(
+            serde_json::to_string(&line_with_every_value(
+                run,
+                &["Explore", "Plan"],
+                outcome(WITHOUT_LINK)
+            ))
+            .expect("serializes"),
+            expected
         );
     }
 
@@ -701,36 +839,12 @@ mod tests {
     }
 
     #[test]
-    fn the_members_of_a_line_are_these_and_the_outcome_is_there_only_with_outcomes() {
+    fn the_class_and_the_outcome_of_a_line_hold_these_and_no_member_names_a_path_or_a_text() {
         let classes =
             serde_json::to_value(line(RunName(RunRef::Main), &[], NoOutcome {})).expect("value");
         let outcomes =
             serde_json::to_value(line(RunName(RunRef::Main), &[], outcome(NOT_OBSERVED)))
                 .expect("value");
-        let common = [
-            "kind",
-            "request_id",
-            "session",
-            "run",
-            "agent_types",
-            "prompt",
-            "model",
-            "occurred_at",
-            "presence",
-            "class",
-        ];
-        let rest = [
-            "tokens",
-            "cache_write_split",
-            "reported_cost",
-            "computed_cost",
-            "marks",
-        ];
-        assert_eq!(names(&classes), set(common.into_iter().chain(rest)));
-        assert_eq!(
-            names(&outcomes),
-            set(common.into_iter().chain(["outcome"]).chain(rest))
-        );
         assert_eq!(
             names(&classes["class"]),
             set(["kind", "kind_row", "share", "share_row", "run_kind"])
