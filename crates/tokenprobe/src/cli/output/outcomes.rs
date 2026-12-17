@@ -20,8 +20,8 @@ use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::evidence::Strength;
 use tokenprobe::domain::link::links::LinkedRun;
 use tokenprobe::domain::outcome::{
-    Answer, Basis, Condition, DefinitionRef, JudgedUnit, NotFollowed, OutcomeAccount, OutcomePart,
-    OutcomeState, RefTarget, Shadowed,
+    Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
+    RefTarget, Shadowed,
 };
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::rfc3339::date_text;
@@ -217,71 +217,72 @@ impl RowOutput {
     }
 }
 
-/// What decided a commit.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct BasisOutput {
-    kind: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    row: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stopped: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
+/// What decided a commit, as the core gives it (REQ-27). It is written as an
+/// object: `kind`, the name `wire_names::basis` gives, then the members of that
+/// kind and no other, in the order `row`, `at`, `stopped`, `reason`. A member
+/// that does not belong to the kind is left out, never written `null`. The
+/// strength a row held on is not written: it is that row's `strength`. Where
+/// following stopped, the JSON writes `at` before `stopped`, and the text says
+/// the stop before the commit.
+#[derive(Debug, PartialEq, Eq)]
+struct BasisOutput(Basis);
 
-impl BasisOutput {
-    fn of(basis: &Basis) -> Self {
-        let mut out = Self {
-            kind: wire_names::basis(basis),
-            row: None,
-            at: None,
-            stopped: None,
-            reason: None,
-        };
-        match basis {
-            Basis::NotFollowed(not) => {
-                let (stopped, at) = match not {
-                    NotFollowed::Forked(at) => ("forked", at),
-                    NotFollowed::Uncounted(at) => ("uncounted", at),
-                    NotFollowed::Returns(at) => ("returns", at),
-                };
-                out.stopped = Some(stopped);
-                out.at = Some(at.as_str().to_owned());
+impl Serialize for BasisOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", wire_names::basis(&self.0))?;
+        match &self.0 {
+            Basis::NotFollowed(stop) => {
+                map.serialize_entry("at", stop.at().as_str())?;
+                map.serialize_entry("stopped", wire_names::stop(stop))?;
             }
-            Basis::Missing(now) => out.at = Some(now.as_str().to_owned()),
+            Basis::Missing(now) => {
+                map.serialize_entry("at", now.as_str())?;
+            }
             Basis::PresenceUnreadable { now, reason } => {
-                out.at = Some(now.as_str().to_owned());
-                out.reason = Some(reason.clone());
+                map.serialize_entry("at", now.as_str())?;
+                map.serialize_entry("reason", reason)?;
             }
-            Basis::Row { row, .. } | Basis::Off { row } | Basis::EstimateExcluded { row } => {
-                out.row = Some(*row);
+            Basis::Row { row, strength: _ }
+            | Basis::Off { row }
+            | Basis::EstimateExcluded { row } => {
+                map.serialize_entry("row", row)?;
             }
             Basis::Unreadable { row, reason } => {
-                out.row = Some(*row);
-                out.reason = Some(reason.clone());
+                map.serialize_entry("row", row)?;
+                map.serialize_entry("reason", reason)?;
             }
             Basis::Otherwise => {}
         }
-        out
+        map.end()
     }
+}
 
+impl BasisOutput {
+    /// `not followed (forked) at <h>`, `not in repository at <h>`,
+    /// `row (row 0)`, `evidence unreadable (row 1): <why>`, `otherwise`.
     fn words(&self) -> String {
-        let mut words = self.kind.replace('_', " ");
-        if let Some(stopped) = self.stopped {
-            words.push_str(&format!(" ({stopped})"));
+        let kind = wire_names::basis(&self.0).replace('_', " ");
+        match &self.0 {
+            Basis::NotFollowed(stop) => {
+                format!(
+                    "{kind} ({}) at {}",
+                    wire_names::stop(stop),
+                    stop.at().as_str()
+                )
+            }
+            Basis::Missing(now) => format!("{kind} at {}", now.as_str()),
+            Basis::PresenceUnreadable { now, reason } => {
+                format!("{kind} at {}: {reason}", now.as_str())
+            }
+            Basis::Row { row, strength: _ }
+            | Basis::Off { row }
+            | Basis::EstimateExcluded { row } => {
+                format!("{kind} (row {row})")
+            }
+            Basis::Unreadable { row, reason } => format!("{kind} (row {row}): {reason}"),
+            Basis::Otherwise => kind,
         }
-        if let Some(row) = self.row {
-            words.push_str(&format!(" (row {row})"));
-        }
-        if let Some(at) = &self.at {
-            words.push_str(&format!(" at {at}"));
-        }
-        if let Some(reason) = &self.reason {
-            words.push_str(&format!(": {reason}"));
-        }
-        words
     }
 }
 
@@ -378,7 +379,7 @@ impl CommitOutput {
             followed: wire_names::followed(unit.followed()),
             now: verdict.now().map(hash),
             state: wire_names::outcome_state(verdict.state()),
-            basis: BasisOutput::of(verdict.basis()),
+            basis: BasisOutput(verdict.basis().clone()),
             rows,
         }
     }
@@ -574,5 +575,97 @@ impl OutcomesOutput {
             run.scope.lines(&mut lines, "  ");
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokenprobe::domain::commit::ObjectHash;
+    use tokenprobe::domain::link::replacement::Stop;
+    use tokenprobe::domain::nonempty::NonEmpty;
+
+    use super::*;
+
+    fn at() -> CommitHash {
+        CommitHash::from_object(
+            ObjectHash::try_from("1".repeat(40).as_str()).expect("an object hash"),
+        )
+    }
+
+    #[test]
+    fn every_basis_is_written_with_its_kind_and_only_its_members_and_said_so() {
+        let hash = "1".repeat(40);
+        let cases: Vec<(Basis, String, String)> = vec![
+            (
+                Basis::NotFollowed(Stop::Forked {
+                    at: at(),
+                    first: at(),
+                    rest: NonEmpty::with_head(at(), vec![]),
+                }),
+                format!(r#"{{"kind":"not_followed","at":"{hash}","stopped":"forked"}}"#),
+                format!("not followed (forked) at {hash}"),
+            ),
+            // `Stop::Uncounted` holds a `Replacement`, which has no public
+            // constructor, so this crate's unit tests cannot build it. The
+            // program test `a_commit_whose_following_stopped_is_unknown_with_where_and_why`
+            // in `tests/outcomes.rs` pins its bytes and its text end to end.
+            (
+                Basis::NotFollowed(Stop::Returns { at: at() }),
+                format!(r#"{{"kind":"not_followed","at":"{hash}","stopped":"returns"}}"#),
+                format!("not followed (returns) at {hash}"),
+            ),
+            (
+                Basis::Missing(at()),
+                format!(r#"{{"kind":"not_in_repository","at":"{hash}"}}"#),
+                format!("not in repository at {hash}"),
+            ),
+            (
+                Basis::PresenceUnreadable {
+                    now: at(),
+                    reason: "no answer".to_owned(),
+                },
+                format!(r#"{{"kind":"presence_unreadable","at":"{hash}","reason":"no answer"}}"#),
+                format!("presence unreadable at {hash}: no answer"),
+            ),
+            (
+                Basis::Row {
+                    row: 0,
+                    strength: Strength::Estimate,
+                },
+                r#"{"kind":"row","row":0}"#.to_owned(),
+                "row (row 0)".to_owned(),
+            ),
+            (
+                Basis::Unreadable {
+                    row: 1,
+                    reason: "no answer".to_owned(),
+                },
+                r#"{"kind":"evidence_unreadable","row":1,"reason":"no answer"}"#.to_owned(),
+                "evidence unreadable (row 1): no answer".to_owned(),
+            ),
+            (
+                Basis::Off { row: 2 },
+                r#"{"kind":"adapter_off","row":2}"#.to_owned(),
+                "adapter off (row 2)".to_owned(),
+            ),
+            (
+                Basis::EstimateExcluded { row: 3 },
+                r#"{"kind":"estimate_excluded","row":3}"#.to_owned(),
+                "estimate excluded (row 3)".to_owned(),
+            ),
+            (
+                Basis::Otherwise,
+                r#"{"kind":"otherwise"}"#.to_owned(),
+                "otherwise".to_owned(),
+            ),
+        ];
+        for (basis, written, said) in cases {
+            assert_eq!(
+                serde_json::to_string(&BasisOutput(basis.clone())).expect("serializes"),
+                written,
+                "{basis:?}"
+            );
+            assert_eq!(BasisOutput(basis.clone()).words(), said, "{basis:?}");
+        }
     }
 }

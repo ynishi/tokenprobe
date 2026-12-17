@@ -9,11 +9,13 @@
 //!
 //! Replacements::follow(from, policy), from `from` along the afters:
 //!   no after                          -> Stands { now }
-//!   two or more afters                -> Forked { at, afters }
-//!   one after, policy does not count  -> Uncounted { at, next }
-//!   one after, counted, already passed -> Returns { at }
+//!   two or more afters                -> Stopped { Forked { at, afters } }
+//!   one after, policy does not count  -> Stopped { Uncounted { at, next } }
+//!   one after, counted, already passed -> Stopped { Returns { at } }
 //!   one after, counted, not passed    -> one step on
 //! ```
+//!
+//! The three ways following stops are [`Stop`].
 //!
 //! Invariants:
 //!
@@ -132,9 +134,9 @@ impl Replacements {
     /// | # | afters of `c` | the replacement is counted | `c` was passed already | result |
     /// |---|---|---|---|---|
     /// | 1 | none | | | `Stands` |
-    /// | 2 | two or more | | | `Forked` |
-    /// | 3 | one | no | | `Uncounted` |
-    /// | 4 | one | yes | yes | `Returns` |
+    /// | 2 | two or more | | | `Stopped(Forked)` |
+    /// | 3 | one | no | | `Stopped(Uncounted)` |
+    /// | 4 | one | yes | yes | `Stopped(Returns)` |
     /// | 5 | one | yes | no | the after becomes `c` |
     pub fn follow(&self, from: &CommitHash, policy: EvidencePolicy) -> Followed {
         let mut passed: BTreeSet<CommitHash> = BTreeSet::from([from.clone()]);
@@ -150,10 +152,12 @@ impl Replacements {
                         (*second).clone(),
                         others.iter().map(|(after, _)| (*after).clone()).collect(),
                     );
-                    return Followed::Forked {
-                        at,
-                        first: (*first).clone(),
-                        rest,
+                    return Followed::Stopped {
+                        stop: Stop::Forked {
+                            at,
+                            first: (*first).clone(),
+                            rest,
+                        },
                         through,
                     };
                 }
@@ -164,18 +168,75 @@ impl Replacements {
                         strength: **strength,
                     };
                     match policy.admit(next.strength) {
-                        Admission::Excluded => return Followed::Uncounted { at, next, through },
+                        Admission::Excluded => {
+                            return Followed::Stopped {
+                                stop: Stop::Uncounted { at, next },
+                                through,
+                            };
+                        }
                         Admission::Admitted => {
                             let after = next.after.clone();
                             through.push(next);
                             if !passed.insert(after.clone()) {
-                                return Followed::Returns { at: after, through };
+                                return Followed::Stopped {
+                                    stop: Stop::Returns { at: after },
+                                    through,
+                                };
                             }
                             at = after;
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Where following the replacements from a commit stopped short of a commit
+/// that stands, and what was there (TERM-25: following "stops at a fork";
+/// ADR-62, ADR-16, ADR-11). Following makes it, in [`Replacements::follow`]; every stop
+/// makes the commit unknown (ADR-81), which
+/// [`UnknownReason`](crate::domain::outcome::UnknownReason) counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// `at` has two or more afters, whatever their strength: a fork, not
+    /// followed past (ADR-62, ADR-16).
+    Forked {
+        /// The commit with two or more afters.
+        at: CommitHash,
+        /// The first after, in the order of the commits.
+        first: CommitHash,
+        /// The others, in that order; there is at least one.
+        rest: NonEmpty<CommitHash>,
+    },
+    /// `at` has one after, by a replacement whose strength the policy does not
+    /// count (ADR-11): not followed past.
+    Uncounted {
+        /// The commit whose one after is not counted.
+        at: CommitHash,
+        /// That replacement, not followed.
+        next: Replacement,
+    },
+    /// The chain came back to `at`, a commit already passed. Amends do not make
+    /// such a chain; the facts are not as amends leave them.
+    Returns {
+        /// The commit the chain came back to; the last replacement followed has
+        /// it as its after.
+        at: CommitHash,
+    },
+}
+
+impl Stop {
+    /// The commit following stopped at.
+    pub fn at(&self) -> &CommitHash {
+        match self {
+            Stop::Forked {
+                at,
+                first: _,
+                rest: _,
+            }
+            | Stop::Uncounted { at, next: _ }
+            | Stop::Returns { at } => at,
         }
     }
 }
@@ -192,35 +253,12 @@ pub enum Followed {
         /// The replacements followed.
         through: Vec<Replacement>,
     },
-    /// `at` has two or more afters, whatever their strength: a fork, not
-    /// followed past (ADR-62, ADR-16).
-    Forked {
-        /// The commit with two or more afters.
-        at: CommitHash,
-        /// The first after, in the order of the commits.
-        first: CommitHash,
-        /// The others, in that order; there is at least one.
-        rest: NonEmpty<CommitHash>,
-        /// The replacements followed to `at`.
-        through: Vec<Replacement>,
-    },
-    /// `at` has one after, by a replacement whose strength the policy does not
-    /// count (ADR-11): not followed past.
-    Uncounted {
-        /// The commit whose one after is not counted.
-        at: CommitHash,
-        /// That replacement, not followed.
-        next: Replacement,
-        /// The replacements followed to `at`.
-        through: Vec<Replacement>,
-    },
-    /// The chain comes back to `at`, a commit already passed. Amends do not make
-    /// such a chain; the facts are not as amends leave them.
-    Returns {
-        /// The commit the chain came back to; the last of `through` has it as
-        /// its after.
-        at: CommitHash,
-        /// The replacements followed, the one that came back included.
+    /// Following stopped short of a commit that stands.
+    Stopped {
+        /// Where and why.
+        stop: Stop,
+        /// The replacements followed to where it stopped; for
+        /// [`Stop::Returns`], the one that came back included.
         through: Vec<Replacement>,
     },
 }
@@ -343,10 +381,12 @@ mod tests {
                 "two afters",
                 vec![(1, 2, Record), (1, 3, Record)],
                 WithEstimates,
-                Followed::Forked {
-                    at: commit(1),
-                    first: commit(2),
-                    rest: NonEmpty::with_head(commit(3), vec![]),
+                Followed::Stopped {
+                    stop: Stop::Forked {
+                        at: commit(1),
+                        first: commit(2),
+                        rest: NonEmpty::with_head(commit(3), vec![]),
+                    },
                     through: vec![],
                 },
             ),
@@ -354,9 +394,11 @@ mod tests {
                 "one after, not counted",
                 vec![(1, 2, Estimate)],
                 RecordsOnly,
-                Followed::Uncounted {
-                    at: commit(1),
-                    next: step(1, 2, Estimate),
+                Followed::Stopped {
+                    stop: Stop::Uncounted {
+                        at: commit(1),
+                        next: step(1, 2, Estimate),
+                    },
                     through: vec![],
                 },
             ),
@@ -364,8 +406,8 @@ mod tests {
                 "one after, counted, a commit already passed",
                 vec![(1, 2, Record), (2, 3, Record), (3, 2, Record)],
                 RecordsOnly,
-                Followed::Returns {
-                    at: commit(2),
+                Followed::Stopped {
+                    stop: Stop::Returns { at: commit(2) },
                     through: vec![step(1, 2, Record), step(2, 3, Record), step(3, 2, Record)],
                 },
             ),
@@ -382,8 +424,8 @@ mod tests {
                 "a loop back to the commit followed from",
                 vec![(1, 2, Record), (2, 1, Record)],
                 RecordsOnly,
-                Followed::Returns {
-                    at: commit(1),
+                Followed::Stopped {
+                    stop: Stop::Returns { at: commit(1) },
                     through: vec![step(1, 2, Record), step(2, 1, Record)],
                 },
             ),
@@ -391,8 +433,8 @@ mod tests {
                 "a commit that replaces itself, counted",
                 vec![(1, 1, Record)],
                 RecordsOnly,
-                Followed::Returns {
-                    at: commit(1),
+                Followed::Stopped {
+                    stop: Stop::Returns { at: commit(1) },
                     through: vec![step(1, 1, Record)],
                 },
             ),
@@ -400,9 +442,11 @@ mod tests {
                 "a commit that replaces itself, not counted",
                 vec![(1, 1, Estimate)],
                 RecordsOnly,
-                Followed::Uncounted {
-                    at: commit(1),
-                    next: step(1, 1, Estimate),
+                Followed::Stopped {
+                    stop: Stop::Uncounted {
+                        at: commit(1),
+                        next: step(1, 1, Estimate),
+                    },
                     through: vec![],
                 },
             ),
@@ -418,10 +462,12 @@ mod tests {
     fn a_before_with_two_afters_is_a_fork_whatever_their_strength_and_the_policy() {
         let pairs = [(1, 2, Strength::Record), (1, 3, Strength::Estimate)];
         let got = replacements(&pairs).follow(&commit(1), EvidencePolicy::RecordsOnly);
-        let expected = Followed::Forked {
-            at: commit(1),
-            first: commit(2),
-            rest: NonEmpty::with_head(commit(3), vec![]),
+        let expected = Followed::Stopped {
+            stop: Stop::Forked {
+                at: commit(1),
+                first: commit(2),
+                rest: NonEmpty::with_head(commit(3), vec![]),
+            },
             through: vec![],
         };
         assert_eq!(got, expected);

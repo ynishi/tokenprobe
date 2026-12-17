@@ -9,7 +9,7 @@
 //!   |                                                     definition's one switch
 //!   |-- for each commit linked to a run:
 //!   |     Definition::judge(followed, presence, ask) -> Verdict
-//!   |       Forked | Uncounted | Returns          -> unknown (not followed)
+//!   |       Stopped { stop } -> unknown (not followed): Basis::NotFollowed(stop)
 //!   |       Stands { now } -> presence(now)
 //!   |          Missing | Unreadable              -> unknown
 //!   |          Present -> the rows, in order:
@@ -93,7 +93,7 @@ use crate::domain::ids::{SessionId, id_newtype};
 use crate::domain::link::correction::Corrections;
 use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, LinkedRun};
-use crate::domain::link::replacement::Followed;
+use crate::domain::link::replacement::{Followed, Stop};
 use crate::domain::link_account::{LinkAccount, Linkage, UnlinkedRun};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::Run;
@@ -498,15 +498,9 @@ impl Definition {
         mut ask: impl FnMut(&CommitHash, &Condition) -> Answer,
     ) -> Verdict {
         let now = match followed {
-            Followed::Stands { now, .. } => now,
-            Followed::Forked { at, .. } => {
-                return Verdict::unknown(Basis::NotFollowed(NotFollowed::Forked(at.clone())));
-            }
-            Followed::Uncounted { at, .. } => {
-                return Verdict::unknown(Basis::NotFollowed(NotFollowed::Uncounted(at.clone())));
-            }
-            Followed::Returns { at, .. } => {
-                return Verdict::unknown(Basis::NotFollowed(NotFollowed::Returns(at.clone())));
+            Followed::Stands { now, through: _ } => now,
+            Followed::Stopped { stop, through: _ } => {
+                return Verdict::unknown(Basis::NotFollowed(stop.clone()));
             }
         };
         match presence(now) {
@@ -556,23 +550,16 @@ impl Definition {
 
 // ---- the judgement ------------------------------------------------------------
 
-/// Where following a commit's replacements stopped short of a commit that
-/// stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotFollowed {
-    /// At a fork (ADR-62).
-    Forked(CommitHash),
-    /// At a replacement the switch of estimates does not count.
-    Uncounted(CommitHash),
-    /// Where the chain came back to a commit already passed.
-    Returns(CommitHash),
-}
-
 /// What decided a commit's state (REQ-27).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Basis {
-    /// The replacements could not be followed: unknown.
-    NotFollowed(NotFollowed),
+    /// Following the replacements stopped short of a commit that stands:
+    /// unknown (ADR-16, ADR-81).
+    ///
+    /// It is the stop of the `Followed` the commit was judged from: the verdict
+    /// is judged from the `Followed` the unit holds, and the unit keeps that
+    /// `Followed` beside the verdict.
+    NotFollowed(Stop),
     /// The repository does not have the commit that stands: unknown.
     Missing(CommitHash),
     /// The repository could not say whether it has it: unknown.
@@ -610,7 +597,9 @@ pub enum Basis {
     Otherwise,
 }
 
-/// Why a commit is unknown, as the output counts them.
+/// Why a commit is unknown, as the output counts them. The first three are the
+/// kinds of [`Stop`], one for each; the others come from no stop. A reason is
+/// made from a stop by `UnknownReason::of_stop` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnknownReason {
     /// Following stopped at a fork.
@@ -631,6 +620,19 @@ pub enum UnknownReason {
     Defined,
 }
 
+impl UnknownReason {
+    /// The reason a commit is unknown when following its replacements stopped
+    /// (ADR-81): the kind of the stop. This is the one place a stop is turned
+    /// into a reason; `Basis::unknown_reason` calls it.
+    pub(crate) const fn of_stop(stop: &Stop) -> UnknownReason {
+        match stop {
+            Stop::Forked { .. } => UnknownReason::Forked,
+            Stop::Uncounted { .. } => UnknownReason::Uncounted,
+            Stop::Returns { .. } => UnknownReason::Returns,
+        }
+    }
+}
+
 impl Basis {
     /// Why the state is unknown, when it is; `state` is the verdict's.
     fn unknown_reason(&self, state: OutcomeState) -> Option<UnknownReason> {
@@ -638,9 +640,7 @@ impl Basis {
             return None;
         }
         Some(match self {
-            Basis::NotFollowed(NotFollowed::Forked(_)) => UnknownReason::Forked,
-            Basis::NotFollowed(NotFollowed::Uncounted(_)) => UnknownReason::Uncounted,
-            Basis::NotFollowed(NotFollowed::Returns(_)) => UnknownReason::Returns,
+            Basis::NotFollowed(stop) => UnknownReason::of_stop(stop),
             Basis::Missing(_) => UnknownReason::Missing,
             Basis::PresenceUnreadable { .. } | Basis::Unreadable { .. } => {
                 UnknownReason::Unreadable
@@ -1229,8 +1229,8 @@ mod tests {
     fn a_commit_not_followed_or_not_in_the_repository_is_unknown_before_any_row() {
         let definition = merged_pull_request(EvidencePolicy::RecordsOnly);
         let mut asked = 0;
-        let returns = Followed::Returns {
-            at: commit(4),
+        let returns = Followed::Stopped {
+            stop: Stop::Returns { at: commit(4) },
             through: vec![],
         };
         let verdict = definition.judge(&returns, present, |_, _| {
@@ -1248,10 +1248,13 @@ mod tests {
         );
         assert_eq!(missing.basis(), &Basis::Missing(commit(3)));
         assert_eq!(missing.unknown_reason(), Some(UnknownReason::Missing));
-        let forked = Followed::Forked {
+        let fork = Stop::Forked {
             at: commit(4),
             first: commit(5),
             rest: NonEmpty::with_head(commit(6), vec![]),
+        };
+        let forked = Followed::Stopped {
+            stop: fork.clone(),
             through: vec![],
         };
         let verdict = definition.judge(&forked, present, |_, _| {
@@ -1259,10 +1262,7 @@ mod tests {
             Answer::Holds(Strength::Record)
         });
         assert_eq!(verdict.state(), OutcomeState::Unknown);
-        assert_eq!(
-            verdict.basis(),
-            &Basis::NotFollowed(NotFollowed::Forked(commit(4)))
-        );
+        assert_eq!(verdict.basis(), &Basis::NotFollowed(fork));
         assert_eq!(verdict.unknown_reason(), Some(UnknownReason::Forked));
         let unreadable = definition.judge(
             &stands(3),

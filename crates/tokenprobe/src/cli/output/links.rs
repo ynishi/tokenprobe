@@ -68,7 +68,7 @@ use tokenprobe::domain::link::links::{
     Differing, Drawn, EvidencePolicy, Judgement, Link, LinkedRun, Readings, RunClaims, SharedEntry,
     ShortCounts, ShortReason, UnlinkedReason,
 };
-use tokenprobe::domain::link::replacement::{Followed, Replacement};
+use tokenprobe::domain::link::replacement::{Followed, Replacement, Stop};
 use tokenprobe::domain::link::share::{LinkShare, SharePart};
 use tokenprobe::domain::link::sighting::SightingName;
 use tokenprobe::domain::link_account::{LinkAccount, RunPart};
@@ -596,35 +596,30 @@ impl Serialize for FollowedOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("state", wire_names::followed(&self.0))?;
-        match &self.0 {
+        let through = match &self.0 {
             Followed::Stands { now, through } => {
                 map.serialize_entry("commit", now.as_str())?;
-                map.serialize_entry("through", &replacements_of(through))?;
+                through
             }
-            Followed::Forked {
-                at,
-                first,
-                rest,
-                through,
-            } => {
-                let afters: Vec<&str> = std::iter::once(first)
-                    .chain(rest.as_slice())
-                    .map(CommitHash::as_str)
-                    .collect();
-                map.serialize_entry("at", at.as_str())?;
-                map.serialize_entry("afters", &afters)?;
-                map.serialize_entry("through", &replacements_of(through))?;
+            Followed::Stopped { stop, through } => {
+                map.serialize_entry("at", stop.at().as_str())?;
+                match stop {
+                    Stop::Forked { at: _, first, rest } => {
+                        let afters: Vec<&str> = std::iter::once(first)
+                            .chain(rest.as_slice())
+                            .map(CommitHash::as_str)
+                            .collect();
+                        map.serialize_entry("afters", &afters)?;
+                    }
+                    Stop::Uncounted { at: _, next } => {
+                        map.serialize_entry("next", &ReplacementOutput::of(next))?;
+                    }
+                    Stop::Returns { at: _ } => {}
+                }
+                through
             }
-            Followed::Uncounted { at, next, through } => {
-                map.serialize_entry("at", at.as_str())?;
-                map.serialize_entry("next", &ReplacementOutput::of(next))?;
-                map.serialize_entry("through", &replacements_of(through))?;
-            }
-            Followed::Returns { at, through } => {
-                map.serialize_entry("at", at.as_str())?;
-                map.serialize_entry("through", &replacements_of(through))?;
-            }
-        }
+        };
+        map.serialize_entry("through", &replacements_of(through))?;
         map.end()
     }
 }
@@ -639,13 +634,15 @@ impl FollowedOutput {
                 1 => format!("replaced, now {} (1 replacement)", now.as_str()),
                 number => format!("replaced, now {} ({number} replacements)", now.as_str()),
             },
-            Followed::Forked { at, .. } => format!("fork at {}", at.as_str()),
-            Followed::Uncounted { at, next, .. } => format!(
-                "not followed past {} ({})",
-                at.as_str(),
-                wire_names::strength(next.strength())
-            ),
-            Followed::Returns { at, .. } => format!("returns to {}", at.as_str()),
+            Followed::Stopped { stop, through: _ } => match stop {
+                Stop::Forked { at, .. } => format!("fork at {}", at.as_str()),
+                Stop::Uncounted { at, next } => format!(
+                    "not followed past {} ({})",
+                    at.as_str(),
+                    wire_names::strength(next.strength())
+                ),
+                Stop::Returns { at } => format!("returns to {}", at.as_str()),
+            },
         }
     }
 }
@@ -1618,5 +1615,81 @@ impl LinksOutput {
             run.scope.lines(&mut lines, "  ");
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokenprobe::domain::commit::ObjectHash;
+
+    use super::*;
+
+    fn commit(digit: char) -> CommitHash {
+        let text = digit.to_string().repeat(40);
+        CommitHash::from_object(ObjectHash::try_from(text.as_str()).expect("40 hex digits"))
+    }
+
+    fn hash(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    /// Only the ends of following that need no `Replacement` are written here: a
+    /// `Replacement` has no public constructor, so a test outside the core cannot
+    /// make a `through` that is not empty, nor the `Uncounted` end, which holds
+    /// one. Those are pinned, as the bytes the program writes and as its text,
+    /// by `tests/links.rs`: `a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count`
+    /// (uncounted), `an_amend_chain_is_followed_to_the_commit_that_stands_now`
+    /// (stands after one and two replacements) and
+    /// `where_following_stopped_is_written_as_bytes_and_as_text_for_every_end`
+    /// (a fork and an uncounted end after a replacement, and returns).
+    #[test]
+    fn every_end_of_following_is_written_with_its_members_and_said_so() {
+        let cases: Vec<(Followed, String, String)> = vec![
+            (
+                Followed::Stands {
+                    now: commit('1'),
+                    through: vec![],
+                },
+                format!(
+                    r#"{{"state":"stands","commit":"{}","through":[]}}"#,
+                    hash('1')
+                ),
+                "stands".to_owned(),
+            ),
+            (
+                Followed::Stopped {
+                    stop: Stop::Forked {
+                        at: commit('2'),
+                        first: commit('3'),
+                        rest: NonEmpty::with_head(commit('4'), vec![]),
+                    },
+                    through: vec![],
+                },
+                format!(
+                    r#"{{"state":"forked","at":"{}","afters":["{}","{}"],"through":[]}}"#,
+                    hash('2'),
+                    hash('3'),
+                    hash('4')
+                ),
+                format!("fork at {}", hash('2')),
+            ),
+            (
+                Followed::Stopped {
+                    stop: Stop::Returns { at: commit('5') },
+                    through: vec![],
+                },
+                format!(r#"{{"state":"returns","at":"{}","through":[]}}"#, hash('5')),
+                format!("returns to {}", hash('5')),
+            ),
+        ];
+        for (followed, written, said) in cases {
+            let output = FollowedOutput(followed.clone());
+            assert_eq!(
+                serde_json::to_string(&output).expect("serializes"),
+                written,
+                "{followed:?}"
+            );
+            assert_eq!(output.words(), said, "{followed:?}");
+        }
     }
 }
