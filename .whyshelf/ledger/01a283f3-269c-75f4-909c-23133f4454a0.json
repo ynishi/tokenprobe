@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797510050428,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    }
+  ],
+  "id": "01a283f3-269c-75f4-909c-23133f4454a0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read from the rules of the core: the comparison of two observations, two marks or two sightings has one result, the same or the fields in which what they say differs, and receiving a mark and receiving a sighting are one rule. The receipt of an observation keeps its own result. Nothing a command writes or counts changes. It amends ADR-43 and ADR-71 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "ce47ba06594b63a62f1b4466d8a64b6efe9e9c8d",
+  "seen": "sha256:f68258e99e47947172a3c5ea85181923f1e6dd237a1cb8a23e47a8cf2cae1d47",
+  "seen_address": "d8622a3b9d704d9098cb1751a35b326faeafef07",
+  "subject": "01a283c2-6fab-7aa2-8fcb-127cbe5b6681",
+  "v": 1,
+  "verb": "approve"
+}
