@@ -21,6 +21,7 @@ use tokenprobe::domain::cost::Currency;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::measure::{
     CostShare, Distrust, MeasureReport, MeasureSet, Offered, TrustBounds, TrustChecks,
+    unsettled_parts,
 };
 use tokenprobe::domain::reconcile::Ratio;
 use tokenprobe::infra::wire_names;
@@ -193,10 +194,23 @@ impl ChecksOutput {
             self.commits_judged, self.estimate_links
         ));
         lines.push(format!(
-            "  reported cost: {}, of it in runs not settled (unknown, mixed, no link): {}",
-            self.cost, self.unsettled_cost
+            "  reported cost: {}, of it in runs not settled ({}): {}",
+            self.cost,
+            unsettled_words(),
+            self.unsettled_cost
         ));
     }
+}
+
+/// The parts the cost not settled is of, as `outcomes` names them, with the
+/// written name's `_` read as a space (the core's [`unsettled_parts`] says
+/// which parts, so the text lists none by hand).
+fn unsettled_words() -> String {
+    unsettled_parts()
+        .into_iter()
+        .map(|part| wire_names::outcome_part(part).replace('_', " "))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One reason the figures are not trusted, with what was found.
@@ -462,5 +476,57 @@ impl MeasureOutput {
         lines.push(format!("currency of the reported cost: {}", self.currency));
         lines.push(format!("notice: {}", self.notice));
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokenprobe::domain::outcome::OutcomePart;
+
+    use super::*;
+
+    fn checks() -> ChecksOutput {
+        ChecksOutput {
+            calls: 1,
+            disagreeing: 0,
+            agreement: None,
+            tokens_absent: 0,
+            cost_absent: 0,
+            unreadable_records: 0,
+            unreadable_beside: 0,
+            commits_judged: 1,
+            estimate_links: 0,
+            cost: "1".to_owned(),
+            unsettled_cost: "0".to_owned(),
+        }
+    }
+
+    /// The words of a part, as the text writes them.
+    fn words_of(part: OutcomePart) -> String {
+        wire_names::outcome_part(part).replace('_', " ")
+    }
+
+    #[test]
+    fn the_text_names_every_part_whose_cost_is_counted_as_not_settled_and_no_other() {
+        let mut lines = Vec::new();
+        checks().lines(&mut lines);
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with("  reported cost: "))
+            .expect("the reported cost line");
+        let open = line.find("not settled (").expect("a parenthesis") + "not settled (".len();
+        let close = open + line[open..].find(')').expect("a closed parenthesis");
+        let named: Vec<&str> = line[open..close].split(", ").collect();
+        let unsettled = unsettled_parts();
+        let expected: Vec<String> = unsettled.iter().copied().map(words_of).collect();
+        assert_eq!(named, expected);
+        for part in OutcomePart::ALL {
+            if !unsettled.contains(&part) {
+                assert!(
+                    !named.contains(&words_of(part).as_str()),
+                    "{part:?} is named as not settled"
+                );
+            }
+        }
     }
 }

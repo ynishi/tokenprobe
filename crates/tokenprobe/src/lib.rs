@@ -958,7 +958,8 @@
 //! judged and how many of them are linked on an estimate, and the reported cost
 //! of the range with the part of it in runs not settled (`unknown`, `mixed`,
 //! `no_link` and `not_observed`: a run no commit is linked to is not settled,
-//! whether a sighting of its session was seen or not). The figures are trusted under the bounds of version 1 when no
+//! whether a sighting of its session was seen or not; the text names the same
+//! four, `no_link` and `not_observed` written with a space). The figures are trusted under the bounds of version 1 when no
 //! call is one the paths disagree on, nothing is absent or unreadable, a commit
 //! is judged, and at most one tenth of the commits judged rest on an estimate
 //! and of the reported cost is not settled: one tenth is the most what the

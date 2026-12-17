@@ -9,8 +9,8 @@
 //!   |     account.range_calls())), calls where the two paths disagree, calls
 //!   |     with tokens or a reported cost absent, unreadable records of the range
 //!   |     (and those beside it), commits judged, links on an estimate, reported
-//!   |     cost of the range and of the runs not settled (unknown + mixed + no
-//!   |     link)
+//!   |     cost of the range and of the runs not settled (the four parts
+//!   |     unsettled_parts gives: unknown, mixed, no_link, not_observed)
 //!   |-- TrustChecks::judge(bounds)  Trusted (the cost of the range, above
 //!   |     zero), or every reason it fails, in one order:
 //!   |     no calls                                  -> no_calls (then
@@ -70,7 +70,8 @@
 //! reported cost in runs not settled. One tenth is the most what the checks
 //! cannot vouch for may move a yield, the width ADR-25 asks of a baseline. A
 //! run whose commits are pending is settled for this (ADR-82): the state is
-//! what the definition says of it now.
+//! what the definition says of it now. Which parts are not settled is
+//! [`unsettled_parts`]'s to say.
 //!
 //! # Errors
 //!
@@ -301,15 +302,36 @@ pub struct TrustChecks {
     unsettled_cost: Decimal,
 }
 
-/// The parts whose runs are not settled: a run whose commits are not known, or
-/// not one state, or that no commit is linked to, whether the hook was seen in
-/// its session or not.
-const UNSETTLED: [OutcomePart; 4] = [
-    OutcomePart::State(OutcomeState::Unknown),
-    OutcomePart::Mixed,
-    OutcomePart::NoLink,
-    OutcomePart::NotObserved,
-];
+/// Whether the cost of the runs of `part` counts as settled for a measure
+/// (ADR-82): the rule of a measure, not a property of the part, and not the
+/// "settled" of the link domain. A run whose commits are a yield, a loss or
+/// pending is settled, since its state is what the definition says of it now. A
+/// run whose commits are unknown or differ in state is not settled, and neither
+/// is a run that no commit is linked to, whether the hook was seen in its
+/// session (`NoLink`) or not (`NotObserved`, ADR-89). The match is exhaustive,
+/// with no wildcard arm, so a part the core adds does not compile until it is
+/// decided here.
+const fn counts_as_settled(part: OutcomePart) -> bool {
+    match part {
+        OutcomePart::State(OutcomeState::Yield | OutcomeState::Loss | OutcomeState::Pending) => {
+            true
+        }
+        OutcomePart::State(OutcomeState::Unknown)
+        | OutcomePart::Mixed
+        | OutcomePart::NoLink
+        | OutcomePart::NotObserved => false,
+    }
+}
+
+/// The parts whose runs are not settled, in the order of [`OutcomePart::ALL`]:
+/// what [`TrustChecks::unsettled_cost`] sums, and what an output names beside
+/// it.
+pub fn unsettled_parts() -> Vec<OutcomePart> {
+    OutcomePart::ALL
+        .into_iter()
+        .filter(|part| !counts_as_settled(*part))
+        .collect()
+}
 
 /// The reported cost of a scope; the calls without one are counted apart.
 fn cost_of(view: ScopeView<'_>) -> Decimal {
@@ -340,7 +362,7 @@ impl TrustChecks {
                 sum.saturating_add(reconciliation.standings().get(*standing))
             });
         let mut unsettled_cost = Decimal::zero();
-        for part in UNSETTLED {
+        for part in unsettled_parts() {
             unsettled_cost = unsettled_cost.checked_add(&cost_of(split.part(part)))?;
         }
         let units = account.units();
@@ -1325,6 +1347,29 @@ mod tests {
         // Unknown 8, mixed 16, not observed 32 and no link 64; pending
         // (ADR-82) and loss are settled.
         assert_eq!(checks.unsettled_cost(), &dec("120"));
+        // The figure and the set cannot differ: the cost of the runs of the
+        // parts `unsettled_parts` gives, read from the split itself.
+        let unsettled = unsettled_parts();
+        let mut summed = Decimal::zero();
+        for (_, part, view) in account.runs().runs() {
+            if unsettled.contains(&part) {
+                summed = summed.checked_add(&cost_of(view)).expect("fits");
+            }
+        }
+        assert_eq!(checks.unsettled_cost(), &summed);
+    }
+
+    #[test]
+    fn unsettled_parts_are_in_the_order_of_all() {
+        let unsettled = unsettled_parts();
+        let mut all = OutcomePart::ALL.into_iter();
+        for part in &unsettled {
+            assert!(
+                all.any(|candidate| candidate == *part),
+                "{part:?} is out of the order of ALL"
+            );
+        }
+        assert!(unsettled.contains(&OutcomePart::NotObserved));
     }
 
     #[test]

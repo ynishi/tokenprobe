@@ -45,6 +45,8 @@ and this project adheres to
     the split itself (none for a run with no call in the range).
   - `KeptSightings::has_session`: whether a commit sighting of a session is kept.
   - `NonEmpty::first`: the first element, which always exists.
+  - `domain::measure::unsettled_parts`: the parts whose runs a measure counts
+    as not settled (ADR-82), in the order of `OutcomePart::ALL`.
 
 ### Changed
 
@@ -107,6 +109,14 @@ and this project adheres to
     `domain::classed`.
   - `OutcomeAccount::part_of` returns an `Option`: none for a run with no call
     in the range, which it no longer reads as `OutcomePart::NoLink`.
+
+### Fixed
+
+- The text of `tokenprobe measure` names every part whose cost it counts as not
+  settled: unknown, mixed, no link and not observed. It named three and left
+  out not observed, whose cost was in the figure. The list is now made from the
+  same set the figure sums, so the two cannot differ. The JSON and the figures
+  are unchanged.
 
 ## [0.1.0] - 2026-12-16
 
