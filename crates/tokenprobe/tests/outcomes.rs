@@ -31,6 +31,12 @@ use tokenprobe::domain::time::Timestamp;
 use tokenprobe::infra::definition::{DEFAULT_BRANCH, MERGED_PULL_REQUEST, TAG, TEMPLATE_NAMES};
 use tokenprobe::infra::fact_store::files::FileLedger;
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod members;
+
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
 const AGENT_A: &str = "a5555555555555555";
@@ -1161,6 +1167,28 @@ fn sorted_lines(run: &Run) -> (Value, Vec<Value>, Value) {
     let end = lines.pop().expect("an end line");
     let entries = lines.split_off(1);
     (lines.pop().expect("a header"), entries, end)
+}
+
+#[test]
+fn the_members_of_a_line_are_written_in_this_order() {
+    let (ledger, repo) = seen_in_a_only("sorted_order");
+    document(&in_ledger(
+        &ledger,
+        true,
+        &["label", "--session", SESSION_A, "fix"],
+    ));
+    let run = sorted_run(&ledger, &repo, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stderr, "");
+    let mut entries = 0;
+    for line in run.stdout.lines() {
+        let value: Value = serde_json::from_str(line).expect("a line is one JSON value");
+        if value["kind"] == "sorted_entry" {
+            entries += 1;
+            members::assert_members_are(line, &members::outcomes_members());
+        }
+    }
+    assert!(entries > 0, "{}", run.stdout);
 }
 
 #[test]

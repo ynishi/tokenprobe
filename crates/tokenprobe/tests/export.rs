@@ -23,6 +23,13 @@ use serde_json::{Value, json};
 use tokenprobe::infra::ledger::open;
 use tokenprobe::infra::otel_genai as genai;
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod members;
+use members::{assert_members_in_order, call_members};
+
 const NESTED_SESSION: &str = "e1000000-0000-4000-8000-000000000000";
 const NESTED_PROMPT: &str = "e1000000-0000-4000-8000-0000000000b1";
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
@@ -238,36 +245,6 @@ fn whole(run: &Run) -> Export {
     }
 }
 
-/// The members are in the text of the line in this order, as members of the
-/// line's own object.
-fn assert_members_in_order(line: &str, members: &[&str]) {
-    let mut from = 0;
-    for member in members {
-        let key = format!("\"{member}\":");
-        let at = line[from..]
-            .find(&key)
-            .unwrap_or_else(|| panic!("{member} is not after byte {from} in {line}"));
-        from += at + key.len();
-    }
-}
-
-/// The members of the line of a call, in the order they are written.
-const CALL_MEMBERS: [&str; 13] = [
-    "kind",
-    "request_id",
-    "session",
-    "run",
-    "model",
-    "occurred_at",
-    "prompt",
-    "presence",
-    "tokens",
-    "cache_write_split",
-    "reported_cost",
-    "computed_cost",
-    "marks",
-];
-
 /// The request ids of the nested case, in the order of its runs.
 const NESTED_REQUESTS: [&str; 4] = [
     "req_ee0200000000000000000001",
@@ -414,7 +391,7 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
         ],
     );
     for line in &export.lines[1..5] {
-        assert_members_in_order(line, &CALL_MEMBERS);
+        assert_members_in_order(line, &call_members());
     }
 }
 
@@ -978,7 +955,7 @@ fn nothing_the_work_said_is_in_an_export() {
             .map(String::as_str)
             .collect();
         members.sort_unstable();
-        let mut expected: Vec<&str> = CALL_MEMBERS.to_vec();
+        let mut expected: Vec<&str> = call_members();
         expected.sort_unstable();
         assert_eq!(members, expected);
     }
