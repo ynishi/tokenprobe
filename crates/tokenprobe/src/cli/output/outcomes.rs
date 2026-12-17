@@ -5,9 +5,13 @@
 //! REQ-32).
 //!
 //! It writes what [`OutcomeAccount`] holds and decides nothing; every kind is
-//! named by [`wire_names`]. The part `not_observed` is written like any other
-//! part, with its figures, 0 included; the line of the text that says why it is
-//! there is written when the core has a run in it.
+//! named by [`wire_names`]; a basis and a row read are the core's values, each
+//! written with the members of its kind and no other; the strength of a link,
+//! where following ended, a state, a part and a reason a commit is unknown are
+//! held as the core's values and named only when written. The part
+//! `not_observed` is written like any other part, with its figures, 0
+//! included; the line of the text that says why it is there is written when
+//! the core has a run in it.
 //!
 //! `judged_at` is a `Moment`, stated by `conventions.time`.
 
@@ -19,10 +23,11 @@ use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::evidence::Strength;
 use tokenprobe::domain::link::links::LinkedRun;
+use tokenprobe::domain::link::replacement::Followed;
 use tokenprobe::domain::link_account::UnlinkedRun;
 use tokenprobe::domain::outcome::{
     Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
-    RefTarget, Shadowed,
+    RefTarget, RowRead, Shadowed, UnknownReason,
 };
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::rfc3339::date_text;
@@ -31,8 +36,8 @@ use tokenprobe::infra::wire_names;
 use super::classes::KindsOutput;
 use super::links::{ScopeOutput, run_in_session, strength_phrase};
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Location, Moment, NOTICE, RunName,
-    TimeConvention, Unreadable, ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, EstimatesName, Location, Moment, NOTICE,
+    RunName, TimeConvention, Unreadable, ledger_line,
 };
 
 /// The version of the document of `outcomes`: 2, since the part of a run may be
@@ -52,7 +57,7 @@ pub(crate) struct OutcomesOutput {
     ledger: Location,
     session: Option<String>,
     definition: DefinitionOutput,
-    estimates: &'static str,
+    estimates: EstimatesName,
     judged_at: Moment,
     github: Option<String>,
     conventions: TimeConvention,
@@ -105,18 +110,6 @@ impl DefinitionOutput {
     }
 }
 
-/// `estimates: excluded (records only)` or `estimates: counted`, from the
-/// name `wire_names::estimates_switch` gives.
-pub(super) fn estimates_line(estimates: &str) -> String {
-    format!(
-        "estimates: {}",
-        match estimates {
-            "excluded" => "excluded (records only)",
-            _ => "counted",
-        }
-    )
-}
-
 /// How many commits are in each state, every state written.
 #[derive(Debug, PartialEq, Eq)]
 struct StatesOutput(Vec<(OutcomeState, u64)>);
@@ -131,18 +124,38 @@ impl Serialize for StatesOutput {
     }
 }
 
-/// How many commits are unknown for each reason, the reasons with none left
-/// out.
+/// How many commits are unknown for each reason, as the core counts them, the
+/// reasons with none left out, each written as `wire_names::unknown_reason`
+/// names it. The text says the name with its `_` read as a space.
 #[derive(Debug, PartialEq, Eq)]
-struct ReasonsOutput(Vec<(&'static str, u64)>);
+struct ReasonsOutput(Vec<(UnknownReason, u64)>);
 
 impl Serialize for ReasonsOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (name, count) in &self.0 {
-            map.serialize_entry(name, count)?;
+        for (reason, count) in &self.0 {
+            map.serialize_entry(wire_names::unknown_reason(*reason), count)?;
         }
         map.end()
+    }
+}
+
+impl ReasonsOutput {
+    /// `unknown by reason: none`, or `unknown by reason:` and one line
+    /// `  <name>: <count>` for each reason.
+    fn lines(&self, lines: &mut Vec<String>) {
+        match self.0.as_slice() {
+            [] => lines.push("unknown by reason: none".to_owned()),
+            counted => {
+                lines.push("unknown by reason:".to_owned());
+                for (reason, count) in counted {
+                    lines.push(format!(
+                        "  {}: {count}",
+                        wire_names::unknown_reason(*reason).replace('_', " ")
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -154,15 +167,16 @@ struct ShadowedOutput {
     by: usize,
 }
 
-/// A condition as the definition's file writes it.
+/// A condition as the definition's file writes it: a view of the core's
+/// condition, made where a row is written.
 #[derive(Debug, PartialEq, Eq)]
-struct ConditionOutput(Condition);
+struct ConditionOutput<'a>(&'a Condition);
 
-impl Serialize for ConditionOutput {
+impl Serialize for ConditionOutput<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("evidence", wire_names::condition_kind(&self.0))?;
-        match &self.0 {
+        map.serialize_entry("evidence", wire_names::condition_kind(self.0))?;
+        match self.0 {
             Condition::Reachable(RefTarget::Exact(name)) | Condition::Reverted(name) => {
                 map.serialize_entry("ref", name.as_str())?;
             }
@@ -177,10 +191,10 @@ impl Serialize for ConditionOutput {
     }
 }
 
-impl ConditionOutput {
+impl ConditionOutput<'_> {
     /// `reachable from refs/heads/main`, `pull request merged`.
     fn words(&self) -> String {
-        match &self.0 {
+        match self.0 {
             Condition::Reachable(RefTarget::Exact(name)) => {
                 format!("reachable from {}", name.as_str())
             }
@@ -195,26 +209,56 @@ impl ConditionOutput {
     }
 }
 
-/// One row read, and its answer.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct RowOutput {
-    row: usize,
-    condition: ConditionOutput,
-    answer: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    strength: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+/// One row read, as the core gives it (REQ-27, ADR-81). It is written as an
+/// object: `row`, `condition`, `answer` (the name `wire_names::answer` gives),
+/// then `strength` (`wire_names::strength`) when the row holds and `reason`
+/// when its evidence could not be read, and no other member.
+#[derive(Debug, PartialEq, Eq)]
+struct RowOutput(RowRead);
+
+impl Serialize for RowOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let RowRead {
+            row,
+            condition,
+            answer,
+        } = &self.0;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("row", row)?;
+        map.serialize_entry("condition", &ConditionOutput(condition))?;
+        map.serialize_entry("answer", wire_names::answer(answer))?;
+        match answer {
+            Answer::Holds(strength) => {
+                map.serialize_entry("strength", wire_names::strength(*strength))?;
+            }
+            Answer::Unreadable(reason) => map.serialize_entry("reason", reason)?,
+            Answer::DoesNotHold | Answer::Off => {}
+        }
+        map.end()
+    }
 }
 
 impl RowOutput {
+    /// `row 0: reachable from refs/heads/main: holds, on record`,
+    /// `row 1: pull request merged: unreadable: <why>`.
     fn words(&self) -> String {
-        let answer = match (&self.strength, &self.reason) {
-            (Some(strength), _) => format!("holds, on {}", strength.replace('_', " ")),
-            (None, Some(reason)) => format!("{}: {reason}", self.answer.replace('_', " ")),
-            (None, None) => self.answer.replace('_', " "),
+        let RowRead {
+            row,
+            condition,
+            answer,
+        } = &self.0;
+        let name = wire_names::answer(answer).replace('_', " ");
+        let said = match answer {
+            Answer::Holds(strength) => {
+                format!(
+                    "{name}, on {}",
+                    wire_names::strength(*strength).replace('_', " ")
+                )
+            }
+            Answer::Unreadable(reason) => format!("{name}: {reason}"),
+            Answer::DoesNotHold | Answer::Off => name,
         };
-        format!("row {}: {}: {answer}", self.row, self.condition.words())
+        format!("row {row}: {}: {said}", ConditionOutput(condition).words())
     }
 }
 
@@ -287,24 +331,23 @@ impl BasisOutput {
     }
 }
 
-/// The run a commit is linked to.
+/// The run a commit is linked to, as the core holds it. It is written as an
+/// object: `session`, `run` and `calls: true` for a run of the ledger, `seen`
+/// and `calls: false` for a run the ledger holds no call of.
 #[derive(Debug, PartialEq, Eq)]
-enum UnitRun {
-    Ledger { session: String, run: RunName },
-    NoCalls(String),
-}
+struct UnitRun(LinkedRun);
 
 impl Serialize for UnitRun {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        match self {
-            UnitRun::Ledger { session, run } => {
-                map.serialize_entry("session", session)?;
-                map.serialize_entry("run", run)?;
+        match &self.0 {
+            LinkedRun::Ledger(run) => {
+                map.serialize_entry("session", run.session().as_str())?;
+                map.serialize_entry("run", &RunName::of(run.place()))?;
                 map.serialize_entry("calls", &true)?;
             }
-            UnitRun::NoCalls(words) => {
-                map.serialize_entry("seen", words)?;
+            LinkedRun::NoCalls(seen) => {
+                map.serialize_entry("seen", &run_in_session(seen))?;
                 map.serialize_entry("calls", &false)?;
             }
         }
@@ -313,21 +356,60 @@ impl Serialize for UnitRun {
 }
 
 impl UnitRun {
-    fn of(run: &LinkedRun) -> Self {
-        match run {
-            LinkedRun::Ledger(run) => UnitRun::Ledger {
-                session: run.session().as_str().to_owned(),
-                run: RunName::of(run.place()),
-            },
-            LinkedRun::NoCalls(seen) => UnitRun::NoCalls(run_in_session(seen)),
+    fn words(&self) -> String {
+        match &self.0 {
+            LinkedRun::Ledger(run) => format!(
+                "{} (session {})",
+                RunName::of(run.place()).text(),
+                run.session().as_str()
+            ),
+            LinkedRun::NoCalls(seen) => {
+                format!("{}, which has no calls in the ledger", run_in_session(seen))
+            }
         }
     }
+}
 
-    fn words(&self) -> String {
-        match self {
-            UnitRun::Ledger { session, run } => format!("{} (session {session})", run.text()),
-            UnitRun::NoCalls(words) => format!("{words}, which has no calls in the ledger"),
-        }
+/// The strength of the link of a commit to its run, as the core holds it,
+/// written as `wire_names::strength` names it. The text says it with
+/// `strength_phrase`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StrengthName(Strength);
+
+impl Serialize for StrengthName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::strength(self.0))
+    }
+}
+
+/// Where following the replacements from a commit ended, as the core holds it,
+/// written as `wire_names::followed` names it: `stands`, or the name of the
+/// stop.
+#[derive(Debug, PartialEq, Eq)]
+struct FollowedName(Followed);
+
+impl Serialize for FollowedName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::followed(&self.0))
+    }
+}
+
+/// The state of a commit, as the core holds it, written and said as
+/// `wire_names::outcome_state` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StateName(OutcomeState);
+
+impl Serialize for StateName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl StateName {
+    /// `yield`, `loss`, `pending`, `unknown`: the text says the state by its
+    /// name, as the lines of the counts of the states do.
+    fn name(self) -> &'static str {
+        wire_names::outcome_state(self.0)
     }
 }
 
@@ -336,13 +418,10 @@ impl UnitRun {
 struct CommitOutput {
     commit: String,
     run: UnitRun,
-    link: &'static str,
-    /// What the text says the link rests on, from the same strength as `link`.
-    #[serde(skip)]
-    link_strength: Strength,
-    followed: &'static str,
+    link: StrengthName,
+    followed: FollowedName,
     now: Option<String>,
-    state: &'static str,
+    state: StateName,
     basis: BasisOutput,
     rows: Vec<RowOutput>,
 }
@@ -354,32 +433,14 @@ fn hash(commit: &CommitHash) -> String {
 impl CommitOutput {
     fn of(unit: &JudgedUnit) -> Self {
         let verdict = unit.verdict();
-        let rows = verdict
-            .read()
-            .iter()
-            .map(|read| {
-                let (strength, reason) = match &read.answer {
-                    Answer::Holds(strength) => (Some(wire_names::strength(*strength)), None),
-                    Answer::Unreadable(reason) => (None, Some(reason.clone())),
-                    Answer::DoesNotHold | Answer::Off => (None, None),
-                };
-                RowOutput {
-                    row: read.row,
-                    condition: ConditionOutput(read.condition.clone()),
-                    answer: wire_names::answer(&read.answer),
-                    strength,
-                    reason,
-                }
-            })
-            .collect();
+        let rows = verdict.read().iter().cloned().map(RowOutput).collect();
         Self {
             commit: hash(unit.commit()),
-            run: UnitRun::of(unit.run()),
-            link: wire_names::strength(unit.link()),
-            link_strength: unit.link(),
-            followed: wire_names::followed(unit.followed()),
+            run: UnitRun(unit.run().clone()),
+            link: StrengthName(unit.link()),
+            followed: FollowedName(unit.followed().clone()),
             now: verdict.now().map(hash),
-            state: wire_names::outcome_state(verdict.state()),
+            state: StateName(verdict.state()),
             basis: BasisOutput(verdict.basis().clone()),
             rows,
         }
@@ -389,9 +450,9 @@ impl CommitOutput {
         lines.push(format!(
             "commit {}: {}, linked to {} by {}",
             self.commit,
-            self.state,
+            self.state.name(),
             self.run.words(),
-            strength_phrase(self.link_strength)
+            strength_phrase(self.link.0)
         ));
         match &self.now {
             Some(now) if *now != self.commit => lines.push(format!("  stands now as {now}")),
@@ -418,12 +479,31 @@ impl Serialize for PartsOutput {
     }
 }
 
+/// The part a run's calls go to, as the core's split gives it, written as
+/// `wire_names::outcome_part` names it. The text says the name with its `_`
+/// read as a space, and `measure` names a part the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PartName(pub(super) OutcomePart);
+
+impl Serialize for PartName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::outcome_part(self.0))
+    }
+}
+
+impl PartName {
+    /// `yield`, `no link`, `not observed`, …
+    pub(super) fn words(self) -> String {
+        wire_names::outcome_part(self.0).replace('_', " ")
+    }
+}
+
 /// One run's calls, with its part.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct RunOutput {
     session: String,
     run: RunName,
-    part: &'static str,
+    part: PartName,
     #[serde(flatten)]
     scope: ScopeOutput,
 }
@@ -467,7 +547,7 @@ impl OutcomesOutput {
             runs.push(RunOutput {
                 session: run.session().as_str().to_owned(),
                 run: RunName::of(run.place()),
-                part: wire_names::outcome_part(part),
+                part: PartName(part),
                 scope: ScopeOutput::of(view)?,
             });
         }
@@ -477,7 +557,7 @@ impl OutcomesOutput {
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             definition: DefinitionOutput::of(account.definition()),
-            estimates: wire_names::estimates_switch(account.estimates()),
+            estimates: EstimatesName(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
             conventions: TimeConvention::new(),
@@ -487,12 +567,7 @@ impl OutcomesOutput {
                     .map(|state| (state, account.count(state)))
                     .collect(),
             ),
-            unknown_reasons: ReasonsOutput(
-                account
-                    .unknown_reasons()
-                    .map(|(reason, count)| (wire_names::unknown_reason(reason), count))
-                    .collect(),
-            ),
+            unknown_reasons: ReasonsOutput(account.unknown_reasons().collect()),
             shadowed_rows: account
                 .shadowed()
                 .iter()
@@ -529,7 +604,7 @@ impl OutcomesOutput {
                 Some(id) => format!("session: {id}"),
             },
             self.definition.line(),
-            estimates_line(self.estimates),
+            self.estimates.line(),
             format!("judged at: {}", self.judged_at),
             match &self.github {
                 None => "github: off (nothing sent)".to_owned(),
@@ -539,14 +614,7 @@ impl OutcomesOutput {
         for (state, count) in &self.states.0 {
             lines.push(format!("{}: {count}", wire_names::outcome_state(*state)));
         }
-        if self.unknown_reasons.0.is_empty() {
-            lines.push("unknown by reason: none".to_owned());
-        } else {
-            lines.push("unknown by reason:".to_owned());
-            for (name, count) in &self.unknown_reasons.0 {
-                lines.push(format!("  {}: {count}", name.replace('_', " ")));
-            }
-        }
+        self.unknown_reasons.lines(&mut lines);
         for shadowed in &self.shadowed_rows {
             lines.push(format!(
                 "row {} never gives its own state: row {} holds wherever it does",
@@ -579,7 +647,7 @@ impl OutcomesOutput {
                 "run: {} (session {}): {}",
                 run.run.text(),
                 run.session,
-                run.part.replace('_', " ")
+                run.part.words()
             ));
             run.scope.lines(&mut lines, "  ");
         }
@@ -592,6 +660,8 @@ mod tests {
     use tokenprobe::domain::commit::ObjectHash;
     use tokenprobe::domain::link::replacement::Stop;
     use tokenprobe::domain::nonempty::NonEmpty;
+    use tokenprobe::domain::observation::{SeenPlace, SeenRun};
+    use tokenprobe::domain::outcome::{PullRequestState, RefName, RefPrefix};
 
     use super::*;
 
@@ -599,6 +669,121 @@ mod tests {
         CommitHash::from_object(
             ObjectHash::try_from("1".repeat(40).as_str()).expect("an object hash"),
         )
+    }
+
+    fn name(text: &str) -> RefName {
+        RefName::try_from(text).expect("a ref name")
+    }
+
+    fn prefix(text: &str) -> RefPrefix {
+        RefPrefix::try_from(text).expect("a ref prefix")
+    }
+
+    /// A row as `CommitOutput::of` builds it from a row read.
+    fn row(row: usize, condition: Condition, answer: Answer) -> RowOutput {
+        RowOutput(RowRead {
+            row,
+            condition,
+            answer,
+        })
+    }
+
+    #[test]
+    fn every_condition_is_written_with_its_evidence_and_only_its_members_and_said_so() {
+        let cases: Vec<(Condition, &str, &str)> = vec![
+            (
+                Condition::Reachable(RefTarget::Exact(name("refs/heads/main"))),
+                r#"{"evidence":"reachable","ref":"refs/heads/main"}"#,
+                "reachable from refs/heads/main",
+            ),
+            (
+                Condition::Reachable(RefTarget::Prefix(prefix("refs/tags/"))),
+                r#"{"evidence":"reachable","ref_prefix":"refs/tags/"}"#,
+                "reachable from a ref under refs/tags/",
+            ),
+            (
+                Condition::Reverted(name("refs/heads/main")),
+                r#"{"evidence":"reverted","ref":"refs/heads/main"}"#,
+                "reverted on refs/heads/main",
+            ),
+            (
+                Condition::PullRequest(PullRequestState::Merged),
+                r#"{"evidence":"pull_request","state":"merged"}"#,
+                "pull request merged",
+            ),
+            (
+                Condition::PullRequest(PullRequestState::Open),
+                r#"{"evidence":"pull_request","state":"open"}"#,
+                "pull request open",
+            ),
+        ];
+        for (condition, written, said) in cases {
+            assert_eq!(
+                serde_json::to_string(&ConditionOutput(&condition)).expect("serializes"),
+                written,
+                "{condition:?}"
+            );
+            assert_eq!(ConditionOutput(&condition).words(), said, "{condition:?}");
+        }
+    }
+
+    #[test]
+    fn every_answer_of_a_row_is_written_with_its_members_and_said_so() {
+        let cases: Vec<(RowOutput, &str, &str)> = vec![
+            (
+                row(
+                    0,
+                    Condition::Reachable(RefTarget::Exact(name("refs/heads/main"))),
+                    Answer::Holds(Strength::Record),
+                ),
+                r#"{"row":0,"condition":{"evidence":"reachable","ref":"refs/heads/main"},"answer":"holds","strength":"record"}"#,
+                "row 0: reachable from refs/heads/main: holds, on record",
+            ),
+            (
+                row(
+                    1,
+                    Condition::Reachable(RefTarget::Prefix(prefix("refs/tags/"))),
+                    Answer::Holds(Strength::Estimate),
+                ),
+                r#"{"row":1,"condition":{"evidence":"reachable","ref_prefix":"refs/tags/"},"answer":"holds","strength":"estimate"}"#,
+                "row 1: reachable from a ref under refs/tags/: holds, on estimate",
+            ),
+            (
+                row(
+                    2,
+                    Condition::Reverted(name("refs/heads/main")),
+                    Answer::DoesNotHold,
+                ),
+                r#"{"row":2,"condition":{"evidence":"reverted","ref":"refs/heads/main"},"answer":"does_not_hold"}"#,
+                "row 2: reverted on refs/heads/main: does not hold",
+            ),
+            (
+                row(
+                    3,
+                    Condition::PullRequest(PullRequestState::Merged),
+                    Answer::Unreadable("gh: no answer".to_owned()),
+                ),
+                r#"{"row":3,"condition":{"evidence":"pull_request","state":"merged"},"answer":"unreadable","reason":"gh: no answer"}"#,
+                "row 3: pull request merged: unreadable: gh: no answer",
+            ),
+            (
+                row(
+                    4,
+                    Condition::PullRequest(PullRequestState::Open),
+                    Answer::Off,
+                ),
+                r#"{"row":4,"condition":{"evidence":"pull_request","state":"open"},"answer":"off"}"#,
+                "row 4: pull request open: off",
+            ),
+        ];
+        for (output, written, said) in cases {
+            assert_eq!(
+                serde_json::to_string(&output).expect("serializes"),
+                written,
+                "{output:?}"
+            );
+            assert_eq!(output.words(), said, "{output:?}");
+        }
     }
 
     #[test]
@@ -676,5 +861,165 @@ mod tests {
             );
             assert_eq!(BasisOutput(basis.clone()).words(), said, "{basis:?}");
         }
+    }
+
+    #[test]
+    fn every_strength_of_a_link_is_written_by_its_name_and_said_with_its_phrase() {
+        let cases = [
+            (Strength::Record, r#""record""#, "a record"),
+            (Strength::Estimate, r#""estimate""#, "an estimate"),
+        ];
+        for (strength, written, said) in cases {
+            assert_eq!(
+                serde_json::to_string(&StrengthName(strength)).expect("serializes"),
+                written,
+                "{strength:?}"
+            );
+            assert_eq!(strength_phrase(strength), said, "{strength:?}");
+        }
+    }
+
+    #[test]
+    fn every_end_of_following_is_written_by_its_name() {
+        // `Stop::Uncounted` holds a `Replacement`, which has no public
+        // constructor, so this crate's unit tests cannot build it. The program
+        // test `a_commit_whose_following_stopped_is_unknown_with_where_and_why`
+        // in `tests/outcomes.rs` pins `uncounted` end to end.
+        let cases = vec![
+            (
+                Followed::Stands {
+                    now: at(),
+                    through: vec![],
+                },
+                r#""stands""#,
+            ),
+            (
+                Followed::Stopped {
+                    stop: Stop::Forked {
+                        at: at(),
+                        first: at(),
+                        rest: NonEmpty::with_head(at(), vec![]),
+                    },
+                    through: vec![],
+                },
+                r#""forked""#,
+            ),
+            (
+                Followed::Stopped {
+                    stop: Stop::Returns { at: at() },
+                    through: vec![],
+                },
+                r#""returns""#,
+            ),
+        ];
+        for (followed, written) in cases {
+            let held = FollowedName(followed);
+            assert_eq!(
+                serde_json::to_string(&held).expect("serializes"),
+                written,
+                "{held:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_of_a_commit_is_written_and_said_by_its_name() {
+        let names = [
+            ("\"yield\"", "yield"),
+            ("\"loss\"", "loss"),
+            ("\"pending\"", "pending"),
+            ("\"unknown\"", "unknown"),
+        ];
+        assert_eq!(OutcomeState::ALL.len(), names.len());
+        for (state, (written, said)) in OutcomeState::ALL.into_iter().zip(names) {
+            assert_eq!(
+                serde_json::to_string(&StateName(state)).expect("serializes"),
+                written,
+                "{state:?}"
+            );
+            assert_eq!(StateName(state).name(), said, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn every_part_of_a_run_is_written_by_its_name_and_said_with_its_spaces() {
+        let names = [
+            ("\"yield\"", "yield"),
+            ("\"loss\"", "loss"),
+            ("\"pending\"", "pending"),
+            ("\"unknown\"", "unknown"),
+            ("\"mixed\"", "mixed"),
+            ("\"no_link\"", "no link"),
+            ("\"not_observed\"", "not observed"),
+        ];
+        assert_eq!(OutcomePart::ALL.len(), 7);
+        assert_eq!(OutcomePart::ALL.len(), names.len());
+        for (part, (written, said)) in OutcomePart::ALL.into_iter().zip(names) {
+            assert_eq!(
+                serde_json::to_string(&PartName(part)).expect("serializes"),
+                written,
+                "{part:?}"
+            );
+            assert_eq!(PartName(part).words(), said, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn every_reason_a_commit_is_unknown_is_written_by_its_name_and_said_with_its_spaces() {
+        let counted = [
+            (UnknownReason::Forked, 1),
+            (UnknownReason::Uncounted, 2),
+            (UnknownReason::Returns, 3),
+            (UnknownReason::Missing, 4),
+            (UnknownReason::Unreadable, 5),
+            (UnknownReason::Off, 6),
+            (UnknownReason::EstimateExcluded, 7),
+            (UnknownReason::Defined, 8),
+        ];
+        let output = ReasonsOutput(counted.to_vec());
+        assert_eq!(
+            serde_json::to_string(&output).expect("serializes"),
+            r#"{"forked":1,"uncounted":2,"returns":3,"not_in_repository":4,"evidence_unreadable":5,"adapter_off":6,"estimate_excluded":7,"defined":8}"#
+        );
+        let mut said = Vec::new();
+        output.lines(&mut said);
+        assert_eq!(
+            said,
+            [
+                "unknown by reason:",
+                "  forked: 1",
+                "  uncounted: 2",
+                "  returns: 3",
+                "  not in repository: 4",
+                "  evidence unreadable: 5",
+                "  adapter off: 6",
+                "  estimate excluded: 7",
+                "  defined: 8",
+            ]
+        );
+        assert_eq!(
+            serde_json::to_string(&ReasonsOutput(vec![])).expect("serializes"),
+            "{}"
+        );
+        let mut none = Vec::new();
+        ReasonsOutput(vec![]).lines(&mut none);
+        assert_eq!(none, ["unknown by reason: none"]);
+    }
+
+    #[test]
+    fn a_run_the_ledger_has_no_calls_of_is_written_as_seen_with_calls_false_and_said_so() {
+        let seen = SeenRun::new(
+            SessionId::try_from("s1").expect("a session id"),
+            SeenPlace::Main,
+        );
+        let run = UnitRun(LinkedRun::NoCalls(seen));
+        assert_eq!(
+            serde_json::to_string(&run).expect("serializes"),
+            r#"{"seen":"the main run of session s1","calls":false}"#
+        );
+        assert_eq!(
+            run.words(),
+            "the main run of session s1, which has no calls in the ledger"
+        );
     }
 }

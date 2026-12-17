@@ -57,8 +57,8 @@ use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallProm
 use super::classes::{RulesOutput, kind_name, run_kind_name};
 use super::outcomes::DefinitionOutput;
 use super::{
-    ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, HEADER_KIND,
-    KindSourceOutput, LedgerRule, Moment, NOTICE, Source, Unreadable,
+    ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, EstimatesName,
+    HEADER_KIND, KindSourceOutput, LedgerRule, Moment, NOTICE, Source, Unreadable,
 };
 
 /// The version of the document `tokenprobe.sorted_entries`.
@@ -95,7 +95,7 @@ struct SortedConventions {
 pub(crate) struct DefinitionHeader {
     #[serde(flatten)]
     named: DefinitionOutput,
-    estimates: &'static str,
+    estimates: EstimatesName,
     judged_at: Moment,
     github: Option<String>,
 }
@@ -106,7 +106,7 @@ impl DefinitionHeader {
     pub(crate) fn of(account: &OutcomeAccount, github: Option<&str>) -> Self {
         Self {
             named: DefinitionOutput::of(account.definition()),
-            estimates: wire_names::estimates_switch(account.estimates()),
+            estimates: EstimatesName(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
         }
@@ -400,6 +400,7 @@ mod tests {
 
     use serde_json::{Value, json};
     use tokenprobe::domain::ids::AgentId;
+    use tokenprobe::domain::link::links::EvidencePolicy;
     use tokenprobe::domain::link_account::UnlinkedRun;
     use tokenprobe::domain::measured::{AbsentReason, Measured};
     use tokenprobe::domain::observation::{Parent, RunRef};
@@ -713,7 +714,7 @@ mod tests {
     fn the_header_names_the_definition_when_the_parts_of_the_runs_are_given() {
         let named = DefinitionHeader {
             named: DefinitionOutput::of(&reference()),
-            estimates: "excluded",
+            estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
         };
@@ -730,6 +731,7 @@ mod tests {
                 "github"
             ])
         );
+        assert_eq!(value["definition"]["estimates"], "excluded");
         assert_eq!(value["definition"]["judged_at"], "2026-12-16T10:00:00Z");
         assert_eq!(value["definition"]["github"], Value::Null);
     }
@@ -759,7 +761,7 @@ mod tests {
         // counted once for each.
         let outcomes = header_value(Some(DefinitionHeader {
             named: DefinitionOutput::of(&reference()),
-            estimates: "excluded",
+            estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
         }));

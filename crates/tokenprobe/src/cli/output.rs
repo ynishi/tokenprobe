@@ -33,7 +33,9 @@
 //!
 //! Invariants:
 //!
-//! - The members and their order are those of the structs.
+//! - The members and their order are those of the structs, or, for a type that
+//!   holds a value of the core, of its hand-written `Serialize`, and a flattened
+//!   member's members at its place.
 //! - A count is a JSON integer. A decimal amount is a JSON string, exactly as
 //!   the core prints it, so no float is ever made from money.
 //! - The `value` of a figure is `null` when no call was counted into it, and
@@ -77,6 +79,26 @@
 //!   names, and nothing here names a kind of its own. What the text says of a
 //!   kind of finding is its label, [`finding_label`]. A reason carries the
 //!   values the core's finding carries and none it does not.
+//! - A kind of the core is held as the core's value (or a newtype over it),
+//!   never as the name it is written under: the name is made in `Serialize`
+//!   through `wire_names`, and the text matches on the value or, where the text
+//!   is by decision the written name with `_` read as a space, takes that name
+//!   from `wire_names` for the value it holds; no text compares or edits a held
+//!   name. A kind that carries members is held as the core's sum, never as a
+//!   struct of `Option`s or a copy of the sum. Not yet so, and left to a
+//!   follow-up: the `currency` of a cost, of a table and of `measure`,
+//!   `ComputedStatus` and `CallCostOutput` here; the `evidence`, `strength`,
+//!   `says`, `made_by`, `reason` and `part` of `links`; the `fields` of
+//!   `FindingOutput::FieldsDiffer` (held as the words of `wire_names::call_field`)
+//!   and `FindingOutput` itself, a copy of the core's `Finding`; in
+//!   `output/links.rs` the `differing` of `ClaimOutput` (held as the words of
+//!   `wire_names::sighting_field`) and the copies `LinkedRunOutput` and
+//!   `LinkedPlace` (of `LinkedRun`), `SightingNameOutput` (of `SightingName`),
+//!   `ReplacedOutput` (of `Judgement`) and `ReasonMembers`; in
+//!   `output/classes.rs` the `kind` of `KindOutput` and of `RunKindOutput` and
+//!   the `by_kind` keys of `KindsOutput` (the kinds of a unit, `mixed` and
+//!   `no_calls` too); and the `kind`, `run_kind` and `share` of a place in
+//!   `classes` and the sorted entries.
 //! - A value of a call in an export is written as the pair `value` and
 //!   `absent_reason` (`Observed`): the value and `null`, or `null` and the name of the reason
 //!   the core gives for its absence. Its cost is written as the core's
@@ -117,6 +139,7 @@ use tokenprobe::domain::call::{
 use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::kind::{CallKind, EventKind, KindLabel};
+use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
@@ -1155,6 +1178,30 @@ impl KeptName {
         match self.0 {
             Kept::New => format!("{what} kept"),
             Kept::Already => format!("{what} already kept"),
+        }
+    }
+}
+
+/// Whether the definition counted estimates, as the core holds it (ADR-11): the
+/// member `estimates` of `outcomes`, of `measure` and of the header of the
+/// sorted entries of `outcomes`, written as `wire_names::estimates_switch`
+/// names it. The text says the name, and for records only what that means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EstimatesName(EvidencePolicy);
+
+impl Serialize for EstimatesName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::estimates_switch(self.0))
+    }
+}
+
+impl EstimatesName {
+    /// `estimates: excluded (records only)` or `estimates: counted`.
+    fn line(self) -> String {
+        let name = wire_names::estimates_switch(self.0);
+        match self.0 {
+            EvidencePolicy::RecordsOnly => format!("estimates: {name} (records only)"),
+            EvidencePolicy::WithEstimates => format!("estimates: {name}"),
         }
     }
 }
