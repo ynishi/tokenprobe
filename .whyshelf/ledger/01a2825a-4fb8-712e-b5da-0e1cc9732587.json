@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797483286392,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+      "hash": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9"
+    },
+    {
+      "address": "46f42816e4b62d064b036a53d9a5728af7d76b26",
+      "hash": "sha256:b17d61a648a92b6cc52593b5ffcb197ec5f3f15c3c4f017851909c1444037710",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab5673b0d59"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a2825a-4fb8-712e-b5da-0e1cc9732587",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It writes down for labels the rule the program already follows and ADR-78 decided for corrections: a label or a correction given at once after the same one is already kept when it says the same and refused otherwise, and the result of keeping is new or already with the record as kept. It amends ADR-27, changes no behaviour and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "b0c5353ee8a5329d76ae80d52ebf434e5030be26",
+  "seen": "sha256:0732d3b4b1a49c7a0a30c5227544b0e12bd8f553ffcf228f6750ef19008ed465",
+  "seen_address": "b947c54f9587907f1d777a1aa787ea0db1dac325",
+  "subject": "01a28242-eca3-749c-a2b1-346ca7f2687a",
+  "v": 1,
+  "verb": "approve"
+}
