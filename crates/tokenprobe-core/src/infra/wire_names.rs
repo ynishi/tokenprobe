@@ -370,8 +370,8 @@ pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
 
 /// What the output writes for the part of a run with no counted link, when the
 /// ledger holds a commit sighting of its session (the part
-/// [`OutcomePart::NoLink`]), and for the kind of the links of such a run
-/// ([`run_links`]).
+/// `OutcomePart::Unlinked(UnlinkedRun::Sighted)`), and for the kind of the links
+/// of such a run ([`run_links`]).
 pub const NO_LINK: &str = "no_link";
 
 /// What the output writes for the kind of the links of a run with one or more
@@ -383,8 +383,8 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
     match part {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
-        OutcomePart::NoLink => NO_LINK,
-        OutcomePart::NotObserved => NOT_OBSERVED,
+        OutcomePart::Unlinked(UnlinkedRun::Sighted) => NO_LINK,
+        OutcomePart::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
     }
 }
 
@@ -395,7 +395,7 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
 pub const fn run_links(outcome: RunOutcome<'_>) -> &'static str {
     match outcome {
         RunOutcome::Linked(_) => LINKED,
-        RunOutcome::Unlinked(UnlinkedRun::WithoutLink) => NO_LINK,
+        RunOutcome::Unlinked(UnlinkedRun::Sighted) => NO_LINK,
         RunOutcome::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
     }
 }
@@ -475,8 +475,8 @@ pub const fn answer(answer: &Answer) -> &'static str {
 pub const fn run_part(part: RunPart) -> &'static str {
     match part {
         RunPart::WithLink => "with_link",
-        RunPart::WithoutLink => "without_link",
-        RunPart::NotObserved => NOT_OBSERVED,
+        RunPart::Unlinked(UnlinkedRun::Sighted) => "without_link",
+        RunPart::Unlinked(UnlinkedRun::NotObserved) => NOT_OBSERVED,
     }
 }
 
@@ -1010,8 +1010,8 @@ mod tests {
     fn a_run_part_a_field_of_a_sighting_and_where_following_ended_are_named() {
         let parts = [
             run_part(RunPart::WithLink),
-            run_part(RunPart::WithoutLink),
-            run_part(RunPart::NotObserved),
+            run_part(RunPart::Unlinked(UnlinkedRun::Sighted)),
+            run_part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
         ];
         assert_eq!(parts, ["with_link", "without_link", "not_observed"]);
         assert!(all_distinct(&parts));
@@ -1050,6 +1050,31 @@ mod tests {
         ];
         assert_eq!(ended, ["stands", "forked", "uncounted", "returns"]);
         assert!(all_distinct(&ended));
+    }
+
+    /// Each way a run with no counted link is told apart, the one the output
+    /// lists first being the run the hook was seen in the session of.
+    fn runs_with_no_link() -> [UnlinkedRun; 2] {
+        [UnlinkedRun::Sighted, UnlinkedRun::NotObserved]
+    }
+
+    #[test]
+    fn the_kind_of_the_links_of_a_run_with_none_is_the_name_of_its_outcome_part() {
+        for unlinked in runs_with_no_link() {
+            let outcome = RunOutcome::Unlinked(unlinked);
+            assert_eq!(
+                run_links(outcome),
+                outcome_part(outcome.part()),
+                "{unlinked:?}"
+            );
+        }
+        // The bytes, so that what agrees is not two names that moved together.
+        let kinds: Vec<&str> = runs_with_no_link()
+            .into_iter()
+            .map(|unlinked| run_links(RunOutcome::Unlinked(unlinked)))
+            .collect();
+        assert_eq!(kinds, ["no_link", "not_observed"]);
+        assert_eq!(kinds, [NO_LINK, NOT_OBSERVED]);
     }
 
     /// Where following stopped at a replacement the policy does not count: commit

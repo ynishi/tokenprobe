@@ -471,7 +471,7 @@ mod tests {
         }
     }
 
-    const WITHOUT_LINK: RunOutcome<'static> = RunOutcome::Unlinked(UnlinkedRun::WithoutLink);
+    const WITHOUT_LINK: RunOutcome<'static> = RunOutcome::Unlinked(UnlinkedRun::Sighted);
     const NOT_OBSERVED: RunOutcome<'static> = RunOutcome::Unlinked(UnlinkedRun::NotObserved);
 
     /// The names of the members of an object. `serde_json` keeps them sorted,
@@ -787,6 +787,21 @@ mod tests {
             links = LINKS_CONVENTION,
         );
         assert!(conventions.starts_with(&expected), "{conventions}");
+    }
+
+    #[test]
+    fn the_sentence_on_the_links_of_a_run_names_the_words_the_core_writes_for_none() {
+        // The sentence writes the two words by hand, so that a word the core
+        // changes is seen here and not left in the header.
+        for word in [wire_names::NO_LINK, wire_names::NOT_OBSERVED] {
+            assert!(
+                LINKS_CONVENTION.contains(word),
+                "{word} is not in {LINKS_CONVENTION}"
+            );
+        }
+        // The header writes the sentence as it is.
+        let value = header_value(None);
+        assert_eq!(value["conventions"]["links"], LINKS_CONVENTION);
     }
 
     #[test]

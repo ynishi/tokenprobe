@@ -22,11 +22,11 @@
 //!     `-- Totals::split(range's calls, pricing, part_of)
 //!           part_of(run) = WithLink    when the run has a counted link
 //!                          else Linkage::unlinked(run):
-//!                          WithoutLink when the ledger holds a commit sighting
-//!                                      of its session
-//!                          NotObserved otherwise: no link, and no sighting of
-//!                                      the session, so whether the run made a
-//!                                      commit was not observed
+//!                          Unlinked(Sighted) when the ledger holds a commit
+//!                                      sighting of its session
+//!                          Unlinked(NotObserved) otherwise: no link, and no
+//!                                      sighting of the session, so whether the
+//!                                      run made a commit was not observed
 //!
 //! LinkAccount::run_part(run)             the same split, read for one run
 //! LinkAccount::split(pricing, part_of)   the same range's calls, split by the
@@ -95,39 +95,28 @@ use crate::domain::price::Pricing;
 use crate::domain::totals::{Split, Totals, TotalsError};
 
 /// Whether a run has a link, as the calls of the range are split (REQ-12,
-/// REQ-13), and whether the lack of one was observed.
+/// REQ-13), and, when it has none, which place the run is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunPart {
     /// A commit counted under the policy is linked to the run.
     WithLink,
-    /// No counted commit is linked to the run, and the ledger holds a commit
-    /// sighting of the run's session: the hook was seen at work there.
-    WithoutLink,
-    /// No counted commit is linked to the run, and the ledger holds no commit
-    /// sighting of the run's session: whether the run made a commit was not
-    /// observed (REQ-25, REQ-31).
-    NotObserved,
+    /// No counted commit is linked to the run. Which of the two places it is
+    /// in is decided once, where the links are worked out (ADR-89).
+    Unlinked(UnlinkedRun),
 }
 
-/// The part of a run with no counted link (ADR-89): whether the ledger holds a
-/// commit sighting of its session.
+/// The place of a run that no counted link names (ADR-89): the one value the
+/// account of links and the account of outcomes both hold. It is made by
+/// `Linkage::unlinked` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnlinkedRun {
-    /// A commit sighting of the run's session is kept: the hook was at work and
-    /// the run made no counted commit.
-    WithoutLink,
-    /// No commit sighting of its session is kept: whether it made a commit was
-    /// not observed.
+    /// The ledger holds a commit sighting of the run's session: the hook was at
+    /// work there, and no counted link names the run. It made no commit, or
+    /// only claimed what does not count.
+    Sighted,
+    /// The ledger holds no commit sighting of its session: whether the run made
+    /// a commit was not observed (REQ-25, REQ-31).
     NotObserved,
-}
-
-impl From<UnlinkedRun> for RunPart {
-    fn from(unlinked: UnlinkedRun) -> RunPart {
-        match unlinked {
-            UnlinkedRun::WithoutLink => RunPart::WithoutLink,
-            UnlinkedRun::NotObserved => RunPart::NotObserved,
-        }
-    }
 }
 
 /// What `links` reports, worked out once from every call and every sighting of
@@ -175,7 +164,7 @@ impl Linkage {
         if self.linked.contains(run) {
             RunPart::WithLink
         } else {
-            self.unlinked(run).into()
+            RunPart::Unlinked(self.unlinked(run))
         }
     }
 
@@ -185,7 +174,7 @@ impl Linkage {
     /// it does not say whether the run has one.
     pub(crate) fn unlinked(&self, run: &Run) -> UnlinkedRun {
         if self.sighted.contains(run.session()) {
-            UnlinkedRun::WithoutLink
+            UnlinkedRun::Sighted
         } else {
             UnlinkedRun::NotObserved
         }
@@ -487,9 +476,9 @@ mod tests {
                 ("s1".to_owned(), RunPart::WithLink),
                 // Run s2 claimed a commit and lost it: the hook was seen in its
                 // session.
-                ("s2".to_owned(), RunPart::WithoutLink),
+                ("s2".to_owned(), RunPart::Unlinked(UnlinkedRun::Sighted)),
                 // No sighting of s3: it made no commit that was observed.
-                ("s3".to_owned(), RunPart::NotObserved),
+                ("s3".to_owned(), RunPart::Unlinked(UnlinkedRun::NotObserved)),
             ]
         );
         assert_eq!(account.linked_without_calls(), 1);
@@ -499,7 +488,10 @@ mod tests {
     fn an_estimate_gives_a_run_a_link_only_when_estimates_count() {
         let s1 = seen("s1");
         for (policy, expected) in [
-            (EvidencePolicy::RecordsOnly, RunPart::WithoutLink),
+            (
+                EvidencePolicy::RecordsOnly,
+                RunPart::Unlinked(UnlinkedRun::Sighted),
+            ),
             (EvidencePolicy::WithEstimates, RunPart::WithLink),
         ] {
             let account = account(three_runs(), vec![estimate(3, &s1, "t1")], policy, None);
@@ -529,13 +521,23 @@ mod tests {
         let split = account.runs();
         let calls_of = |view: ScopeView<'_>| view.totals().calls();
         assert_eq!(calls_of(split.part(RunPart::WithLink)), 1);
-        assert_eq!(calls_of(split.part(RunPart::WithoutLink)), 2);
-        assert_eq!(calls_of(split.part(RunPart::NotObserved)), 1);
+        assert_eq!(
+            calls_of(split.part(RunPart::Unlinked(UnlinkedRun::Sighted))),
+            2
+        );
+        assert_eq!(
+            calls_of(split.part(RunPart::Unlinked(UnlinkedRun::NotObserved))),
+            1
+        );
         assert_eq!(calls_of(split.all()), 4);
         let tokens = |totals: &RunTotals| *totals.tokens().value();
         let with = tokens(split.part(RunPart::WithLink).totals());
-        let without = tokens(split.part(RunPart::WithoutLink).totals());
-        let unseen = tokens(split.part(RunPart::NotObserved).totals());
+        let without = tokens(split.part(RunPart::Unlinked(UnlinkedRun::Sighted)).totals());
+        let unseen = tokens(
+            split
+                .part(RunPart::Unlinked(UnlinkedRun::NotObserved))
+                .totals(),
+        );
         let whole = tokens(split.all().totals());
         let sum = with
             .checked_add(&without)
@@ -543,8 +545,8 @@ mod tests {
         assert_eq!(sum, Ok(whole));
         for wanted in [
             RunPart::WithLink,
-            RunPart::WithoutLink,
-            RunPart::NotObserved,
+            RunPart::Unlinked(UnlinkedRun::Sighted),
+            RunPart::Unlinked(UnlinkedRun::NotObserved),
         ] {
             let of_runs: u64 = split
                 .runs()
@@ -599,7 +601,10 @@ mod tests {
         }
         assert_eq!(judged(&in_s1).len(), 1);
         assert_eq!(judged(&in_s2).len(), 2);
-        assert_eq!(parts(&in_s1), vec![("s1".to_owned(), RunPart::WithoutLink)]);
+        assert_eq!(
+            parts(&in_s1),
+            vec![("s1".to_owned(), RunPart::Unlinked(UnlinkedRun::Sighted))]
+        );
         assert_eq!(in_s1.runs().all().totals().calls(), 1);
         assert_eq!(in_s2.runs().all().totals().calls(), 1);
         assert_eq!(whole.runs().all().totals().calls(), 3);
@@ -724,11 +729,19 @@ mod tests {
         assert_eq!(account.linked_without_calls(), 0);
         assert_eq!(account.runs().part(RunPart::WithLink).totals().calls(), 0);
         assert_eq!(
-            account.runs().part(RunPart::WithoutLink).totals().calls(),
+            account
+                .runs()
+                .part(RunPart::Unlinked(UnlinkedRun::Sighted))
+                .totals()
+                .calls(),
             0
         );
         assert_eq!(
-            account.runs().part(RunPart::NotObserved).totals().calls(),
+            account
+                .runs()
+                .part(RunPart::Unlinked(UnlinkedRun::NotObserved))
+                .totals()
+                .calls(),
             3
         );
     }
@@ -740,8 +753,8 @@ mod tests {
         let contents = vec![record(3, &s1, "t1"), estimate(4, &s1, "t2")];
         for (session, expected) in [
             ("s1", RunPart::WithLink),
-            ("s2", RunPart::NotObserved),
-            ("s3", RunPart::NotObserved),
+            ("s2", RunPart::Unlinked(UnlinkedRun::NotObserved)),
+            ("s3", RunPart::Unlinked(UnlinkedRun::NotObserved)),
         ] {
             let account = account(
                 three_runs(),
@@ -765,7 +778,7 @@ mod tests {
         );
         assert_eq!(
             parts(&account),
-            vec![("s2".to_owned(), RunPart::WithoutLink)]
+            vec![("s2".to_owned(), RunPart::Unlinked(UnlinkedRun::Sighted))]
         );
     }
 
@@ -799,9 +812,9 @@ mod tests {
         assert_eq!(
             parts(&account),
             vec![
-                ("s1".to_owned(), RunPart::WithoutLink),
+                ("s1".to_owned(), RunPart::Unlinked(UnlinkedRun::Sighted)),
                 ("s2".to_owned(), RunPart::WithLink),
-                ("s3".to_owned(), RunPart::NotObserved),
+                ("s3".to_owned(), RunPart::Unlinked(UnlinkedRun::NotObserved)),
             ]
         );
         let main = |session: &str| {
@@ -834,12 +847,15 @@ mod tests {
             )
         };
         let linkage = account.linkage();
-        assert_eq!(linkage.unlinked(&main("s2")), UnlinkedRun::WithoutLink);
+        assert_eq!(linkage.unlinked(&main("s2")), UnlinkedRun::Sighted);
         assert_eq!(linkage.unlinked(&main("s3")), UnlinkedRun::NotObserved);
         assert_eq!(linkage.part(&main("s1")), RunPart::WithLink);
         for session in ["s2", "s3"] {
             let run = main(session);
-            assert_eq!(linkage.part(&run), RunPart::from(linkage.unlinked(&run)));
+            assert_eq!(
+                linkage.part(&run),
+                RunPart::Unlinked(linkage.unlinked(&run))
+            );
         }
         let by_split = account
             .split(&Pricing::NoTable, |run| linkage.part(run))
@@ -851,5 +867,35 @@ mod tests {
                 .collect()
         };
         assert_eq!(runs_of(&by_split), runs_of(account.runs()));
+    }
+
+    /// The part of a run with a link, as the output lists it first.
+    fn part_with_link() -> RunPart {
+        RunPart::WithLink
+    }
+
+    /// The part of a run with no counted link in a session with a commit
+    /// sighting.
+    fn part_sighted() -> RunPart {
+        RunPart::Unlinked(UnlinkedRun::Sighted)
+    }
+
+    /// The part of a run with no counted link in a session with no commit
+    /// sighting.
+    fn part_not_observed() -> RunPart {
+        RunPart::Unlinked(UnlinkedRun::NotObserved)
+    }
+
+    #[test]
+    fn the_parts_of_a_run_are_ordered_as_the_output_lists_them() {
+        // The derived order of the type is the order the parts are listed in, so
+        // a change of the type cannot reorder what a caller walks by it. The
+        // array is written here and not read from the type: no `ALL` exists for
+        // it.
+        let listed = [part_with_link(), part_sighted(), part_not_observed()];
+        assert!(
+            listed.windows(2).all(|pair| pair[0] < pair[1]),
+            "{listed:?}"
+        );
     }
 }

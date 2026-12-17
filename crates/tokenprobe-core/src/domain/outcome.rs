@@ -28,8 +28,9 @@
 //!                         State(s)  when every judged commit of the run is in s
 //!                         Mixed     when they are in two or more states
 //!           Unlinked(u) when none is: u = Linkage::unlinked(run), which says
-//!                       WithoutLink (NoLink) or NotObserved (no sighting of its
-//!                       session in the ledger); copied, not judged
+//!                       Sighted or NotObserved (no sighting of its session in
+//!                       the ledger); wrapped as OutcomePart::Unlinked(u), not
+//!                       judged
 //!         the split's part of a run is RunOutcome::part()
 //! OutcomeAccount::part_of(run)                    the same split, read for one run;
 //!                                                 none for a run with no call in
@@ -73,8 +74,9 @@
 //!   part of a call and the commits of a call are all [`RunOutcome`], and
 //!   [`OutcomeAccount::part_of`] reads the split itself, so they read the same
 //!   answer, a run outside the range has none (it is never given the part of a
-//!   run the hook was seen in), and the figures of `NotObserved` are one part
-//!   of the whole beside `NoLink` (REQ-13, REQ-25).
+//!   run the hook was seen in), and the figures of
+//!   `Unlinked(UnlinkedRun::NotObserved)` are one part of the whole beside
+//!   `Unlinked(UnlinkedRun::Sighted)` (REQ-13, REQ-25).
 //! - This module reads and writes nothing: what a commit's evidence is comes in
 //!   through `presence` and `ask`, which the use case gives.
 //!
@@ -719,14 +721,9 @@ pub enum OutcomePart {
     /// The run's judged commits are in two or more states: reported apart, not
     /// split.
     Mixed,
-    /// No commit is linked to the run, and the ledger holds a commit sighting of
-    /// its session: its cost is not attributed.
-    NoLink,
-    /// No commit is linked to the run, and the ledger holds no commit sighting
-    /// of its session: whether it made a commit was not observed (REQ-25,
-    /// REQ-31). Its cost is not attributed either, and is told apart from
-    /// [`OutcomePart::NoLink`].
-    NotObserved,
+    /// No counted commit is linked to the run: the place the links gave it
+    /// (ADR-89), not judged. Its cost is not attributed.
+    Unlinked(UnlinkedRun),
 }
 
 impl OutcomePart {
@@ -737,8 +734,8 @@ impl OutcomePart {
         OutcomePart::State(OutcomeState::Pending),
         OutcomePart::State(OutcomeState::Unknown),
         OutcomePart::Mixed,
-        OutcomePart::NoLink,
-        OutcomePart::NotObserved,
+        OutcomePart::Unlinked(UnlinkedRun::Sighted),
+        OutcomePart::Unlinked(UnlinkedRun::NotObserved),
     ];
 }
 
@@ -853,7 +850,7 @@ impl JudgedRun {
 pub enum RunOutcome<'a> {
     /// One or more counted links.
     Linked(&'a JudgedRun),
-    /// No counted link: without a link, or not observed (ADR-89).
+    /// No counted link: the place the links gave the run (ADR-89).
     Unlinked(UnlinkedRun),
 }
 
@@ -863,8 +860,7 @@ impl RunOutcome<'_> {
     pub fn part(self) -> OutcomePart {
         match self {
             RunOutcome::Linked(run) => run.part(),
-            RunOutcome::Unlinked(UnlinkedRun::WithoutLink) => OutcomePart::NoLink,
-            RunOutcome::Unlinked(UnlinkedRun::NotObserved) => OutcomePart::NotObserved,
+            RunOutcome::Unlinked(unlinked) => OutcomePart::Unlinked(unlinked),
         }
     }
 }
@@ -997,8 +993,9 @@ impl OutcomeAccount {
     /// The part the calls of `run` go to: the one [`OutcomeAccount::runs`] puts
     /// them in (REQ-13). It is read from that split, so the two never differ.
     /// None when the run has no call in the range: what is not known of a run
-    /// is not given as a part, least of all as [`OutcomePart::NoLink`], which
-    /// says the hook was seen in its session and no commit was made.
+    /// is not given as a part, least of all as
+    /// `OutcomePart::Unlinked(UnlinkedRun::Sighted)`, which says the hook was
+    /// seen in its session and no commit was made.
     pub fn part_of(&self, run: &Run) -> Option<OutcomePart> {
         self.runs.run_part(run)
     }
@@ -1544,7 +1541,10 @@ mod tests {
                 ("s2".to_owned(), OutcomePart::State(OutcomeState::Pending)),
                 ("s3".to_owned(), OutcomePart::Mixed),
                 // No sighting of s4: whether it made a commit was not observed.
-                ("s4".to_owned(), OutcomePart::NotObserved),
+                (
+                    "s4".to_owned(),
+                    OutcomePart::Unlinked(UnlinkedRun::NotObserved)
+                ),
             ]
         );
         let calls_of = |part| account.runs().part(part).totals().calls();
@@ -1574,15 +1574,21 @@ mod tests {
                 None,
                 vec![
                     OutcomePart::State(OutcomeState::Yield),
-                    OutcomePart::NoLink,
-                    OutcomePart::NoLink,
-                    OutcomePart::NotObserved,
+                    OutcomePart::Unlinked(UnlinkedRun::Sighted),
+                    OutcomePart::Unlinked(UnlinkedRun::Sighted),
+                    OutcomePart::Unlinked(UnlinkedRun::NotObserved),
                 ],
             ),
             // A session looked at alone is told by the sightings of the whole
             // ledger: s4 is not observed whether or not s1 is in the range.
-            (Some(session("s4")), vec![OutcomePart::NotObserved]),
-            (Some(session("s2")), vec![OutcomePart::NoLink]),
+            (
+                Some(session("s4")),
+                vec![OutcomePart::Unlinked(UnlinkedRun::NotObserved)],
+            ),
+            (
+                Some(session("s2")),
+                vec![OutcomePart::Unlinked(UnlinkedRun::Sighted)],
+            ),
         ] {
             let account = OutcomeAccount::of(
                 calls.clone(),
@@ -1645,7 +1651,7 @@ mod tests {
             [
                 OutcomePart::State(OutcomeState::Yield),
                 OutcomePart::Mixed,
-                OutcomePart::NotObserved
+                OutcomePart::Unlinked(UnlinkedRun::NotObserved)
             ]
             .into()
         );
@@ -1702,7 +1708,10 @@ mod tests {
         parts.sort();
         assert_eq!(
             parts,
-            vec![OutcomePart::State(OutcomeState::Yield), OutcomePart::NoLink]
+            vec![
+                OutcomePart::State(OutcomeState::Yield),
+                OutcomePart::Unlinked(UnlinkedRun::Sighted)
+            ]
         );
         assert!(
             account
@@ -1783,9 +1792,13 @@ mod tests {
             ("s1", vec![commit(3)], yielded),
             ("s2", vec![commit(4), commit(5)], yielded),
             ("s3", vec![commit(6), commit(7)], OutcomePart::Mixed),
-            ("s4", vec![], OutcomePart::NoLink),
-            ("s5", vec![], OutcomePart::NoLink),
-            ("s6", vec![], OutcomePart::NotObserved),
+            ("s4", vec![], OutcomePart::Unlinked(UnlinkedRun::Sighted)),
+            ("s5", vec![], OutcomePart::Unlinked(UnlinkedRun::Sighted)),
+            (
+                "s6",
+                vec![],
+                OutcomePart::Unlinked(UnlinkedRun::NotObserved),
+            ),
         ]
         .into_iter()
         .map(|(session, commits, part)| (session.to_owned(), (commits, part)))
@@ -1815,10 +1828,7 @@ mod tests {
                 .expect("a call");
             account.outcome_of_call(call)
         };
-        assert_eq!(
-            unlinked("s4"),
-            RunOutcome::Unlinked(UnlinkedRun::WithoutLink)
-        );
+        assert_eq!(unlinked("s4"), RunOutcome::Unlinked(UnlinkedRun::Sighted));
         assert_eq!(
             unlinked("s6"),
             RunOutcome::Unlinked(UnlinkedRun::NotObserved)
@@ -1884,10 +1894,7 @@ mod tests {
             }
             RunOutcome::Unlinked(unlinked) => panic!("s2 has a link, not {unlinked:?}"),
         }
-        assert_eq!(
-            outcome_of("s1"),
-            RunOutcome::Unlinked(UnlinkedRun::WithoutLink)
-        );
+        assert_eq!(outcome_of("s1"), RunOutcome::Unlinked(UnlinkedRun::Sighted));
     }
 
     #[test]
@@ -1924,7 +1931,7 @@ mod tests {
             let commits: Vec<CommitHash> = match account.outcome_of_call(call) {
                 RunOutcome::Linked(run) => run.commits().cloned().collect(),
                 RunOutcome::Unlinked(unlinked) => {
-                    assert_eq!(unlinked, UnlinkedRun::WithoutLink);
+                    assert_eq!(unlinked, UnlinkedRun::Sighted);
                     Vec::new()
                 }
             };
@@ -1964,6 +1971,278 @@ mod tests {
             .expect("fits");
             assert_eq!(account.units().len(), units, "{estimates:?}");
             assert_eq!(account.estimates(), estimates);
+        }
+    }
+
+    #[test]
+    fn the_parts_of_outcomes_are_ordered_as_the_output_lists_them() {
+        let listed = OutcomePart::ALL;
+        assert!(
+            listed.windows(2).all(|pair| pair[0] < pair[1]),
+            "{listed:?}"
+        );
+    }
+
+    // ---- the two accounts name the same runs ------------------------------------
+
+    /// Where a run stands by its link, in no word of either account: the one
+    /// value the two partitions are compared by. Each of the three functions
+    /// below reads one type, so a change of those types changes them alone.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Place {
+        /// One or more counted links.
+        Linked,
+        /// No counted link, and a commit sighting of the session is kept.
+        Sighted,
+        /// No counted link, and no commit sighting of the session is kept.
+        NotObserved,
+    }
+
+    fn place_of_run_part(part: RunPart) -> Place {
+        match part {
+            RunPart::WithLink => Place::Linked,
+            RunPart::Unlinked(UnlinkedRun::Sighted) => Place::Sighted,
+            RunPart::Unlinked(UnlinkedRun::NotObserved) => Place::NotObserved,
+        }
+    }
+
+    fn place_of_outcome_part(part: OutcomePart) -> Place {
+        match part {
+            OutcomePart::State(_) | OutcomePart::Mixed => Place::Linked,
+            OutcomePart::Unlinked(UnlinkedRun::Sighted) => Place::Sighted,
+            OutcomePart::Unlinked(UnlinkedRun::NotObserved) => Place::NotObserved,
+        }
+    }
+
+    fn place_of_outcome(outcome: RunOutcome<'_>) -> Place {
+        match outcome {
+            RunOutcome::Linked(_) => Place::Linked,
+            RunOutcome::Unlinked(UnlinkedRun::Sighted) => Place::Sighted,
+            RunOutcome::Unlinked(UnlinkedRun::NotObserved) => Place::NotObserved,
+        }
+    }
+
+    /// One ledger of eight runs, one call each, and what the hook kept:
+    ///
+    /// | run | what the ledger holds of it |
+    /// |-----|-----------------------------|
+    /// | s1 | a record: a link whatever the switch |
+    /// | s2 | only an estimate: a link only when estimates count |
+    /// | s3 | no claim, and an agent of its session with a record: sighted, no link |
+    /// | s4 | nothing: no sighting of its session |
+    /// | s5 | no claim, and a correction that says it made what s6 only names |
+    /// | s6 | an estimate of a commit a correction gives to s5 |
+    /// | s7, s8 | an estimate of one commit each: the claim is shared |
+    struct EveryPlace {
+        calls: Calls,
+        sightings: KeptSightings,
+        corrections: Corrections,
+    }
+
+    fn every_place() -> EveryPlace {
+        let calls = ledger(&[
+            ("s1", RunRef::Main),
+            ("s2", RunRef::Main),
+            ("s3", RunRef::Main),
+            ("s4", RunRef::Main),
+            ("s5", RunRef::Main),
+            ("s6", RunRef::Main),
+            ("s7", RunRef::Main),
+            ("s8", RunRef::Main),
+        ]);
+        let sightings = kept_sightings(vec![
+            record(3, &seen("s1"), "t1"),
+            estimate(4, &seen("s2"), "t2"),
+            // The agent a1 of s3 has no call in the ledger: s3's main run has no
+            // claim, and the hook was seen in its session.
+            record(5, &seen_agent("s3", "a1"), "t3"),
+            estimate(7, &seen("s6"), "t4"),
+            estimate(8, &seen("s7"), "t5"),
+            estimate(8, &seen("s8"), "t6"),
+        ]);
+        let correction = Correction::new(
+            commit(7),
+            None,
+            seen("s5"),
+            Says::Made,
+            Timestamp::from_unix_nanos(1),
+        );
+        let corrections = Corrections::new(vec![KeptCorrection::new(
+            CorrectionKey::from_sha256(&[1; 32]),
+            correction,
+        )])
+        .expect("one chain");
+        EveryPlace {
+            calls,
+            sightings,
+            corrections,
+        }
+    }
+
+    fn reachable_under(estimates: EvidencePolicy) -> Definition {
+        Definition::new(
+            reference("1"),
+            estimates,
+            vec![Rule::new(
+                Condition::Reachable(RefTarget::Exact(main_ref())),
+                OutcomeState::Yield,
+            )],
+            OutcomeState::Pending,
+        )
+        .expect("rows")
+    }
+
+    /// The account of the links and the account of the outcomes of one ledger,
+    /// one range and one switch of estimates.
+    fn both_accounts(
+        fixture: &EveryPlace,
+        estimates: EvidencePolicy,
+        range: Option<&SessionId>,
+    ) -> (LinkAccount, OutcomeAccount) {
+        let links = LinkAccount::of(
+            fixture.calls.clone(),
+            &fixture.sightings,
+            &fixture.corrections,
+            estimates,
+            range,
+            &Pricing::NoTable,
+        )
+        .expect("fits");
+        let outcomes = OutcomeAccount::of(
+            fixture.calls.clone(),
+            &fixture.sightings,
+            &fixture.corrections,
+            &reachable_under(estimates),
+            range,
+            &Pricing::NoTable,
+            Timestamp::from_unix_nanos(9),
+            present,
+            |_, _| Answer::Holds(Strength::Record),
+        )
+        .expect("fits");
+        (links, outcomes)
+    }
+
+    /// The sessions of the runs in each place; every run here is a main run.
+    fn by_place(runs: impl IntoIterator<Item = (Run, Place)>) -> BTreeMap<Place, BTreeSet<String>> {
+        let mut found: BTreeMap<Place, BTreeSet<String>> = BTreeMap::new();
+        for (run, place) in runs {
+            found
+                .entry(place)
+                .or_default()
+                .insert(run.session().as_str().to_owned());
+        }
+        found
+    }
+
+    /// The runs of the range in each place, as the links, the split of the
+    /// outcomes and the outcome of each call say it: the three are one answer.
+    fn places_of_both(
+        links: &LinkAccount,
+        outcomes: &OutcomeAccount,
+        what: &str,
+    ) -> BTreeMap<Place, BTreeSet<String>> {
+        let of_links = by_place(
+            links
+                .runs()
+                .runs()
+                .map(|(run, part, _)| (run.clone(), place_of_run_part(part))),
+        );
+        let of_split = by_place(
+            outcomes
+                .runs()
+                .runs()
+                .map(|(run, part, _)| (run.clone(), place_of_outcome_part(part))),
+        );
+        let of_calls = by_place(outcomes.range_calls().iter().map(|call| {
+            (
+                call.in_run(),
+                place_of_outcome(outcomes.outcome_of_call(call)),
+            )
+        }));
+        assert_eq!(of_links, of_split, "{what}: the split of the outcomes");
+        assert_eq!(of_links, of_calls, "{what}: the outcome of each call");
+        for (run, part, _) in links.runs().runs() {
+            let in_outcomes = outcomes.part_of(run).expect("a run of the range");
+            assert_eq!(
+                place_of_run_part(part),
+                place_of_outcome_part(in_outcomes),
+                "{what}: {run:?}"
+            );
+            assert_eq!(links.run_part(run), Some(part), "{what}: {run:?}");
+        }
+        of_links
+    }
+
+    #[test]
+    fn the_runs_without_a_link_are_the_runs_no_link_of_outcomes_under_one_switch() {
+        let fixture = every_place();
+        let known = |places: &BTreeMap<Place, BTreeSet<String>>, wanted: &[(&str, Place)]| {
+            for (session, place) in wanted {
+                assert!(
+                    places
+                        .get(place)
+                        .is_some_and(|runs| runs.contains(*session)),
+                    "{session} is not {place:?} in {places:?}"
+                );
+            }
+        };
+        let mut whole = BTreeMap::new();
+        for estimates in [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates] {
+            let (links, outcomes) = both_accounts(&fixture, estimates, None);
+            let places = places_of_both(&links, &outcomes, &format!("{estimates:?}"));
+            // Every place has a run, so that no equality above holds of nothing.
+            for place in [Place::Linked, Place::Sighted, Place::NotObserved] {
+                assert!(places.contains_key(&place), "{estimates:?}: {place:?}");
+            }
+            let sure: &[(&str, Place)] = match estimates {
+                EvidencePolicy::RecordsOnly => &[
+                    ("s1", Place::Linked),
+                    ("s2", Place::Sighted),
+                    ("s3", Place::Sighted),
+                    ("s4", Place::NotObserved),
+                    ("s7", Place::Sighted),
+                    ("s8", Place::Sighted),
+                ],
+                EvidencePolicy::WithEstimates => &[
+                    ("s1", Place::Linked),
+                    ("s2", Place::Linked),
+                    ("s3", Place::Sighted),
+                    ("s4", Place::NotObserved),
+                    ("s5", Place::Linked),
+                    ("s6", Place::Sighted),
+                    ("s7", Place::Sighted),
+                    ("s8", Place::Sighted),
+                ],
+            };
+            known(&places, sure);
+            whole.insert(format!("{estimates:?}"), places);
+        }
+        // The one case that differs across switches, and why: a run linked only
+        // by an estimate has no link, and a commit sighting of its session, when
+        // estimates do not count, and a link when they do. In both accounts.
+        assert_ne!(whole["RecordsOnly"], whole["WithEstimates"]);
+
+        // Each range of one session is told by the sightings of the whole ledger,
+        // and the two accounts name the same run in it.
+        for estimates in [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates] {
+            for text in ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"] {
+                let session = SessionId::try_from(text).expect("valid");
+                let (links, outcomes) = both_accounts(&fixture, estimates, Some(&session));
+                let alone = places_of_both(&links, &outcomes, &format!("{estimates:?} {text}"));
+                let in_whole = &whole[&format!("{estimates:?}")];
+                let wanted = in_whole
+                    .iter()
+                    .filter(|(_, runs)| runs.contains(text))
+                    .map(|(place, _)| *place)
+                    .collect::<Vec<_>>();
+                assert_eq!(wanted.len(), 1, "{estimates:?} {text}");
+                assert_eq!(
+                    alone,
+                    BTreeMap::from([(wanted[0], BTreeSet::from([text.to_owned()]))]),
+                    "{estimates:?} {text}"
+                );
+            }
         }
     }
 }
