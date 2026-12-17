@@ -37,6 +37,12 @@ use tokenprobe::infra::fact_store::files::FileLedger;
 use tokenprobe::infra::ledger::open;
 use tokenprobe::infra::rfc3339::{parse_time, time_text};
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod members;
+
 /// The two sessions of the fixture `two_sessions`, each with a main run and one
 /// agent.
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
@@ -1164,6 +1170,64 @@ fn part(session_text: &str, kind: &str, id: &str, part: &str) -> (String, String
         id.to_owned(),
         part.to_owned(),
     )
+}
+
+/// The member `name` of the document in `stdout`, as the text the program wrote.
+fn raw_member(stdout: &str, name: &str) -> String {
+    let document: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(stdout).expect("a document of members");
+    document[name].get().to_owned()
+}
+
+/// The word `"part":"…"` of the text of a run of `runs`, which is written after
+/// the run and before its figures.
+fn raw_part_of_run(run: &str) -> &str {
+    assert!(run.starts_with(r#"{"session":""#), "{run}");
+    let (_, after) = run
+        .split_once(r#"},"part":""#)
+        .unwrap_or_else(|| panic!("a run has a part after its run: {run}"));
+    let (word, rest) = after.split_once('"').expect("a word ends");
+    assert!(rest.starts_with(r#","calls":"#), "{run}");
+    word
+}
+
+/// A ledger where the hook was seen in session A only: A's main run made a
+/// commit, its agent made none, and no commit was seen in session B.
+fn seen_in_a_only(name: &str) -> PathBuf {
+    let ledger = imported(name, "two_sessions");
+    Hook::at(&ledger).keep(call(
+        &named(SESSION_A, None),
+        "toolu_a1",
+        &['1'],
+        adding(vec![made('1')]),
+    ));
+    ledger
+}
+
+#[test]
+fn the_parts_and_the_part_of_each_run_are_written_in_this_order_and_these_words() {
+    let ledger = seen_in_a_only("parts_raw");
+    let stdout = in_ledger(&ledger, true, &["links"]).stdout;
+    // The members of `parts`, in the order written, and no other.
+    let parts = raw_member(&stdout, "parts");
+    members::assert_members_are(&parts, &["with_link", "without_link", "not_observed"]);
+    // The part of each run is one of the three words, written after the run
+    // and before its figures, for a run with a link, one the hook was seen with
+    // that made none, and runs the hook was never seen with.
+    let doc = links(&ledger, &[]);
+    let written: Vec<String> = raw_items(&stdout, "runs")
+        .iter()
+        .map(|run| raw_part_of_run(run).to_owned())
+        .collect();
+    let expected = vec![
+        part(SESSION_A, "main", "", "with_link"),
+        part(SESSION_A, "agent", AGENT_A, "without_link"),
+        part(SESSION_B, "main", "", "not_observed"),
+        part(SESSION_B, "agent", AGENT_B, "not_observed"),
+    ];
+    assert_eq!(parts_of(&doc), expected);
+    let words: Vec<String> = expected.into_iter().map(|found| found.3).collect();
+    assert_eq!(written, words);
 }
 
 #[test]

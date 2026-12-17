@@ -1826,6 +1826,174 @@ fn a_run_with_no_link_and_a_run_not_observed_say_so_and_name_no_commit() {
     }
 }
 
+// ---- the places of a run by its link, in the words of each document -----------------
+
+/// The word `"part":"…"` of the text of a run of `runs`, written after the run
+/// and before its figures.
+fn raw_part_of_run(run: &str) -> &str {
+    assert!(run.starts_with(r#"{"session":""#), "{run}");
+    let (_, after) = run
+        .split_once(r#"},"part":""#)
+        .unwrap_or_else(|| panic!("a run has a part after its run: {run}"));
+    let (word, rest) = after.split_once('"').expect("a word ends");
+    assert!(rest.starts_with(r#","calls":"#), "{run}");
+    word
+}
+
+/// `outcomes --rules-template conventional`, as the text the program wrote.
+fn judged_text(ledger: &Path, repo: &Repo) -> String {
+    let run = in_ledger(
+        ledger,
+        true,
+        &[
+            "outcomes",
+            "--template",
+            "default-branch",
+            "--repository",
+            text_of(&repo.dir),
+            "--rules-template",
+            "conventional",
+        ],
+    );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    run.stdout
+}
+
+#[test]
+fn the_parts_of_outcomes_are_written_in_this_order_and_these_words() {
+    let (ledger, repo) = seen_in_a_only("parts_raw");
+    let stdout = judged_text(&ledger, &repo);
+    let doc: Value = serde_json::from_str(&stdout).expect("one JSON document");
+    let top: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(&stdout).expect("a document of members");
+    // The seven parts, in the order written, and no other.
+    members::assert_members_are(top["parts"].get(), &PARTS);
+    // The calls of each kind are in the same parts in the same order.
+    let kinds: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(top["kinds"].get()).expect("members");
+    let by_kind: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(kinds["calls_by_kind"].get()).expect("one member of each kind");
+    assert!(!by_kind.is_empty());
+    for (kind, parts) in &by_kind {
+        members::assert_members_are(parts.get(), &PARTS);
+        assert!(!kind.is_empty());
+    }
+    // The part of each run is written as one of them, after the run and before
+    // its figures: a run with a link, a run the hook was seen with that made
+    // none, and runs the hook was never seen with.
+    let runs: Vec<Box<RawValue>> = serde_json::from_str(top["runs"].get()).expect("a list");
+    let written: Vec<&str> = runs.iter().map(|run| raw_part_of_run(run.get())).collect();
+    assert_eq!(
+        written,
+        ["yield", "no_link", "not_observed", "not_observed"]
+    );
+    assert_eq!(part_of(&doc, SESSION_A, None), "yield");
+    assert_eq!(part_of(&doc, SESSION_A, Some(AGENT_A)), "no_link");
+    assert_eq!(part_of(&doc, SESSION_B, None), "not_observed");
+    assert_eq!(part_of(&doc, SESSION_B, Some(AGENT_B)), "not_observed");
+}
+
+#[test]
+fn the_outcome_of_a_line_is_written_with_these_bytes_in_each_place() {
+    let (ledger, repo) = seen_in_a_only("outcome_raw");
+    let run = sorted_run(&ledger, &repo, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let linked = format!(
+        r#""outcome":{{"part":"yield","links":{{"kind":"linked","commits":["{}"]}}}}"#,
+        repo.on_main
+    );
+    let no_link = r#""outcome":{"part":"no_link","links":{"kind":"no_link"}}"#;
+    let not_observed = r#""outcome":{"part":"not_observed","links":{"kind":"not_observed"}}"#;
+    let mut seen_by_text: BTreeSet<&str> = BTreeSet::new();
+    for line in run.stdout.lines() {
+        let value: Value = serde_json::from_str(line).expect("a line is one JSON value");
+        if value["kind"] != "sorted_entry" {
+            continue;
+        }
+        let expected: &str = match (value["session"].as_str(), value["run"]["kind"].as_str()) {
+            (Some(SESSION_A), Some("main")) => &linked,
+            (Some(SESSION_A), Some("agent")) => no_link,
+            (Some(SESSION_B), _) => not_observed,
+            other => panic!("a run of the ledger is not {other:?}"),
+        };
+        assert!(line.contains(expected), "{expected} is not in {line}");
+        seen_by_text.insert(expected);
+    }
+    assert_eq!(seen_by_text.len(), 3);
+}
+
+/// The word of the part of a run in a document of `outcomes` and of its lines
+/// for the place `links` writes as `with_link`, `without_link` and
+/// `not_observed`: the three places a run is in by its link, as the three
+/// documents write them.
+const PLACES: [(&str, &str); 3] = [
+    ("with_link", "linked"),
+    ("without_link", "no_link"),
+    ("not_observed", "not_observed"),
+];
+
+/// Whether the part `part` of `outcomes` is in the place whose kind of links is
+/// `kind`: any state or `mixed` is a run with a link.
+fn part_is_in_place(part: &str, kind: &str) -> bool {
+    if kind == "linked" {
+        part != "no_link" && part != "not_observed"
+    } else {
+        part == kind
+    }
+}
+
+#[test]
+fn links_outcomes_and_the_sorted_entries_name_the_same_runs_in_each_place_under_one_switch() {
+    let (ledger, repo) = seen_in_a_only("same_runs");
+    let run_names = |list: &[Value], word: &dyn Fn(&Value) -> bool| -> BTreeSet<String> {
+        list.iter()
+            .filter(|found| word(found))
+            .map(|found| run_name(&found["session"], &found["run"]))
+            .collect()
+    };
+    for session in [None, Some(SESSION_A), Some(SESSION_B)] {
+        let further: Vec<&str> =
+            session.map_or_else(Vec::new, |session| vec!["--session", session]);
+        let mut arguments = vec!["links"];
+        arguments.extend_from_slice(&further);
+        let links = document(&in_ledger(&ledger, true, &arguments));
+        let of_links = links["runs"].as_array().expect("runs").clone();
+        let summary = judged(&ledger, &repo, &further);
+        let of_outcomes = summary["runs"].as_array().expect("runs").clone();
+        let (_, entries, _) = sorted_lines(&sorted_run(&ledger, &repo, &further));
+        let all = run_names(&of_links, &|_| true);
+        assert!(!all.is_empty(), "{session:?}");
+        let mut covered = BTreeSet::new();
+        for (in_links, kind) in PLACES {
+            let named_by_links = run_names(&of_links, &|found| found["part"] == in_links);
+            let named_by_outcomes = run_names(&of_outcomes, &|found| {
+                part_is_in_place(found["part"].as_str().expect("a part"), kind)
+            });
+            let named_by_kind =
+                run_names(&entries, &|found| found["outcome"]["links"]["kind"] == kind);
+            let named_by_part = run_names(&entries, &|found| {
+                part_is_in_place(found["outcome"]["part"].as_str().expect("a part"), kind)
+            });
+            let what = format!("{session:?}: {in_links} of `links`, {kind} of `outcomes`");
+            assert_eq!(named_by_links, named_by_outcomes, "{what}");
+            assert_eq!(
+                named_by_links, named_by_kind,
+                "{what}: the kind of the links"
+            );
+            assert_eq!(
+                named_by_links, named_by_part,
+                "{what}: the part of the line"
+            );
+            if session.is_none() {
+                assert!(!named_by_links.is_empty(), "{what}");
+            }
+            covered.extend(named_by_links);
+        }
+        // Every run is in one of the three places.
+        assert_eq!(covered, all, "{session:?}");
+    }
+}
+
 #[test]
 fn the_header_says_how_the_commits_of_a_run_add_up() {
     let (ledger, repo) = seen_in_a_only("sorted_links_header");

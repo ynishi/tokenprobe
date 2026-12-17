@@ -1,6 +1,8 @@
 //! The members of the lines of a call as the documents write them, for the
 //! test targets that read those lines: `export.rs` (`export --format json`),
 //! `sorted.rs` (`classes --sorted`) and `outcomes.rs` (`outcomes --sorted`).
+//! `links.rs` uses the check of the members of an object for the parts of
+//! `links`.
 //! Each name is written once, in its group: the five runs of members both
 //! lines share (identity, origin, prompt, presence, measures) and the members
 //! one line has of its own. The order of a line is written as an order of
