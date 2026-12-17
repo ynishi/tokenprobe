@@ -82,11 +82,10 @@
 //!   [`CallCost`] says (`CallCostOutput`), with the table of every computed
 //!   cost or reason, in the form `TableRefOutput` writes. The location of the
 //!   ledger is written as the rule that decided it and never as a path.
-//! - The time of a call is written by one function, `time_observed`, in an
-//!   export and in the sorted entries alike: RFC 3339 in UTC through
-//!   [`tokenprobe::infra::rfc3339::time_text`], with the sentence of
-//!   `Conventions` in the header, so the two documents write the same text for
-//!   the same call.
+//! - A time is written by one value, `Moment`, in every document: RFC 3339 in
+//!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
+//!   states the form does so with `TimeConvention`. A call's time that may be
+//!   absent is `time_observed`, an `Observed<Moment>`.
 
 mod classes;
 mod correct;
@@ -131,9 +130,10 @@ pub(crate) use measure::MeasureOutput;
 pub(crate) use outcomes::OutcomesOutput;
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
 
-/// The version of every document that has not a version of its own: `classes`,
-/// `outcomes` and `links` are version 2 (each in its own module), the export
-/// is version 2 too (`EXPORT_VERSION`), and the sorted entries have theirs.
+/// The version of every document that has not a version of its own: `classes`
+/// and `outcomes` are version 2, `links` is version 3, `correct` version 2 (each
+/// its own constant), the export is version 2 too (`EXPORT_VERSION`), and the
+/// sorted entries have theirs.
 const VERSION: u8 = 1;
 
 /// The sentence every report carries about cost.
@@ -1481,14 +1481,31 @@ struct LedgerRule {
     from: Source,
 }
 
+/// What a document says of every time it writes. The wire name `time` and its
+/// sentence are written here and nowhere else.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct TimeConvention {
+    time: &'static str,
+}
+
+impl TimeConvention {
+    /// The statement of the form of a time.
+    fn new() -> Self {
+        Self {
+            time: TIME_CONVENTION,
+        }
+    }
+}
+
 /// What the tokens and the time of every call mean: the conventions an export's
 /// header states, and the sorted entries' header states as well (flattened into
-/// theirs). The names `input` and `time` and their sentences are written here
-/// and nowhere else.
+/// theirs). The name `input` and its sentence are written here; the `time`
+/// member is [`TimeConvention`]'s.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Conventions {
     input: &'static str,
-    time: &'static str,
+    #[serde(flatten)]
+    times: TimeConvention,
 }
 
 impl Conventions {
@@ -1496,7 +1513,7 @@ impl Conventions {
     fn of_calls() -> Self {
         Self {
             input: INPUT_CONVENTION,
-            time: TIME_CONVENTION,
+            times: TimeConvention::new(),
         }
     }
 }
@@ -1564,9 +1581,34 @@ impl<T> Observed<T> {
 
 /// The time of a call as the lines of a call write it, in an export and in the
 /// sorted entries: RFC 3339 in UTC, or why it is absent. The form is the one the
-/// header's `conventions.time` says ([`Conventions`]).
-fn time_observed(time: &Measured<Timestamp>) -> Observed<String> {
-    Observed::from_measured(time, |at| time_text(*at))
+/// header's `conventions.time` says ([`TimeConvention`]).
+fn time_observed(time: &Measured<Timestamp>) -> Observed<Moment> {
+    Observed::from_measured(time, |at| Moment::of(*at))
+}
+
+/// A moment as every document of this program writes it: RFC 3339 in UTC, the
+/// form [`TimeConvention`] states. The one place in the CLI that turns a time
+/// into text; a time member of a document has this type and no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment(Timestamp);
+
+impl Moment {
+    /// The moment `at`.
+    fn of(at: Timestamp) -> Self {
+        Self(at)
+    }
+}
+
+impl std::fmt::Display for Moment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&time_text(self.0))
+    }
+}
+
+impl Serialize for Moment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// What a table made of a call, as the core's [`CallCost`] says it: `state`
@@ -1654,7 +1696,7 @@ pub(crate) struct ExportCall {
     session: String,
     run: RunName,
     model: String,
-    occurred_at: Observed<String>,
+    occurred_at: Observed<Moment>,
     prompt: Observed<String>,
     presence: PresenceName,
     tokens: Observed<TokenValue>,
@@ -3125,7 +3167,9 @@ open connections: cut short";
             session: "s1".to_owned(),
             run: main_run(),
             model: "example-model-small".to_owned(),
-            occurred_at: present("2026-01-01T00:00:00Z".to_owned()),
+            occurred_at: present(Moment::of(Timestamp::from_unix_nanos(
+                1_767_225_600_000_000_000,
+            ))),
             prompt: present("p1".to_owned()),
             presence: PresenceName(Presence::Both),
             tokens: Observed {
@@ -3288,13 +3332,47 @@ open connections: cut short";
         let line =
             |nanos| ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line");
         assert_eq!(
-            line(1_767_225_600_000_000_001).occurred_at.value.as_deref(),
+            line(1_767_225_600_000_000_001)
+                .occurred_at
+                .value
+                .map(|moment| moment.to_string())
+                .as_deref(),
             Some("2026-01-01T00:00:00.000000001Z")
         );
         assert_eq!(
-            line(1_767_225_600_000_000_000).occurred_at.value.as_deref(),
+            line(1_767_225_600_000_000_000)
+                .occurred_at
+                .value
+                .map(|moment| moment.to_string())
+                .as_deref(),
             Some("2026-01-01T00:00:00Z")
         );
+    }
+
+    #[test]
+    fn a_moment_is_written_as_time_text_writes_it() {
+        for (nanos, text) in [
+            (1_700_000_000_000_000_000, "2023-11-14T22:13:20Z"),
+            (1_700_000_000_000_000_001, "2023-11-14T22:13:20.000000001Z"),
+            (1_700_000_000_500_000_000, "2023-11-14T22:13:20.5Z"),
+            (-1, "1969-12-31T23:59:59.999999999Z"),
+        ] {
+            let at = Timestamp::from_unix_nanos(nanos);
+            assert_eq!(time_text(at), text);
+            assert_eq!(Moment::of(at).to_string(), time_text(at));
+            assert_eq!(
+                serde_json::to_string(&Moment::of(at)).expect("serializes"),
+                serde_json::to_string(&time_text(at)).expect("serializes")
+            );
+        }
+    }
+
+    #[test]
+    fn a_time_convention_is_the_time_of_the_export_header() {
+        let convention = serde_json::to_value(TimeConvention::new()).expect("serializes");
+        let conventions = serde_json::to_value(Conventions::of_calls()).expect("serializes");
+        assert_eq!(convention["time"], conventions["time"]);
+        assert_eq!(convention.as_object().expect("an object").len(), 1);
     }
 
     #[test]

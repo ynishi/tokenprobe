@@ -28,14 +28,14 @@ use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::label::KeptLabel;
 use tokenprobe::domain::outcome::{OutcomePart, OutcomeState};
 use tokenprobe::domain::totals::TotalsError;
-use tokenprobe::infra::rfc3339::{date_text, time_text};
+use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
 use super::links::ScopeOutput;
 use super::outcomes::part_label;
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, KindSourceOutput, Location, NOTICE, RunName,
-    Unreadable, VERSION, ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, KindSourceOutput, Location, Moment, NOTICE,
+    RunName, Unreadable, VERSION, ledger_line,
 };
 
 /// What names the rules (REQ-23).
@@ -284,7 +284,7 @@ struct LabelHeld {
     session: String,
     label: String,
     follows: Option<String>,
-    made_at: String,
+    made_at: Moment,
 }
 
 impl LabelHeld {
@@ -295,7 +295,7 @@ impl LabelHeld {
             session: label.session().as_str().to_owned(),
             label: label.text().as_str().to_owned(),
             follows: label.after().map(|key| key.to_hex()),
-            made_at: time_text(label.made_at()),
+            made_at: Moment::of(label.made_at()),
         }
     }
 }

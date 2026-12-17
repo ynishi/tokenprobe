@@ -12,13 +12,18 @@
 //! What this module adds to the rules of [`super`]: it decides nothing. Which
 //! of the two the outcome was is the core's, and the correction is written as
 //! the core says it, with the key and the time the ledger holds, which for an
-//! `already` is those of the correction that was kept first.
+//! `already` is those of the correction that was kept first. The time is a
+//! `Moment`, stated by `conventions.time`.
 
 use serde::Serialize;
 use tokenprobe::app::correction::CorrectOutcome;
 
 use super::links::CorrectionOutput;
-use super::{Location, VERSION, ledger_line};
+use super::{Location, TimeConvention, ledger_line};
+
+/// The version of the document of `correct`: 2, since `made_at` of the
+/// correction is RFC 3339 in UTC and no longer nanoseconds (ADR-92).
+const CORRECT_VERSION: u8 = 2;
 
 /// The result of `correct`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -26,6 +31,7 @@ pub(crate) struct CorrectOutput {
     v: u8,
     ledger: Location,
     kept: &'static str,
+    conventions: TimeConvention,
     correction: CorrectionOutput,
     /// Whether the text says the correction was kept before, from the same
     /// value as `kept`.
@@ -41,9 +47,10 @@ impl CorrectOutput {
             CorrectOutcome::AlreadyKept(kept) => ("already", true, kept),
         };
         Self {
-            v: VERSION,
+            v: CORRECT_VERSION,
             ledger: location,
             kept,
+            conventions: TimeConvention::new(),
             correction: CorrectionOutput::of(correction),
             already,
         }
@@ -60,7 +67,7 @@ impl CorrectOutput {
         [
             ledger_line(&self.ledger),
             format!("{label}: {}", self.correction.sentence()),
-            format!("made at: {}", self.correction.time()),
+            format!("made at: {}", self.correction.made_at()),
         ]
         .join("\n")
     }

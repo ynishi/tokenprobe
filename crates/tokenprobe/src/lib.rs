@@ -730,8 +730,9 @@
 //! `report`, and the other forms are below:
 //!
 //! ```text
-//! {"v":2,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//! {"v":3,"ledger":{"path":"ledger","from":"argument"},"session":null,
 //!  "evidence":"records_only",
+//!  "conventions":{"time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},
 //!  "share":{"commits":2,
 //!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2},"by_correction":0},
 //!           "estimate":{"count":0,"ratio":{"numerator":0,"denominator":2},"by_correction":0},
@@ -769,7 +770,7 @@
 //! <claim>      = {"sighting":<sighting>,"evidence":"named_and_added","strength":"record",
 //!                 "entries":[{"journal":"<64 hex digits>","place":4}],"differing":[]}
 //! <sighting>   = {"session":"…","call":"toolu_01"}
-//!              | {"session":"…","run":{"kind":"main"},"seen_at":"1767225600000000000"}
+//!              | {"session":"…","run":{"kind":"main"},"seen_at":"2026-01-01T00:00:00Z"}
 //! <run claims> = {"session":"…","run":{"kind":"main"},"claims":[<claim>, …]}
 //! <now>        = {"state":"stands","commit":"<40 hex digits>","through":[<replacement>, …]}
 //!              | {"state":"forked","at":"…","afters":["…","…"],"through":[…]}
@@ -779,7 +780,7 @@
 //! <correction> = {"key":"<64 hex digits>","after":"<64 hex digits>" | null,
 //!                 "commit":"<40 hex digits>","session":"…",
 //!                 "run":{"kind":"main"} | {"kind":"agent","id":"…"},
-//!                 "says":"made" | "not_made","made_at":"1767225600000000000"}
+//!                 "says":"made" | "not_made","made_at":"2026-01-01T00:00:00Z"}
 //! <rule item>  = what the rule judged, as the item of `links` or of `unlinked` it
 //!                would be, without `commit`, `corrections`, `correction`,
 //!                `replaced` and `now`: for a link `made_by`, `run`, `evidence`,
@@ -792,20 +793,21 @@
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the document, 2 (see Compatibility) |
+//! | `v` | the version of the document, 3 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
 //! | `evidence` | what the links, the share, where replacements lead and the parts all counted: `records_only`, or `with_estimates` when `--estimates` was given. It is the one place that says it |
+//! | `conventions` | what the times mean: `time` says how a time is written, the sentence of the header of `export` and of the sorted entries |
 //! | `share` | over the commits that sightings claim, each commit once (ADR-73), each counted by what decides it after the corrections: `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count`, a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0, and `by_correction`, how many of the part's commits a correction decided (a commit a correction left the rule's link of, checked, is not among them). Where the rule's link is an estimate, a `made` that names the same run counts by the policy: with `--estimates` it checks the rule's link (not counted here), by default the rule's estimate does not count and the correction decides the commit (`correction_not_counted`, counted here). Under `records_only` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes`, and a correction of a commit no sighting claims is in no part and is in `corrections_of_unclaimed_commits` |
 //! | `links` | each commit linked to a run, in the order of the commits: its `commit` (40 hexadecimal digits), `made_by`, the `run`, the `evidence` and `strength` the link rests on, the `claims` of that run on it, the `corrections` of the commit, the `correction` that decided or checked it, what it `replaced`, and `now` |
 //! | `made_by` | what the link was drawn from: `sightings` for a link the rule made, whether or not a correction checked it, and `correction` for a link a correction made. Its values may grow (a link of another origin has another value), and a reader that does not know a value reads the link as not drawn from a sighting (see Compatibility) |
 //! | `run` | the run: whether the ledger has calls of it (`in_ledger`), its `session` and its place: `kind` (`main` or `agent`) and, for an agent, its `id` and, when `in_ledger`, its `parent`. A run the ledger has no calls of is a link kept and told apart (ADR-65), and counted in `linked_without_calls`; it has no `parent`, which the hook does not carry |
 //! | `evidence` (of a link or a claim) | `named_and_added` (named in the output and added to a journal), `named_only`, `added_only` (added, not named) or `added_in_failed_call`; its `strength` is `record` for `named_and_added` and `estimate` for the others. A link rests on the strongest of its claims. A link a correction made has the `evidence` `correction`, and its `strength` is `estimate`: a correction is made after the work (REQ-11) |
-//! | `claims` of a link | every claim of the run on the commit, in the order of the sightings: the `sighting` that made it (by its call, or, when the hook gave no id of the call, by the run and the time it was seen), its `evidence` and `strength`, the `entries` it rests on (the journal by the digest of its worktree's path, never the path, and the place of the entry), and `differing`: the fields (`run`, `call`, `end`, `span`) in which a later sighting of the same call differed from the first, `[]` when none did (ADR-43). A link a correction made has `[]`, a correction being no claim; the claims of the rule are in `replaced` |
+//! | `claims` of a link | every claim of the run on the commit, in the order of the sightings: the `sighting` that made it (by its call, or, when the hook gave no id of the call, by the run and the time it was seen, RFC 3339 in UTC), its `evidence` and `strength`, the `entries` it rests on (the journal by the digest of its worktree's path, never the path, and the place of the entry), and `differing`: the fields (`run`, `call`, `end`, `span`) in which a later sighting of the same call differed from the first, `[]` when none did (ADR-43). A link a correction made has `[]`, a correction being no claim; the claims of the rule are in `replaced` |
 //! | `unlinked` | each commit that is not linked, with its `reason` and, in `claims`, the claims of each run on it, run by run (`run claims`: the `session` and `run` the hook named, `kind` and, for an agent, `id`, and its `claims`, as above). A claim that only names the commit is among them, with its evidence. When a correction decided the commit, `claims` are those of the rule's judgement it replaced, and `replaced.claims` says the same |
 //! | `reason` | `correction_run_ambiguous`: the corrections say a run made the commit, and that run matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `correction_not_counted`: they say a run made it, the link would be an estimate and estimates do not count; `run` is the run it would be linked to. When the rule's own link is an estimate to the same run, a `made` of that run is this reason by default and a check of the rule's link with `--estimates`: the policy changes who decides the commit. `removed_by_correction`: they say the run the rule linked it to did not make it, and none says another did; `run` is the run of the link that was removed, and this holds under every policy. `spans_overlap`: an entry that makes the commit is in the spans of two or more calls (ADR-61), and `entries` lists each such entry (its `journal` and `place`) with the `sightings` that hold it, by name; they are the holders of the entry, and not every claimant, which `claims` lists. `several_runs`: two or more runs claim it, whatever the evidence; no more members. `run_ambiguous`: one run claims it and it matches two or more runs of the ledger, which `ledger_runs` lists (`kind`, `id`, `parent`). `estimate_not_counted`: it rests on an estimate and estimates do not count; `run` is the run it would be linked to, written as the `run` of a link is. The reasons are tried in this order, and each means that the ones before it did not hold; the last four mean also that no correction decided the commit |
 //! | `run` of `estimate_not_counted`, `correction_not_counted` and `removed_by_correction`, and of an entry of their `claims` | two runs that are not the same value: the `run` of the reason is the run the commit would be linked to (or was, for `removed_by_correction`), written as the `run` of a link (`in_ledger`, `session`, `kind`, `id`, and `parent` of a run the ledger has), and the `run` of each entry of `claims` is the run the hook named, a `kind` and, for an agent, an `id`, as in `run claims` |
-//! | `corrections` | the corrections of the commit, in the order of their chain, each a `<correction>`: its `key`, the key of the correction it follows (`after`, `null` for the first), the `commit`, the `session` and `run` it speaks of (as a hook names a run), what it `says` (`made` or `not_made`) and `made_at`, in nanoseconds since the Unix epoch, as a text. `[]` when the commit has none. The time is data: it is not the order of the corrections, which is their chain |
+//! | `corrections` | the corrections of the commit, in the order of their chain, each a `<correction>`: its `key`, the key of the correction it follows (`after`, `null` for the first), the `commit`, the `session` and `run` it speaks of (as a hook names a run), what it `says` (`made` or `not_made`) and `made_at`, RFC 3339 in UTC, as `conventions.time` says. `[]` when the commit has none. The time is data: it is not the order of the corrections, which is their chain |
 //! | `correction` | the correction that decided the commit, or checked what the rule said of it, as a `<correction>`; `null` when none did. A correction that says a run made the commit, where the rule links it to that run, checks the rule's link: `made_by` stays `sightings` and the evidence stays what the sightings gave; `correction` says it was checked |
 //! | `replaced` | what the rule had judged and a correction replaced, as the item of `links` or of `unlinked` it was, a `<rule item>`; `null` when no correction replaced a judgement. It is worked out when the ledger is read, so it changes with `--estimates` and with the sightings the ledger receives later |
 //! | `corrections_of_unclaimed_commits` | how many corrections there are of commits no sighting claims. They are in no share (ADR-73). With `--session`, those that name a run of that session |
@@ -1255,8 +1257,8 @@
 //! `src/cli/output/correct.rs`, in the form of `links` for a correction:
 //!
 //! ```text
-//! {"v":1,"ledger":{"path":"ledger","from":"argument"},"kept":"new" | "already",
-//!  "correction":<correction>}
+//! {"v":2,"ledger":{"path":"ledger","from":"argument"},"kept":"new" | "already",
+//!  "conventions":{"time":"RFC 3339 in UTC: …"},"correction":<correction>}
 //! ```
 //!
 //! `kept` is `new` for a correction that was written, and `already` when another
@@ -1806,12 +1808,12 @@
 //! ## Compatibility
 //!
 //! The `v` member of each JSON document is its version: 1, but for the documents
-//! of `classes`, `outcomes`, `links`, `export --format json` and the sorted
-//! entries of `classes` and `outcomes`, whose version is 2. A member may be
-//! added without raising `v` only when a reader that ignores members it does
-//! not know stays correct. A member's meaning or type changes only with `v`
-//! raised. The text output is for a person and carries no such promise: read
-//! the JSON.
+//! of `classes`, `outcomes`, `export --format json`, `correct` and the sorted
+//! entries of `classes` and `outcomes`, whose version is 2, and `links`, whose
+//! version is 3. A member may be added without raising `v` only when a reader
+//! that ignores members it does not know stays correct. A member's meaning or
+//! type changes only with `v` raised. The text output is for a person and
+//! carries no such promise: read the JSON.
 //!
 //! The version of `classes`, `outcomes` and `links` was raised from 1 to 2
 //! because a place was added that the figures of 1 did not have, and a reader of
@@ -1833,6 +1835,12 @@
 //! back, parse the text: the seconds since the epoch times 10^9, plus the
 //! fraction written out to 9 digits. `export --format otel-genai` is not changed:
 //! its times are still the nanoseconds in a string.
+//!
+//! The version of `links` was raised from 2 to 3 and that of `correct` from 1 to
+//! 2 for the reason `export` was: `seen_at` and `made_at` were nanoseconds in a
+//! string and are RFC 3339 in UTC (ADR-92). A reader of the earlier version reads
+//! either string without an error, and only `v` tells them apart. To get the
+//! count back, parse the text.
 //!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
 //! as the stream of `export` is, made of all its lines: its version, 2, is the

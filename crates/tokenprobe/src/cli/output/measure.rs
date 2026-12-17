@@ -21,11 +21,10 @@ use tokenprobe::domain::measure::{
     CostShare, Distrust, MeasureReport, MeasureSet, Offered, TrustBounds, TrustChecks,
 };
 use tokenprobe::domain::reconcile::Ratio;
-use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::outcomes::{DefinitionOutput, estimates_line};
-use super::{DamagedFilesOutput, Location, NOTICE, VERSION, calls_phrase, ledger_line};
+use super::{DamagedFilesOutput, Location, Moment, NOTICE, VERSION, calls_phrase, ledger_line};
 
 /// The result of `measure`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -35,7 +34,7 @@ pub(crate) struct MeasureOutput {
     session: Option<String>,
     definition: DefinitionOutput,
     estimates: &'static str,
-    judged_at: String,
+    judged_at: Moment,
     github: Option<String>,
     bounds: BoundsOutput,
     checks: ChecksOutput,
@@ -397,7 +396,7 @@ impl MeasureOutput {
             session: session.map(|id| id.as_str().to_owned()),
             definition: DefinitionOutput::of(report.definition()),
             estimates: wire_names::estimates_switch(report.estimates()),
-            judged_at: time_text(report.judged_at()),
+            judged_at: Moment::of(report.judged_at()),
             github: github.map(str::to_owned),
             bounds: BoundsOutput {
                 version: bounds.version(),

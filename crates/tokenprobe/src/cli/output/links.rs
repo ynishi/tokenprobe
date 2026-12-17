@@ -49,6 +49,8 @@
 //! - The `strength` of a claim is the strength of its evidence alone, before the
 //!   spans are compared: that an entry is held by another call's span too is
 //!   said by the reason `spans_overlap`, and not by the `strength` of a claim.
+//! - Every time is a `Moment` (`seen_at`, `made_at`), the form
+//!   `conventions.time` states.
 //! - A name of a kind is the one `wire_names` gives it, and what the text says
 //!   of a kind is a label that is an exhaustive match, so a kind the core adds
 //!   does not compile until it has one.
@@ -74,18 +76,19 @@ use tokenprobe::domain::nonempty::NonEmpty;
 use tokenprobe::domain::observation::{Run, RunRef, SeenPlace, SeenRun};
 use tokenprobe::domain::reconcile::Ratio;
 use tokenprobe::domain::totals::{ScopeView, TotalsError};
-use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Figures, FindingsOutput, Location, NOTICE,
-    ParentName, RatioOutput, RunName, Unreadable, figure_lines, ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, Figures, FindingsOutput, Location, Moment,
+    NOTICE, ParentName, RatioOutput, RunName, TimeConvention, Unreadable, figure_lines,
+    ledger_line,
 };
 
-/// The version of the document of `links`: 2, since the part of a run may be
+/// The version of the document of `links`: 3, since the part of a run may be
 /// `not_observed`, and `without_link` no longer holds a run of a session the
-/// ledger holds no commit sighting of (ADR-89).
-const LINKS_VERSION: u8 = 2;
+/// ledger holds no commit sighting of (ADR-89), and since `seen_at` and
+/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92).
+const LINKS_VERSION: u8 = 3;
 
 /// The result of `links`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -94,6 +97,7 @@ pub(crate) struct LinksOutput {
     ledger: Location,
     session: Option<String>,
     evidence: &'static str,
+    conventions: TimeConvention,
     share: ShareOutput,
     links: Vec<LinkOutput>,
     unlinked: Vec<UnlinkedOutput>,
@@ -300,7 +304,7 @@ enum SightingNameOutput {
     Unidentified {
         session: String,
         run: PlaceName,
-        seen_at: String,
+        seen_at: Moment,
     },
 }
 
@@ -314,13 +318,13 @@ impl SightingNameOutput {
             SightingName::Unidentified { run, seen_at } => Self::Unidentified {
                 session: run.session().as_str().to_owned(),
                 run: PlaceName::Seen(run.place().clone()),
-                seen_at: seen_at.as_unix_nanos().to_string(),
+                seen_at: Moment::of(*seen_at),
             },
         }
     }
 
-    /// `call toolu_1 (session s1)`, `a call with no id, seen at 7 in main
-    /// (session s1)`.
+    /// `call toolu_1 (session s1)`, `a call with no id, seen at
+    /// 1970-01-01T00:00:00.000000007Z in main (session s1)`.
     fn words(&self) -> String {
         match self {
             Self::Identified { session, call } => format!("call {call} (session {session})"),
@@ -506,10 +510,7 @@ pub(super) struct CorrectionOutput {
     session: String,
     run: PlaceName,
     says: &'static str,
-    made_at: String,
-    /// `2023-11-14T22:13:20Z`.
-    #[serde(skip)]
-    time: String,
+    made_at: Moment,
     /// `a correction at 2023-11-14T22:13:20Z`.
     #[serde(skip)]
     at: String,
@@ -526,8 +527,8 @@ impl CorrectionOutput {
         let correction = kept.correction();
         let run = correction.run();
         let place = PlaceName::Seen(run.place().clone());
-        let time = time_text(correction.made_at());
-        let at = format!("a correction at {time}");
+        let made_at = Moment::of(correction.made_at());
+        let at = format!("a correction at {made_at}");
         let said = says_phrase(correction.says());
         Self {
             key: kept.key().to_hex(),
@@ -546,8 +547,7 @@ impl CorrectionOutput {
             ),
             run: place,
             says: wire_names::says(correction.says()),
-            made_at: correction.made_at().as_unix_nanos().to_string(),
-            time,
+            made_at,
             at,
         }
     }
@@ -557,9 +557,9 @@ impl CorrectionOutput {
         &self.sentence
     }
 
-    /// When the correction was made, as `2023-11-14T22:13:20Z`.
-    pub(super) fn time(&self) -> &str {
-        &self.time
+    /// When the correction was made.
+    pub(super) fn made_at(&self) -> Moment {
+        self.made_at
     }
 }
 
@@ -710,7 +710,7 @@ impl LinkBody {
             claims: Vec::new(),
             words: format!(
                 "made by a correction at {}, {}",
-                time_text(by.correction().made_at()),
+                Moment::of(by.correction().made_at()),
                 strength_phrase(strength)
             ),
         }
@@ -1522,6 +1522,7 @@ impl LinksOutput {
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
             evidence: wire_names::evidence_policy(policy),
+            conventions: TimeConvention::new(),
             share: ShareOutput::of(account.share()),
             links,
             unlinked,

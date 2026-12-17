@@ -33,6 +33,7 @@ use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::infra::fact_store::files::FileLedger;
 use tokenprobe::infra::ledger::open;
+use tokenprobe::infra::rfc3339::{parse_time, time_text};
 
 /// The two sessions of the fixture `two_sessions`, each with a main run and one
 /// agent.
@@ -43,6 +44,9 @@ const AGENT_A: &str = "a5555555555555555";
 const NO_CALLS: &str = "a9999999999999999";
 /// An agent id that two runs of session A have, under different parents.
 const TWICE: &str = "a7777777777777777";
+
+/// What `conventions.time` says of every time the document writes.
+const TIME_SENTENCE: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
 
 // ---- running the program ------------------------------------------------------
 
@@ -322,9 +326,22 @@ fn a_correction_that_a_run_made_a_commit_is_an_estimate_that_counts_only_with_es
     assert_eq!(number(&before["share"]["record"]["count"]), 2);
     assert_eq!(item(&before, "links", '1')["made_by"], "sightings");
 
-    let said = document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
-    assert_eq!(said["v"], 1);
+    let kept = correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A));
+    let said = document(&kept);
+    assert_eq!(said["v"], 2);
     assert_eq!(said["kept"], "new");
+    assert_eq!(said["conventions"], json!({"time": TIME_SENTENCE}));
+    // `conventions` is written between `kept` and `correction`.
+    let (kept_at, conventions_at, correction_at) = (
+        kept.stdout.find(r#""kept":"#).expect("kept"),
+        kept.stdout.find(r#""conventions":"#).expect("conventions"),
+        kept.stdout.find(r#""correction":"#).expect("correction"),
+    );
+    assert!(
+        kept_at < conventions_at && conventions_at < correction_at,
+        "{}",
+        kept.stdout
+    );
     let correction = &said["correction"];
     assert_eq!(correction["commit"], hash('1'));
     assert_eq!(correction["session"], SESSION_A);
@@ -332,18 +349,18 @@ fn a_correction_that_a_run_made_a_commit_is_an_estimate_that_counts_only_with_es
     assert_eq!(correction["says"], "made");
     assert!(correction["after"].is_null());
     assert_eq!(correction["key"].as_str().expect("a key").len(), 64);
-    assert!(
-        correction["made_at"]
-            .as_str()
-            .expect("a time")
-            .parse::<i64>()
-            .is_ok()
-    );
+    let made_at = correction["made_at"].as_str().expect("a time");
+    assert!(made_at.ends_with('Z'), "{made_at}");
+    let made = parse_time(made_at).expect("an RFC 3339 moment");
+    assert_eq!(time_text(made), made_at);
 
     // Records only: the run the correction names is an estimate, which does not
     // count, and the rule's record is what it replaced.
     let after = links(&ledger, &[]);
     let unlinked = item(&after, "unlinked", '1');
+    // One correction, one text for its time, in both documents.
+    assert_eq!(unlinked["correction"]["made_at"], made_at);
+    assert_eq!(unlinked["corrections"][0]["made_at"], made_at);
     assert_eq!(unlinked["reason"], "correction_not_counted");
     assert_eq!(unlinked["run"]["in_ledger"], true);
     assert_eq!(unlinked["run"]["id"], AGENT_A);
