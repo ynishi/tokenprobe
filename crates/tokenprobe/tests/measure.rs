@@ -17,6 +17,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokenprobe::app::ports::AdapterId;
 use tokenprobe::app::ports::hook::SightingStore;
 use tokenprobe::domain::commit::{
@@ -351,6 +352,34 @@ fn withheld(run: &Run) -> Value {
     doc
 }
 
+/// The member `member` of the document of `stdout`, as the bytes the program
+/// wrote.
+fn raw<'a>(stdout: &'a str, member: &str) -> &'a str {
+    let document: std::collections::BTreeMap<&str, &RawValue> =
+        serde_json::from_str(stdout).expect("standard output is one JSON document");
+    let value: &RawValue = document
+        .get(member)
+        .unwrap_or_else(|| panic!("{member} is written"));
+    value.get()
+}
+
+/// The lines of the text of a run whose figures cannot be trusted that say why,
+/// one for each reason, between `trusted: no` and the line that says no measure
+/// is offered.
+fn said_reasons(run: &Run) -> Vec<&str> {
+    assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let from = lines
+        .iter()
+        .position(|line| *line == "trusted: no")
+        .unwrap_or_else(|| panic!("the text says it is not trusted: {}", run.stdout));
+    let to = lines
+        .iter()
+        .position(|line| *line == "measure: none offered, as the figures cannot be trusted")
+        .unwrap_or_else(|| panic!("the text says no measure is offered: {}", run.stdout));
+    lines[from + 1..to].to_vec()
+}
+
 // ---- the tests ----------------------------------------------------------------------------
 
 #[test]
@@ -425,9 +454,38 @@ fn the_text_says_it_is_trusted_and_writes_the_set() {
 }
 
 #[test]
+fn the_text_says_whether_estimates_are_counted() {
+    let (ledger, repo, definition) = built("estimates-text", Events::AsTheyAre, Grandchild::OnMain);
+    let excluded = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(excluded.code, Some(0), "stderr: {}", excluded.stderr);
+    assert!(
+        excluded
+            .stdout
+            .lines()
+            .any(|line| line == "estimates: excluded (records only)"),
+        "{}",
+        excluded.stdout
+    );
+    let counting = counting_estimates(&definition);
+    let counted = measured(&ledger, &repo, &counting, false, &[]);
+    assert_eq!(counted.code, Some(0), "stderr: {}", counted.stderr);
+    assert!(
+        counted
+            .stdout
+            .lines()
+            .any(|line| line == "estimates: counted"),
+        "{}",
+        counted.stdout
+    );
+    let written = document(&measured(&ledger, &repo, &counting, true, &[]), 0);
+    assert_eq!(written["estimates"], "counted");
+}
+
+#[test]
 fn a_transcript_with_no_events_cannot_be_trusted_for_the_paths_and_the_cost() {
     let (ledger, repo, definition) = built("no-events", Events::None, Grandchild::OnMain);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
     // A transcript carries no cost, so the range's reported cost is zero too.
     assert_eq!(
         reason_kinds(&doc),
@@ -435,14 +493,37 @@ fn a_transcript_with_no_events_cannot_be_trusted_for_the_paths_and_the_cost() {
     );
     assert_eq!(doc["reasons"][0]["calls"], 4);
     assert_eq!(doc["checks"]["disagreeing"], 4);
+    assert_eq!(
+        raw(&run.stdout, "reasons"),
+        r#"[{"kind":"paths_disagree","calls":4},{"kind":"cost_absent","calls":4},{"kind":"no_cost"}]"#
+    );
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said),
+        [
+            "  the two paths disagree on 4 calls (see reconcile)",
+            "  4 calls with no reported cost, which the yield is over",
+            "  the reported cost of the range is zero: a yield over it has no value",
+        ]
+    );
 }
 
 #[test]
 fn a_call_with_no_reported_cost_withholds_the_measure() {
     let (ledger, repo, definition) = built("no-cost", Events::WithoutMainCost, Grandchild::OnMain);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
     assert_eq!(reason_kinds(&doc), ["cost_absent"]);
     assert_eq!(doc["reasons"][0]["calls"], 1);
+    assert_eq!(
+        raw(&run.stdout, "reasons"),
+        r#"[{"kind":"cost_absent","calls":1}]"#
+    );
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said),
+        ["  1 call with no reported cost, which the yield is over"]
+    );
 }
 
 #[test]
@@ -453,28 +534,62 @@ fn an_unreadable_record_withholds_the_measure() {
     let opened = open(&ledger).expect("the ledger is opened");
     let _answered = opened.receive_events(b"not events");
     assert_eq!(opened.unreadable_count().expect("counted"), 1);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
     assert_eq!(reason_kinds(&doc), ["unreadable_records"]);
     assert_eq!(doc["reasons"][0]["count"], 1);
+    assert_eq!(
+        raw(&run.stdout, "reasons"),
+        r#"[{"kind":"unreadable_records","count":1}]"#
+    );
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said),
+        ["  1 unreadable records: what they held is not counted"]
+    );
 }
 
 #[test]
 fn a_ledger_with_no_link_cannot_be_trusted() {
     let (ledger, repo, definition) = built("no-link", Events::AsTheyAre, Grandchild::NoSightings);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
     assert_eq!(reason_kinds(&doc), ["nothing_judged", "unsettled"]);
     assert_eq!(doc["reasons"][1]["share"]["numerator"], "0.01");
+    assert_eq!(
+        raw(&run.stdout, "reasons"),
+        r#"[{"kind":"nothing_judged"},{"kind":"unsettled","share":{"numerator":"0.01","denominator":"0.01"}}]"#
+    );
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said),
+        [
+            "  no commit is linked to a run of the range",
+            "  1.0000 (0.01 of 0.01) of the reported cost is in runs not settled, more than the bounds allow",
+        ]
+    );
 }
 
 #[test]
 fn cost_not_settled_above_a_tenth_withholds_the_measure() {
     let (ledger, repo, definition) = built("unsettled", Events::AsTheyAre, Grandchild::Absent);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let written = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&written);
     assert_eq!(reason_kinds(&doc), ["unsettled"]);
     // The grandchild's 0.004 of the 0.01 is in a run whose commit is unknown.
     assert_eq!(doc["reasons"][0]["share"]["numerator"], "0.004");
     assert_eq!(doc["reasons"][0]["share"]["denominator"], "0.01");
+    assert_eq!(
+        raw(&written.stdout, "reasons"),
+        r#"[{"kind":"unsettled","share":{"numerator":"0.004","denominator":"0.01"}}]"#
+    );
     let run = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&run),
+        [
+            "  0.4000 (0.004 of 0.01) of the reported cost is in runs not settled, more than the bounds allow"
+        ]
+    );
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.lines().any(|line| line == "trusted: no"));
     assert!(
@@ -509,7 +624,8 @@ fn links_on_an_estimate_above_a_tenth_withhold_the_measure() {
     ];
     let said = document(&in_ledger(&ledger, true, &correction), 0);
     assert_eq!(said["kept"], "new");
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
     assert_eq!(doc["estimates"], "counted");
     assert_eq!(reason_kinds(&doc), ["estimate_links"]);
     assert_eq!(doc["reasons"][0]["links"], 1);
@@ -517,19 +633,27 @@ fn links_on_an_estimate_above_a_tenth_withhold_the_measure() {
     assert_eq!(doc["checks"]["commits_judged"], 3);
     assert_eq!(doc["checks"]["estimate_links"], 1);
     assert_eq!(doc["checks"]["unsettled_cost"], "0.001");
+    assert_eq!(
+        raw(&run.stdout, "reasons"),
+        r#"[{"kind":"estimate_links","links":1,"judged":3}]"#
+    );
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said),
+        ["  1 of 3 commits judged are linked on an estimate, more than the bounds allow"]
+    );
 }
 
 #[test]
 fn a_session_with_no_call_has_nothing_to_measure() {
     let (ledger, repo, definition) = built("no-calls", Events::AsTheyAre, Grandchild::OnMain);
-    let doc = withheld(&measured(
-        &ledger,
-        &repo,
-        &definition,
-        true,
-        &["--session", "f1000000-0000-4000-8000-000000000000"],
-    ));
+    let session = ["--session", "f1000000-0000-4000-8000-000000000000"];
+    let run = measured(&ledger, &repo, &definition, true, &session);
+    let doc = withheld(&run);
     assert_eq!(reason_kinds(&doc), ["no_calls"]);
+    assert_eq!(raw(&run.stdout, "reasons"), r#"[{"kind":"no_calls"}]"#);
+    let said = measured(&ledger, &repo, &definition, false, &session);
+    assert_eq!(said_reasons(&said), ["  the range has no call"]);
 }
 
 #[test]
@@ -595,9 +719,14 @@ fn with_a_damaged_correction(ledger: &Path, repo: &Repo) {
 fn a_damaged_file_withholds_a_measure_of_the_whole_ledger_and_is_named() {
     let (ledger, repo, definition) = built("damaged-whole", Events::AsTheyAre, Grandchild::OnMain);
     with_a_damaged_correction(&ledger, &repo);
-    let doc = withheld(&measured(&ledger, &repo, &definition, true, &[]));
+    let written = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&written);
     assert_eq!(reason_kinds(&doc), ["unreadable_records"]);
     assert_eq!(doc["reasons"][0]["count"], 1);
+    assert_eq!(
+        raw(&written.stdout, "reasons"),
+        r#"[{"kind":"unreadable_records","count":1}]"#
+    );
     assert_eq!(doc["checks"]["unreadable_records"], 1);
     assert_eq!(doc["checks"]["unreadable_beside"], 0);
     assert_eq!(doc["damaged_files"]["count"], 1);
@@ -608,6 +737,10 @@ fn a_damaged_file_withholds_a_measure_of_the_whole_ledger_and_is_named() {
     let run = measured(&ledger, &repo, &definition, false, &[]);
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.lines().any(|line| line == "damaged files: 1"));
+    assert_eq!(
+        said_reasons(&run),
+        ["  1 unreadable records: what they held is not counted"]
+    );
 }
 
 #[test]
@@ -646,15 +779,132 @@ fn a_session_with_no_call_is_not_given_the_unreadable_records_of_no_session_as_a
     let (ledger, repo, definition) = built("both", Events::AsTheyAre, Grandchild::OnMain);
     let opened = open(&ledger).expect("the ledger is opened");
     let _answered = opened.receive_events(b"not events");
-    let doc = withheld(&measured(
-        &ledger,
-        &repo,
-        &definition,
-        true,
-        &["--session", "f1000000-0000-4000-8000-000000000000"],
-    ));
+    let session = ["--session", "f1000000-0000-4000-8000-000000000000"];
+    let run = measured(&ledger, &repo, &definition, true, &session);
+    let doc = withheld(&run);
     // The session has no call. What is of no session withholds nothing of it.
     assert_eq!(reason_kinds(&doc), ["no_calls"]);
     assert_eq!(doc["checks"]["unreadable_records"], 0);
     assert_eq!(doc["checks"]["unreadable_beside"], 1);
+    assert_eq!(raw(&run.stdout, "reasons"), r#"[{"kind":"no_calls"}]"#);
+    let said = measured(&ledger, &repo, &definition, false, &session);
+    assert_eq!(said_reasons(&said), ["  the range has no call"]);
+}
+
+// ---- what measure offers: the place, the bytes and the text of three members -----------
+
+/// The lines of the text of `run` from the line `first` on, `count` of them.
+fn block_from<'a>(run: &'a Run, first: &str, count: usize) -> Vec<&'a str> {
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let from = lines
+        .iter()
+        .position(|line| *line == first)
+        .unwrap_or_else(|| panic!("the text has the line {first}: {}", run.stdout));
+    lines.iter().skip(from).take(count).copied().collect()
+}
+
+#[test]
+fn a_trusted_measure_is_written_between_the_damaged_files_and_the_currency() {
+    let (ledger, repo, definition) = built("pin-trusted", Events::AsTheyAre, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let written = format!(
+        r#""damaged_files":{},"trusted":true,"reasons":[],"measure":{},"currency":{}"#,
+        raw(&run.stdout, "damaged_files"),
+        raw(&run.stdout, "measure"),
+        raw(&run.stdout, "currency")
+    );
+    assert!(run.stdout.contains(&written), "{}", run.stdout);
+}
+
+#[test]
+fn a_trusted_measure_is_written_as_these_bytes() {
+    let (ledger, repo, definition) = built("pin-set", Events::AsTheyAre, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    // The yield is the main run and the grandchild, the loss the agent; the
+    // one session's share is the yield's, so its lowest and highest are it.
+    assert_eq!(
+        raw(&run.stdout, "measure"),
+        concat!(
+            r#"{"yield":{"numerator":"0.005","denominator":"0.01"},"#,
+            r#""four_summed":{"numerator":10010,"denominator":11110},"#,
+            r#""output_only":{"numerator":2002,"denominator":2222},"#,
+            r#""baseline":"not_kept","#,
+            r#""spread":{"sessions_with_share":1,"sessions_without_share":0,"#,
+            r#""lowest":{"numerator":"0.005","denominator":"0.01"},"#,
+            r#""highest":{"numerator":"0.005","denominator":"0.01"}},"#,
+            r#""counts":{"commits":3,"sessions":1,"calls":4}}"#
+        )
+    );
+}
+
+#[test]
+fn the_text_of_a_trusted_measure_is_this_block_in_this_order() {
+    let (ledger, repo, definition) = built("pin-text", Events::AsTheyAre, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(
+        block_from(&run, "trusted: yes", 8),
+        [
+            "trusted: yes",
+            "yield over the reported cost: 0.5000 (0.005 of 0.01)",
+            "yield over the four kinds of tokens summed: 0.9010 (10010 of 11110)",
+            "yield over output tokens: 0.9010 (2002 of 2222)",
+            "baseline: none kept",
+            "spread over sessions: lowest 0.5000 (0.005 of 0.01), highest 0.5000 (0.005 of 0.01); sessions with a share 1, without 0",
+            "counts: commits 3, sessions 1, calls 4",
+            "currency of the reported cost: usd",
+        ]
+    );
+}
+
+#[test]
+fn a_session_with_no_call_is_written_withheld_with_its_measure_null_and_in_place() {
+    let (ledger, repo, definition) = built("pin-no-calls", Events::AsTheyAre, Grandchild::OnMain);
+    let session = ["--session", "f1000000-0000-4000-8000-000000000000"];
+    let run = measured(&ledger, &repo, &definition, true, &session);
+    assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
+    let written = format!(
+        r#""damaged_files":{},"trusted":false,"reasons":[{{"kind":"no_calls"}}],"measure":null,"currency":{}"#,
+        raw(&run.stdout, "damaged_files"),
+        raw(&run.stdout, "currency")
+    );
+    assert!(run.stdout.contains(&written), "{}", run.stdout);
+}
+
+#[test]
+fn the_text_of_a_session_with_no_call_is_this_block_and_has_no_figure() {
+    let (ledger, repo, definition) =
+        built("pin-no-calls-text", Events::AsTheyAre, Grandchild::OnMain);
+    let session = ["--session", "f1000000-0000-4000-8000-000000000000"];
+    let run = measured(&ledger, &repo, &definition, false, &session);
+    assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
+    assert_eq!(
+        block_from(&run, "trusted: no", 4),
+        [
+            "trusted: no",
+            "  the range has no call",
+            "measure: none offered, as the figures cannot be trusted",
+            "currency of the reported cost: usd",
+        ]
+    );
+    for line in run.stdout.lines() {
+        assert!(!line.starts_with("yield over"), "{line}");
+        assert!(!line.starts_with("baseline:"), "{line}");
+        assert!(!line.starts_with("spread over"), "{line}");
+    }
+}
+
+#[test]
+fn a_withheld_measure_with_three_reasons_is_written_in_place_with_its_measure_null() {
+    let (ledger, repo, definition) = built("pin-no-events", Events::None, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
+    let written = format!(
+        r#""damaged_files":{},"trusted":false,"reasons":[{{"kind":"paths_disagree","calls":4}},{{"kind":"cost_absent","calls":4}},{{"kind":"no_cost"}}],"measure":null,"currency":{}"#,
+        raw(&run.stdout, "damaged_files"),
+        raw(&run.stdout, "currency")
+    );
+    assert!(run.stdout.contains(&written), "{}", run.stdout);
 }

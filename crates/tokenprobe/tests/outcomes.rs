@@ -436,6 +436,110 @@ fn state_of<'a>(doc: &'a Value, commit: &str) -> &'a str {
         .expect("a state")
 }
 
+/// The member `member` of the document in `stdout`, as the bytes the program
+/// wrote.
+fn raw<'a>(stdout: &'a str, member: &str) -> &'a str {
+    let document: BTreeMap<&str, &RawValue> =
+        serde_json::from_str(stdout).expect("standard output is one JSON document");
+    let value: &RawValue = document
+        .get(member)
+        .unwrap_or_else(|| panic!("{member} is written"));
+    value.get()
+}
+
+/// The members of each commit of the document in `stdout`, as written.
+fn raw_commits(stdout: &str) -> Vec<BTreeMap<&str, &RawValue>> {
+    serde_json::from_str(raw(stdout, "commits")).expect("a list of commits")
+}
+
+/// The member `member` of the commit `commit`, as the bytes the program wrote.
+fn raw_of<'a>(stdout: &'a str, commit: &str, member: &str) -> &'a str {
+    let quoted = format!("\"{commit}\"");
+    let item = raw_commits(stdout)
+        .into_iter()
+        .find(|item| item["commit"].get() == quoted)
+        .unwrap_or_else(|| panic!("{commit} is listed"));
+    let value: &RawValue = item[member];
+    value.get()
+}
+
+/// The `count` lines of the text that follow the line of `commit`.
+fn lines_after<'a>(stdout: &'a str, commit: &str, count: usize) -> Vec<&'a str> {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&format!("commit {commit}:")))
+        .unwrap_or_else(|| panic!("{commit} is in the text: {stdout}"));
+    lines[at + 1..at + 1 + count].to_vec()
+}
+
+// The rows of the definition of `built` as the program writes them: row 0
+// (`reachable` from main) and row 1 (`reachable` from `dropped`).
+const MAIN_HOLDS: &str = r#"{"row":0,"condition":{"evidence":"reachable","ref":"refs/heads/main"},"answer":"holds","strength":"record"}"#;
+const MAIN_DOES_NOT: &str = r#"{"row":0,"condition":{"evidence":"reachable","ref":"refs/heads/main"},"answer":"does_not_hold"}"#;
+const DROPPED_HOLDS: &str = r#"{"row":1,"condition":{"evidence":"reachable","ref":"refs/heads/dropped"},"answer":"holds","strength":"record"}"#;
+const DROPPED_DOES_NOT: &str = r#"{"row":1,"condition":{"evidence":"reachable","ref":"refs/heads/dropped"},"answer":"does_not_hold"}"#;
+
+/// A ledger and a repository where the commit `commit`, made by session A's main
+/// run, is reverted on main, with a definition for each switch of estimates:
+/// row 0 `reverted` from main is a loss, and row 1 `reachable` from main a yield.
+struct Reverted {
+    ledger: PathBuf,
+    repo: PathBuf,
+    commit: String,
+    excluded: PathBuf,
+    counted: PathBuf,
+}
+
+fn reverted(name: &str) -> Reverted {
+    let dir = fresh_dir(name);
+    let ledger = imported(&dir);
+    let repo = dir.join("repo");
+    fs::create_dir_all(&repo).expect("made");
+    git(&repo, &["init", "-b", "main"]);
+    commit_on(&repo, "base");
+    fs::write(repo.join("work.txt"), "work\n").expect("written");
+    git(&repo, &["add", "work.txt"]);
+    let commit = commit_on(&repo, "work to be reverted");
+    git(&repo, &["revert", "--no-edit", &commit]);
+    keep(
+        &ledger,
+        vec![made_by(&run_of(SESSION_A, None), "t1", &commit)],
+    );
+    let definition = |estimates: &str| {
+        let path = dir.join(format!("definition_{estimates}.json"));
+        fs::write(
+            &path,
+            format!(
+                r#"{{
+  "v": 1,
+  "id": "test-reverted",
+  "version": "1",
+  "date": "2026-12-13",
+  "estimates": "{estimates}",
+  "rules": [
+    {{ "evidence": "reverted", "condition": {{ "ref": "refs/heads/main" }}, "state": "loss" }},
+    {{ "evidence": "reachable", "condition": {{ "ref": "refs/heads/main" }}, "state": "yield" }}
+  ],
+  "otherwise": "pending"
+}}
+"#
+            ),
+        )
+        .expect("written");
+        path
+    };
+    let excluded = definition("excluded");
+    let counted = definition("counted");
+    Reverted {
+        ledger,
+        repo,
+        commit,
+        excluded,
+        counted,
+    }
+}
+
 // ---- the tests ----------------------------------------------------------------------------
 
 #[test]
@@ -704,22 +808,26 @@ fn with_github_a_gh_that_fails_leaves_the_commit_unknown_and_the_code_0() {
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("a PATH");
 
-    let doc = document(&in_ledger_with(
-        &ledger,
-        true,
-        &[
-            "outcomes",
-            "--template",
-            "merged-pull-request",
-            "--repository",
-            text_of(&repo.dir),
-            "--github",
-            "example-owner/example-repo",
-        ],
-        |command| {
-            command.env("PATH", &path);
-        },
-    ));
+    let run = |json: bool| {
+        in_ledger_with(
+            &ledger,
+            json,
+            &[
+                "outcomes",
+                "--template",
+                "merged-pull-request",
+                "--repository",
+                text_of(&repo.dir),
+                "--github",
+                "example-owner/example-repo",
+            ],
+            |command| {
+                command.env("PATH", &path);
+            },
+        )
+    };
+    let written = run(true);
+    let doc = document(&written);
     assert_eq!(doc["github"], "example-owner/example-repo");
     assert!(
         number(&doc["unknown_reasons"]["evidence_unreadable"]) > 0,
@@ -731,6 +839,45 @@ fn with_github_a_gh_that_fails_leaves_the_commit_unknown_and_the_code_0() {
         0
     );
     assert_eq!(doc["unknown_reasons"]["not_in_repository"], 1);
+
+    // The basis is the row that could not be read, with the reason the adapter
+    // gave for the stub, and the row says the same reason.
+    let reason = "gh api ended with 1: gh: a stub that fails";
+    assert_eq!(
+        raw_of(&written.stdout, &repo.on_main, "basis"),
+        format!(r#"{{"kind":"evidence_unreadable","row":1,"reason":"{reason}"}}"#)
+    );
+    assert_eq!(
+        raw_of(&written.stdout, &repo.on_main, "rows"),
+        format!(
+            concat!(
+                r#"[{{"row":0,"condition":{{"evidence":"reverted","ref":"refs/heads/main"}},"answer":"does_not_hold"}},"#,
+                r#"{{"row":1,"condition":{{"evidence":"pull_request","state":"merged"}},"answer":"unreadable","reason":"{reason}"}}]"#,
+            ),
+            reason = reason
+        )
+    );
+    let said = run(false);
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    assert_eq!(
+        lines_after(&said.stdout, &repo.on_main, 3),
+        [
+            format!("  decided by: evidence unreadable (row 1): {reason}"),
+            "  row 0: reverted on refs/heads/main: does not hold".to_owned(),
+            format!("  row 1: pull request merged: unreadable: {reason}"),
+        ]
+    );
+    let said_lines: Vec<&str> = said.stdout.lines().collect();
+    let unreadable = format!(
+        "  evidence unreadable: {}",
+        number(&doc["unknown_reasons"]["evidence_unreadable"])
+    );
+    assert!(said_lines.contains(&unreadable.as_str()), "{}", said.stdout);
+    assert!(
+        said_lines.contains(&"  not in repository: 1"),
+        "{}",
+        said.stdout
+    );
 }
 
 #[test]
@@ -765,6 +912,255 @@ fn the_text_names_the_definition_the_time_and_each_commits_basis() {
         lines.contains(
             &"  decided by: not in repository at 9999999999999999999999999999999999999999"
         )
+    );
+
+    // Each state is said by its name in the line of its commit, with what the
+    // link rests on.
+    let absent = "9".repeat(40);
+    for (commit, state) in [
+        (&repo.on_main, "yield"),
+        (&repo.dropped, "loss"),
+        (&repo.wip, "pending"),
+        (&repo.also_main, "yield"),
+        (&absent, "unknown"),
+    ] {
+        let prefix = format!("commit {commit}: {state}, linked to ");
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{commit} is told as {state}: {lines:?}"));
+        assert!(line.ends_with(" by a record"), "{line}");
+    }
+
+    // Each run says its part in words: the main run of session A is a yield,
+    // its agent's a loss, the main run of session B a mix of a pending commit
+    // and a yield, and its agent's an unknown.
+    let mut parts: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("run: "))
+        .map(|line| line.rsplit_once("): ").expect("a part").1)
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(parts, ["loss", "mixed", "unknown", "yield"]);
+}
+
+#[test]
+fn the_basis_and_rows_of_each_commit_are_written_member_for_member_and_said_so() {
+    let (ledger, repo, definition) = built("basis_and_rows");
+    let arguments = [
+        "outcomes",
+        "--definition",
+        text_of(&definition),
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    let written = in_ledger(&ledger, true, &arguments);
+    assert_eq!(written.code, Some(0), "stderr: {}", written.stderr);
+    let out = written.stdout.as_str();
+    let absent = "9".repeat(40);
+
+    assert_eq!(
+        raw_of(out, &repo.on_main, "basis"),
+        r#"{"kind":"row","row":0}"#
+    );
+    assert_eq!(
+        raw_of(out, &repo.on_main, "rows"),
+        format!("[{MAIN_HOLDS}]")
+    );
+    assert_eq!(
+        raw_of(out, &repo.dropped, "basis"),
+        r#"{"kind":"row","row":1}"#
+    );
+    assert_eq!(
+        raw_of(out, &repo.dropped, "rows"),
+        format!("[{MAIN_DOES_NOT},{DROPPED_HOLDS}]")
+    );
+    assert_eq!(raw_of(out, &repo.wip, "basis"), r#"{"kind":"otherwise"}"#);
+    assert_eq!(
+        raw_of(out, &repo.wip, "rows"),
+        format!("[{MAIN_DOES_NOT},{DROPPED_DOES_NOT}]")
+    );
+    assert_eq!(
+        raw_of(out, &repo.also_main, "basis"),
+        r#"{"kind":"row","row":0}"#
+    );
+    assert_eq!(
+        raw_of(out, &repo.also_main, "rows"),
+        format!("[{MAIN_HOLDS}]")
+    );
+    assert_eq!(
+        raw_of(out, &absent, "basis"),
+        format!(r#"{{"kind":"not_in_repository","at":"{absent}"}}"#)
+    );
+    assert_eq!(raw_of(out, &absent, "rows"), "[]");
+
+    // The run of a commit that is a run of the ledger: its session, its place and
+    // `calls: true`.
+    assert_eq!(
+        raw_of(out, &repo.on_main, "run"),
+        format!(r#"{{"session":"{SESSION_A}","run":{{"kind":"main"}},"calls":true}}"#)
+    );
+
+    // The link, where following ended and the state, as written.
+    assert_eq!(raw_of(out, &repo.on_main, "link"), r#""record""#);
+    assert_eq!(raw_of(out, &repo.on_main, "followed"), r#""stands""#);
+    for (commit, state) in [
+        (&repo.on_main, r#""yield""#),
+        (&repo.dropped, r#""loss""#),
+        (&repo.wip, r#""pending""#),
+        (&repo.also_main, r#""yield""#),
+        (&absent, r#""unknown""#),
+    ] {
+        assert_eq!(raw_of(out, commit, "state"), state, "{commit}");
+    }
+
+    let said = in_ledger(&ledger, false, &arguments);
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    let text = said.stdout.as_str();
+    assert!(
+        text.lines()
+            .any(|line| line == "estimates: excluded (records only)"),
+        "{text}"
+    );
+    assert_eq!(
+        lines_after(text, &repo.on_main, 2),
+        [
+            "  decided by: row (row 0)",
+            "  row 0: reachable from refs/heads/main: holds, on record",
+        ]
+    );
+    assert_eq!(
+        lines_after(text, &repo.dropped, 3),
+        [
+            "  decided by: row (row 1)",
+            "  row 0: reachable from refs/heads/main: does not hold",
+            "  row 1: reachable from refs/heads/dropped: holds, on record",
+        ]
+    );
+    assert_eq!(
+        lines_after(text, &repo.wip, 3),
+        [
+            "  decided by: otherwise",
+            "  row 0: reachable from refs/heads/main: does not hold",
+            "  row 1: reachable from refs/heads/dropped: does not hold",
+        ]
+    );
+    assert_eq!(
+        lines_after(text, &repo.also_main, 2),
+        [
+            "  decided by: row (row 0)",
+            "  row 0: reachable from refs/heads/main: holds, on record",
+        ]
+    );
+    assert_eq!(
+        lines_after(text, &absent, 1),
+        [format!("  decided by: not in repository at {absent}")]
+    );
+    assert!(
+        text.lines().any(|line| line
+            == format!(
+                "commit {}: yield, linked to main (session {SESSION_A}) by a record",
+                repo.on_main
+            )),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_estimate_excluded_decides_unknown_and_its_row_held_on_an_estimate() {
+    let fixture = reverted("estimate_excluded");
+    let run = |definition: &Path, json: bool| {
+        in_ledger(
+            &fixture.ledger,
+            json,
+            &[
+                "outcomes",
+                "--definition",
+                text_of(definition),
+                "--repository",
+                text_of(&fixture.repo),
+            ],
+        )
+    };
+    let row = r#"{"row":0,"condition":{"evidence":"reverted","ref":"refs/heads/main"},"answer":"holds","strength":"estimate"}"#;
+
+    // Estimates excluded: the row holds on an estimate, which does not count.
+    let written = run(&fixture.excluded, true);
+    let doc = document(&written);
+    assert_eq!(doc["estimates"], "excluded");
+    assert_eq!(state_of(&doc, &fixture.commit), "unknown");
+    assert_eq!(doc["unknown_reasons"]["estimate_excluded"], 1);
+    assert_eq!(
+        raw(&written.stdout, "unknown_reasons"),
+        r#"{"estimate_excluded":1}"#
+    );
+    let out = written.stdout.as_str();
+    assert_eq!(
+        raw_of(out, &fixture.commit, "basis"),
+        r#"{"kind":"estimate_excluded","row":0}"#
+    );
+    assert_eq!(raw_of(out, &fixture.commit, "rows"), format!("[{row}]"));
+    let said = run(&fixture.excluded, false);
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    assert!(
+        said.stdout
+            .lines()
+            .any(|line| line == "estimates: excluded (records only)"),
+        "{}",
+        said.stdout
+    );
+    assert_eq!(
+        lines_after(&said.stdout, &fixture.commit, 2),
+        [
+            "  decided by: estimate excluded (row 0)",
+            "  row 0: reverted on refs/heads/main: holds, on estimate",
+        ]
+    );
+    let said_lines: Vec<&str> = said.stdout.lines().collect();
+    let header = said_lines
+        .iter()
+        .position(|line| *line == "unknown by reason:")
+        .expect("the reasons are listed");
+    assert_eq!(said_lines[header + 1], "  estimate excluded: 1");
+    assert!(
+        !said_lines[header + 2].starts_with("  "),
+        "{}",
+        said_lines[header + 2]
+    );
+
+    // Estimates counted: the same row holds, and the commit is a loss. The
+    // strength of the row that held is not written in the basis.
+    let written = run(&fixture.counted, true);
+    let doc = document(&written);
+    assert_eq!(doc["estimates"], "counted");
+    assert_eq!(state_of(&doc, &fixture.commit), "loss");
+    assert_eq!(raw(&written.stdout, "unknown_reasons"), "{}");
+    let out = written.stdout.as_str();
+    assert_eq!(
+        raw_of(out, &fixture.commit, "basis"),
+        r#"{"kind":"row","row":0}"#
+    );
+    assert_eq!(raw_of(out, &fixture.commit, "rows"), format!("[{row}]"));
+    let said = run(&fixture.counted, false);
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    assert!(
+        said.stdout.lines().any(|line| line == "estimates: counted"),
+        "{}",
+        said.stdout
+    );
+    assert!(
+        said.stdout
+            .lines()
+            .any(|line| line == "unknown by reason: none"),
+        "{}",
+        said.stdout
+    );
+    assert_eq!(
+        lines_after(&said.stdout, &fixture.commit, 2),
+        [
+            "  decided by: row (row 0)",
+            "  row 0: reverted on refs/heads/main: holds, on estimate",
+        ]
     );
 }
 
@@ -867,21 +1263,56 @@ fn each_template_is_read_and_judged() {
 #[test]
 fn without_github_a_pull_request_row_is_unknown_and_nothing_is_sent() {
     let (ledger, repo, _) = built("github_off");
-    let doc = document(&in_ledger(
-        &ledger,
-        true,
-        &[
-            "outcomes",
-            "--template",
-            "merged-pull-request",
-            "--repository",
-            text_of(&repo.dir),
-        ],
-    ));
+    let arguments = [
+        "outcomes",
+        "--template",
+        "merged-pull-request",
+        "--repository",
+        text_of(&repo.dir),
+    ];
+    let written = in_ledger(&ledger, true, &arguments);
+    let doc = document(&written);
     assert_eq!(doc["github"], Value::Null);
     assert_eq!(doc["unknown_reasons"]["adapter_off"], 4);
     assert_eq!(doc["unknown_reasons"]["not_in_repository"], 1);
     assert_eq!(doc["states"]["unknown"], 5);
+    assert_eq!(
+        raw(&written.stdout, "unknown_reasons"),
+        r#"{"not_in_repository":1,"adapter_off":4}"#
+    );
+
+    // The basis is the row whose adapter is off, and the rows are the one
+    // before it, which does not hold, and that one, which is off.
+    assert_eq!(
+        raw_of(&written.stdout, &repo.on_main, "basis"),
+        r#"{"kind":"adapter_off","row":1}"#
+    );
+    assert_eq!(
+        raw_of(&written.stdout, &repo.on_main, "rows"),
+        concat!(
+            r#"[{"row":0,"condition":{"evidence":"reverted","ref":"refs/heads/main"},"answer":"does_not_hold"},"#,
+            r#"{"row":1,"condition":{"evidence":"pull_request","state":"merged"},"answer":"off"}]"#,
+        )
+    );
+    let said = in_ledger(&ledger, false, &arguments);
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    assert_eq!(
+        lines_after(&said.stdout, &repo.on_main, 3),
+        [
+            "  decided by: adapter off (row 1)",
+            "  row 0: reverted on refs/heads/main: does not hold",
+            "  row 1: pull request merged: off",
+        ]
+    );
+    let said_lines: Vec<&str> = said.stdout.lines().collect();
+    let header = said_lines
+        .iter()
+        .position(|line| *line == "unknown by reason:")
+        .expect("the reasons are listed");
+    assert_eq!(
+        said_lines[header + 1..header + 3],
+        ["  not in repository: 1", "  adapter off: 4"]
+    );
 }
 
 #[test]
@@ -1133,6 +1564,47 @@ fn a_commit_whose_following_stopped_is_unknown_with_where_and_why() {
             lines[line + 1],
             format!("  decided by: not followed ({word}) at {at}")
         );
+    }
+
+    // The commits 2 and 3 stand and the repository does not have them: their
+    // following ended where it began, `stands`, and the link is a record.
+    let written = in_ledger(&ledger, true, &arguments);
+    assert_eq!(written.code, Some(0), "stderr: {}", written.stderr);
+    let document: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(&written.stdout).expect("a document of members");
+    let commits: Vec<Box<RawValue>> =
+        serde_json::from_str(document["commits"].get()).expect("a list of commits");
+    for digit in ['2', '3'] {
+        let at = forty(digit);
+        let prefix = format!(r#"{{"commit":"{at}","#);
+        let item = commits
+            .iter()
+            .map(|item| item.get())
+            .find(|item| item.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{at} is listed"));
+        // The repository does not have the commit, so no commit stands now: `now`
+        // is `null`.
+        let rest = format!(
+            r#""link":"record","followed":"stands","now":null,"state":"unknown","basis":{{"kind":"not_in_repository","at":"{at}"}},"rows":[]}}"#
+        );
+        assert!(item.ends_with(&rest), "{item}");
+    }
+
+    // The line of each of the six unknown commits says by what the link rests.
+    for at in [
+        forty('1'),
+        forty('2'),
+        forty('3'),
+        forty('4'),
+        forty('a'),
+        forty('b'),
+    ] {
+        let prefix = format!("commit {at}: unknown, linked to ");
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{at} is told: {lines:?}"));
+        assert!(line.ends_with(" by a record"), "{line}");
     }
 }
 
@@ -1886,6 +2358,33 @@ fn the_parts_of_outcomes_are_written_in_this_order_and_these_words() {
     assert_eq!(part_of(&doc, SESSION_A, Some(AGENT_A)), "no_link");
     assert_eq!(part_of(&doc, SESSION_B, None), "not_observed");
     assert_eq!(part_of(&doc, SESSION_B, Some(AGENT_B)), "not_observed");
+
+    // The text says each run's part with the `_` of its name read as a space,
+    // in the same order.
+    let said = in_ledger(
+        &ledger,
+        false,
+        &[
+            "outcomes",
+            "--template",
+            "default-branch",
+            "--repository",
+            text_of(&repo.dir),
+            "--rules-template",
+            "conventional",
+        ],
+    );
+    assert_eq!(said.code, Some(0), "stderr: {}", said.stderr);
+    let said_parts: Vec<&str> = said
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("run: "))
+        .map(|line| line.rsplit_once("): ").expect("a part").1)
+        .collect();
+    assert_eq!(
+        said_parts,
+        ["yield", "no link", "not observed", "not observed"]
+    );
 }
 
 #[test]
