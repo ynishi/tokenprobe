@@ -36,8 +36,11 @@ and this project adheres to
     sorted, one entry for each call, read from the map the totals are made from.
     `SortedEntries::of_outcomes` gives each entry a `RunOutcome`.
   - `domain::outcome::RunOutcome` and `JudgedRun`: what became of a run, its
-    commits and its part read from one value; and `domain::link_account::UnlinkedRun`,
-    how a run with no counted link is told apart.
+    commits and its part read from one value.
+  - `domain::link_account::UnlinkedRun`: the place of a run with no counted
+    link, `Sighted` (its session has a commit sighting) or `NotObserved`.
+    `RunPart` and `OutcomePart` hold it as `Unlinked(UnlinkedRun)`, so the
+    account of links and the account of outcomes give one value for one place.
   - `Purpose`, `Truth` and `AxisPlace`: what a call's purpose is, whether a
     condition holds, fails or rests on what no event observed, and the place a
     call has on one axis, with the row that gave it.
@@ -104,15 +107,20 @@ and this project adheres to
     and `calls()`, and `by_kind` and `by_share` gain a `NotObserved` place.
   - `CallTraits::purpose` is a `Purpose`, and `Condition::holds` returns a
     `Truth`.
-  - `KindSlot`, `ShareSlot`, `OutcomePart` and `RunPart` gain a `NotObserved`
-    variant, so an exhaustive `match` needs a new arm.
+  - `KindSlot` and `ShareSlot` gain a `NotObserved` variant, so an exhaustive
+    `match` needs a new arm.
+  - `RunPart::WithoutLink` is `RunPart::Unlinked(UnlinkedRun::Sighted)`, and
+    `OutcomePart::NoLink` is `OutcomePart::Unlinked(UnlinkedRun::Sighted)`. Both
+    gain the place `Unlinked(UnlinkedRun::NotObserved)`, so an exhaustive
+    `match` needs a new arm.
   - `ReadClasses::calls` is `ReadClasses::account().calls()`.
     `ReadClassedOutcomes::{classes, calls, states}` are replaced by `classed()`,
     which gives a `ClassedOutcomes`.
   - `KindStates::of` is `pub(crate)`, and `KindStates` and `UnitKind` move to
     `domain::classed`.
   - `OutcomeAccount::part_of` returns an `Option`: none for a run with no call
-    in the range, which it no longer reads as `OutcomePart::NoLink`.
+    in the range, which it no longer reads as
+    `OutcomePart::Unlinked(UnlinkedRun::Sighted)`.
   - `app::label::label`, `app::correction::correct`,
     `infra::ledger::Ledger::label` and `Ledger::correct` return
     `app::kept::KeepOutcome<KeptLabel>` and `KeepOutcome<KeptCorrection>`: the
