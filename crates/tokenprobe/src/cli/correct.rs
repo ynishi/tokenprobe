@@ -8,7 +8,7 @@
 //!   ─> Proposal { object, run, says }
 //!   the directory opened to read (a directory that is not a ledger is refused
 //!     and nothing is made in it), then to write
-//!   Ledger::correct(proposal) ─> CorrectOutcome ─> CorrectOutput ─> text | JSON
+//!   Ledger::correct(proposal) ─> KeepOutcome<KeptCorrection> ─> CorrectOutput ─> text | JSON
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:

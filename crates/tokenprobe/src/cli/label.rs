@@ -6,7 +6,7 @@
 //!   SessionId::try_from, LabelText::try_from   found before the ledger is opened
 //!   the directory opened to read (a directory that is not a ledger is refused
 //!     and nothing is made in it), then to write
-//!   Ledger::label(session, text) ─> LabelOutcome ─> LabelOutput ─> text | JSON
+//!   Ledger::label(session, text) ─> KeepOutcome<KeptLabel> ─> LabelOutput ─> text | JSON
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:

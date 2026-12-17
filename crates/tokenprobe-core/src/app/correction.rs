@@ -10,10 +10,11 @@
 //!                 AdmittedCorrection::of(proposal, made_at, calls, sightings, corrections)
 //!                   Err(refused) ───> CorrectError::Refused          nothing is written
 //!                   Ok(admitted)
-//!                     put_correction  Created ─────────────────> read back ─> Kept
+//!                     put_correction  Created ─────────────────> read back ─> KeepOutcome::of(Kept::New, kept)
 //!                                     Exists(kept) ─ admitted.against(&kept)
-//!                                        Ok ──> AlreadyKept(kept)
+//!                                        Ok ──> KeepOutcome::of(Kept::Already, kept)
 //!                                        Err ─> CorrectError::Refused(RecordedAtOnce)
+//!                     (the branch on the put is `app::kept::keep_once`)
 //! ```
 //!
 //! Invariants:
@@ -54,10 +55,11 @@ use std::collections::BTreeSet;
 
 use crate::app::calls::{ReadError, calls};
 use crate::app::hook::{ReadSightingsError, read_sightings};
+use crate::app::kept::{KeepOutcome, keep_once};
 use crate::app::ports::hook::SightingStore;
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, FactStore, KindReader, PutOutcome,
-    Scope, StoreError,
+    AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, FactStore, KindReader, Scope,
+    StoreError,
 };
 use crate::domain::link::correction::{
     AdmittedCorrection, BrokenChain, CorrectionRefused, Corrections, KeptCorrection, Proposal,
@@ -80,16 +82,6 @@ pub struct CorrectPorts<'a> {
     pub clock: &'a dyn Clock,
     /// The adapter the correction is kept as.
     pub adapter: &'a AdapterId,
-}
-
-/// What recording a correction came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CorrectOutcome {
-    /// The correction is kept, as the next of its commit's chain.
-    Kept(KeptCorrection),
-    /// Another command kept the same correction after the same one first: that
-    /// one is the correction, and nothing was written.
-    AlreadyKept(KeptCorrection),
 }
 
 /// Why the corrections could not be read.
@@ -187,7 +179,7 @@ const FOLLOWS_UNREAD: &str =
 pub fn correct(
     proposal: Proposal,
     ports: &CorrectPorts<'_>,
-) -> Result<CorrectOutcome, CorrectError> {
+) -> Result<KeepOutcome<KeptCorrection>, CorrectError> {
     let every_call = calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_calls();
     let (every_sighting, _) = read_sightings(ports.sightings)?;
     let (corrections, _) = read_corrections(ports.corrections)?;
@@ -199,8 +191,10 @@ pub fn correct(
         &every_sighting,
         &corrections,
     )?;
-    match ports.corrections.put_correction(&admitted, ports.adapter)? {
-        PutOutcome::Created => {
+    let put = ports.corrections.put_correction(&admitted, ports.adapter)?;
+    keep_once(
+        put,
+        || {
             // The store names the correction and says nothing of the name when it
             // keeps one, so it is found by what it follows.
             let (now, _) = read_corrections(ports.corrections).map_err(CorrectError::KeptUnread)?;
@@ -208,14 +202,11 @@ pub fn correct(
             now.chain(wanted.commit())
                 .iter()
                 .find(|kept| kept.correction().after() == wanted.after())
-                .map(|kept| CorrectOutcome::Kept(kept.clone()))
+                .cloned()
                 .ok_or(CorrectError::Lost)
-        }
-        PutOutcome::Exists(kept) => {
-            admitted.against(&kept)?;
-            Ok(CorrectOutcome::AlreadyKept(kept))
-        }
-    }
+        },
+        |found| admitted.against(found).map_err(CorrectError::from),
+    )
 }
 
 #[cfg(test)]
@@ -224,6 +215,7 @@ mod tests {
     use crate::app::fakes::{
         FakeCorrectionStore, FakeDiffering, FakeKinds, FakeSightingStore, FakeStore, FixedClock,
     };
+    use crate::app::kept::Kept;
     use crate::app::ports::hook::SightingRecord;
     use crate::app::ports::{Envelope, KindSource, ProviderVersion};
     use crate::domain::commit::fixtures::{commit, made, object};
@@ -285,7 +277,7 @@ mod tests {
         proposal: Proposal,
         corrections: &FakeCorrectionStore,
         clock: &FixedClock,
-    ) -> Result<CorrectOutcome, CorrectError> {
+    ) -> Result<KeepOutcome<KeptCorrection>, CorrectError> {
         run_over(&calls_store(), proposal, corrections, clock)
     }
 
@@ -294,7 +286,7 @@ mod tests {
         proposal: Proposal,
         corrections: &FakeCorrectionStore,
         clock: &FixedClock,
-    ) -> Result<CorrectOutcome, CorrectError> {
+    ) -> Result<KeepOutcome<KeptCorrection>, CorrectError> {
         let adapter = adapter();
         correct(
             proposal,
@@ -325,10 +317,16 @@ mod tests {
         KeptCorrection::new(key(n), correction)
     }
 
+    /// The outcome of a correction kept already by another command: the one
+    /// place a test builds it.
+    fn kept_already(kept: KeptCorrection) -> KeepOutcome<KeptCorrection> {
+        KeepOutcome::of(Kept::Already, kept)
+    }
+
     /// The correction kept, or a panic that says what was found instead.
-    fn kept(result: Result<CorrectOutcome, CorrectError>) -> KeptCorrection {
+    fn kept(result: Result<KeepOutcome<KeptCorrection>, CorrectError>) -> KeptCorrection {
         match result {
-            Ok(CorrectOutcome::Kept(kept)) => kept,
+            Ok(outcome) if outcome.kept() == Kept::New => outcome.into_record(),
             other => panic!("not kept: {other:?}"),
         }
     }
@@ -386,7 +384,7 @@ mod tests {
         let store = FakeCorrectionStore::racing(ahead.clone());
 
         let same = run_with(proposal(seen("s1"), Says::Made), &store, &clock()).expect("same");
-        assert_eq!(same, CorrectOutcome::AlreadyKept(ahead.clone()));
+        assert_eq!(same, kept_already(ahead.clone()));
         assert_eq!(store.kept(), vec![ahead.clone()]);
 
         // After it, nothing is hidden: the same words again follow it.
