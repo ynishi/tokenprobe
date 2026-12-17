@@ -54,7 +54,7 @@ use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::wire_names;
 
 use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
-use super::classes::{RulesOutput, kind_name, run_kind_name};
+use super::classes::RulesOutput;
 use super::outcomes::DefinitionOutput;
 use super::{
     ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, EstimatesName,
@@ -210,11 +210,11 @@ struct ClassPlaces {
 impl ClassPlaces {
     fn of(class: &Classification, run_kind: RunKind, rules: &ClassRules) -> Self {
         Self {
-            kind: kind_name(rules, class.kind()),
+            kind: wire_names::kind_slot(rules, class.kind()).to_owned(),
             kind_row: class.kind_row(),
             share: wire_names::share_slot(class.share()),
             share_row: class.share_row(),
-            run_kind: run_kind_name(rules, run_kind),
+            run_kind: wire_names::run_kind_of(rules, run_kind).to_owned(),
         }
     }
 }
@@ -506,7 +506,9 @@ mod tests {
                 value: Some("p1".to_owned()),
                 absent_reason: None,
             }),
-            presence: CallPresence::new(PresenceName::of(tokenprobe::domain::call::Presence::Both)),
+            presence: CallPresence::new(PresenceName::of(
+                tokenprobe::domain::call::ObservedBy::Both,
+            )),
             measures,
         }
     }

@@ -56,7 +56,7 @@
 //! - A count by reason in `links` (the short hashes that name no commit, the
 //!   journals that gave no span) has a member for every reason the core lists in
 //!   `wire_names`, 0 included, because it is a count that was made; what could
-//!   not be counted is a member of its own. `evidence` is the policy the core
+//!   not be counted is a member of its own. `estimates` is the switch the core
 //!   worked under, written once, and the part of a run is the one the core's
 //!   split gave it: the output decides neither.
 //! - Nothing here adds up or counts anything: the sums and the counts of calls
@@ -134,7 +134,7 @@ use tokenprobe::app::import::ImportReport;
 use tokenprobe::app::kept::Kept;
 use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::call::{
-    Bearing, Call, Finding, FindingCounts, FindingKind, Presence, SameResponse, Standing,
+    Bearing, Call, Finding, FindingCounts, FindingKind, ObservedBy, SameResponse, Standing,
 };
 use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
@@ -1153,7 +1153,7 @@ impl AbsentName {
 /// Which paths observed a call: written as the name `wire_names::presence`
 /// gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PresenceName(Presence);
+struct PresenceName(ObservedBy);
 
 impl Serialize for PresenceName {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -1183,9 +1183,10 @@ impl KeptName {
 }
 
 /// Whether the definition counted estimates, as the core holds it (ADR-11): the
-/// member `estimates` of `outcomes`, of `measure` and of the header of the
-/// sorted entries of `outcomes`, written as `wire_names::estimates_switch`
-/// names it. The text says the name, and for records only what that means.
+/// member `estimates` of `links`, of `outcomes`, of `measure` and of the header
+/// of the sorted entries of `outcomes`, written as `wire_names::estimates_switch`
+/// names it (ADR-99). The text of `outcomes` and `measure` says the name, and for
+/// records only what that means; the text of `links` has labels of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EstimatesName(EvidencePolicy);
 
@@ -1235,15 +1236,15 @@ enum FindingOutput {
 }
 
 impl PresenceName {
-    fn of(presence: Presence) -> Self {
-        Self(presence)
+    fn of(observed_by: ObservedBy) -> Self {
+        Self(observed_by)
     }
 
     fn words(self) -> &'static str {
         match self.0 {
-            Presence::EventOnly => "event only",
-            Presence::TranscriptOnly => "transcript only",
-            Presence::Both => "event and transcript",
+            ObservedBy::EventOnly => "event only",
+            ObservedBy::TranscriptOnly => "transcript only",
+            ObservedBy::Both => "event and transcript",
         }
     }
 }
@@ -1389,7 +1390,7 @@ impl CallOutput {
             request_id: call.request_id().as_str().to_owned(),
             session: call.session().as_str().to_owned(),
             run: RunName::of(call.run()),
-            presence: PresenceName::of(call.presence()),
+            presence: PresenceName::of(call.observed_by()),
             standing: StandingName(call.standing()),
             kind: KindName(call.kind().clone()),
             tokens_absent: match call.tokens() {
@@ -2729,7 +2730,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
     fn listed_call(
         request_id: &str,
         session: &str,
-        presence: Presence,
+        presence: ObservedBy,
         standing: Standing,
         reasons: Vec<FindingOutput>,
     ) -> CallOutput {
@@ -2742,8 +2743,8 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             // No event for a call only the transcript saw, and an event that
             // states no kind otherwise.
             kind: KindName(match presence {
-                Presence::TranscriptOnly => CallKind::NoEvent,
-                Presence::EventOnly | Presence::Both => CallKind::Event(EventKind::NotStated),
+                ObservedBy::TranscriptOnly => CallKind::NoEvent,
+                ObservedBy::EventOnly | ObservedBy::Both => CallKind::Event(EventKind::NotStated),
             }),
             tokens_absent: None,
             reasons,
@@ -2769,7 +2770,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
         let mut ambiguous = listed_call(
             "r3",
             "s1",
-            Presence::TranscriptOnly,
+            ObservedBy::TranscriptOnly,
             Standing::Disagrees,
             vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
         );
@@ -2777,7 +2778,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
         let mut differs = listed_call(
             "r4",
             "s2",
-            Presence::Both,
+            ObservedBy::Both,
             Standing::Disagrees,
             vec![FindingOutput::TokensDiffer {
                 event: token_value(1, 2, 3, 4),
@@ -2805,7 +2806,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
                     listed_call(
                         "r1",
                         "s1",
-                        Presence::EventOnly,
+                        ObservedBy::EventOnly,
                         Standing::MissingFromRecord,
                         Vec::new(),
                     ),
@@ -2814,7 +2815,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
                 listed_call(
                     "r2",
                     "s1",
-                    Presence::TranscriptOnly,
+                    ObservedBy::TranscriptOnly,
                     Standing::MissingFromEvents,
                     Vec::new(),
                 ),
@@ -2826,7 +2827,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
                     listed_call(
                         "r5",
                         "s1",
-                        Presence::Both,
+                        ObservedBy::Both,
                         Standing::AgreesMarked,
                         vec![FindingOutput::Copied {
                             same: SameResponse::CopiedInto(sessions_of(&["sb"])),
@@ -2837,7 +2838,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
                 listed_call(
                     "r6",
                     "s1",
-                    Presence::Both,
+                    ObservedBy::Both,
                     Standing::AgreesMarked,
                     vec![FindingOutput::Copied {
                         same: SameResponse::AlsoIn(sessions_of(&["sb", "sc"])),
@@ -2847,7 +2848,7 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
                     listed_call(
                         "r7",
                         "s1",
-                        Presence::EventOnly,
+                        ObservedBy::EventOnly,
                         Standing::OutsideRecord,
                         Vec::new(),
                     ),
@@ -3251,7 +3252,7 @@ open connections: cut short";
                 ))),
             ),
             prompt: CallPrompt::new(present("p1".to_owned())),
-            presence: CallPresence::new(PresenceName(Presence::Both)),
+            presence: CallPresence::new(PresenceName(ObservedBy::Both)),
             measures: CallMeasures::new(
                 Observed {
                     value: tokens(10, 20, 300, 40),
@@ -3280,7 +3281,7 @@ open connections: cut short";
             ),
             origin: CallOrigin::new("example-model-large", missing(AbsentReason::NotCarried)),
             prompt: CallPrompt::new(missing(AbsentReason::NotCarried)),
-            presence: CallPresence::new(PresenceName(Presence::TranscriptOnly)),
+            presence: CallPresence::new(PresenceName(ObservedBy::TranscriptOnly)),
             measures: CallMeasures::new(
                 missing(AbsentReason::AmbiguousTranscript),
                 missing(AbsentReason::AmbiguousTranscript),

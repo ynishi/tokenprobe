@@ -157,7 +157,7 @@ mod tests {
     use super::*;
     use crate::app::fakes::{FakeDiffering, FakeKinds, FakeStore};
     use crate::app::ports::{AdapterId, Envelope, KindReader, ProviderVersion};
-    use crate::domain::call::{Finding, FindingKind, Presence, SameResponse, Standing};
+    use crate::domain::call::{Finding, FindingKind, ObservedBy, SameResponse, Standing};
     use crate::domain::ids::SessionId;
     use crate::domain::kind::{CallKind, EventKind, KindLabel};
     use crate::domain::measured::Measured;
@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let call = calls.iter().next().expect("one call");
         assert_eq!(call.request_id(), &request("r1"));
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
     }
 
     #[test]
@@ -294,7 +294,7 @@ mod tests {
 
         let in_a = calls(&store, &differing, &Scope::Session(session("sa"))).expect("calls");
         let call = in_a.iter().next().expect("the call");
-        assert_eq!(call.presence(), Presence::Both);
+        assert_eq!(call.observed_by(), ObservedBy::Both);
         assert!(call.findings().has(FindingKind::FieldsDiffer));
         let in_b = calls(&store, &differing, &Scope::Session(session("sb"))).expect("calls");
         assert!(in_b.is_empty());

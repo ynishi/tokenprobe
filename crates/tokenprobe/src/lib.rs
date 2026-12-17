@@ -616,7 +616,7 @@
 //! also held by another call's span is not in a claim's `strength`: the reason
 //! `spans_overlap` says it, and leaves the commit unlinked. By default only a
 //! record counts (ADR-11); `--estimates` counts an estimate too, and the output
-//! says which it counted, in `evidence`. The directory must be a ledger, as for `report`;
+//! says which it counted, in `estimates`. The directory must be a ledger, as for `report`;
 //! `--prices` is that of `report`, and the table is read before the ledger is
 //! opened, where `report` reads it after: a table that is wrong is refused with
 //! no ledger touched.
@@ -741,8 +741,8 @@
 //! `report`, and the other forms are below:
 //!
 //! ```text
-//! {"v":4,"ledger":{"path":"ledger","from":"argument"},"session":null,
-//!  "evidence":"records_only",
+//! {"v":5,"ledger":{"path":"ledger","from":"argument"},"session":null,
+//!  "estimates":"excluded",
 //!  "conventions":{"time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},
 //!  "share":{"commits":2,
 //!           "record":{"count":1,"ratio":{"numerator":1,"denominator":2},"by_correction":0},
@@ -804,12 +804,12 @@
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the document, 3 (see Compatibility) |
+//! | `v` | the version of the document, 5 (see Compatibility) |
 //! | `ledger` | where the ledger is (`path`) and which rule decided it (`from`) |
 //! | `session` | the session asked for, or `null` for all |
-//! | `evidence` | what the links, the share, where replacements lead and the parts all counted: `records_only`, or `with_estimates` when `--estimates` was given. It is the one place that says it |
+//! | `estimates` | whether an estimate counted for the links, the share, where replacements lead and the parts: `excluded`, or `counted` when `--estimates` was given; the word the definition file, `outcomes`, `measure` and the sorted entries write. It is the one place that says it |
 //! | `conventions` | what the times mean: `time` says how a time is written, the sentence of the header of `export` and of the sorted entries |
-//! | `share` | over the commits that sightings claim, each commit once (ADR-73), each counted by what decides it after the corrections: `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count`, a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0, and `by_correction`, how many of the part's commits a correction decided (a commit a correction left the rule's link of, checked, is not among them). Where the rule's link is an estimate, a `made` that names the same run counts by the policy: with `--estimates` it checks the rule's link (not counted here), by default the rule's estimate does not count and the correction decides the commit (`correction_not_counted`, counted here). Under `records_only` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes`, and a correction of a commit no sighting claims is in no part and is in `corrections_of_unclaimed_commits` |
+//! | `share` | over the commits that sightings claim, each commit once (ADR-73), each counted by what decides it after the corrections: `commits` is how many, and `record`, `estimate` and `unlinked` each give a `count`, a `ratio` of the two numbers `numerator` and `denominator`, `null` when `commits` is 0, and `by_correction`, how many of the part's commits a correction decided (a commit a correction left the rule's link of, checked, is not among them). Where the rule's link is an estimate, a `made` that names the same run counts by the policy: with `--estimates` it checks the rule's link (not counted here), by default the rule's estimate does not count and the correction decides the commit (`correction_not_counted`, counted here). Under `excluded` no commit is linked by estimate. A short hash that names no commit is not a commit and is in `short_hashes`, and a correction of a commit no sighting claims is in no part and is in `corrections_of_unclaimed_commits` |
 //! | `links` | each commit linked to a run, in the order of the commits: its `commit` (40 hexadecimal digits), `made_by`, the `run`, the `evidence` and `strength` the link rests on, the `claims` of that run on it, the `corrections` of the commit, the `correction` that decided or checked it, what it `replaced`, and `now` |
 //! | `made_by` | what the link was drawn from: `sightings` for a link the rule made, whether or not a correction checked it, and `correction` for a link a correction made. Its values may grow (a link of another origin has another value), and a reader that does not know a value reads the link as not drawn from a sighting (see Compatibility) |
 //! | `run` | the run: whether the ledger has calls of it (`in_ledger`), its `session` and its place: `kind` (`main` or `agent`) and, for an agent, its `id` and, when `in_ledger`, its `parent`. A run the ledger has no calls of is a link kept and told apart (ADR-65), and counted in `linked_without_calls`; it has no `parent`, which the hook does not carry |
@@ -822,7 +822,7 @@
 //! | `correction` | the correction that decided the commit, or checked what the rule said of it, as a `<correction>`; `null` when none did. A correction that says a run made the commit, where the rule links it to that run, checks the rule's link: `made_by` stays `sightings` and the evidence stays what the sightings gave; `correction` says it was checked |
 //! | `replaced` | what the rule had judged and a correction replaced, as the item of `links` or of `unlinked` it was, a `<rule item>`; `null` when no correction replaced a judgement. It is worked out when the ledger is read, so it changes with `--estimates` and with the sightings the ledger receives later |
 //! | `corrections_of_unclaimed_commits` | how many corrections there are of commits no sighting claims. They are in no share (ADR-73). With `--session`, those that name a run of that session |
-//! | `now` | where following the replacements from the commit ends (ADR-62, ADR-16): `stands` at `commit`, which is the commit itself when nothing replaced it, with the `through` replacements followed; `forked` at a commit with two or more afters, listed in `afters`, whatever their strength; `uncounted`, when the one after is an estimate and estimates do not count, with that replacement as `next`; `returns` when the chain came back to a commit already passed. Each replacement is a `before`, an `after` and the `strength` of the evidence of the after. Under `records_only` only a record is followed |
+//! | `now` | where following the replacements from the commit ends (ADR-62, ADR-16): `stands` at `commit`, which is the commit itself when nothing replaced it, with the `through` replacements followed; `forked` at a commit with two or more afters, listed in `afters`, whatever their strength; `uncounted`, when the one after is an estimate and estimates do not count, with that replacement as `next`; `returns` when the chain came back to a commit already passed. Each replacement is a `before`, an `after` and the `strength` of the evidence of the after. Under `excluded` only a record is followed |
 //! | `linked_without_calls` | commits linked to a run that the ledger has no calls of (ADR-65); they are in no part, since there is no call to put in one |
 //! | `short_hashes` | the printed short hashes that name no commit, by why: `not_found`, `several` (two or more objects), `not_a_commit` (a tree, a blob or a tag), `unanswered` (the repository could not be asked or its answer could not be read); each sighting's short hash counts once, so one printed by two calls counts twice (ADR-73) |
 //! | `readings` | what the sightings could not read (ADR-72, ADR-75): `no_call_id`, `no_mark`, `mark_elsewhere` and `repository_unread` count the sightings that read no journal, each under its reason; `journals_read` counts the journals read, with entries added or none, and `journals_unread` the journals that gave no span, by why, every reason named. A commit made in a journal that could not be read is missing without being counted as missing, which is why these are reported (REQ-31). With `--session` they are the counts of that session's sightings |
@@ -1835,7 +1835,7 @@
 //! The `v` member of each JSON document is its version: 1, but for the documents
 //! of `classes`, `outcomes`, `export --format json`, `correct` and the sorted
 //! entries of `classes` and `outcomes`, whose version is 2, and `links`, whose
-//! version is 4. A member may be added without raising `v` only when a reader
+//! version is 5. A member may be added without raising `v` only when a reader
 //! that ignores members it does not know stays correct. A member's meaning or
 //! type changes only with `v` raised. The text output is for a person and
 //! carries no such promise: read the JSON.

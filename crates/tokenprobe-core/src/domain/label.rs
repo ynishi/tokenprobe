@@ -182,7 +182,7 @@ pub enum Breakage {
 /// kept, or two of them follow the same label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenLabels {
-    session: String,
+    session: SessionId,
     breakage: Breakage,
     keys: Vec<LabelKey>,
 }
@@ -213,13 +213,13 @@ impl fmt::Display for BrokenLabels {
                 "the labels of the session {} are not one chain: {keys} follow a label that is \
                  not kept; move these label files out of the ledger, or restore the label they \
                  follow from a backup",
-                self.session
+                self.session.as_str()
             ),
             Breakage::Branch => write!(
                 f,
                 "the labels of the session {} are not one chain: {keys} follow the same label; \
                  move all of these label files but one out of the ledger",
-                self.session
+                self.session.as_str()
             ),
         }
     }
@@ -259,7 +259,7 @@ impl Labels {
             if let Some(branch) = by_after.values().find(|followers| followers.len() > 1) {
                 let keys: BTreeSet<LabelKey> = branch.iter().map(|label| label.key).collect();
                 return Err(BrokenLabels {
-                    session: session.as_str().to_owned(),
+                    session,
                     breakage: Breakage::Branch,
                     keys: keys.into_iter().collect(),
                 });
@@ -277,7 +277,7 @@ impl Labels {
             if !next.is_empty() {
                 let keys: BTreeSet<LabelKey> = next.values().map(|label| label.key).collect();
                 return Err(BrokenLabels {
-                    session: session.as_str().to_owned(),
+                    session,
                     breakage: Breakage::Unreached,
                     keys: keys.into_iter().collect(),
                 });
@@ -313,23 +313,27 @@ impl Labels {
 pub enum LabelRefused {
     /// The ledger has no call of the session.
     #[error(
-        "the ledger has no call of the session {0}; import its record, or check the id with \
-         `tokenprobe report`"
+        "the ledger has no call of the session {}; import its record, or check the id with \
+         `tokenprobe report`",
+        .0.as_str()
     )]
-    UnknownSession(String),
+    UnknownSession(SessionId),
     /// Another command gave the session another label after the same label at
     /// the same time.
     #[error(
-        "another command gave the session {session} the label {kept} at the same time; run \
-         `tokenprobe label` again to put {wanted} after it"
+        "another command gave the session {} the label {} at the same time; run \
+         `tokenprobe label` again to put {} after it",
+        .session.as_str(),
+        .kept.as_str(),
+        .wanted.as_str()
     )]
     RecordedAtOnce {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The label kept.
-        kept: String,
+        kept: LabelText,
         /// The label asked for.
-        wanted: String,
+        wanted: LabelText,
     },
 }
 
@@ -351,7 +355,7 @@ impl AdmittedLabel {
         labels: &Labels,
     ) -> Result<AdmittedLabel, LabelRefused> {
         if !calls.iter().any(|call| call.session() == &session) {
-            return Err(LabelRefused::UnknownSession(session.as_str().to_owned()));
+            return Err(LabelRefused::UnknownSession(session));
         }
         let after = labels.chain(&session).last().map(|kept| kept.key);
         Ok(Self(SessionLabel::new(session, after, text, made_at)))
@@ -372,9 +376,9 @@ impl AdmittedLabel {
             Ok(())
         } else {
             Err(LabelRefused::RecordedAtOnce {
-                session: self.0.session.as_str().to_owned(),
-                kept: kept.label.text.as_str().to_owned(),
-                wanted: self.0.text.as_str().to_owned(),
+                session: self.0.session.clone(),
+                kept: kept.label.text.clone(),
+                wanted: self.0.text.clone(),
             })
         }
     }
@@ -419,6 +423,11 @@ mod tests {
                 Timestamp::from_unix_nanos(i64::from(key)),
             ),
         )
+    }
+
+    /// The refusal of a session the ledger has no call of.
+    fn unknown_session(id: &str) -> LabelRefused {
+        LabelRefused::UnknownSession(session(id))
     }
 
     #[test]
@@ -497,7 +506,7 @@ mod tests {
                 &calls,
                 &labels,
             ),
-            Err(LabelRefused::UnknownSession("s9".to_owned()))
+            Err(unknown_session("s9"))
         );
     }
 
@@ -517,5 +526,66 @@ mod tests {
             admitted.against(&kept(1, "s1", None, "feature")),
             Err(LabelRefused::RecordedAtOnce { .. })
         ));
+    }
+
+    #[test]
+    fn what_a_refused_label_says_is_pinned_word_for_word() {
+        assert_eq!(
+            unknown_session("s9").to_string(),
+            "the ledger has no call of the session s9; import its record, or check the id with \
+             `tokenprobe report`"
+        );
+
+        let calls = calls_of(&[FactSpec::event("r1").session("s1")]);
+        let admitted = AdmittedLabel::of(
+            session("s1"),
+            text("fix"),
+            Timestamp::from_unix_nanos(5),
+            &calls,
+            &Labels::default(),
+        )
+        .expect("accepted");
+        let refused = admitted
+            .against(&kept(1, "s1", None, "feature"))
+            .expect_err("another word");
+        assert_eq!(
+            refused.to_string(),
+            "another command gave the session s1 the label feature at the same time; run \
+             `tokenprobe label` again to put fix after it"
+        );
+    }
+
+    #[test]
+    fn what_a_broken_chain_of_labels_says_is_pinned_word_for_word() {
+        let unreached = Labels::new(vec![
+            kept(1, "s1", None, "feature"),
+            kept(4, "s1", Some(9), "fix"),
+        ])
+        .expect_err("not one chain");
+        assert_eq!(
+            unreached.to_string(),
+            format!(
+                "the labels of the session s1 are not one chain: {} follow a label that is not \
+                 kept; move these label files out of the ledger, or restore the label they \
+                 follow from a backup",
+                "04".repeat(32)
+            )
+        );
+
+        let branch = Labels::new(vec![
+            kept(1, "s1", None, "feature"),
+            kept(2, "s1", Some(1), "fix"),
+            kept(3, "s1", Some(1), "research"),
+        ])
+        .expect_err("a branch");
+        assert_eq!(
+            branch.to_string(),
+            format!(
+                "the labels of the session s1 are not one chain: {}, {} follow the same label; \
+                 move all of these label files but one out of the ledger",
+                "02".repeat(32),
+                "03".repeat(32)
+            )
+        );
     }
 }

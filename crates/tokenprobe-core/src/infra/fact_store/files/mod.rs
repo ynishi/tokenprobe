@@ -99,12 +99,12 @@
 //! that lost the race never reports a fact that is not durable.
 //!
 //! `record` follows the same sequence for a file under `differing/`. The name of
-//! the final file is the digest of the received observation's fact, so the same
-//! difference received again (a session forked twice, a transcript imported
-//! again) is a success that keeps one record: one link creates it, and every
-//! other finds it there and is told [`RecordOutcome::AlreadyThere`], which the
-//! use case counts as the same (ADR-85, ADR-97). Two differences in one key are two
-//! records, as their facts are.
+//! the final file is the digest of the received observation's fact (ADR-98), so
+//! the same difference received again (a session forked twice, a transcript
+//! imported again) is a success that keeps one record: one link creates it, and
+//! every other finds it there and is told [`RecordOutcome::AlreadyThere`], which
+//! the use case counts as the same (ADR-85, ADR-97). Two differences in one key
+//! are two records, as their facts are.
 //!
 //! `record` of an unreadable input follows it too, with the digest of the input
 //! as the name of the final file. Only a final file that is already there means
@@ -167,7 +167,7 @@
 //!   the observation it differs from and the fields in which it differs. It is
 //!   never merged into a fact file (ADR-40, ADR-43). There is one record per
 //!   fact: the same difference received again is the record that is there, with
-//!   the id and the time of the first receipt (ADR-85).
+//!   the id and the time of the first receipt (ADR-85, ADR-98).
 //! - An unreadable input is kept as a record of its digest, its size, why it was
 //!   refused, when, and the session it belonged to when that could be told, and
 //!   never as its bytes (ADR-42); there is one record per digest, whichever copy
@@ -936,7 +936,7 @@ impl DifferingLog for FileLedger {
     ) -> Result<RecordOutcome, StoreError> {
         // The record is named by what was received (its fact), so the same
         // difference received again is the file that is there: neither the new id
-        // nor the new time of receipt makes another one (ADR-85).
+        // nor the new time of receipt makes another one (ADR-85, ADR-98).
         let digest = sha256_hex(dto::fact_bytes(received)?);
         let slot = self.differing_slot(received.key(), &digest);
         let bytes = dto::encode_differing(received, envelope, stored, fields)?;

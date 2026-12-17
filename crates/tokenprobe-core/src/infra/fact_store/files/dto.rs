@@ -335,8 +335,8 @@ pub(super) fn decode_differing(
 }
 
 /// The bytes of the file that holds the differing observation's fact: what
-/// names a differing record (ADR-85). The id and the time of receipt are not in
-/// it, so the same difference received again has the same bytes.
+/// names a differing record (ADR-85, ADR-98). The id and the time of receipt are
+/// not in it, so the same difference received again has the same bytes.
 pub(super) fn fact_bytes(observation: &Observation) -> Result<Vec<u8>, StoreError> {
     serialize(&fact_to_dto(observation.fact()), "serializing a fact")
 }

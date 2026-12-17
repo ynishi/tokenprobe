@@ -67,7 +67,7 @@ impl CallValues {
                 prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
             },
             presence: CallPresence {
-                presence: PresenceName::of(call.presence()),
+                presence: PresenceName::of(call.observed_by()),
             },
             measures: CallMeasures {
                 tokens: Observed::of(call.tokens(), TokenValue::of)?,

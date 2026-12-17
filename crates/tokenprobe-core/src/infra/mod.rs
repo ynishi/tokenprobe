@@ -63,3 +63,35 @@ pub mod prices;
 pub mod rfc3339;
 mod system_files;
 pub mod wire_names;
+
+/// `"a"`, `"a" or "b"`, `"a", "b" or "c"`: the names in quotes, the last joined
+/// to the others by `last`. The words of a refusal that lists what a file may
+/// say, built from the names of the domain's own list so that no list is typed
+/// a second time.
+pub(crate) fn quoted_alternatives(names: &[&str], last: &str) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((final_name, others)) => format!("{} {last} {final_name}", others.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted_alternatives;
+
+    #[test]
+    fn names_are_quoted_and_the_last_is_joined_by_the_word_given() {
+        assert_eq!(quoted_alternatives(&["a"], "or"), "\"a\"");
+        assert_eq!(quoted_alternatives(&["a", "b"], "or"), "\"a\" or \"b\"");
+        assert_eq!(
+            quoted_alternatives(&["a", "b", "c"], "or"),
+            "\"a\", \"b\" or \"c\""
+        );
+        assert_eq!(
+            quoted_alternatives(&["a", "b", "c"], "and"),
+            "\"a\", \"b\" and \"c\""
+        );
+    }
+}

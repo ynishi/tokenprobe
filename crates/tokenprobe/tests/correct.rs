@@ -799,12 +799,12 @@ fn the_text_says_what_was_kept_and_when_and_links_says_it_after() {
             .any(|line| line.starts_with("not linked: ") && line.ends_with("(1 by a correction)")),
         "{lines:?}"
     );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.starts_with("  replaced: linked to main (session ")),
-        "{lines:?}"
+    // What the rule judged and the correction replaced, as one whole line.
+    let replaced = format!(
+        "  replaced: linked to main (session {SESSION_A}) by record, named in the output and \
+         added to a journal"
     );
+    assert!(lines.contains(&replaced.as_str()), "{lines:?}");
     // The run of a link that was removed is said to be removed, and not to be the
     // run the commit would be linked to.
     assert!(
@@ -838,6 +838,56 @@ fn the_text_of_a_run_that_would_be_linked_says_so() {
         !lines
             .iter()
             .any(|line| line.starts_with("  removed link to: ")),
+        "{lines:?}"
+    );
+}
+
+/// The lines of the text of `links`.
+fn text_lines(ledger: &Path, arguments: &[&str]) -> Vec<String> {
+    let mut all = vec!["links"];
+    all.extend_from_slice(arguments);
+    let run = in_ledger(ledger, false, &all);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stderr, "");
+    run.stdout.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_text_of_a_link_a_correction_made_is_one_line_and_says_what_it_replaced() {
+    let ledger = ledger_of("link_line_made");
+    let kept = document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
+    let at = kept["correction"]["made_at"].as_str().expect("a time");
+    let lines = text_lines(&ledger, &["--estimates"]);
+    // The link the correction made, as an estimate, with no claim to rest on.
+    let link = format!(
+        "link: {} to agent {AGENT_A}, started by main (session {SESSION_A}): made by a \
+         correction at {at}, an estimate",
+        hash('1')
+    );
+    assert!(lines.contains(&link), "{lines:?}");
+    // What the rule judged of the commit and the correction replaced.
+    let replaced = format!(
+        "  replaced: linked to main (session {SESSION_A}) by record, named in the output and \
+         added to a journal"
+    );
+    assert!(lines.contains(&replaced), "{lines:?}");
+}
+
+#[test]
+fn the_text_of_a_link_a_correction_checked_ends_with_the_correction_that_checked_it() {
+    let ledger = ledger_of("link_line_checked");
+    let kept = document(&correct(&ledger, "made", '1', SESSION_A, None));
+    let at = kept["correction"]["made_at"].as_str().expect("a time");
+    let lines = text_lines(&ledger, &[]);
+    let link = format!(
+        "link: {} to main (session {SESSION_A}): record, named in the output and added to a \
+         journal; checked by a correction at {at}",
+        hash('1')
+    );
+    assert!(lines.contains(&link), "{lines:?}");
+    // A correction that only checked the rule replaced nothing.
+    assert!(
+        !lines.iter().any(|line| line.starts_with("  replaced: ")),
         "{lines:?}"
     );
 }

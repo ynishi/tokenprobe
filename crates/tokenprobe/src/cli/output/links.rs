@@ -8,7 +8,7 @@
 //!              Unlinked ──> unlinked[] (unlinked[].claims: each run's claims)
 //!   share(), short_counts(), readings(), linked_without_calls()
 //!   runs()     all() ──> totals   part(p) ──> parts   runs() ──> runs[]
-//!   policy()   ──> evidence                                  └─ text()      ──> labelled lines
+//!   policy()   ──> estimates                                 └─ text()      ──> labelled lines
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -19,8 +19,10 @@
 //!   a commit that is not linked are two lists because a judgement is one or the
 //!   other; the figures and the findings are those of `report`
 //!   ([`super::Figures`], [`super::FindingsOutput`]).
-//! - `evidence` is the policy the account was worked out under, written once; so
-//!   is the name of the policy in the heading of each part of the text.
+//! - `estimates` is the switch the account was worked out under, written once as
+//!   `EstimatesName`, with the words of the definition file and of `outcomes`
+//!   (ADR-99); so is the name of the policy in the heading of each part of the
+//!   text.
 //! - A count by reason (`short_hashes`, `journals_unread`) has a member for
 //!   every reason the core lists in `wire_names`, 0 included: a 0 here is a
 //!   count that was made and was 0. What could not be counted at all is a
@@ -37,7 +39,9 @@
 //!   the rule alone, a correction that checked the rule's link, or corrections
 //!   that decided otherwise. `correction` and `replaced` are written in every
 //!   item, `null` where the form has none, and the text of an item is written
-//!   from the same form.
+//!   from the same form. Whether a commit is linked, and what made the link, is
+//!   read from the core's `Settled::settles`; `made_by` is `wire_names::made_by`
+//!   of what made the link.
 //! - The `run` of `removed_by_correction` is the run of the link that was
 //!   removed, and the text says so (`removed link to`), where it says `would be
 //!   linked to` for the run of the other reasons that have one.
@@ -61,11 +65,12 @@ use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use tokenprobe::domain::link::correction::{
-    Corrected, CorrectionKey, Decision, KeptCorrection, Says, Settled, Unlinks,
+    CorrectionKey, Decision, KeptCorrection, MadeLink, Says, Settled, Settles, Unlinks, Unmade,
+    run_words,
 };
 use tokenprobe::domain::link::evidence::{Evidence, Strength};
 use tokenprobe::domain::link::links::{
-    Differing, Drawn, EvidencePolicy, Judgement, Link, LinkedRun, Readings, RunClaims, SharedEntry,
+    Differing, Drawn, EvidencePolicy, Judgement, LinkedRun, Readings, RunClaims, SharedEntry,
     ShortCounts, ShortReason, UnlinkedReason,
 };
 use tokenprobe::domain::link::replacement::{Followed, Replacement, Stop};
@@ -79,19 +84,20 @@ use tokenprobe::domain::totals::{ScopeView, TotalsError};
 use tokenprobe::infra::wire_names;
 
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, Figures, FindingsOutput, Location, Moment,
-    NOTICE, ParentName, RatioOutput, RunName, TimeConvention, Unreadable, figure_lines,
-    ledger_line,
+    ComputedStatus, CostOutput, DamagedFilesOutput, EstimatesName, Figures, FindingsOutput,
+    Location, Moment, NOTICE, ParentName, RatioOutput, RunName, TimeConvention, Unreadable,
+    figure_lines, ledger_line,
 };
 
-/// The version of the document of `links`: 4, since the part of a run may be
+/// The version of the document of `links`: 5, since the part of a run may be
 /// `not_observed`, and the part with no link no longer holds a run of a session
 /// the ledger holds no commit sighting of (ADR-89), since `seen_at` and
-/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92), and since
-/// the parts and a run's `part` are written `linked`, `no_link` and
-/// `not_observed`, where version 3 wrote `with_link` and `without_link`
-/// (ADR-96).
-const LINKS_VERSION: u8 = 4;
+/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92), since the
+/// parts and a run's `part` are written `linked`, `no_link` and `not_observed`,
+/// where version 3 wrote `with_link` and `without_link` (ADR-96), and since the
+/// member `evidence` is `estimates`, and its values `records_only` and
+/// `with_estimates` are `excluded` and `counted` (ADR-99).
+const LINKS_VERSION: u8 = 5;
 
 /// The result of `links`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -99,7 +105,7 @@ pub(crate) struct LinksOutput {
     v: u8,
     ledger: Location,
     session: Option<String>,
-    evidence: &'static str,
+    estimates: EstimatesName,
     conventions: TimeConvention,
     share: ShareOutput,
     links: Vec<LinkOutput>,
@@ -114,9 +120,6 @@ pub(crate) struct LinksOutput {
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
     cost: CostOutput,
-    /// What the text calls the policy, from the account's policy like `evidence`.
-    #[serde(skip)]
-    policy: EvidencePolicy,
 }
 
 // ---- the share ---------------------------------------------------------------
@@ -488,21 +491,6 @@ const fn says_phrase(says: Says) -> &'static str {
     }
 }
 
-/// `the main run of session s1`, `agent a1 of session s1`: how the command says
-/// a run, as the core's refusals do.
-pub(super) fn run_in_session(run: &SeenRun) -> String {
-    match run.place() {
-        SeenPlace::Main => format!("the main run of session {}", run.session().as_str()),
-        SeenPlace::Agent(id) => {
-            format!(
-                "agent {} of session {}",
-                id.as_str(),
-                run.session().as_str()
-            )
-        }
-    }
-}
-
 /// One correction: the run it speaks of and what it says, the correction it
 /// follows, and when it was made. Written the same in `correct` and in `links`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -543,11 +531,7 @@ impl CorrectionOutput {
                 place.words(),
                 run.session().as_str()
             ),
-            sentence: format!(
-                "{} {said} {}",
-                run_in_session(run),
-                correction.commit().as_str()
-            ),
+            sentence: format!("{} {said} {}", run_words(run), correction.commit().as_str()),
             run: place,
             says: wire_names::says(correction.says()),
             made_at,
@@ -681,38 +665,41 @@ impl LinkBody {
         map.serialize_entry("claims", &self.claims)
     }
 
-    /// The link the rule made, resting on the claims of one run.
-    fn of_rule(link: &Link) -> Self {
-        let evidence = link.evidence();
-        let strength = evidence.strength();
-        Self {
-            made_by: wire_names::MADE_BY_SIGHTINGS,
-            run: LinkedRunOutput::of(link.run()),
-            evidence: wire_names::evidence(evidence),
-            strength: wire_names::strength(strength),
-            claims: claims_of(link.drawn()),
-            words: format!(
-                "{}, {}",
-                wire_names::strength(strength),
-                evidence_label(evidence)
+    /// The link of a settled commit, written as what made it says: the link the
+    /// rule made rests on the claims of one run; the link a correction made rests
+    /// on that correction, and on no claim.
+    fn of(made: MadeLink<'_>) -> Self {
+        let strength = made.strength();
+        let (evidence, claims, words) = match made {
+            MadeLink::Sightings(link) => {
+                let evidence = link.evidence();
+                (
+                    wire_names::evidence(evidence),
+                    claims_of(link.drawn()),
+                    format!(
+                        "{}, {}",
+                        wire_names::strength(strength),
+                        evidence_label(evidence)
+                    ),
+                )
+            }
+            MadeLink::Correction { by, .. } => (
+                wire_names::EVIDENCE_CORRECTION,
+                Vec::new(),
+                format!(
+                    "made by a correction at {}, {}",
+                    Moment::of(by.correction().made_at()),
+                    strength_phrase(strength)
+                ),
             ),
-        }
-    }
-
-    /// The link a correction made: it rests on that correction, and on no claim.
-    fn of_correction(run: &LinkedRun, by: &KeptCorrection) -> Self {
-        let strength = by.correction().strength();
+        };
         Self {
-            made_by: wire_names::MADE_BY_CORRECTION,
-            run: LinkedRunOutput::of(run),
-            evidence: wire_names::EVIDENCE_CORRECTION,
+            made_by: wire_names::made_by(made.made_by()),
+            run: LinkedRunOutput::of(made.run()),
+            evidence,
             strength: wire_names::strength(strength),
-            claims: Vec::new(),
-            words: format!(
-                "made by a correction at {}, {}",
-                Moment::of(by.correction().made_at()),
-                strength_phrase(strength)
-            ),
+            claims,
+            words,
         }
     }
 }
@@ -756,7 +743,7 @@ impl Serialize for ReplacedOutput {
 impl ReplacedOutput {
     fn of(judgement: &Judgement) -> Self {
         match judgement {
-            Judgement::Linked(link) => Self::Linked(LinkBody::of_rule(link)),
+            Judgement::Linked(link) => Self::Linked(LinkBody::of(MadeLink::Sightings(link))),
             Judgement::Unlinked(reason) => Self::Unlinked(UnlinkedBody::of_rule(reason)),
         }
     }
@@ -783,8 +770,8 @@ impl ReplacedOutput {
 enum Decided {
     /// No correction decides the commit: the rule's judgement stands.
     ByRule,
-    /// A correction says what the rule says: the rule's judgement stands, checked
-    /// by a person.
+    /// A correction says what the rule says: the rule's link stands, checked by a
+    /// person.
     Checked {
         /// The correction that says it.
         by: CorrectionOutput,
@@ -1205,50 +1192,36 @@ enum Item {
 }
 
 impl Item {
-    /// What the core decided of `commit`, written as it is: the rule's judgement,
-    /// the rule's judgement checked by a correction, or what the corrections
-    /// decided in its place.
+    /// What the core decided of `commit`, written as it is: the link the rule or
+    /// the corrections made, or the reason it has none, as `Settled::settles`
+    /// tells them.
     fn of(
         commit: &CommitHash,
         settled: &Settled,
         followed: &Followed,
         policy: EvidencePolicy,
     ) -> Item {
-        match settled.decision() {
-            Decision::Rule(Judgement::Linked(link))
-            | Decision::Confirmed {
-                judgement: Judgement::Linked(link),
-                ..
-            } => Item::Link(LinkOutput::new(
+        match settled.settles() {
+            Settles::Linked(made) => Item::Link(LinkOutput::new(
                 commit,
-                LinkBody::of_rule(link),
+                LinkBody::of(made),
                 settled,
                 followed,
             )),
-            Decision::Rule(Judgement::Unlinked(reason))
-            | Decision::Confirmed {
-                judgement: Judgement::Unlinked(reason),
-                ..
-            } => Item::Unlinked(UnlinkedOutput::new(
+            Settles::Unlinked(Unmade::Rule(reason)) => Item::Unlinked(UnlinkedOutput::new(
                 commit,
                 UnlinkedBody::of_rule(reason),
                 settled,
                 followed,
             )),
-            Decision::Corrected { by, outcome } => match outcome.split() {
-                Corrected::Links(run) => Item::Link(LinkOutput::new(
-                    commit,
-                    LinkBody::of_correction(run, by),
-                    settled,
-                    followed,
-                )),
-                Corrected::Unlinks(unlinks) => Item::Unlinked(UnlinkedOutput::new(
+            Settles::Unlinked(Unmade::Corrections { by, unlinks }) => {
+                Item::Unlinked(UnlinkedOutput::new(
                     commit,
                     UnlinkedBody::of_correction(by, unlinks, policy),
                     settled,
                     followed,
-                )),
-            },
+                ))
+            }
         }
     }
 }
@@ -1521,7 +1494,7 @@ impl LinksOutput {
             v: LINKS_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            evidence: wire_names::evidence_policy(policy),
+            estimates: EstimatesName(policy),
             conventions: TimeConvention::new(),
             share: ShareOutput::of(account.share()),
             links,
@@ -1545,7 +1518,6 @@ impl LinksOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
-            policy,
         })
     }
 
@@ -1560,8 +1532,8 @@ impl LinksOutput {
             },
             format!(
                 "evidence: {}{}",
-                policy_label(self.policy),
-                if self.policy == EvidencePolicy::WithEstimates {
+                policy_label(self.estimates.0),
+                if self.estimates.0 == EvidencePolicy::WithEstimates {
                     " (--estimates)"
                 } else {
                     ""
@@ -1600,7 +1572,7 @@ impl LinksOutput {
             lines.push(format!(
                 "runs {} ({}):",
                 part_label(part),
-                policy_label(self.policy)
+                policy_label(self.estimates.0)
             ));
             scope.lines(&mut lines, "  ");
         }

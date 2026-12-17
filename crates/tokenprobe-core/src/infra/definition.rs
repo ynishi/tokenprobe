@@ -5,7 +5,11 @@
 //! A definition is the user's, as a price table is (TERM-7, ADR-81). [`read`]
 //! reads the file given to `--definition` in the price table's way: one object,
 //! every member checked, read whole or not at all, and the SHA-256 of its bytes
-//! carried with everything judged under it.
+//! carried with everything judged under it. Every word of the file is matched
+//! against the domain's list of its values (`ALL`) by the name [`wire_names`]
+//! gives it, and a kind of evidence is then matched exhaustively, so a value the
+//! domain adds is read or does not compile; the words of a refusal that lists
+//! values are built from the same list.
 //!
 //! ```text
 //! file bytes ──┬─ SHA-256 ─────────────────────────────────────────┐
@@ -113,11 +117,12 @@ use sha2::{Digest, Sha256};
 use crate::domain::ids::IdError;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::outcome::{
-    Condition, Definition, DefinitionDigest, DefinitionError, DefinitionId, DefinitionRef,
-    DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError, RefPrefix, RefTarget,
-    Rule,
+    Condition, ConditionKind, Definition, DefinitionDigest, DefinitionError, DefinitionId,
+    DefinitionRef, DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError,
+    RefPrefix, RefTarget, Rule,
 };
 use crate::infra::object::Obj;
+use crate::infra::quoted_alternatives;
 use crate::infra::rfc3339::{TimeTextError, parse_date};
 use crate::infra::wire_names;
 
@@ -287,16 +292,17 @@ pub fn definition_of(path: &Path, bytes: &[u8]) -> Result<Definition, Definition
         path: path.to_path_buf(),
         reason,
     })?;
-    let Some(estimates) = [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates]
+    let Some(estimates) = EvidencePolicy::ALL
         .into_iter()
         .find(|policy| wire_names::estimates_switch(*policy) == dto.estimates)
     else {
-        return Err(refused(
-            "`estimates` is \"excluded\" or \"counted\"".to_owned(),
-        ));
+        return Err(refused(format!(
+            "`estimates` is {}",
+            quoted_alternatives(&EvidencePolicy::ALL.map(wire_names::estimates_switch), "or")
+        )));
     };
     let otherwise = state_named(&dto.otherwise)
-        .ok_or_else(|| refused(format!("`otherwise` is not a state; {STATES}")))?;
+        .ok_or_else(|| refused(format!("`otherwise` is not a state; {}", states())))?;
     let mut rules = Vec::with_capacity(dto.rules.len());
     for (index, Obj(row)) in dto.rules.iter().enumerate() {
         rules.push(rule_of(path, index, row)?);
@@ -308,8 +314,14 @@ pub fn definition_of(path: &Path, bytes: &[u8]) -> Result<Definition, Definition
     })
 }
 
-/// The states, as the file writes them, for the words of a refusal.
-const STATES: &str = "it is \"yield\", \"loss\", \"pending\" or \"unknown\"";
+/// The states, as the file writes them, for the words of a refusal: the names
+/// [`wire_names::outcome_state`] gives every state in [`OutcomeState::ALL`].
+fn states() -> String {
+    format!(
+        "it is {}",
+        quoted_alternatives(&OutcomeState::ALL.map(wire_names::outcome_state), "or")
+    )
+}
 
 /// The state written as `text`. Every state is named by
 /// [`wire_names::outcome_state`], so a state is not named a second time here.
@@ -325,7 +337,7 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
         reason: format!("`rules[{index}]`: {reason}"),
     };
     let state = state_named(&row.state)
-        .ok_or_else(|| refused(format!("`state` is not a state; {STATES}")))?;
+        .ok_or_else(|| refused(format!("`state` is not a state; {}", states())))?;
     let Obj(condition) = &row.condition;
     let reference = |field: &'static str, text: &str| {
         RefName::try_from(text).map_err(|source| DefinitionFileError::Ref {
@@ -362,8 +374,18 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
     let reference_text = condition.reference.clone().flatten();
     let ref_prefix_text = condition.ref_prefix.clone().flatten();
     let state_text = condition.state.clone().flatten();
-    let condition = match row.evidence.as_str() {
-        "reachable" => {
+    let Some(kind) = ConditionKind::ALL
+        .into_iter()
+        .find(|kind| wire_names::row_evidence(*kind) == row.evidence)
+    else {
+        return Err(refused(format!(
+            "`evidence` \"{}\" is not a kind this reader knows; it knows {}",
+            row.evidence,
+            quoted_alternatives(&ConditionKind::ALL.map(wire_names::row_evidence), "and")
+        )));
+    };
+    let condition = match kind {
+        ConditionKind::Reachable => {
             only(&["ref", "ref_prefix"])?;
             match (&reference_text, &ref_prefix_text) {
                 (Some(text), None) => {
@@ -380,37 +402,40 @@ fn rule_of(path: &Path, index: usize, row: &RuleDto) -> Result<Rule, DefinitionF
                     })?,
                 )),
                 _ => {
-                    return Err(refused(
-                        "`reachable` names exactly one of `ref` and `ref_prefix`".to_owned(),
-                    ));
+                    return Err(refused(format!(
+                        "`{}` names exactly one of `ref` and `ref_prefix`",
+                        wire_names::row_evidence(kind)
+                    )));
                 }
             }
         }
-        "reverted" => {
+        ConditionKind::Reverted => {
             only(&["ref"])?;
             match &reference_text {
                 Some(text) => Condition::Reverted(reference("ref", text)?),
-                None => return Err(refused("`reverted` names `ref`".to_owned())),
+                None => {
+                    return Err(refused(format!(
+                        "`{}` names `ref`",
+                        wire_names::row_evidence(kind)
+                    )));
+                }
             }
         }
-        "pull_request" => {
+        ConditionKind::PullRequest => {
             only(&["state"])?;
-            let Some(state) = [PullRequestState::Merged, PullRequestState::Open]
-                .into_iter()
-                .find(|state| {
-                    state_text.as_deref() == Some(wire_names::pull_request_state(*state))
-                })
-            else {
-                return Err(refused(
-                    "`pull_request` names `state`: \"merged\" or \"open\"".to_owned(),
-                ));
+            let Some(state) = PullRequestState::ALL.into_iter().find(|state| {
+                state_text.as_deref() == Some(wire_names::pull_request_state(*state))
+            }) else {
+                return Err(refused(format!(
+                    "`{}` names `state`: {}",
+                    wire_names::row_evidence(kind),
+                    quoted_alternatives(
+                        &PullRequestState::ALL.map(wire_names::pull_request_state),
+                        "or",
+                    )
+                )));
             };
             Condition::PullRequest(state)
-        }
-        other => {
-            return Err(refused(format!(
-                "`evidence` \"{other}\" is not a kind this reader knows; it knows \"reachable\", \"reverted\" and \"pull_request\""
-            )));
         }
     };
     Ok(Rule::new(condition, state))
@@ -705,6 +730,46 @@ mod tests {
             r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main", "ref": "refs/heads/dev"}, "state": "yield"}"#,
         );
         assert!(twice.contains("duplicate field `ref`"), "{twice}");
+    }
+
+    /// A row that reads, to build a definition around.
+    const A_ROW: &str =
+        r#"{"evidence": "reachable", "condition": {"ref": "refs/heads/main"}, "state": "yield"}"#;
+
+    #[test]
+    fn a_word_that_is_not_one_of_the_values_the_file_lists_is_refused_with_the_values_in_full() {
+        // `estimates`, which the file writes as `excluded` or `counted`.
+        assert_eq!(
+            reason(&with_row(A_ROW).replace("\"excluded\"", "\"some\"")),
+            "`estimates` is \"excluded\" or \"counted\""
+        );
+        // `otherwise`, a state.
+        assert_eq!(
+            reason(&with_row(A_ROW).replace("\"pending\"", "\"won\"")),
+            "`otherwise` is not a state; it is \"yield\", \"loss\", \"pending\" or \"unknown\""
+        );
+        // The `state` of a row, the same words.
+        assert_eq!(
+            row_reason(&A_ROW.replace("\"yield\"", "\"won\"")),
+            "`rules[0]`: `state` is not a state; it is \"yield\", \"loss\", \"pending\" or \
+             \"unknown\""
+        );
+        // The kind of evidence of a row.
+        assert_eq!(
+            row_reason(&A_ROW.replace("\"reachable\"", "\"merged\"")),
+            "`rules[0]`: `evidence` \"merged\" is not a kind this reader knows; it knows \
+             \"reachable\", \"reverted\" and \"pull_request\""
+        );
+        // The state of a pull request, absent and unknown alike.
+        for row in [
+            r#"{"evidence": "pull_request", "condition": {}, "state": "yield"}"#,
+            r#"{"evidence": "pull_request", "condition": {"state": "closed"}, "state": "yield"}"#,
+        ] {
+            assert_eq!(
+                row_reason(row),
+                "`rules[0]`: `pull_request` names `state`: \"merged\" or \"open\""
+            );
+        }
     }
 
     #[test]

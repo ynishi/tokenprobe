@@ -570,7 +570,7 @@ fn about_the_call(attributes: &mut Vec<KeyValue>, call: &Call) {
             attributes.push(text(PROMPT_ABSENT, wire_names::absent(*reason)));
         }
     }
-    attributes.push(text(PRESENCE, wire_names::presence(call.presence())));
+    attributes.push(text(PRESENCE, wire_names::presence(call.observed_by())));
     attributes.push(texts(
         MARKS,
         call.findings()

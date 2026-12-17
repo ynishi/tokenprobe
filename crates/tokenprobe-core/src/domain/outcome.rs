@@ -332,6 +332,31 @@ pub enum PullRequestState {
     Open,
 }
 
+impl PullRequestState {
+    /// Both states, in the order the output lists them.
+    pub const ALL: [PullRequestState; 2] = [PullRequestState::Merged, PullRequestState::Open];
+}
+
+/// A kind of evidence a row asks about, without its condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConditionKind {
+    /// Git: the commit is reachable from a target.
+    Reachable,
+    /// Git: a revert of the commit is reachable from a ref.
+    Reverted,
+    /// GitHub: the pull request the commit belongs to is in a state.
+    PullRequest,
+}
+
+impl ConditionKind {
+    /// Every kind of evidence, in the order the output lists them.
+    pub const ALL: [ConditionKind; 3] = [
+        ConditionKind::Reachable,
+        ConditionKind::Reverted,
+        ConditionKind::PullRequest,
+    ];
+}
+
 /// What a row asks of a commit: a kind of evidence and its condition.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Condition {
@@ -344,6 +369,15 @@ pub enum Condition {
 }
 
 impl Condition {
+    /// The kind of evidence it asks about.
+    pub const fn kind(&self) -> ConditionKind {
+        match self {
+            Condition::Reachable(_) => ConditionKind::Reachable,
+            Condition::Reverted(_) => ConditionKind::Reverted,
+            Condition::PullRequest(_) => ConditionKind::PullRequest,
+        }
+    }
+
     /// Whether this condition holds wherever `later` holds, so that a row of
     /// `later` after a row of this one never gives its own state.
     fn covers(&self, later: &Condition) -> bool {
@@ -1463,6 +1497,32 @@ mod tests {
         }
         assert!(RefPrefix::try_from("refs/tags/v").is_ok());
         assert!(RefPrefix::try_from("refs/heads/feature/").is_ok());
+    }
+
+    #[test]
+    fn a_condition_tells_the_kind_of_evidence_it_asks_about() {
+        let tags = RefPrefix::try_from("refs/tags/").expect("valid");
+        let kinds = [
+            Condition::Reachable(RefTarget::Exact(main_ref())).kind(),
+            Condition::Reachable(RefTarget::Prefix(tags)).kind(),
+            Condition::Reverted(main_ref()).kind(),
+            Condition::PullRequest(PullRequestState::Merged).kind(),
+            Condition::PullRequest(PullRequestState::Open).kind(),
+        ];
+        assert_eq!(
+            kinds,
+            [
+                ConditionKind::Reachable,
+                ConditionKind::Reachable,
+                ConditionKind::Reverted,
+                ConditionKind::PullRequest,
+                ConditionKind::PullRequest,
+            ]
+        );
+        // Every kind there is is asked about by one of the conditions above.
+        for kind in ConditionKind::ALL {
+            assert!(kinds.contains(&kind), "{kind:?}");
+        }
     }
 
     fn record(byte: u8, run: &SeenRun, id: &str) -> SightingContent {
