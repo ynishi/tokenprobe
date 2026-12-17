@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797519064829,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e5b57fcaafb41793716ba1ebd4183e7c4c947303",
+      "hash": "sha256:0184b7ea0643b0b7f3f3c2f898570a9a7c8bb54abe7ffd7b1451e5f016f27ea1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aba66ca3932"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a2847c-3f44-740e-bf37-de6eea67703a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Whether estimates count is one value of the core and was written with two sets of words. links takes the words outcomes, the sorted entries, measure and the definition file write, and goes to version 5 because a member is renamed. It amends ADR-96 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "3d489c4f66d3fbbee38ba9b16d64d5cf33699cd6",
+  "seen": "sha256:aad930c9c6bbe6cb1318747752fce7cfc91b8bd1909ab533092f4a960887f5c1",
+  "seen_address": "16c0ed04a90ca7be7c39e0d62348c6a365cd207c",
+  "subject": "01a2842f-7ab7-7de3-b47a-b188abfe44c8",
+  "v": 1,
+  "verb": "approve"
+}

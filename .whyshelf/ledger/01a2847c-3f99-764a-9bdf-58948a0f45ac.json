@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797519064917,
+  "expires": null,
+  "frame": [
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "c5ae1170f46c098f26668aa188d21266921171fa",
+      "hash": "sha256:d92a7974ae98e218b7f02b88ebeab78fee9682fbc5ecbbef09dcc28055b0a299",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac630417839"
+    }
+  ],
+  "id": "01a2847c-3f99-764a-9bdf-58948a0f45ac",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The places of the axis of kinds that are not a kind are one closed list of the rules with one name each, and a set of rules refuses a kind of one of those names however it is made. Nothing a command writes and nothing a rules file may hold changes. It amends ADR-89 and adds no requirement. Reviewed against the design and the code; just check passes.",
+  "revision": "3d489c4f66d3fbbee38ba9b16d64d5cf33699cd6",
+  "seen": "sha256:bc8e7fc364e13da54cab963016c5125591be7fda66dbe31a4d27befc89a3d14a",
+  "seen_address": "b8ed05a5c49bf1815c66d31768bbbe8be8fff9fa",
+  "subject": "01a2842f-7abb-7161-831c-895fee37efad",
+  "v": 1,
+  "verb": "approve"
+}
