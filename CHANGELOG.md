@@ -58,13 +58,15 @@ and this project adheres to
 ### Changed
 
 - The JSON of `classes` and `outcomes` is version 2, and that of `links` is
-  version 3 (the times of `links` changed too: the bullet on `links --json`
-  below says how). A call whose purpose no event observed, and a run with no
-  counted link in a session the ledger holds no commit sighting of, are put in
-  a place of their own, `not_observed`, and are no longer counted as `direct`,
-  `no_link` or `without_link`. These three keep their names and mean less than
-  they did, so a reader that ignores members it does not know must read them
-  again. The text of the three commands says when a place is not observed.
+  version 4 (the times of `links` changed too, and then the words of its parts:
+  the bullets on `links --json` below say how). A call whose purpose no event
+  observed, and a run with no counted link in a session the ledger holds no
+  commit sighting of, are put in a place of their own, `not_observed`, and are
+  no longer counted as `direct`, `no_link`, or `without_link`, the word `links`
+  wrote for `no_link` until version 4. `direct` and `no_link` keep their names
+  and mean less than they did, so a reader that ignores members it does not
+  know must read them again. The text of the three commands says when a place
+  is not observed.
 - `tokenprobe export --format json` is version 2 (`v` of its header). The time
   of a call, `occurred_at.value`, is RFC 3339 in UTC
   (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the text the sorted entries write for the
@@ -83,15 +85,16 @@ and this project adheres to
 
   `tokenprobe export --format otel-genai` is unchanged: its times are still the
   nanoseconds in a string.
-- `tokenprobe links --json` is version 3 and `tokenprobe correct --json` is
-  version 2 (`v`). The time an unidentified sighting was seen (`seen_at`) and
-  the time a correction was made (`made_at`, in `links` and in `correct`) are
-  RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the form of `export` and
-  the sorted entries. They are no longer nanoseconds since the Unix epoch in a
-  string. Both documents state the form in `conventions.time`. Both forms are
-  strings, so a reader of the earlier version reads the new one without an error
-  and gets a wrong time. A reader must:
-  - check `v` (3 for `links`, 2 for `correct`);
+- The times of `tokenprobe links --json` changed at its version 3 (it is
+  version 4: see the next bullet), and `tokenprobe correct --json` is version 2
+  (`v`). The time an unidentified sighting was seen (`seen_at`) and the time a
+  correction was made (`made_at`, in `links` and in `correct`) are RFC 3339 in
+  UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), the form of `export` and the sorted
+  entries. They are no longer nanoseconds since the Unix epoch in a string. Both
+  documents state the form in `conventions.time`. Both forms are strings, so a
+  reader of the earlier version reads the new one without an error and gets a
+  wrong time. A reader must:
+  - check `v` (4 for `links`, 2 for `correct`);
   - read `seen_at` and `made_at` as RFC 3339 times, not as integers;
   - to get the count, take the seconds since the epoch times 10^9 plus the
     fraction written out to 9 digits (nothing is lost);
@@ -99,6 +102,18 @@ and this project adheres to
 
   The text of `links` now writes `seen at` of an unidentified sighting as a
   moment, not a count of nanoseconds. The text of `correct` is unchanged.
+- `tokenprobe links --json` is version 4 (`v`). Its parts and the part of each
+  run are written with the words `outcomes` and the sorted entries write for the
+  same places (ADR-96): `parts.with_link` is `parts.linked`,
+  `parts.without_link` is `parts.no_link`, and the `part` of a run is `linked`
+  or `no_link` where it was `with_link` or `without_link`. `not_observed` is
+  unchanged. A reader of an earlier version must check that `v` is 4 and read
+  the new names: a reader that ignores a member it does not know loses a part,
+  and its parts no longer add up to `totals`. With the same `--session` and
+  with `--estimates` given exactly when the definition counts estimates, the
+  runs in `no_link` and `not_observed` are the runs `outcomes` puts in its
+  parts of those names, and the runs in `linked` are those it puts in a state
+  or `mixed`. The text of `links` and every other document are unchanged.
 - Rules file: `not_observed` is a reserved name, as `unclassified`, `mixed` and
   `no_calls` are. A rules file with a kind of that name is refused when it is
   read; give the kind another name.
@@ -113,6 +128,10 @@ and this project adheres to
     `OutcomePart::NoLink` is `OutcomePart::Unlinked(UnlinkedRun::Sighted)`. Both
     gain the place `Unlinked(UnlinkedRun::NotObserved)`, so an exhaustive
     `match` needs a new arm.
+  - `infra::wire_names::unlinked_run` is added: the one name of the place of a
+    run with no counted link, written by `run_part`, `outcome_part` and
+    `run_links`. `run_part` writes `linked` for `RunPart::WithLink` and
+    `no_link` for `RunPart::Unlinked(UnlinkedRun::Sighted)` (ADR-96).
   - `ReadClasses::calls` is `ReadClasses::account().calls()`.
     `ReadClassedOutcomes::{classes, calls, states}` are replaced by `classed()`,
     which gives a `ClassedOutcomes`.

@@ -1661,8 +1661,8 @@ fn assert_the_lines_name_what_links_names(
             .or_insert_with(|| found.clone());
         assert_eq!(&*first, found, "{name}");
         match parts_by_run.get(&name).map(String::as_str) {
-            Some("with_link") => {
-                assert_eq!(found["kind"], "linked", "{name}");
+            Some(linked @ "linked") => {
+                assert_eq!(found["kind"], linked, "{name}");
                 assert!(!["no_link", "not_observed"].contains(&part), "{name}");
                 let named: Vec<&str> = found["commits"]
                     .as_array()
@@ -1679,12 +1679,7 @@ fn assert_the_lines_name_what_links_names(
                 let named: BTreeSet<String> = named.into_iter().map(str::to_owned).collect();
                 assert_eq!(Some(&named), commits.get(&name), "{name}");
             }
-            Some(unlinked @ ("without_link" | "not_observed")) => {
-                let kind = if unlinked == "without_link" {
-                    "no_link"
-                } else {
-                    "not_observed"
-                };
+            Some(kind @ ("no_link" | "not_observed")) => {
                 // No `commits` and no empty list, and the part says the same.
                 assert_eq!(found, &json!({ "kind": kind }), "{name}");
                 assert_eq!(part, kind, "{name}");
@@ -1922,23 +1917,17 @@ fn the_outcome_of_a_line_is_written_with_these_bytes_in_each_place() {
     assert_eq!(seen_by_text.len(), 3);
 }
 
-/// The word of the part of a run in a document of `outcomes` and of its lines
-/// for the place `links` writes as `with_link`, `without_link` and
-/// `not_observed`: the three places a run is in by its link, as the three
-/// documents write them.
-const PLACES: [(&str, &str); 3] = [
-    ("with_link", "linked"),
-    ("without_link", "no_link"),
-    ("not_observed", "not_observed"),
-];
+/// The three places a run is in by its link, each with the one word every
+/// document writes it with: `links`, the lines of `outcomes` and the summary.
+const PLACES: [&str; 3] = ["linked", "no_link", "not_observed"];
 
-/// Whether the part `part` of `outcomes` is in the place whose kind of links is
-/// `kind`: any state or `mixed` is a run with a link.
-fn part_is_in_place(part: &str, kind: &str) -> bool {
-    if kind == "linked" {
+/// Whether the part `part` of `outcomes` is in the place `place`: any state or
+/// `mixed` is a run with a link, since `outcomes` has no part named `linked`.
+fn part_is_in_place(part: &str, place: &str) -> bool {
+    if place == "linked" {
         part != "no_link" && part != "not_observed"
     } else {
-        part == kind
+        part == place
     }
 }
 
@@ -1964,17 +1953,18 @@ fn links_outcomes_and_the_sorted_entries_name_the_same_runs_in_each_place_under_
         let all = run_names(&of_links, &|_| true);
         assert!(!all.is_empty(), "{session:?}");
         let mut covered = BTreeSet::new();
-        for (in_links, kind) in PLACES {
-            let named_by_links = run_names(&of_links, &|found| found["part"] == in_links);
+        for place in PLACES {
+            let named_by_links = run_names(&of_links, &|found| found["part"] == place);
             let named_by_outcomes = run_names(&of_outcomes, &|found| {
-                part_is_in_place(found["part"].as_str().expect("a part"), kind)
+                part_is_in_place(found["part"].as_str().expect("a part"), place)
             });
-            let named_by_kind =
-                run_names(&entries, &|found| found["outcome"]["links"]["kind"] == kind);
+            let named_by_kind = run_names(&entries, &|found| {
+                found["outcome"]["links"]["kind"] == place
+            });
             let named_by_part = run_names(&entries, &|found| {
-                part_is_in_place(found["outcome"]["part"].as_str().expect("a part"), kind)
+                part_is_in_place(found["outcome"]["part"].as_str().expect("a part"), place)
             });
-            let what = format!("{session:?}: {in_links} of `links`, {kind} of `outcomes`");
+            let what = format!("{session:?}: {place} of `links` and of `outcomes`");
             assert_eq!(named_by_links, named_by_outcomes, "{what}");
             assert_eq!(
                 named_by_links, named_by_kind,

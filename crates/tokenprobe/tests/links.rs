@@ -478,7 +478,7 @@ fn step(before: char, after: char, strength: &str) -> String {
 fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
     let ledger = reasons_ledger("record");
     let doc = links(&ledger, &[]);
-    assert_eq!(doc["v"], 3);
+    assert_eq!(doc["v"], 4);
     assert_eq!(doc["session"], Value::Null);
     assert_eq!(doc["evidence"], "records_only");
     assert_eq!(
@@ -1210,7 +1210,7 @@ fn the_parts_and_the_part_of_each_run_are_written_in_this_order_and_these_words(
     let stdout = in_ledger(&ledger, true, &["links"]).stdout;
     // The members of `parts`, in the order written, and no other.
     let parts = raw_member(&stdout, "parts");
-    members::assert_members_are(&parts, &["with_link", "without_link", "not_observed"]);
+    members::assert_members_are(&parts, &["linked", "no_link", "not_observed"]);
     // The part of each run is one of the three words, written after the run
     // and before its figures, for a run with a link, one the hook was seen with
     // that made none, and runs the hook was never seen with.
@@ -1220,8 +1220,8 @@ fn the_parts_and_the_part_of_each_run_are_written_in_this_order_and_these_words(
         .map(|run| raw_part_of_run(run).to_owned())
         .collect();
     let expected = vec![
-        part(SESSION_A, "main", "", "with_link"),
-        part(SESSION_A, "agent", AGENT_A, "without_link"),
+        part(SESSION_A, "main", "", "linked"),
+        part(SESSION_A, "agent", AGENT_A, "no_link"),
         part(SESSION_B, "main", "", "not_observed"),
         part(SESSION_B, "agent", AGENT_B, "not_observed"),
     ];
@@ -1237,12 +1237,12 @@ fn a_run_with_a_counted_link_is_with_a_link_and_the_others_are_without_one() {
     assert_eq!(
         parts_of(&records),
         vec![
-            part(SESSION_A, "main", "", "with_link"),
-            part(SESSION_A, "agent", AGENT_A, "without_link"),
-            part(SESSION_A, "agent", TWICE, "without_link"),
-            part(SESSION_A, "agent", TWICE, "without_link"),
-            part(SESSION_B, "main", "", "without_link"),
-            part(SESSION_B, "agent", AGENT_B, "with_link"),
+            part(SESSION_A, "main", "", "linked"),
+            part(SESSION_A, "agent", AGENT_A, "no_link"),
+            part(SESSION_A, "agent", TWICE, "no_link"),
+            part(SESSION_A, "agent", TWICE, "no_link"),
+            part(SESSION_B, "main", "", "no_link"),
+            part(SESSION_B, "agent", AGENT_B, "linked"),
         ]
     );
     // An estimate counts as a link only when estimates count.
@@ -1250,18 +1250,18 @@ fn a_run_with_a_counted_link_is_with_a_link_and_the_others_are_without_one() {
     assert_eq!(
         parts_of(&estimates),
         vec![
-            part(SESSION_A, "main", "", "with_link"),
-            part(SESSION_A, "agent", AGENT_A, "with_link"),
-            part(SESSION_A, "agent", TWICE, "without_link"),
-            part(SESSION_A, "agent", TWICE, "without_link"),
-            part(SESSION_B, "main", "", "without_link"),
-            part(SESSION_B, "agent", AGENT_B, "with_link"),
+            part(SESSION_A, "main", "", "linked"),
+            part(SESSION_A, "agent", AGENT_A, "linked"),
+            part(SESSION_A, "agent", TWICE, "no_link"),
+            part(SESSION_A, "agent", TWICE, "no_link"),
+            part(SESSION_B, "main", "", "no_link"),
+            part(SESSION_B, "agent", AGENT_B, "linked"),
         ]
     );
     // All of the cost of a run with a link is there, though the run also claimed
     // a commit that is not linked (commit 3, of session A's main run).
     let main_a = &records["runs"][0];
-    assert_eq!(main_a["part"], "with_link");
+    assert_eq!(main_a["part"], "linked");
     assert!(number(&main_a["calls"]) > 0);
 }
 
@@ -1300,8 +1300,8 @@ fn amounts(value: &Value, path: &str, found: &mut BTreeMap<String, Decimal>) {
 fn assert_the_parts_add_up(doc: &Value, what: &str) {
     let whole = &doc["totals"];
     let parts = [
-        &doc["parts"]["with_link"],
-        &doc["parts"]["without_link"],
+        &doc["parts"]["linked"],
+        &doc["parts"]["no_link"],
         &doc["parts"]["not_observed"],
     ];
 
@@ -1345,7 +1345,7 @@ fn assert_the_parts_add_up(doc: &Value, what: &str) {
         let part = run["part"].as_str().expect("a part").to_owned();
         *by_part.entry(part).or_default() += number(&run["calls"]);
     }
-    for name in ["with_link", "without_link", "not_observed"] {
+    for name in ["linked", "no_link", "not_observed"] {
         let calls = by_part.get(name).copied().unwrap_or(0);
         assert_eq!(
             calls,
@@ -1434,8 +1434,8 @@ fn a_ledger_with_no_sighting_has_no_commit_and_every_run_not_observed() {
     assert_eq!(parts.len(), 4);
     // No sighting of any session exists, so no run can be said to have no link.
     assert!(parts.iter().all(|found| found.3 == "not_observed"));
-    assert_eq!(doc["parts"]["with_link"]["calls"], 0);
-    assert_eq!(doc["parts"]["without_link"]["calls"], 0);
+    assert_eq!(doc["parts"]["linked"]["calls"], 0);
+    assert_eq!(doc["parts"]["no_link"]["calls"], 0);
     assert!(doc["parts"]["not_observed"]["calls"].as_u64().unwrap_or(0) > 0);
     assert_the_parts_add_up(&doc, "no sighting");
     assert_the_whole_is_the_report(&doc, &report(&ledger, &[]), "no sighting");
@@ -1509,8 +1509,8 @@ fn the_text_says_what_the_json_says() {
     // Every run has its part, in words.
     for run in doc["runs"].as_array().expect("runs") {
         let part = match run["part"].as_str().expect("a part") {
-            "with_link" => "with a link",
-            "without_link" => "without a link",
+            "linked" => "with a link",
+            "no_link" => "without a link",
             "not_observed" => "not observed",
             other => panic!("a part this test does not know: {other}"),
         };
@@ -1551,8 +1551,8 @@ fn the_text_says_what_the_json_says() {
     }
     // The calls of each part, the line after the heading of the part.
     for (heading, part) in [
-        ("runs with a link (records only):", "with_link"),
-        ("runs without a link (records only):", "without_link"),
+        ("runs with a link (records only):", "linked"),
+        ("runs without a link (records only):", "no_link"),
         ("runs not observed (records only):", "not_observed"),
     ] {
         let at = lines
