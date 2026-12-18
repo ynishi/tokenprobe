@@ -13,7 +13,25 @@
 //!     Ledger::work_mark(asked, scope, made_in) ─> Marked ─> WorkOutput
 //!   status: the ledger opened to read
 //!     Ledger::work_scope, Ledger::work_marks, Ledger::work_declarations
-//!       ─> DeclaredWork (the labels) ─> WorkStatusOutput
+//!       ─> DeclaredWork (the labels)
+//!     Ledger::work_statements ─> the last statement of the work it names
+//!       ─> WorkStatusOutput
+//! say ID done|dropped  (ADR-111)
+//!   WorkId                                  found valid before the ledger is opened
+//!   the directory opened to read, then to write
+//!     Ledger::work_say(work, says, made_in) ─> KeepOutcome ─> WorkSayOutput
+//! export [--definition FILE | --template NAME] [--repository DIR]
+//!        [--github OWNER/NAME]  (ADR-111)
+//!   the definition read before the ledger is opened, one of unit run refused
+//!     (WorkExportUnderRunUnit, nothing written); the ledger opened to read
+//!   Ledger::work_facts, Ledger::work_statements      read once
+//!   with a definition:    Ledger::outcomes(all) ─> ReadOutcomes::work
+//!                           ─> WorkOutcomes (each commit's makers, place,
+//!                              whether it counts, state; each work's part)
+//!   without one:          Ledger::links(all, records only)
+//!                           ─> CommitPlaces::of (each linked commit placed)
+//!   WorkPlaces::of(the calls)   the pieces of work a call is placed in
+//!   ─> WorksHeader, WorkLine a work, CommitLine a commit, WorksEnd ─> out
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -21,8 +39,9 @@
 //! - It decides nothing: whether a mark is accepted, which mark it follows and
 //!   what a scope has open are the core's. Only the form of the words is
 //!   checked here, and the scope is chosen from the options.
-//! - A mark the ledger does not accept is an error with exit code 2 and writes
-//!   nothing; one it accepts, or finds already kept, is exit code 0.
+//! - A mark or a statement the ledger does not accept is an error with exit
+//!   code 2 and writes nothing; one it accepts, or finds already kept, is exit
+//!   code 0.
 //! - The session a command runs in is read from the environment and kept with
 //!   the mark as data; it places nothing.
 //!
@@ -31,30 +50,51 @@
 //! `WorkId`, `WorkLabel` and `Session` for the words given, `NoSession` and
 //! `NoWorkingDir` for a scope that cannot be named, `Work` for what the ledger
 //! did not accept or could not do before it wrote the mark, `WorkRecorded` for a
-//! mark that was written and could not be read back, and `WorkMarks` and
-//! `WorkDeclarations` for marks or declarations that cannot be listed: see
-//! [`super::error`].
+//! mark that was written and could not be read back, `WorkSay` and `WorkSaid`
+//! for a statement, as `Work` and `WorkRecorded` are for a mark, and
+//! `WorkMarks`, `WorkDeclarations` and `WorkStatements` for marks, declarations
+//! or statements that cannot be listed, `WorkExportUnderRunUnit` for
+//! `export` given a definition of unit `run`: see [`super::error`].
 
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use tokenprobe::app::ports::Scope;
 use tokenprobe::app::ports::hook::WorkingDir;
-use tokenprobe::app::work::{PlaceAsked, ScopeAsked};
+use tokenprobe::app::ports::outcome::PullRequestEvidence;
+use tokenprobe::app::work::{PlaceAsked, ScopeAsked, WorkFacts};
+use tokenprobe::domain::call::Calls;
 use tokenprobe::domain::ids::{BatchId, IdError, SessionId, WriterName};
+use tokenprobe::domain::link::links::EvidencePolicy;
+use tokenprobe::domain::outcome::Unit;
+use tokenprobe::domain::place::CommitWork;
 use tokenprobe::domain::placement::{
     Basis, DeclaredWork, LineResult, PlacementAsked, PlacementSays, SubjectAsked, Written,
 };
+use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::prompt::PromptRef;
-use tokenprobe::domain::work::{WorkAsked, WorkId, WorkLabel};
+use tokenprobe::domain::uncounted::DamagedFile;
+use tokenprobe::domain::work::{
+    WorkAsked, WorkGroup, WorkId, WorkLabel, WorkPlaces, WorkStated, WorkStatements,
+};
+use tokenprobe::domain::work_outcome::{CommitPlaces, WorkOutcomes};
+use tokenprobe::infra::git::GitEvidence;
+use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 use tokenprobe::infra::ledger::Ledger;
 use tokenprobe::infra::wire_names;
 
-use super::args::{BasisArg, PlaceArgs, ScopeArgs, WorkAction};
-use super::location::{Environment, Location};
+use super::args::{Args, BasisArg, PlaceArgs, ScopeArgs, StatedArg, WorkAction};
+use super::export::{damaged_notice, place_damaged_notice, write_line};
+use super::files::{self, DefinitionAsked, Wanted};
+use super::location::{Environment, Location, Source};
 use super::output::{
-    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkStatusOutput, place_lines_text,
+    CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkDeclareOutput,
+    WorkFacts as OutputWorkFacts, WorkLine, WorkOutput, WorkPlaceOutput, WorkSayOutput,
+    WorkStatusOutput, WorksDefinition, WorksEnd, WorksHeader, place_lines_text,
 };
-use super::{CliError, EXIT_DISAGREE, EXIT_OK, Finished, render};
+use super::{CliError, EXIT_DISAGREE, EXIT_OK, Finished, Platform, open_existing, render};
 
 /// What a `work` command asks, its words checked by the core's constructors.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +105,8 @@ pub(super) enum Asked {
     Status(ScopeAsked),
     /// Keep this declaration.
     Declare(WorkId, Option<WorkLabel>),
+    /// Keep this statement of this work.
+    Say(WorkId, WorkStated),
     /// Receive this one placement.
     Place(PlaceAsked),
     /// Receive the placements of standard input, sent by this writer in this
@@ -75,6 +117,26 @@ pub(super) enum Asked {
         /// The batch, when one is named.
         batch: Option<BatchId>,
     },
+    /// Write the document `tokenprobe.works`. The definition is read by
+    /// [`export`], before the ledger is opened.
+    Export {
+        /// `--definition`.
+        definition: Option<PathBuf>,
+        /// `--template`.
+        template: Option<String>,
+        /// `--repository`.
+        repository: Option<PathBuf>,
+        /// `--github`.
+        github: Option<String>,
+    },
+}
+
+/// What `work export` was asked.
+pub(super) struct ExportAsked<'a> {
+    pub(super) definition: Option<&'a Path>,
+    pub(super) template: Option<&'a str>,
+    pub(super) repository: Option<&'a Path>,
+    pub(super) github: Option<&'a str>,
 }
 
 /// Why a line of standard input is not a placement.
@@ -306,6 +368,29 @@ pub(super) fn declare(
     render(json, &output, WorkDeclareOutput::text).map(Finished::done)
 }
 
+/// Keeps the statement that `work` is `says` in `ledger` and writes what came
+/// of it: a statement the ledger does not accept is an error, as a mark is.
+pub(super) fn say(
+    json: bool,
+    ledger: &Ledger,
+    location: Location,
+    work: WorkId,
+    says: WorkStated,
+    environment: &Environment,
+) -> Result<Finished, CliError> {
+    let kept = ledger
+        .work_say(work, says, session_of(environment))
+        .map_err(|source| {
+            if source.was_written() {
+                CliError::WorkSaid(source)
+            } else {
+                CliError::WorkSay(source)
+            }
+        })?;
+    let output = WorkSayOutput::new(location, &kept);
+    render(json, &output, WorkSayOutput::text).map(Finished::done)
+}
+
 /// Receives the one placement of `asked` in `ledger` and writes what came of
 /// it: a placement the ledger does not accept is an error, as a mark is.
 pub(super) fn place(
@@ -415,6 +500,269 @@ pub(super) fn asked_of(action: &WorkAction, environment: &Environment) -> Result
                 .transpose()?,
         )),
         WorkAction::Place(place) => place_of(place, environment),
+        WorkAction::Say { id, says } => Ok(Asked::Say(
+            work(id)?,
+            match says {
+                StatedArg::Done => WorkStated::Done,
+                StatedArg::Dropped => WorkStated::Dropped,
+            },
+        )),
+        WorkAction::Export {
+            definition,
+            template,
+            repository,
+            github,
+        } => Ok(Asked::Export {
+            definition: definition.clone(),
+            template: template.clone(),
+            repository: repository.clone(),
+            github: github.clone(),
+        }),
+    }
+}
+
+/// Writes the document `tokenprobe.works` of `ledger` to `out`: a header, one
+/// line a piece of work, one line a linked commit, and an end line (ADR-111).
+///
+/// The definition, when one is asked, is read and checked before the ledger
+/// is opened; one of unit `run` is refused (`WorkExportUnderRunUnit`), since
+/// the part of a piece of work is defined only under the unit `work`. With
+/// one, the commits are judged as `outcomes` judges them,
+/// over the whole ledger; without one, the links are read under records only
+/// (ADR-11) and nothing is judged. Either way each commit is placed by the
+/// one entrance of the core from a link to a place,
+/// [`PlacedCommit::of`](tokenprobe::domain::work_outcome::PlacedCommit::of)
+/// (through [`WorkOutcomes`] with a definition, [`CommitPlaces::of`]
+/// without one), and nothing is decided here.
+pub(super) fn export(
+    args: &Args,
+    environment: &Environment,
+    platform: Platform,
+    out: &mut dyn Write,
+    asked: &ExportAsked<'_>,
+) -> Result<Finished, CliError> {
+    let definition = match (asked.definition, asked.template) {
+        (None, None) => None,
+        (file, template) => {
+            files::read(&Wanted {
+                definition: Some(DefinitionAsked { file, template }),
+                ..Wanted::default()
+            })?
+            .definition
+        }
+    };
+    // The part of a piece of work is defined only under the unit `work`
+    // (ADR-111): a definition of unit `run` is refused before the ledger is
+    // opened, and nothing is written.
+    if definition
+        .as_ref()
+        .is_some_and(|definition| definition.unit() == Unit::Run)
+    {
+        return Err(CliError::WorkExportUnderRunUnit);
+    }
+    let github = asked
+        .github
+        .map(GitHubRepository::try_from)
+        .transpose()
+        .map_err(CliError::GitHubRepository)?;
+    let (location, ledger) = open_existing(args, environment, platform)?;
+    let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
+    let (statements, damaged_statements) =
+        ledger.work_statements().map_err(CliError::WorkStatements)?;
+    let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+    let pricing = Pricing::NoTable;
+    // The files a place is decided from, and the files a piece of work is
+    // read from: those first, then the mark, declaration and statement files,
+    // as `report --by work` names them (ADR-110). A declaration or a
+    // statement decides no place.
+    let place_damaged: Vec<&DamagedFile> = facts.placed().damaged().files().iter().collect();
+    let work_damaged: Vec<&DamagedFile> =
+        facts.damaged().chain(damaged_statements.files()).collect();
+    let document = Document {
+        from: location.from,
+        facts: &facts,
+        declared: &declared,
+        statements: &statements,
+        place_damaged: &place_damaged,
+        work_damaged: &work_damaged,
+    };
+    match definition {
+        Some(definition) => {
+            let repository = GitEvidence::new(asked.repository.unwrap_or(Path::new(".")));
+            let hosting = github.map(|name| GitHubEvidence::new(GhCli::new(), name));
+            let pull_requests = hosting
+                .as_ref()
+                .map(|reader| reader as &dyn PullRequestEvidence);
+            let read = ledger
+                .outcomes(
+                    &Scope::All,
+                    &definition,
+                    &pricing,
+                    &repository,
+                    pull_requests,
+                )
+                .map_err(CliError::Outcomes)?;
+            let outcomes = read.work(facts.placed(), &pricing)?;
+            let commits: Vec<CommitFacts<'_, '_>> = outcomes
+                .commits()
+                .map(|judged| CommitFacts {
+                    commit: judged.placed().commit(),
+                    link: judged.placed().link(),
+                    makers: judged.makers(),
+                    place: judged.place(),
+                    judged: Some((judged.counted(), judged.unit().verdict().state())),
+                })
+                .collect();
+            document.write(
+                out,
+                Some(WorksDefinition::of(read.account())),
+                read.account().range_calls(),
+                &commits,
+                Some(&outcomes),
+                read.damaged().files(),
+            )
+        }
+        None => {
+            let read = ledger
+                .links(&Scope::All, EvidencePolicy::RecordsOnly, &pricing)
+                .map_err(CliError::Links)?;
+            let account = read.account();
+            // Each commit the links settle as linked, placed by the one
+            // entrance of the core from a link to a place; written as it is.
+            let placed = CommitPlaces::of(account, facts.placed());
+            let commits: Vec<CommitFacts<'_, '_>> = placed
+                .iter()
+                .map(|placed| CommitFacts {
+                    commit: placed.commit(),
+                    link: placed.link(),
+                    makers: placed.makers(),
+                    place: placed.place(),
+                    judged: None,
+                })
+                .collect();
+            document.write(
+                out,
+                None,
+                account.range_calls(),
+                &commits,
+                None,
+                read.damaged().files(),
+            )
+        }
+    }
+}
+
+/// What every line of `tokenprobe.works` is read from, whatever the
+/// definition.
+struct Document<'d> {
+    from: Source,
+    facts: &'d WorkFacts,
+    declared: &'d DeclaredWork<'d>,
+    statements: &'d WorkStatements,
+    /// The files a place is decided from that could not be read.
+    place_damaged: &'d [&'d DamagedFile],
+    /// The files a piece of work is read from that could not be read: those
+    /// of `place_damaged` first, then the mark, declaration and statement
+    /// files.
+    work_damaged: &'d [&'d DamagedFile],
+}
+
+impl Document<'_> {
+    /// Writes the header, a line for each piece of work, a line for each
+    /// commit of `commits` and the end line to `out`, and flushes it. The
+    /// pieces of work are those a start or a declaration made known, those
+    /// a call of `calls` is placed in and those a commit is placed in, each
+    /// once, in the order of the ids.
+    fn write(
+        &self,
+        out: &mut dyn Write,
+        definition: Option<WorksDefinition>,
+        calls: &Calls,
+        commits: &[CommitFacts<'_, '_>],
+        outcomes: Option<&WorkOutcomes<'_>>,
+        damaged: &[DamagedFile],
+    ) -> Result<Finished, CliError> {
+        let marks = self.facts.marks();
+        let places = WorkPlaces::of(calls, self.facts.placed(), self.declared, marks);
+        let mut ids: BTreeSet<&WorkId> = self.declared.declared_work();
+        ids.extend(places.groups().map(WorkGroup::work));
+        let mut by_work: BTreeMap<&WorkId, TieCounts> = BTreeMap::new();
+        let mut by_place = CommitsByPlace::default();
+        for commit in commits {
+            let work = commit.place.work();
+            by_place.add(work);
+            if let CommitWork::In { work, tie } = *work {
+                ids.insert(work);
+                by_work.entry(work).or_default().add(tie);
+            }
+        }
+        let open: BTreeSet<&WorkId> = marks.open_now().into_iter().map(|(_, work)| work).collect();
+        write_line(out, &WorksHeader::new(self.from, definition))?;
+        let works = ids.len();
+        for work in ids {
+            write_line(
+                out,
+                &WorkLine::of(OutputWorkFacts {
+                    work,
+                    label: self.declared.label_of(work),
+                    open: open.contains(work),
+                    marks,
+                    statements: self.statements,
+                    commits: by_work.remove(work).unwrap_or_default(),
+                    part: outcomes.map(|outcomes| outcomes.part_of(work)),
+                }),
+            )?;
+        }
+        for commit in commits {
+            write_line(out, &CommitLine::of(commit))?;
+        }
+        // Counts of lines in memory fit a `u64`; the saturation only keeps
+        // the conversion total.
+        let count = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
+        write_line(
+            out,
+            &WorksEnd::new(
+                count(works),
+                count(commits.len()),
+                by_place,
+                damaged,
+                self.place_damaged.iter().copied(),
+                self.work_damaged.iter().copied(),
+            ),
+        )?;
+        out.flush().map_err(CliError::Write)?;
+        let mut finished = Finished::done(String::new());
+        finished
+            .notices
+            .extend(damaged_notice(count(damaged.len())));
+        finished
+            .notices
+            .extend(place_damaged_notice(count(self.place_damaged.len())));
+        // The files of `work_damaged_files` that are not among those of
+        // `place_damaged_files`, told once each.
+        finished.notices.extend(work_damaged_notice(count(
+            self.work_damaged
+                .len()
+                .saturating_sub(self.place_damaged.len()),
+        )));
+        Ok(finished)
+    }
+}
+
+/// The notice of the work mark, declaration and statement files that could not
+/// be read, when any could not; none for none.
+fn work_damaged_notice(number: u64) -> Option<String> {
+    match number {
+        0 => None,
+        1 => Some(
+            "1 work mark, declaration or statement file could not be read: \
+             work_damaged_files of the end line names it"
+                .to_owned(),
+        ),
+        number => Some(format!(
+            "{number} work mark, declaration or statement files could not be read: \
+             work_damaged_files of the end line names them"
+        )),
     }
 }
 
@@ -458,12 +806,22 @@ pub(super) fn status(
         .work_declarations()
         .map_err(CliError::WorkDeclarations)?;
     let declared = DeclaredWork::of(&marks, &declarations);
+    // The last statement of the work the scope names (ADR-111). A statement
+    // file that cannot be read is counted with the damaged files, and breaks
+    // the chain of the work it is filed under.
+    let (statements, damaged_statements) =
+        ledger.work_statements().map_err(CliError::WorkStatements)?;
     let output = WorkStatusOutput::new(
         location,
         &scope,
         &marks,
         &declared,
-        damaged.files().iter().chain(damaged_declarations.files()),
+        &statements,
+        damaged
+            .files()
+            .iter()
+            .chain(damaged_declarations.files())
+            .chain(damaged_statements.files()),
     );
     render(json, &output, WorkStatusOutput::text).map(Finished::done)
 }

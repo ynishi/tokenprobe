@@ -28,14 +28,30 @@
 //!   R = agent b  ─> the tool use of T in b's file ─> the instruction its line
 //!                   answers, followed as a call of b is
 //! a run reached twice ─> run_start_loops
-//! place_of_prompt(prompt) ─> PromptPlace { base: Stamps::work_of, late: current(Prompt) }
+//! place_of_prompt(prompt) ─> PromptPlace { base: Stamps::work_of,
+//!                                          late: current_under(Prompt, each switch) }
+//! place_of_commit(Makers, estimates) (ADR-111)
+//!   Correction  ─> outside: linked_by_correction
+//!   NotInSpan   ─> outside: maker_not_in_span
+//!   Calls { run, makers } ─> place_of_tool_call(maker, run) for each,
+//!                            .work_under(estimates): with estimates excluded
+//!                            an estimate's placement is passed over (REQ-11)
+//!     all in work w     ─> In { w, tie: estimate when any is, else record }
+//!     all outside for r ─> outside: r, the call's own reason
+//!     otherwise         ─> outside: makers_disagree
 //!
-//! the work placements over the path (ADR-110), in this order:
-//!   current(Call(request id))   Placed ─> LateOf::Call   Broken ─> LateOf::Broken
-//!     Nothing ─> the prompt the path reached: place_of_prompt(P).late()
+//! current_under(subject, estimates)   the one place the switch reads a chain
+//!   counted   ─> Placements::current: the last placement holds
+//!   excluded  ─> Placements::current_without_estimates: the last placement
+//!                whose basis is not `estimate` holds, a withdraw among them
+//! the work placements over the path (ADR-110), in this order, read under
+//! each switch (CallPlace::late, CallPlace::late_under):
+//!   current_under(Call(request id))   Placed ─> LateOf::Call   Broken ─> LateOf::Broken
+//!     Nothing ─> the prompt the path reached: place_of_prompt(P).late_under(..)
 //!                  Placed ─> LateOf::Prompt  Broken ─> LateOf::Broken  Nothing ─> LateOf::Nothing
 //!                no prompt reached ─> LateOf::Nothing
-//! work = work_over(base, late.effect())
+//! work       = work_over(base, late.effect())        every placement
+//! work_under = work_over(base, late_under(estimates).effect())
 //!   none                       ─> base (In { by: Stamp } as the stamp put it)
 //!   Placed: Work(w)            ─> In { work: w, by: Placement(basis) }
 //!           NoWork             ─> PlacedNone(basis)
@@ -45,7 +61,9 @@
 //! Invariants:
 //!
 //! - This is the one place a prompt, a call or a tool call is placed: the line
-//!   of each call and `report --by work` read [`PlaceFacts::place_of`].
+//!   of each call and `report --by work` read [`PlaceFacts::place_of`]. A
+//!   linked commit is placed by the tool calls that made it and nothing else
+//!   ([`PlaceFacts::place_of_commit`]): no new path, time or order.
 //! - The work placements are read over the path, never in it: the path, the
 //!   stamps and the place without placements ([`CallPlace::base`]) stay as
 //!   they are. A call's own placements come before those of the prompt its
@@ -54,7 +72,9 @@
 //!   put it outside by name, without reading the prompt's or the stamp.
 //! - The placements of a prompt are read by [`PlaceFacts::place_of_prompt`]
 //!   alone, and a placement is turned into a place by one function,
-//!   `work_over`, for a prompt and for a call alike.
+//!   `work_over`, for a prompt and for a call alike. Which placements act
+//!   under the switch of estimates is decided by one function beside it,
+//!   `current_under`, for a prompt's chain and a call's alike.
 //! - No basis ranks above another, and no time of a placement is read (ADR-110).
 //! - A call of the main run is placed by its own prompt id; a call of a
 //!   subagent's run by the instruction it answers, never by the prompt id it
@@ -76,14 +96,17 @@ use std::collections::BTreeSet;
 use super::call::Call;
 use super::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use super::instruction::{Answers, CallInstructions, WalkEnd};
+use super::link::links::{EvidencePolicy, LinkedRun, Maker, Makers};
 use super::link::sighting::CallKey;
 use super::measured::Measured;
 use super::observation::{Parent, RunRef, SeenPlace};
-use super::placement::{BrokenChain, Current, Late, LateSays, PlacementSubject, Placements};
+use super::placement::{
+    Basis, BrokenChain, Current, Late, LateSays, PlacementSubject, Placements, SubjectKind,
+};
 use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::tie::{CarriedPrompt, Read, RunStarts, StartedBy, ToolCallRecords};
 use super::uncounted::Damaged;
-use super::work::{CallWork, PlacedBy, PromptWork, Stamps};
+use super::work::{CallWork, OutsideWork, PlacedBy, PromptWork, Stamps, Tie, WorkId};
 
 /// The facts the place of a prompt, a call or a tool call is decided from: the
 /// prompt submissions and stamps, the records of tool calls, the starts of
@@ -154,11 +177,15 @@ impl PlaceFacts {
     /// ([`Stamps::work_of`]), and the work placements of the prompt that hold
     /// over it. This is the one place the placements of a prompt are read.
     pub fn place_of_prompt(&self, prompt: &PromptRef) -> PromptPlace<'_> {
+        let subject = PlacementSubject::Prompt(prompt.clone());
         PromptPlace {
             base: self.stamps.work_of(prompt, &self.submissions),
-            late: self
-                .placements
-                .current(&PlacementSubject::Prompt(prompt.clone())),
+            late: current_under(&self.placements, &subject, EvidencePolicy::WithEstimates),
+            without_estimates: current_under(
+                &self.placements,
+                &subject,
+                EvidencePolicy::RecordsOnly,
+            ),
         }
     }
 
@@ -169,39 +196,113 @@ impl PlaceFacts {
             RunRef::Main => self.own_prompt(call),
             RunRef::Agent { id, .. } => self.call_of_run(call, id, &mut walk),
         };
-        // The call's own placements come first, wherever its path ended; only
-        // when none holds are the prompt's read (ADR-110).
-        let late = match self
-            .placements
-            .current(&PlacementSubject::Call(call.request_id().clone()))
-        {
+        let late = |estimates| self.call_late(call, &end, estimates);
+        let (all, without) = (
+            late(EvidencePolicy::WithEstimates),
+            late(EvidencePolicy::RecordsOnly),
+        );
+        walk.into_place(end, all, without)
+    }
+
+    /// The work placements that hold over `call`, whose path ended at `end`,
+    /// read under `estimates`: the call's own come first, wherever its path
+    /// ended; only when none holds are the prompt's read (ADR-110).
+    fn call_late<'a>(
+        &'a self,
+        call: &'a Call,
+        end: &End<'a>,
+        estimates: EvidencePolicy,
+    ) -> LateOf<'a> {
+        let own = PlacementSubject::Call(call.request_id().clone());
+        match current_under(&self.placements, &own, estimates) {
             Current::Placed(late) => LateOf::Call(late),
             Current::Broken(broken) => LateOf::Broken(broken),
-            Current::Nothing => self.prompt_late(call.session(), &end),
-        };
-        walk.into_place(end, late)
+            Current::Nothing => self.prompt_late(call.session(), end, estimates),
+        }
     }
 
     /// Where the tool call `key`, made in `run`, stands on the axis of work, and
     /// the path that put it there. A placement of a call is of a provider's
     /// call, never of a tool call: only the prompt's placements are read.
     pub fn place_of_tool_call<'a>(&'a self, key: &'a CallKey, run: &'a SeenPlace) -> CallPlace<'a> {
+        self.tool_call_at(key, RunAt::of_seen(run))
+    }
+
+    /// [`PlaceFacts::place_of_tool_call`], with the run named as a path names
+    /// it: what a hook's run and the run of a link are both read as.
+    fn tool_call_at<'a>(&'a self, key: &'a CallKey, run: RunAt<'a>) -> CallPlace<'a> {
         let mut walk = Walk::default();
-        let end = self.tool_call(key.session(), key.call(), RunAt::of_seen(run), &mut walk);
-        let late = self.prompt_late(key.session(), &end);
-        walk.into_place(end, late)
+        let end = self.tool_call(key.session(), key.call(), run, &mut walk);
+        let all = self.prompt_late(key.session(), &end, EvidencePolicy::WithEstimates);
+        let without = self.prompt_late(key.session(), &end, EvidencePolicy::RecordsOnly);
+        walk.into_place(end, all, without)
+    }
+
+    /// Where a linked commit stands on the axis of work: the place of the tool
+    /// calls that made it (ADR-111), each asked of
+    /// [`PlaceFacts::place_of_tool_call`] with the run of the link. It decides
+    /// nothing of its own beyond comparing the places of its makers: a link a
+    /// correction made is outside with `linked_by_correction`, one with no
+    /// maker with `maker_not_in_span`; makers all in one piece of work put the
+    /// commit there, tied by `estimate` when any of them is and by `record`
+    /// otherwise; makers all outside for one reason put it outside for that
+    /// reason; any other mix is `makers_disagree`.
+    ///
+    /// Each maker's place is read under `estimates`, the one switch of the
+    /// definition that judges the commit ([`CallPlace::work_under`]): with
+    /// estimates excluded, a placement of basis `estimate` decides nothing,
+    /// and the place under it is read (REQ-11). Two makers outside for
+    /// `placed_none` of two different bases stand apart: a placement that puts
+    /// a call in no work, stated and estimated, is not one fact.
+    pub fn place_of_commit<'a>(
+        &'a self,
+        makers: &Makers<'a>,
+        estimates: EvidencePolicy,
+    ) -> CommitPlace<'a> {
+        let (run, found) = match makers {
+            Makers::Correction => return CommitPlace::outside(CommitOutside::LinkedByCorrection),
+            Makers::NotInSpan => return CommitPlace::outside(CommitOutside::MakerNotInSpan),
+            Makers::Calls { run, makers } => (*run, makers),
+        };
+        let place = |maker: &Maker<'a>| MakerPlace {
+            maker: *maker,
+            place: self.tool_call_at(maker.key(), RunAt::of_linked(run)),
+        };
+        let head = place(found.first());
+        let tail: Vec<MakerPlace<'a>> = found.as_slice().iter().skip(1).map(place).collect();
+        // `None` once two makers stand apart: in two pieces of work, one in a
+        // piece of work and one outside, or outside for two reasons.
+        let joined = tail
+            .iter()
+            .try_fold(Side::of(head.place.work_under(estimates)), |held, next| {
+                join(Some(held), Side::of(next.place.work_under(estimates)))
+            });
+        let work = match joined {
+            Some(Side::In { work, tie }) => CommitWork::In { work, tie },
+            Some(Side::Out(reason)) => CommitWork::Outside(CommitOutside::Maker(reason)),
+            None => CommitWork::Outside(CommitOutside::MakersDisagree),
+        };
+        let mut makers = Vec::with_capacity(tail.len().saturating_add(1));
+        makers.push(head);
+        makers.extend(tail);
+        CommitPlace { work, makers }
     }
 
     /// What the placements of the prompt `end` reached, in `session`, say
-    /// over it: read through [`PlaceFacts::place_of_prompt`]. Nothing when the
-    /// path reached no prompt.
-    fn prompt_late<'a>(&'a self, session: &SessionId, end: &End<'a>) -> LateOf<'a> {
+    /// over it under `estimates`: read through [`PlaceFacts::place_of_prompt`].
+    /// Nothing when the path reached no prompt.
+    fn prompt_late<'a>(
+        &'a self,
+        session: &SessionId,
+        end: &End<'a>,
+        estimates: EvidencePolicy,
+    ) -> LateOf<'a> {
         let Some(prompt) = end.prompt() else {
             return LateOf::Nothing;
         };
         match *self
             .place_of_prompt(&PromptRef::new(session.clone(), prompt.clone()))
-            .late()
+            .late_under(estimates)
         {
             Current::Nothing => LateOf::Nothing,
             Current::Placed(late) => LateOf::Prompt(late),
@@ -449,6 +550,18 @@ impl<'a> RunAt<'a> {
         }
     }
 
+    /// The run of a link, by its place, its parent not looked at: as
+    /// [`LinkedRun::seen`] names it.
+    fn of_linked(run: &'a LinkedRun) -> Self {
+        match run {
+            LinkedRun::Ledger(run) => match run.place() {
+                RunRef::Main => Self::Main,
+                RunRef::Agent { id, .. } => Self::Agent(id),
+            },
+            LinkedRun::NoCalls(seen) => Self::of_seen(seen.place()),
+        }
+    }
+
     fn of_parent(parent: &'a Parent) -> Self {
         match parent {
             Parent::Main => Self::Main,
@@ -479,11 +592,17 @@ impl<'a> Walk<'a> {
         self.visited.insert(agent)
     }
 
-    fn into_place(self, end: End<'a>, late: LateOf<'a>) -> CallPlace<'a> {
+    fn into_place(
+        self,
+        end: End<'a>,
+        late: LateOf<'a>,
+        without_estimates: LateOf<'a>,
+    ) -> CallPlace<'a> {
         CallPlace {
             steps: self.steps,
             end,
             late,
+            without_estimates,
         }
     }
 }
@@ -536,14 +655,35 @@ fn work_over<'a>(base: CallWork<'a>, late: Option<LateEffect<'a>>) -> CallWork<'
     }
 }
 
+/// What the work placements of `subject` say under the one switch `estimates`
+/// (REQ-11, ADR-111): the one place the switch chooses which placements act,
+/// for a prompt and for a call alike. With estimates counted, every placement
+/// acts and the last of the chain holds ([`Placements::current`]); with them
+/// excluded, a placement of basis `estimate` decides nothing, and the last
+/// placement of another basis holds, a withdraw among them
+/// ([`Placements::current_without_estimates`]). A placement of basis `stated`
+/// or `test` therefore still acts when an estimate follows it.
+fn current_under<'a>(
+    placements: &'a Placements,
+    subject: &PlacementSubject,
+    estimates: EvidencePolicy,
+) -> Current<'a> {
+    match estimates {
+        EvidencePolicy::WithEstimates => placements.current(subject),
+        EvidencePolicy::RecordsOnly => placements.current_without_estimates(subject),
+    }
+}
+
 /// Where a prompt stands on the axis of work: by its stamp, and the work
-/// placements of the prompt over it.
+/// placements of the prompt over it, read with and without those of basis
+/// `estimate`.
 ///
 /// It is made by [`PlaceFacts::place_of_prompt`] alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptPlace<'a> {
     base: PromptWork<'a>,
     late: Current<'a>,
+    without_estimates: Current<'a>,
 }
 
 impl<'a> PromptPlace<'a> {
@@ -555,6 +695,15 @@ impl<'a> PromptPlace<'a> {
     /// What the placements of the prompt say now.
     pub fn late(&self) -> &Current<'a> {
         &self.late
+    }
+
+    /// What the placements of the prompt say under the switch `estimates`
+    /// (`current_under`): [`PromptPlace::late`] with estimates counted.
+    pub fn late_under(&self, estimates: EvidencePolicy) -> &Current<'a> {
+        match estimates {
+            EvidencePolicy::WithEstimates => &self.late,
+            EvidencePolicy::RecordsOnly => &self.without_estimates,
+        }
     }
 
     /// The place of a call whose path reached this prompt and has no placement
@@ -601,6 +750,9 @@ pub struct CallPlace<'a> {
     steps: Vec<Step<'a>>,
     end: End<'a>,
     late: LateOf<'a>,
+    /// The placements that hold when those of basis `estimate` decide
+    /// nothing (`current_under` with estimates excluded).
+    without_estimates: LateOf<'a>,
 }
 
 impl<'a> CallPlace<'a> {
@@ -636,6 +788,29 @@ impl<'a> CallPlace<'a> {
         work_over(self.base(), self.late.effect())
     }
 
+    /// The work placements that hold over the place under the switch
+    /// `estimates` (`current_under`): [`CallPlace::late`] with estimates
+    /// counted. With them excluded, a placement of basis `estimate` decides
+    /// nothing in either chain, the call's or the prompt's: the last
+    /// placement of another basis holds, and when the call's chain has none,
+    /// the prompt's is read, as when the call has no placement (ADR-110).
+    pub fn late_under(&self, estimates: EvidencePolicy) -> &LateOf<'a> {
+        match estimates {
+            EvidencePolicy::WithEstimates => &self.late,
+            EvidencePolicy::RecordsOnly => &self.without_estimates,
+        }
+    }
+
+    /// The place as a judgement under the one switch `estimates` reads it
+    /// (REQ-11, ADR-111): the place without placements, with the placements
+    /// [`CallPlace::late_under`] gives over it. With estimates counted it is
+    /// [`CallPlace::work`]; with them excluded, a placement of basis
+    /// `estimate` is passed over, and a placement of another basis (`stated`,
+    /// `test`) under it still acts, as do placements that are not one chain.
+    pub fn work_under(&self, estimates: EvidencePolicy) -> CallWork<'a> {
+        work_over(self.base(), self.late_under(estimates).effect())
+    }
+
     /// The prompt the call was placed by: its own for the main run, the one
     /// reached for a subagent's; none when the path reached no prompt.
     pub fn prompt(&self) -> Option<&'a PromptId> {
@@ -649,6 +824,178 @@ impl<'a> CallPlace<'a> {
             Step::Start { started_by, .. } => Some(*started_by),
             Step::Copied { .. } => None,
         })
+    }
+}
+
+/// Where a linked commit stands on the axis of work, and the place of each tool
+/// call that made it (ADR-111).
+///
+/// It is made by [`PlaceFacts::place_of_commit`] alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitPlace<'a> {
+    work: CommitWork<'a>,
+    makers: Vec<MakerPlace<'a>>,
+}
+
+impl<'a> CommitPlace<'a> {
+    /// A commit placed by no tool call, for `reason`.
+    fn outside(reason: CommitOutside) -> Self {
+        Self {
+            work: CommitWork::Outside(reason),
+            makers: Vec::new(),
+        }
+    }
+
+    /// Where the commit stands.
+    pub fn work(&self) -> &CommitWork<'a> {
+        &self.work
+    }
+
+    /// Each tool call that made it, with its place, in the order of the
+    /// sightings; none when a correction made the link or no claim rests on an
+    /// entry added in a span.
+    pub fn makers(&self) -> &[MakerPlace<'a>] {
+        &self.makers
+    }
+}
+
+/// A tool call that made a commit, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MakerPlace<'a> {
+    maker: Maker<'a>,
+    place: CallPlace<'a>,
+}
+
+impl<'a> MakerPlace<'a> {
+    /// The claim read as made by the tool call.
+    pub fn maker(&self) -> &Maker<'a> {
+        &self.maker
+    }
+
+    /// The place of the tool call ([`PlaceFacts::place_of_tool_call`]).
+    pub fn place(&self) -> &CallPlace<'a> {
+        &self.place
+    }
+}
+
+/// Where a linked commit stands on the axis of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitWork<'a> {
+    /// Every tool call that made it is in this piece of work.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// `estimate` when any of those tool calls is placed by an estimate,
+        /// `record` otherwise ([`PlacedBy::tie`]): a tie an estimate takes
+        /// part in is not called a record.
+        tie: Tie,
+    },
+    /// It is in no piece of work, for this reason.
+    Outside(CommitOutside),
+}
+
+/// Why a linked commit is in no piece of work (ADR-111). No reason is folded
+/// into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CommitOutside {
+    /// A correction made its link, which has no claim (`linked_by_correction`).
+    LinkedByCorrection,
+    /// Every claim of the link's strength rests on the output alone
+    /// (`maker_not_in_span`).
+    MakerNotInSpan,
+    /// The tool calls that made it stand in different places
+    /// (`makers_disagree`).
+    MakersDisagree,
+    /// Every tool call that made it is outside, for this one reason: the
+    /// reason of a call, in its own word.
+    Maker(CallOutside),
+}
+
+/// Why a call, or a tool call, is in no piece of work: every place of
+/// [`CallWork`] but [`CallWork::In`], with what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CallOutside {
+    /// [`CallWork::Outside`].
+    Outside(OutsideWork),
+    /// [`CallWork::RunStopped`].
+    RunStopped(RunStop),
+    /// [`CallWork::NoPrompt`]. A tool call's path never ends here: only a
+    /// call of the main run that carries no prompt id does.
+    NoPrompt(OutsidePrompt),
+    /// [`CallWork::PlacedNone`]. Its basis is part of the reason: two
+    /// `placed_none` of different bases are not the same fact, so two makers
+    /// of a commit outside for them are `makers_disagree`, though each is
+    /// written with the one word `placed_none`.
+    PlacedNone(Basis),
+    /// [`CallWork::PlacementBroken`].
+    PlacementBroken(SubjectKind),
+}
+
+impl CallOutside {
+    /// Why `work` is outside every piece of work; none when it is in one.
+    pub fn of(work: &CallWork<'_>) -> Option<Self> {
+        Self::in_or_out(*work).err()
+    }
+
+    /// `work` read as in a piece of work, with the tie of what put it there
+    /// ([`PlacedBy::tie`]), or as outside, with its reason: the one reading
+    /// of a place as in or out, which [`CallOutside::of`] and
+    /// [`PlaceFacts::place_of_commit`] also make.
+    pub fn in_or_out(work: CallWork<'_>) -> Result<(&WorkId, Tie), Self> {
+        match Side::of(work) {
+            Side::In { work, tie } => Ok((work, tie)),
+            Side::Out(reason) => Err(reason),
+        }
+    }
+}
+
+/// A place of a call read as in a piece of work, with its tie, or outside,
+/// with its reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side<'a> {
+    In { work: &'a WorkId, tie: Tie },
+    Out(CallOutside),
+}
+
+impl<'a> Side<'a> {
+    /// The one reading of a [`CallWork`] as in or out.
+    fn of(work: CallWork<'a>) -> Self {
+        match work {
+            CallWork::In { work, by } => Side::In {
+                work,
+                tie: by.tie(),
+            },
+            CallWork::Outside(reason) => Side::Out(CallOutside::Outside(reason)),
+            CallWork::RunStopped(reason) => Side::Out(CallOutside::RunStopped(reason)),
+            CallWork::NoPrompt(path) => Side::Out(CallOutside::NoPrompt(path)),
+            CallWork::PlacedNone(basis) => Side::Out(CallOutside::PlacedNone(basis)),
+            CallWork::PlacementBroken(kind) => Side::Out(CallOutside::PlacementBroken(kind)),
+        }
+    }
+}
+
+/// The place of the makers read so far, `held`, with one more: the same piece
+/// of work (an estimate's tie winning over a record's), or the same reason
+/// outside; `None` when they stand apart. The reason is compared whole, with
+/// what it holds: `placed_none` of basis `stated` and of basis `estimate` are
+/// two reasons, as are two stops of a path at different places.
+fn join<'a>(held: Option<Side<'a>>, next: Side<'a>) -> Option<Side<'a>> {
+    match (held?, next) {
+        (
+            Side::In { work, tie },
+            Side::In {
+                work: other,
+                tie: more,
+            },
+        ) if work == other => {
+            let tie = match (tie, more) {
+                (Tie::Estimate, _) | (_, Tie::Estimate) => Tie::Estimate,
+                (Tie::Record, Tie::Record) => Tie::Record,
+            };
+            Some(Side::In { work, tie })
+        }
+        (Side::Out(reason), Side::Out(other)) if reason == other => Some(Side::Out(reason)),
+        (Side::In { .. } | Side::Out(_), Side::In { .. } | Side::Out(_)) => None,
     }
 }
 
@@ -1805,6 +2152,68 @@ mod tests {
             stamped_a().place(on_prompt("p1"), PlacementSays::NoWork, Basis::Test),
             CallWork::PlacedNone(Basis::Test),
             true,
+        );
+    }
+
+    /// REQ-11, ADR-111: with estimates excluded, a placement of basis
+    /// `estimate` decides nothing and the last placement of another basis
+    /// holds, a withdraw among them; a `stated` placement under an estimate
+    /// still acts. With estimates counted the reading is that of `work`.
+    #[test]
+    fn with_estimates_excluded_the_last_placement_not_an_estimate_holds() {
+        let calls = call("r1", None, Some("p1"));
+        let (a, b, c) = (work("A"), work("B"), work("C"));
+        let reads = |ledger: Ledger, counted: CallWork<'_>, excluded: CallWork<'_>| {
+            let facts = ledger.facts();
+            let place = facts.place_of(only(&calls));
+            assert_eq!(
+                place.work_under(EvidencePolicy::WithEstimates),
+                place.work()
+            );
+            assert_eq!(place.work_under(EvidencePolicy::WithEstimates), counted);
+            assert_eq!(place.work_under(EvidencePolicy::RecordsOnly), excluded);
+            assert_eq!(place.base(), stamped(&a));
+        };
+        let stamped_a = || Ledger::default().stamp("p1", "A");
+
+        // Stated, then an estimate: the stated placement holds when excluded.
+        reads(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Stated)
+                .place(on_prompt("p1"), into("C"), Basis::Estimate),
+            placed(&c, Basis::Estimate),
+            placed(&b, Basis::Stated),
+        );
+        // An estimate, then stated: the stated one holds either way.
+        reads(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Estimate)
+                .place(on_prompt("p1"), into("C"), Basis::Stated),
+            placed(&c, Basis::Stated),
+            placed(&c, Basis::Stated),
+        );
+        // An estimate, then a stated withdraw: the stamp either way.
+        reads(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Estimate)
+                .place(on_prompt("p1"), PlacementSays::Withdraw, Basis::Stated),
+            stamped(&a),
+            stamped(&a),
+        );
+        // Only an estimate: the stamp when excluded.
+        reads(
+            stamped_a().place(on_prompt("p1"), into("B"), Basis::Estimate),
+            placed(&b, Basis::Estimate),
+            stamped(&a),
+        );
+        // The call's own estimate over its prompt's stated placement: when
+        // excluded the call's chain has none that acts, so the prompt's holds.
+        reads(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Stated)
+                .place(on_call("r1"), into("C"), Basis::Estimate),
+            placed(&c, Basis::Estimate),
+            placed(&b, Basis::Stated),
         );
     }
 

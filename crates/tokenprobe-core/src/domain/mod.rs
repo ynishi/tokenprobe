@@ -85,6 +85,11 @@
 //!  `-- placement                   the work placements received afterwards, one
 //!                                  chain per prompt or call, their senders'
 //!                                  keys, and the declarations of work
+//! outcome place work link
+//!  `-- work_outcome                each linked commit placed in the piece of
+//!                                  work of the tool calls that made it, and what
+//!                                  came of each piece of work under the unit
+//!                                  `work`
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -157,8 +162,12 @@
 //! ([`work::WorkPlaces::of`]), whether the work placements of a subject are
 //! one chain ([`placement::Placements::new`]) and which placement holds for it
 //! ([`placement::Placements::current`]), where a placement may put a subject
-//! ([`placement::DeclaredWork::placeable`]), and which kind of evidence a row asks
-//! after ([`outcome::Condition::kind`]). The totals and the
+//! ([`placement::DeclaredWork::placeable`]), which tool calls made a linked
+//! commit ([`link::links::Makers::of`]), where a linked commit stands on the
+//! axis of work ([`place::PlaceFacts::place_of_commit`]), what came of a piece
+//! of work ([`work_outcome::WorkOutcomes`], made by the core's own
+//! `WorkOutcomes::of`), and which kind of evidence a
+//! row asks after ([`outcome::Condition::kind`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -197,3 +206,4 @@ pub mod tokens;
 pub mod totals;
 pub mod uncounted;
 pub mod work;
+pub mod work_outcome;

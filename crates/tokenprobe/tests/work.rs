@@ -2905,3 +2905,72 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
     // `work status` counts the damaged declaration file with the mark files.
     assert_eq!(status["damaged_files"]["count"], 1);
 }
+
+/// ADR-111: `work say` keeps that a piece of work is done or dropped, of work
+/// a start or a declaration made known, one chain per work. The same word as
+/// the last statement is already kept; work nothing made known is refused and
+/// nothing is written; `work status` shows the last statement of the work it
+/// names, by the same id.
+#[test]
+fn a_statement_of_known_work_is_kept_once_and_shown_by_status() {
+    let Some(case) = Case::new("say") else {
+        return;
+    };
+
+    // Work nothing made known: refused, and no statement file is made.
+    let refused = case.refused(&["work", "say", "w-unknown", "done"]);
+    assert!(refused.contains("declare it with"), "{refused}");
+    assert!(case.files_of("work_statements").is_empty());
+
+    case.json(&["work", "declare", "w-say"]);
+    let first = case.json(&["work", "say", "w-say", "done"]);
+    assert_eq!(first["kept"], "new");
+    assert_eq!(first["statement"]["work"], "w-say");
+    assert_eq!(first["statement"]["says"], "done");
+    assert_eq!(first["statement"]["after"], Value::Null);
+
+    // The same word again writes nothing: the last statement is the one.
+    let again = case.json(&["work", "say", "w-say", "done"]);
+    assert_eq!(again["kept"], "already");
+    assert_eq!(again["statement"]["key"], first["statement"]["key"]);
+    assert_eq!(case.files_of("work_statements").len(), 1);
+
+    // Another word follows the last one, which stays.
+    let dropped = case.json(&["work", "say", "w-say", "dropped"]);
+    assert_eq!(dropped["kept"], "new");
+    assert_eq!(dropped["statement"]["after"], first["statement"]["key"]);
+    assert_eq!(case.files_of("work_statements").len(), 2);
+
+    // A start of the same work names it in the scope; status shows its last
+    // statement under the same id.
+    case.json(&["work", "start", "w-say", "--session", SESSION]);
+    let status = case.json(&["work", "status", "--session", SESSION]);
+    assert_eq!(status["open"]["work"], "w-say");
+    assert_eq!(status["stated"]["work"], "w-say");
+    assert_eq!(status["stated"]["last"]["says"], "dropped");
+    let text = case.run(&["work", "status", "--session", SESSION], &[], b"");
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert!(
+        text.stdout.contains("last statement of w-say: dropped"),
+        "{}",
+        text.stdout
+    );
+
+    // Work a start made known, with no statement: none.
+    case.json(&["work", "start", "w-quiet", "--session", OTHER_SESSION]);
+    let quiet = case.json(&["work", "status", "--session", OTHER_SESSION]);
+    assert_eq!(quiet["stated"], json!({"work": "w-quiet", "last": null}));
+    let said = case.json(&["work", "say", "w-quiet", "done"]);
+    assert_eq!(said["kept"], "new");
+
+    // A statement file that cannot be read breaks its work's chain: status
+    // says so and counts the file, and nothing is put after it.
+    for file in case.files_of("work_statements") {
+        fs::write(&file, "{").expect("the statement file is damaged");
+    }
+    let broken = case.json(&["work", "status", "--session", SESSION]);
+    assert_eq!(broken["stated"]["last"], "broken");
+    assert_eq!(broken["damaged_files"]["count"], 3);
+    let refused = case.refused(&["work", "say", "w-say", "done"]);
+    assert!(refused.contains("not one chain"), "{refused}");
+}

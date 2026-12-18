@@ -33,7 +33,7 @@ const MEASURES: Group = &[
 const KIND: Group = &["kind"];
 const AGENT_TYPES: Group = &["agent_types"];
 const CLASS: Group = &["class"];
-const OUTCOME: Group = &["outcome"];
+const OUTCOME: Group = &["outcome", "work_outcome"];
 
 /// The order of the groups of each line.
 const EXPORT: &[Group] = &[KIND, IDENTITY, ORIGIN, PROMPT, PRESENCE, MEASURES];

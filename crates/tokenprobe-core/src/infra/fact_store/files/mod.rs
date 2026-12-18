@@ -56,6 +56,8 @@
 //!                                                written once
 //!   work_placement_keys/v1/<hh>/<name>.json      the key a sender gave a placement, written once
 //!   work_declarations/v1/<hh>/<name>.json        one declaration of a piece of work, written once
+//!   work_statements/v1/<work>/<key>.json         one statement that a piece of work is done
+//!                                                or dropped, written once
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -193,6 +195,9 @@
 //! sent_key(key) look at the one name of the key ──> none | not a file | read and check
 //! declarations() walk work_declarations/v1 ──> read, map and check EVERY
 //!                           declaration ──> the declarations, and the damaged files
+//! statements() walk work_statements/v1 ──> read, map and check EVERY statement
+//!                           ──> each with its key, and each file that could not be
+//!                               read with the name of its work's directory
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -773,6 +778,13 @@
 //!   `work_declarations/v1/<hh>/<name>.json`, walked as `labels/v1` is. A piece
 //!   of work has one declaration: a second writer of the name is returned the one
 //!   kept.
+//! - A work statement (ADR-111) is named as a placement is: the name of its work
+//!   is the SHA-256 of the text `statement work` and the work id, one to a line,
+//!   and the name of a statement the SHA-256 of the text `work statement`, the
+//!   name of its work and the key of the statement it follows (or `first`), one
+//!   to a line. The file is `work_statements/v1/<work>/<key>.json`, in the
+//!   directory of its work, so that the statements of a piece of work are one
+//!   chain and a file that cannot be read still says whose it is.
 //! - Every member is written, in the order below. One that may be absent is
 //!   `null` when it is, never left out: a file without it is refused. Times are
 //!   data: they are neither names nor compared. No file holds a path or the text
@@ -800,6 +812,11 @@
 //! declaration  "v", "adapter", "work",
 //!              "label"       "…" | null
 //!              "declared_at" <i64>
+//!              "made_in"     "<session id>" | null
+//! statement    "v", "adapter", "work",
+//!              "says"        "done" | "dropped"
+//!              "after"       "<the key of the statement it follows>" | null
+//!              "made_at"     <i64>, when it was received
 //!              "made_in"     "<session id>" | null
 //! ```
 //!
@@ -958,6 +975,7 @@ mod placement;
 mod placement_dto;
 mod prompt;
 mod prompt_dto;
+mod statement;
 mod tie;
 mod tie_dto;
 mod work;

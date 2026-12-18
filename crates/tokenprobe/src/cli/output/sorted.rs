@@ -54,11 +54,12 @@ use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::domain::work_outcome::ByWorkSlot;
 use tokenprobe::infra::wire_names;
 
 use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
 use super::classes::RulesOutput;
-use super::outcomes::DefinitionOutput;
+use super::outcomes::{ByWorkName, UnitDefinitionOutput};
 use super::{
     ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, EstimatesName,
     HEADER_KIND, KindSourceOutput, LedgerRule, Moment, NOTICE, Source, Unreadable,
@@ -89,7 +90,11 @@ struct SortedConventions {
     calls: Conventions,
     not_observed: &'static str,
     links: &'static str,
+    work_outcome: &'static str,
 }
+
+/// What the header says the `work_outcome` of a line is (ADR-111).
+const WORK_OUTCOME_CONVENTION: &str = "work_outcome: null under a definition of unit run; under the unit work, what came of the piece of work the call's place is in, as outcomes writes it in work.parts: {\"part\":<yield, loss, pending, unknown, mixed, no_link or not_observed>,\"tie\":<record or estimate>}, or, when the call is in no piece of work, {\"part\":\"outside\",\"reason\"} or {\"part\":\"no_prompt\",\"reason\"} with the reason; the place is read as the definition's estimates says, so under estimates excluded it can differ from the line's work, which every placement acts on; the lines of a part, each work_outcome.tie apart, add up to that part of outcomes";
 
 /// The outcome definition the parts of the runs were judged under, as the header
 /// names it: what names it, which evidence counted, when it was judged and
@@ -97,18 +102,18 @@ struct SortedConventions {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DefinitionHeader {
     #[serde(flatten)]
-    named: DefinitionOutput,
+    named: UnitDefinitionOutput,
     estimates: EstimatesName,
     judged_at: Moment,
     github: Option<String>,
 }
 
 impl DefinitionHeader {
-    /// The definition `account` judged under, with the repository `--github`
-    /// was given, none when it was not.
+    /// The definition `account` judged under, with its unit (ADR-111) and the
+    /// repository `--github` was given, none when it was not.
     pub(crate) fn of(account: &OutcomeAccount, github: Option<&str>) -> Self {
         Self {
-            named: DefinitionOutput::of(account.definition()),
+            named: UnitDefinitionOutput::of(account),
             estimates: EstimatesName(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
@@ -189,6 +194,7 @@ impl<D> SortedHeader<D> {
                 calls: Conventions::of_calls(),
                 not_observed: NOT_OBSERVED_CONVENTION,
                 links: LINKS_CONVENTION,
+                work_outcome: WORK_OUTCOME_CONVENTION,
             },
             cost: CostOutput {
                 computed: ComputedStatus::of_pricing(pricing),
@@ -266,6 +272,9 @@ pub(crate) struct NoOutcome {}
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WithOutcome<'a> {
     outcome: OutcomePlace<'a>,
+    /// What came of the piece of work of the call (ADR-111); `null` under a
+    /// definition of unit `run`.
+    work_outcome: Option<ByWorkName>,
 }
 
 /// One call, sorted: its values as an export writes them, the places it was
@@ -309,15 +318,20 @@ impl SortedEntryLine<NoOutcome> {
 
 impl<'a> SortedEntryLine<WithOutcome<'a>> {
     /// The line of an entry of `outcomes`, with what became of its run (the part
-    /// and the commits it is linked to) and what the run's [`Pricing`] made of
-    /// its call.
+    /// and the commits it is linked to), what came of the piece of work of its
+    /// call under the unit `work` (`work`, the core's
+    /// `WorkOutcomes::slot_of_call`: the part with the tie the judgement read,
+    /// none under the unit `run`) and what the run's [`Pricing`] made of its
+    /// call.
     pub(crate) fn of_outcomes(
         entry: &SortedEntry<'a, RunOutcome<'a>>,
         rules: &ClassRules,
+        work: Option<ByWorkSlot>,
         cost: &CallCost<'_>,
     ) -> Result<Self, TotalsError> {
         let outcome = WithOutcome {
             outcome: OutcomePlace(entry.outcome()),
+            work_outcome: work.map(ByWorkName),
         };
         Self::of(entry, rules, outcome, cost)
     }
@@ -424,6 +438,7 @@ mod tests {
     use tokenprobe::infra::classes::{rules_of, template};
 
     use super::super::call::{PlacedOutput, WorkPlaceOutput};
+    use super::super::outcomes::DefinitionOutput;
     use super::super::{
         AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PLACED_CONVENTION,
         PresenceName, RunName, SplitValue, TableRefOutput, TokenValue, WORK_CONVENTION,
@@ -482,6 +497,7 @@ mod tests {
     fn outcome(outcome: RunOutcome<'_>) -> WithOutcome<'_> {
         WithOutcome {
             outcome: OutcomePlace(outcome),
+            work_outcome: None,
         }
     }
 
@@ -670,7 +686,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"tokens":"#
             ),
             "{text}"
         );
@@ -713,7 +729,7 @@ mod tests {
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
-            r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"#,
+            r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
@@ -741,7 +757,10 @@ mod tests {
     #[test]
     fn the_header_names_the_definition_when_the_parts_of_the_runs_are_given() {
         let named = DefinitionHeader {
-            named: DefinitionOutput::of(&reference()),
+            named: UnitDefinitionOutput {
+                named: DefinitionOutput::of(&reference()),
+                unit: "run",
+            },
             estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
@@ -754,6 +773,7 @@ mod tests {
                 "version",
                 "date",
                 "sha256",
+                "unit",
                 "estimates",
                 "judged_at",
                 "github"
@@ -770,7 +790,15 @@ mod tests {
         let conventions = &value["conventions"];
         assert_eq!(
             names(conventions),
-            set(["input", "time", "work", "placed", "not_observed", "links"])
+            set([
+                "input",
+                "time",
+                "work",
+                "placed",
+                "not_observed",
+                "links",
+                "work_outcome"
+            ])
         );
         assert_eq!(
             conventions["input"],
@@ -788,7 +816,10 @@ mod tests {
         // where `links` writes them and says a run under several commits is
         // counted once for each.
         let outcomes = header_value(Some(DefinitionHeader {
-            named: DefinitionOutput::of(&reference()),
+            named: UnitDefinitionOutput {
+                named: DefinitionOutput::of(&reference()),
+                unit: "run",
+            },
             estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
@@ -813,12 +844,13 @@ mod tests {
                 r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
                 r#""work":"{work}","placed":"{placed}","#,
-                r#""not_observed":"{not_observed}","links":"{links}"}},"#,
+                r#""not_observed":"{not_observed}","links":"{links}","work_outcome":"{work_outcome}"}},"#,
             ),
             work = WORK_CONVENTION,
             placed = PLACED_CONVENTION,
             not_observed = NOT_OBSERVED_CONVENTION,
             links = LINKS_CONVENTION,
+            work_outcome = WORK_OUTCOME_CONVENTION.replace('"', "\\\""),
         );
         assert!(conventions.starts_with(&expected), "{conventions}");
     }

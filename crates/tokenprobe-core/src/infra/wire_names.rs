@@ -46,6 +46,9 @@
 //! chain_breakage     ChainBreakage   placement_refused  PlacementRefused
 //! line_result        LineResult      written            placement::Written
 //! tie                Tie             placed_by          PlacedBy
+//! unit               Unit            work_stated        WorkStated
+//! work_outcome       work_outcome::WorkPart
+//! call_outside       CallOutside     commit_outside     CommitOutside
 //! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
 //!                                    CallWork::PlacementBroken
 //! ```
@@ -90,10 +93,11 @@ use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
     Answer, Basis, Condition, ConditionKind, OutcomePart, OutcomeState, PullRequestState,
-    RunOutcome, UnknownReason,
+    RunOutcome, Unit, UnknownReason,
 };
 use crate::domain::place::{
-    End, InstructionStopWord, PromptFrom, RunStop, StartStop, Step, Stop as PlaceStop, ToolCallStop,
+    CallOutside, CommitOutside, End, InstructionStopWord, PromptFrom, RunStop, StartStop, Step,
+    Stop as PlaceStop, ToolCallStop,
 };
 use crate::domain::placement::{
     Basis as PlacementBasis, ChainBreakage, LineResult, PlacementRefused, PlacementSays,
@@ -102,7 +106,10 @@ use crate::domain::placement::{
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
 use crate::domain::totals::ScopeCost;
-use crate::domain::work::{OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot};
+use crate::domain::work::{
+    OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot, WorkStated,
+};
+use crate::domain::work_outcome::WorkPart;
 
 /// The name of a kind of finding.
 pub const fn finding(kind: FindingKind) -> &'static str {
@@ -421,6 +428,24 @@ pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
     }
 }
 
+/// The name of the unit a definition counts over, in a definition's file of
+/// version 2 and in every document that says it (ADR-111).
+pub const fn unit(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Run => "run",
+        Unit::Work => "work",
+    }
+}
+
+/// The name of what a work statement says, in the file of a statement and in
+/// every document that writes it (ADR-111).
+pub const fn work_stated(stated: WorkStated) -> &'static str {
+    match stated {
+        WorkStated::Done => "done",
+        WorkStated::Dropped => "dropped",
+    }
+}
+
 /// What the output writes for the place of a run with no counted link, when the
 /// ledger holds a commit sighting of its session ([`UnlinkedRun::Sighted`]), in
 /// every document that writes it: the parts and a run's part of `links` and of
@@ -451,6 +476,43 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
         OutcomePart::Unlinked(place) => unlinked_run(place),
+    }
+}
+
+/// The name of what came of a piece of work under a definition of unit `work`
+/// (ADR-111): the state of its counted commits, `mixed`, or, with no commit
+/// placed in it, [`NO_LINK`] and [`NOT_OBSERVED`], the words ADR-96 gives a
+/// run in the same case.
+pub const fn work_outcome(part: WorkPart) -> &'static str {
+    match part {
+        WorkPart::State(state) => outcome_state(state),
+        WorkPart::Mixed => outcome_part(OutcomePart::Mixed),
+        WorkPart::NoLink => NO_LINK,
+        WorkPart::NotObserved => NOT_OBSERVED,
+    }
+}
+
+/// The name of the reason a call, or a tool call, is in no piece of work: the
+/// `reason` a line's `work` writes for the same place.
+pub const fn call_outside(reason: CallOutside) -> &'static str {
+    match reason {
+        CallOutside::Outside(reason) => outside_work(reason),
+        CallOutside::RunStopped(reason) => run_stop(reason),
+        CallOutside::NoPrompt(path) => outside_prompt(path),
+        CallOutside::PlacedNone(_) => PLACED_NONE,
+        CallOutside::PlacementBroken(_) => PLACEMENT_BROKEN,
+    }
+}
+
+/// The name of the reason a linked commit is in no piece of work (ADR-111):
+/// `linked_by_correction`, `maker_not_in_span`, `makers_disagree`, or the
+/// reason of the one place its makers reached, as [`call_outside`] names it.
+pub const fn commit_outside(reason: CommitOutside) -> &'static str {
+    match reason {
+        CommitOutside::LinkedByCorrection => "linked_by_correction",
+        CommitOutside::MakerNotInSpan => "maker_not_in_span",
+        CommitOutside::MakersDisagree => "makers_disagree",
+        CommitOutside::Maker(reason) => call_outside(reason),
     }
 }
 
@@ -975,7 +1037,7 @@ mod tests {
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::outcome::{
         Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion, RefName,
-        RefPrefix, RefTarget, Rule,
+        RefPrefix, RefTarget, Rule, Unit,
     };
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
@@ -1461,6 +1523,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[7; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 Condition::PullRequest(PullRequestState::Merged),
@@ -1569,6 +1632,14 @@ mod tests {
         ];
         assert_eq!(switches, ["excluded", "counted"]);
         assert!(all_distinct(&switches));
+
+        let units: Vec<&str> = Unit::ALL.into_iter().map(unit).collect();
+        assert_eq!(units, ["run", "work"]);
+        assert!(all_distinct(&units));
+
+        let stated: Vec<&str> = WorkStated::ALL.into_iter().map(work_stated).collect();
+        assert_eq!(stated, ["done", "dropped"]);
+        assert!(all_distinct(&stated));
 
         let pull_requests = [
             pull_request_state(PullRequestState::Merged),

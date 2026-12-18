@@ -1531,7 +1531,7 @@ fn a_commit_whose_following_stopped_is_unknown_with_where_and_why() {
             .find(|item| item.starts_with(&prefix))
             .unwrap_or_else(|| panic!("{at} is listed"));
         let rest = format!(
-            r#""link":"record","followed":"{word}","now":null,"state":"unknown","basis":{{"kind":"not_followed","at":"{at}","stopped":"{word}"}},"rows":[]}}"#
+            r#""link":"record","followed":"{word}","now":null,"state":"unknown","basis":{{"kind":"not_followed","at":"{at}","stopped":"{word}"}},"rows":[],"work":null,"counted":null}}"#
         );
         assert!(item.ends_with(&rest), "{item}");
     }
@@ -1585,7 +1585,7 @@ fn a_commit_whose_following_stopped_is_unknown_with_where_and_why() {
         // The repository does not have the commit, so no commit stands now: `now`
         // is `null`.
         let rest = format!(
-            r#""link":"record","followed":"stands","now":null,"state":"unknown","basis":{{"kind":"not_in_repository","at":"{at}"}},"rows":[]}}"#
+            r#""link":"record","followed":"stands","now":null,"state":"unknown","basis":{{"kind":"not_in_repository","at":"{at}"}},"rows":[],"work":null,"counted":null}}"#
         );
         assert!(item.ends_with(&rest), "{item}");
     }

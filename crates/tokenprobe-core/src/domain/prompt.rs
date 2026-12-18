@@ -178,7 +178,7 @@ pub enum Submitted {
 ///
 /// Derived from [`Call::observed_by`] when [`Call::prompt`] is absent; no new
 /// fact is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OutsidePrompt {
     /// Only the event observed the call, and it carried no prompt id.
     EventCarriedNone,

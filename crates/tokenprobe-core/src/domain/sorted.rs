@@ -203,7 +203,7 @@ mod tests {
     use crate::domain::observation::{Fact, Parent, RunRef};
     use crate::domain::outcome::{
         self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
-        OutcomeAccount, OutcomePart, OutcomeState, Presence, RefName, RefTarget, Rule,
+        OutcomeAccount, OutcomePart, OutcomeState, Presence, RefName, RefTarget, Rule, Unit,
     };
     use crate::domain::placement::Placements;
     use crate::domain::price::{Pricing, TableDate};
@@ -547,6 +547,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[7; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 outcome::Condition::Reachable(RefTarget::Exact(

@@ -138,7 +138,9 @@ pub(crate) enum Command {
         definition: Option<PathBuf>,
 
         /// Judge under a template tokenprobe ships instead of a file:
-        /// merged-pull-request, default-branch or tag. With --print, print it.
+        /// merged-pull-request, default-branch or tag (unit run), or
+        /// work-merged-pull-request, work-default-branch or work-tag (unit
+        /// work). With --print, print it.
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
         template: Option<String>,
 
@@ -148,7 +150,8 @@ pub(crate) enum Command {
         print: bool,
 
         /// Report one session only, by its id: the commits that a sighting of
-        /// that session claims, judged over the whole ledger.
+        /// that session claims, judged over the whole ledger. Refused with a
+        /// definition of unit work: a piece of work spans sessions.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
 
@@ -208,7 +211,9 @@ pub(crate) enum Command {
         definition: Option<PathBuf>,
 
         /// Judge under a template tokenprobe ships instead of a file:
-        /// merged-pull-request, default-branch or tag.
+        /// merged-pull-request, default-branch or tag (unit run), or
+        /// work-merged-pull-request, work-default-branch or work-tag (unit
+        /// work).
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
         template: Option<String>,
 
@@ -513,6 +518,64 @@ pub(crate) enum WorkAction {
     /// sent, so sending the same input again adds it again; with a key, the
     /// same send again is already kept.
     Place(PlaceArgs),
+    /// Say that a piece of work is done or dropped: a fact kept as it is said,
+    /// after the work's last statement, which stays. It is what was said, not
+    /// what came of the work: no outcome and no definition reads it. The work
+    /// must be one a start or `work declare` made known. Saying again what the
+    /// last statement says changes nothing.
+    Say {
+        /// The id of the work.
+        #[arg(value_name = "ID")]
+        id: String,
+
+        /// What is said of it.
+        #[arg(value_enum, value_name = "STATED")]
+        says: StatedArg,
+    },
+    /// Write every piece of work and every linked commit as JSON lines, the
+    /// document tokenprobe.works, for another tool to read: a header, one line
+    /// a piece of work (its label, its marks, its statements, the commits
+    /// placed in it, what came of it), one line a commit (its link, the piece
+    /// of work of the tool calls that made it or why it is in none, those
+    /// tool calls, its state) and an end line with the counts. Without a
+    /// definition nothing is judged: each part and state is not_judged. The
+    /// global --json changes nothing: the output is always JSON lines.
+    #[command(group(
+        ArgGroup::new("export_definition")
+            .required(false)
+            .multiple(false)
+            .args(["definition", "template"])
+    ))]
+    Export {
+        /// The outcome definition to judge the commits under.
+        #[arg(long, value_name = "FILE")]
+        definition: Option<PathBuf>,
+
+        /// Judge under a template tokenprobe ships instead of a file:
+        /// merged-pull-request, default-branch, tag, work-merged-pull-request,
+        /// work-default-branch or work-tag.
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
+        template: Option<String>,
+
+        /// The local repository the commits are looked for in. Without it, the
+        /// current directory.
+        #[arg(long, value_name = "DIR")]
+        repository: Option<PathBuf>,
+
+        /// Ask GitHub, through your own `gh`, as `outcomes --github` does.
+        /// Without it nothing is sent.
+        #[arg(long, value_name = "OWNER/NAME")]
+        github: Option<String>,
+    },
+}
+
+/// What `work say` says of a piece of work. The names are its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum StatedArg {
+    /// The work is done.
+    Done,
+    /// The work was dropped.
+    Dropped,
 }
 
 /// The options of `work place`.

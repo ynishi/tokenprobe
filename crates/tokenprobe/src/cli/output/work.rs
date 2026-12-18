@@ -1,5 +1,6 @@
 //! The outputs of pieces of work: the result of `work start`, `work continue`
-//! and `work stop`, the result of `work status`, and the section `work` of
+//! and `work stop`, the result of `work status` (with the last statement of the
+//! work it names: ADR-111), the result of `work say`, and the section `work` of
 //! `report --by work` (REQ-40; ADR-106).
 //!
 //! Nothing here places a call, decides what is open or counts anything: the
@@ -17,8 +18,9 @@ use tokenprobe::domain::placement::{
 use tokenprobe::domain::totals::{CallSplit, ScopeView, TotalsError};
 use tokenprobe::domain::uncounted::DamagedFile;
 use tokenprobe::domain::work::{
-    DisagreedPrompt, KeptWorkMark, OutsideWork, PlacedBy, StampSource, Tie, TieSlot, WorkGroup,
-    WorkId, WorkMarks, WorkPlaces, WorkScope, WorkSlot,
+    DisagreedPrompt, KeptWorkMark, KeptWorkStatement, OutsideWork, PlacedBy, StampSource,
+    StatementKey, StatementsOf, Tie, TieSlot, WorkGroup, WorkId, WorkMarks, WorkPlaces, WorkScope,
+    WorkSlot, WorkStatements,
 };
 use tokenprobe::infra::wire_names;
 
@@ -30,13 +32,13 @@ use super::{
 /// A scope of work marks: its kind, and the session id or the 64 characters
 /// that name the worktree.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct ScopeOutput {
+pub(super) struct ScopeOutput {
     kind: &'static str,
     id: String,
 }
 
 impl ScopeOutput {
-    fn of(scope: &WorkScope) -> Self {
+    pub(super) fn of(scope: &WorkScope) -> Self {
         Self {
             kind: wire_names::work_scope(scope),
             id: match scope {
@@ -199,6 +201,79 @@ impl WorkDeclareOutput {
         }
         lines.push(format!("declared at: {}", self.declared_at));
         lines.join("\n")
+    }
+}
+
+// ---- work say -----------------------------------------------------------------
+
+/// A work statement as the ledger holds it (ADR-111).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct StatementHeld {
+    key: String,
+    work: String,
+    says: &'static str,
+    /// The key of the statement of the same work it follows; null for the
+    /// first.
+    after: Option<String>,
+    made_at: Moment,
+    /// The session the command ran in, when the agent's environment named one.
+    made_in: Option<String>,
+}
+
+impl StatementHeld {
+    fn of(kept: &KeptWorkStatement) -> Self {
+        let statement = kept.statement();
+        Self {
+            key: kept.key().to_hex(),
+            work: statement.work().as_str().to_owned(),
+            says: wire_names::work_stated(statement.says()),
+            after: statement.after().map(StatementKey::to_hex),
+            made_at: Moment::of(statement.made_at()),
+            made_in: statement
+                .made_in()
+                .map(|session| session.as_str().to_owned()),
+        }
+    }
+}
+
+/// The result of `work say`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WorkSayOutput {
+    v: u8,
+    ledger: Location,
+    kept: KeptName,
+    conventions: TimeConvention,
+    statement: StatementHeld,
+}
+
+impl WorkSayOutput {
+    /// The output of a statement that came to `kept`: for `already`, the last
+    /// statement of the work, which says the same.
+    pub(crate) fn new(location: Location, kept: &KeepOutcome<KeptWorkStatement>) -> Self {
+        Self {
+            v: VERSION,
+            ledger: location,
+            kept: KeptName(kept.kept()),
+            conventions: TimeConvention::new(),
+            statement: StatementHeld::of(kept.record()),
+        }
+    }
+
+    /// The output as plain text, without a final line break.
+    pub(crate) fn text(&self) -> String {
+        let said = self.kept.said("work statement");
+        [
+            ledger_line(&self.ledger),
+            format!(
+                "{said}: the work {} is said to be {}",
+                self.statement.work, self.statement.says
+            ),
+            format!("made at: {}", self.statement.made_at),
+            "a statement is what was said, kept beside the work: no outcome and no definition \
+             reads it"
+                .to_owned(),
+        ]
+        .join("\n")
     }
 }
 
@@ -412,6 +487,67 @@ struct OpenOutput {
     work: WorkName,
 }
 
+/// The last statement of a piece of work (ADR-111): `null` when it has none,
+/// `"broken"` when its statements are not one chain, so that none is the last,
+/// else what it says and when it was received.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LastStatement {
+    None,
+    Broken,
+    Said { says: &'static str, made_at: Moment },
+}
+
+impl Serialize for LastStatement {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_none(),
+            Self::Broken => serializer.serialize_str(BROKEN),
+            Self::Said { says, made_at } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("says", says)?;
+                map.serialize_entry("made_at", made_at)?;
+                map.end()
+            }
+        }
+    }
+}
+
+/// What `stated` writes for work whose statements are not one chain.
+const BROKEN: &str = "broken";
+
+impl LastStatement {
+    pub(super) fn of(work: &WorkId, statements: &WorkStatements) -> Self {
+        // Which statement is the last is the core's (`WorkStatements::last`);
+        // only why there is none is told apart here.
+        match statements.of(work) {
+            StatementsOf::Broken(_) => Self::Broken,
+            StatementsOf::Chain(_) => match statements.last(work) {
+                None => Self::None,
+                Some(last) => Self::Said {
+                    says: wire_names::work_stated(last.says()),
+                    made_at: Moment::of(last.made_at()),
+                },
+            },
+        }
+    }
+
+    /// `done, made at …`, `none`, or why none is the last.
+    fn words(&self) -> String {
+        match self {
+            Self::None => "none".to_owned(),
+            Self::Broken => "not one chain, so none is the last".to_owned(),
+            Self::Said { says, made_at } => format!("{says}, made at {made_at}"),
+        }
+    }
+}
+
+/// The work a status names, with its last statement.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct StatedOutput {
+    work: String,
+    last: LastStatement,
+}
+
 /// The result of `work status`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkStatusOutput {
@@ -423,6 +559,9 @@ pub(crate) struct WorkStatusOutput {
     /// The work `work continue` without an id would reopen; null when the
     /// scope's last mark is not a stop.
     last_stopped: Option<WorkName>,
+    /// The last statement of the work in `open`, else of the one in
+    /// `last_stopped` (ADR-111); null when the scope names neither.
+    stated: Option<StatedOutput>,
     /// How many marks the scope has.
     marks: u64,
     /// Every scope of the ledger that has work open, this one included.
@@ -433,15 +572,19 @@ pub(crate) struct WorkStatusOutput {
 impl WorkStatusOutput {
     /// What `marks` say of `scope`, with the files that could not be read
     /// (`damaged`: the mark files, then the declaration files, as the app's
-    /// `WorkFacts::damaged` gives them). The label of each piece of work is the
-    /// one `declared` gives: its start's or its declaration's (ADR-110).
+    /// `WorkFacts::damaged` gives them, then the statement files). The label of
+    /// each piece of work is the one `declared` gives: its start's or its
+    /// declaration's (ADR-110); the last statement is the one `statements`
+    /// holds (ADR-111).
     pub(crate) fn new<'d>(
         location: Location,
         scope: &WorkScope,
         marks: &WorkMarks,
         declared: &DeclaredWork<'_>,
+        statements: &WorkStatements,
         damaged: impl IntoIterator<Item = &'d DamagedFile>,
     ) -> Self {
+        let named = marks.open(scope).or_else(|| marks.last_stopped(scope));
         Self {
             v: VERSION,
             ledger: location,
@@ -450,6 +593,10 @@ impl WorkStatusOutput {
             last_stopped: marks
                 .last_stopped(scope)
                 .map(|work| WorkName::of(work, declared)),
+            stated: named.map(|work| StatedOutput {
+                work: work.as_str().to_owned(),
+                last: LastStatement::of(work, statements),
+            }),
             marks: u64::try_from(marks.chain(scope).len()).unwrap_or(u64::MAX),
             open_scopes: marks
                 .open_now()
@@ -475,6 +622,13 @@ impl WorkStatusOutput {
         ];
         if let Some(stopped) = &self.last_stopped {
             lines.push(format!("last stopped: {}", stopped.words()));
+        }
+        if let Some(stated) = &self.stated {
+            lines.push(format!(
+                "last statement of {}: {}",
+                stated.work,
+                stated.last.words()
+            ));
         }
         lines.push(format!("marks of the scope: {}", self.marks));
         lines.push(format!(

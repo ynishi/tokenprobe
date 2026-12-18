@@ -14,12 +14,18 @@
 //!                    presence = repository.presence,
 //!                    ask      = Reachable | Reverted  -> repository
 //!                               PullRequest           -> pull_requests, or Off)
+//! ReadOutcomes::work(places, pricing)
+//!   WorkOutcomes::of(account, places, sightings, pricing)   under the unit
+//!                                                           `work` (ADR-111)
 //! ```
 //!
 //! Invariants:
 //!
 //! - The calls, sightings and corrections are always the whole ledger's, as the
 //!   links ask (ADR-77); the range of a session is chosen by the domain.
+//! - A range of one session under a definition of unit `work` is refused
+//!   before anything is read (`refuse_session_under_work`, for `outcomes` and
+//!   the classed outcomes alike): a piece of work spans sessions (ADR-111).
 //! - The files of the ledger that could not be read, whichever of the three reads
 //!   met them, are told beside the account ([`ReadOutcomes::damaged`]); each cost
 //!   what it held and is counted with the unreadable inputs (ADR-85).
@@ -32,7 +38,8 @@
 //!
 //! [`ReadOutcomesError`] says which read failed: `Calls`, `Sightings` and
 //! `Corrections` as for `links` ([`crate::app::links`]), `Totals` when a sum
-//! does not fit its type, and `Clock` when the time of judgement cannot be read.
+//! does not fit its type, `Clock` when the time of judgement cannot be read, and
+//! `SessionUnderWorkUnit` when one session is asked under the unit `work`.
 
 use crate::app::calls::{ReadError, calls};
 use crate::app::correction::{ReadCorrectionsError, read_corrections};
@@ -43,10 +50,13 @@ use crate::app::ports::{
     Clock, ClockError, CorrectionStore, DifferingLog, FactStore, KindReader, Scope,
 };
 use crate::domain::call::Calls;
-use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount};
+use crate::domain::link::links::KeptSightings;
+use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount, Unit};
+use crate::domain::place::PlaceFacts;
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
+use crate::domain::work_outcome::WorkOutcomes;
 
 /// Why what `outcomes` reports could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +76,26 @@ pub enum ReadOutcomesError {
     /// The time of judgement could not be read.
     #[error("the time of the judgement cannot be read: {0}")]
     Clock(#[from] ClockError),
+    /// The range is one session and the definition's unit is `work`: a piece
+    /// of work spans sessions, so what came of it is not told from one
+    /// session's commits and calls (ADR-111). Nothing was read.
+    #[error(
+        "a definition of unit work cannot be read over one session: a piece of work spans sessions"
+    )]
+    SessionUnderWorkUnit,
+}
+
+/// Refuses the range of one session under a definition of unit `work`
+/// ([`ReadOutcomesError::SessionUnderWorkUnit`]): the one check, made before
+/// anything is read, for [`outcomes`] and for the classed outcomes alike.
+pub(crate) fn refuse_session_under_work(
+    scope: &Scope,
+    definition: &Definition,
+) -> Result<(), ReadOutcomesError> {
+    match (scope, definition.unit()) {
+        (Scope::Session(_), Unit::Work) => Err(ReadOutcomesError::SessionUnderWorkUnit),
+        (Scope::All, _) | (Scope::Session(_), Unit::Run) => Ok(()),
+    }
 }
 
 /// The ports `outcomes` reads.
@@ -93,6 +123,9 @@ pub struct OutcomePorts<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOutcomes {
     account: OutcomeAccount,
+    /// Every commit sighting of the ledger, read once for the account: what
+    /// [`ReadOutcomes::work`] tells `no_link` from `not_observed` by.
+    sightings: KeptSightings,
     damaged: Damaged,
 }
 
@@ -101,6 +134,25 @@ impl ReadOutcomes {
     /// range split by the state of their run.
     pub fn account(&self) -> &OutcomeAccount {
         &self.account
+    }
+
+    /// What came of each piece of work (ADR-111): the account's commits placed
+    /// in the piece of work of the tool calls that made them, by `places`, the
+    /// whole ledger's place facts, and the calls of the account's range split
+    /// by the part of their piece of work, priced as `pricing` says. It is
+    /// worked out by the core's one entrance to [`WorkOutcomes`] alone
+    /// (`WorkOutcomes::of`), from the same account and the
+    /// same sightings, so the commits are judged once.
+    ///
+    /// # Errors
+    ///
+    /// [`TotalsError`]: the calls of the range cannot be summed.
+    pub fn work<'a>(
+        &'a self,
+        places: &'a PlaceFacts,
+        pricing: &Pricing<'_>,
+    ) -> Result<WorkOutcomes<'a>, TotalsError> {
+        WorkOutcomes::of(&self.account, places, &self.sightings, pricing)
     }
 
     /// The files that could not be read, of the calls, the sightings and the
@@ -114,15 +166,30 @@ impl ReadOutcomes {
     pub fn into_parts(self) -> (OutcomeAccount, Damaged) {
         (self.account, self.damaged)
     }
+
+    /// The account, every commit sighting it was judged from, and the damaged
+    /// files, apart: what a use case that keeps the account also keeps to
+    /// tell what came of each piece of work ([`WorkOutcomes`], through the
+    /// core's own `WorkOutcomes::of`).
+    pub fn into_judged(self) -> (OutcomeAccount, KeptSightings, Damaged) {
+        (self.account, self.sightings, self.damaged)
+    }
 }
 
 /// The outcomes of `scope` under `definition`, priced as `pricing` says.
+///
+/// # Errors
+///
+/// [`ReadOutcomesError::SessionUnderWorkUnit`] when `scope` is one session and
+/// `definition` is of unit `work`, before anything is read; otherwise as
+/// [`ReadOutcomesError`] says.
 pub fn outcomes(
     ports: &OutcomePorts<'_>,
     scope: &Scope,
     definition: &Definition,
     pricing: &Pricing<'_>,
 ) -> Result<ReadOutcomes, ReadOutcomesError> {
+    refuse_session_under_work(scope, definition)?;
     let (every_call, _, damaged) =
         calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_parts();
     judge(ports, every_call, damaged, scope, definition, pricing)
@@ -169,7 +236,11 @@ pub(crate) fn judge(
             },
         },
     )?;
-    Ok(ReadOutcomes { account, damaged })
+    Ok(ReadOutcomes {
+        account,
+        sightings: every_sighting,
+        damaged,
+    })
 }
 
 #[cfg(test)]
@@ -184,6 +255,7 @@ mod tests {
     use crate::app::ports::{AdapterId, Envelope, KindSource, ProviderVersion};
     use crate::domain::commit::CommitHash;
     use crate::domain::commit::fixtures::{commit, made};
+    use crate::domain::ids::SessionId;
     use crate::domain::link::evidence::Strength;
     use crate::domain::link::links::EvidencePolicy;
     use crate::domain::link::links::fixtures::{adding, identified, seen, sighting_at, succeeded};
@@ -191,7 +263,7 @@ mod tests {
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::outcome::{
         Basis, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion, OutcomeState,
-        Presence, PullRequestState, RefName, RefPrefix, RefTarget, Rule, UnknownReason,
+        Presence, PullRequestState, RefName, RefPrefix, RefTarget, Rule, Unit, UnknownReason,
     };
     use crate::domain::price::TableDate;
     use crate::domain::time::Timestamp;
@@ -279,6 +351,11 @@ mod tests {
     /// pull request: the two readers of Git are asked of different refs, so
     /// which method got which can be told.
     fn definition() -> Definition {
+        definition_of(Unit::Run)
+    }
+
+    /// The rows of [`definition`], under `unit`.
+    fn definition_of(unit: Unit) -> Definition {
         Definition::new(
             DefinitionRef::new(
                 DefinitionId::try_from("t").expect("valid"),
@@ -286,6 +363,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[1; 32]),
             ),
+            unit,
             EvidencePolicy::RecordsOnly,
             vec![
                 Rule::new(Condition::Reverted(main_branch()), OutcomeState::Loss),
@@ -350,6 +428,58 @@ mod tests {
         outcomes(&ports, &Scope::All, &definition(), &Pricing::NoTable)
             .expect("read")
             .into_parts()
+    }
+
+    #[test]
+    fn one_session_under_a_definition_of_unit_work_is_refused_before_anything_is_read() {
+        let kinds = FakeKinds::new(KindSource::new(
+            AdapterId::new("fake-kinds", "1").expect("valid"),
+            ProviderVersion::new("fake-provider 1").expect("valid"),
+        ));
+        let (store, sightings) = (store(), sightings());
+        let repository = neither();
+        let ports = OutcomePorts {
+            store: &store,
+            differing: &FakeDiffering::default(),
+            kinds: &kinds,
+            sightings: &sightings,
+            corrections: &FakeCorrectionStore::default(),
+            clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
+            repository: &repository,
+            pull_requests: None,
+        };
+        let session = SessionId::try_from("s1").expect("valid");
+        let refused = outcomes(
+            &ports,
+            &Scope::Session(session.clone()),
+            &definition_of(Unit::Work),
+            &Pricing::NoTable,
+        );
+        assert!(matches!(
+            refused,
+            Err(ReadOutcomesError::SessionUnderWorkUnit)
+        ));
+        assert!(repository.asked.borrow().is_empty());
+        // The same session under the unit `run`, and the whole ledger under
+        // the unit `work`, are read.
+        assert!(
+            outcomes(
+                &ports,
+                &Scope::Session(session),
+                &definition_of(Unit::Run),
+                &Pricing::NoTable,
+            )
+            .is_ok()
+        );
+        assert!(
+            outcomes(
+                &ports,
+                &Scope::All,
+                &definition_of(Unit::Work),
+                &Pricing::NoTable,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

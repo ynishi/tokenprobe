@@ -15,6 +15,8 @@
 //!
 //! `judged_at` is a `Moment`, stated by `conventions.time`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::domain::classed::KindStates;
@@ -30,7 +32,12 @@ use tokenprobe::domain::outcome::{
     Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
     RefTarget, RowRead, Shadowed, UnknownReason,
 };
+use tokenprobe::domain::place::{CallOutside, CommitOutside, CommitWork};
 use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::domain::work::{Tie, TieSlot, WorkGroup, WorkId, WorkPlaces};
+use tokenprobe::domain::work_outcome::{
+    ByWorkSlot, JudgedCommit, JudgedWork, WorkOutcomes, WorkPart,
+};
 use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
 
@@ -57,7 +64,7 @@ pub(crate) struct OutcomesOutput {
     v: u8,
     ledger: Location,
     session: Option<String>,
-    definition: DefinitionOutput,
+    definition: UnitDefinitionOutput,
     estimates: EstimatesName,
     judged_at: Moment,
     github: Option<String>,
@@ -69,6 +76,9 @@ pub(crate) struct OutcomesOutput {
     totals: ScopeOutput,
     parts: PartsOutput,
     runs: Vec<RunOutput>,
+    /// What came of each piece of work (ADR-111); `null` under a definition
+    /// of unit `run`.
+    work: Option<WorkOutcomesOutput>,
     /// The commits of each state by the kind of their run, and the tokens and
     /// cost of each kind's calls by the outcome part of their run, with the
     /// rules classified under; `null` without `--rules` or `--rules-template`.
@@ -108,6 +118,24 @@ impl DefinitionOutput {
             "definition: {} version {} ({}, sha256 {})",
             self.id, self.version, self.date, self.sha256
         )
+    }
+}
+
+/// What names the definition of `outcomes`, with the unit it counts over
+/// (ADR-111): `run` for a definition of format 1.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct UnitDefinitionOutput {
+    #[serde(flatten)]
+    pub(super) named: DefinitionOutput,
+    pub(super) unit: &'static str,
+}
+
+impl UnitDefinitionOutput {
+    pub(super) fn of(account: &OutcomeAccount) -> Self {
+        Self {
+            named: DefinitionOutput::of(account.definition()),
+            unit: wire_names::unit(account.unit()),
+        }
     }
 }
 
@@ -425,6 +453,12 @@ struct CommitOutput {
     state: StateName,
     basis: BasisOutput,
     rows: Vec<RowOutput>,
+    /// Its place on the axis of work (ADR-111); `null` under a definition of
+    /// unit `run`.
+    work: Option<CommitPlaceOutput>,
+    /// Whether it counts in the part of its piece of work; `null` under a
+    /// definition of unit `run`.
+    counted: Option<bool>,
 }
 
 fn hash(commit: &CommitHash) -> String {
@@ -432,7 +466,9 @@ fn hash(commit: &CommitHash) -> String {
 }
 
 impl CommitOutput {
-    fn of(unit: &JudgedUnit) -> Self {
+    /// The commit `unit`, with its place and whether it counts when `placed`,
+    /// the same commit as [`WorkOutcomes`] holds it, is given (unit `work`).
+    fn of(unit: &JudgedUnit, placed: Option<&JudgedCommit<'_>>) -> Self {
         let verdict = unit.verdict();
         let rows = verdict.read().iter().cloned().map(RowOutput).collect();
         Self {
@@ -444,6 +480,8 @@ impl CommitOutput {
             state: StateName(verdict.state()),
             basis: BasisOutput(verdict.basis().clone()),
             rows,
+            work: placed.map(|judged| CommitPlaceOutput::of(judged.place().work())),
+            counted: placed.map(JudgedCommit::counted),
         }
     }
 
@@ -463,6 +501,344 @@ impl CommitOutput {
         for row in &self.rows {
             lines.push(format!("  {}", row.words()));
         }
+        if let Some(work) = &self.work {
+            let counted = match self.counted {
+                Some(false) => ", not counted",
+                Some(true) | None => "",
+            };
+            lines.push(format!("  {}{counted}", work.words()));
+        }
+    }
+}
+
+/// Where a linked commit stands on the axis of work, as the core's
+/// [`CommitWork`] holds it (ADR-111): `{"part":"groups","work","tie"}` when
+/// every tool call that made it is in that piece of work, or
+/// `{"part":"outside","reason"}`, the reason named by
+/// `wire_names::commit_outside`. `outcomes` and `tokenprobe.works` write it
+/// alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CommitPlaceOutput {
+    In { work: String, tie: Tie },
+    Outside(CommitOutside),
+}
+
+impl Serialize for CommitPlaceOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::In { work, tie } => {
+                map.serialize_entry("part", GROUPS)?;
+                map.serialize_entry("work", work)?;
+                map.serialize_entry("tie", wire_names::tie(*tie))?;
+            }
+            Self::Outside(reason) => {
+                map.serialize_entry("part", OUTSIDE)?;
+                map.serialize_entry("reason", wire_names::commit_outside(*reason))?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl CommitPlaceOutput {
+    pub(super) fn of(work: &CommitWork<'_>) -> Self {
+        match *work {
+            CommitWork::In { work, tie } => Self::In {
+                work: work.as_str().to_owned(),
+                tie,
+            },
+            CommitWork::Outside(reason) => Self::Outside(reason),
+        }
+    }
+
+    /// `in work issue-12 by record`, `in no work: maker_not_in_span`.
+    pub(super) fn words(&self) -> String {
+        match self {
+            Self::In { work, tie } => format!("in work {work} by {}", wire_names::tie(*tie)),
+            Self::Outside(reason) => {
+                format!("in no work: {}", wire_names::commit_outside(*reason))
+            }
+        }
+    }
+}
+
+/// The part of the place of a commit in a piece of work, as `report --by work`
+/// names the part of its groups.
+const GROUPS: &str = "groups";
+
+/// The part of the place of a commit, or of a call, in no piece of work.
+const OUTSIDE: &str = "outside";
+
+/// The part of a call of a main run that carries no prompt id, as
+/// `report --by work` names it.
+const NO_PROMPT: &str = "no_prompt";
+
+/// The part a call's piece of work has, in the tie of its place, or why the
+/// call is in none, as a line of `outcomes --sorted` writes it under the unit
+/// `work` (ADR-111): `{"part":<the part of the piece of work>,"tie"}`, or
+/// `{"part":"outside","reason"}` and `{"part":"no_prompt","reason"}` with the
+/// reason a line's `work` writes for the same place. It is the slot the core
+/// sums the call in ([`WorkOutcomes::slot_of_call`]), so its place is read
+/// under the definition's switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ByWorkName(pub(super) ByWorkSlot);
+
+impl Serialize for ByWorkName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self.0 {
+            ByWorkSlot::Work { part, tie } => {
+                map.serialize_entry("part", wire_names::work_outcome(part))?;
+                map.serialize_entry("tie", wire_names::tie(tie))?;
+            }
+            ByWorkSlot::Outside(reason) => {
+                map.serialize_entry("part", outside_part(reason))?;
+                map.serialize_entry("reason", wire_names::call_outside(reason))?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// `no_prompt` for a call of a main run that carries no prompt id, `outside`
+/// for every other reason, as the `part` of a line's `work`.
+const fn outside_part(reason: CallOutside) -> &'static str {
+    match reason {
+        CallOutside::NoPrompt(_) => NO_PROMPT,
+        CallOutside::Outside(_)
+        | CallOutside::RunStopped(_)
+        | CallOutside::PlacedNone(_)
+        | CallOutside::PlacementBroken(_) => OUTSIDE,
+    }
+}
+
+/// The two ties of a part of work: `record` and `estimate`, never added into
+/// one figure (ADR-110).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct TiesOutput {
+    record: ScopeOutput,
+    estimate: ScopeOutput,
+}
+
+/// The calls of the range by what came of the piece of work their place is in
+/// (ADR-111): each part of work in its two ties, then the calls in no work by
+/// reason, under `outside` and `no_prompt`. Together they add up to `totals`.
+#[derive(Debug, PartialEq, Eq)]
+struct WorkPartsOutput {
+    parts: Vec<(WorkPart, TiesOutput)>,
+    outside: Vec<(CallOutside, ScopeOutput)>,
+}
+
+impl Serialize for WorkPartsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        for (part, ties) in &self.parts {
+            map.serialize_entry(wire_names::work_outcome(*part), ties)?;
+        }
+        map.serialize_entry(OUTSIDE, &ReasonScopes(&self.outside, OUTSIDE))?;
+        map.serialize_entry(NO_PROMPT, &ReasonScopes(&self.outside, NO_PROMPT))?;
+        map.end()
+    }
+}
+
+/// The calls outside any work whose reason is of the part named, each reason
+/// a member.
+struct ReasonScopes<'a>(&'a [(CallOutside, ScopeOutput)], &'static str);
+
+impl Serialize for ReasonScopes<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        for (reason, scope) in self.0 {
+            if outside_part(*reason) == self.1 {
+                map.serialize_entry(wire_names::call_outside(*reason), scope)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// A piece of work with a call or a commit of the range: its part, and the
+/// calls in each tie, read as the parts are, so the rows of a part add up to
+/// it; under a definition that counts estimates, the same sums as the group
+/// of `report --by work`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct WorkRowOutput {
+    work: String,
+    part: &'static str,
+    record: ScopeOutput,
+    estimate: ScopeOutput,
+}
+
+/// How many commits are placed in a piece of work, and how many are outside
+/// for each reason.
+#[derive(Debug, PartialEq, Eq)]
+struct CommitsByPlace {
+    groups: u64,
+    outside: BTreeMap<CommitOutside, u64>,
+}
+
+impl Serialize for CommitsByPlace {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry(GROUPS, &self.groups)?;
+        let outside: BTreeMap<&str, u64> = self
+            .outside
+            .iter()
+            .map(|(reason, number)| (wire_names::commit_outside(*reason), *number))
+            .collect();
+        map.serialize_entry(OUTSIDE, &outside)?;
+        map.end()
+    }
+}
+
+/// The section `work` of `outcomes` under a definition of unit `work`
+/// (ADR-111): what [`WorkOutcomes`] says, with the ties of each piece of work
+/// that [`WorkOutcomes::split_ties`] sums over the same range, read as the
+/// parts are.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct WorkOutcomesOutput {
+    parts: WorkPartsOutput,
+    works: Vec<WorkRowOutput>,
+    commits_by_place: CommitsByPlace,
+}
+
+/// What `outcomes` under the unit `work` writes beside the account: what came
+/// of each piece of work, with the ties of each piece of work and the place of
+/// each call, all of one reading, and the groups of `report --by work` over
+/// the same range, which only add rows.
+pub(crate) struct ByWork<'w, 'a> {
+    /// What came of each piece of work.
+    pub(crate) outcomes: &'w WorkOutcomes<'a>,
+    /// The calls of the account's range, each placed as `report --by work`
+    /// places them: only which pieces of work have a row, never a figure.
+    pub(crate) places: &'w WorkPlaces<'a>,
+}
+
+impl WorkOutcomesOutput {
+    fn of(account: &OutcomeAccount, by: &ByWork<'_, '_>) -> Result<Self, TotalsError> {
+        let parts_split = by.outcomes.parts();
+        let mut parts = Vec::with_capacity(WorkPart::ALL.len());
+        for part in WorkPart::ALL {
+            parts.push((
+                part,
+                TiesOutput {
+                    record: ScopeOutput::of(parts_split.part(ByWorkSlot::Work {
+                        part,
+                        tie: Tie::Record,
+                    }))?,
+                    estimate: ScopeOutput::of(parts_split.part(ByWorkSlot::Work {
+                        part,
+                        tie: Tie::Estimate,
+                    }))?,
+                },
+            ));
+        }
+        let reasons: BTreeSet<CallOutside> = account
+            .range_calls()
+            .iter()
+            .filter_map(|call| match by.outcomes.slot_of_call(call) {
+                ByWorkSlot::Outside(reason) => Some(reason),
+                ByWorkSlot::Work { .. } => None,
+            })
+            .collect();
+        let mut outside = Vec::with_capacity(reasons.len());
+        for reason in reasons {
+            outside.push((
+                reason,
+                ScopeOutput::of(parts_split.part(ByWorkSlot::Outside(reason)))?,
+            ));
+        }
+        // The figures of the rows are read as the parts are: the core's ties
+        // of each piece of work, from the same reading of each call's place.
+        // A group of `report --by work` has a row too, with what that reading
+        // puts in it (under `excluded`, maybe nothing).
+        let ties = by.outcomes.split_ties();
+        let mut ids: BTreeSet<&WorkId> = by.outcomes.called_works().collect();
+        ids.extend(by.outcomes.works().map(JudgedWork::work));
+        ids.extend(by.places.groups().map(WorkGroup::work));
+        let mut works = Vec::with_capacity(ids.len());
+        for work in ids {
+            works.push(WorkRowOutput {
+                work: work.as_str().to_owned(),
+                part: wire_names::work_outcome(by.outcomes.part_of(work)),
+                record: ScopeOutput::of(ties.part(TieSlot::In {
+                    work,
+                    tie: Tie::Record,
+                }))?,
+                estimate: ScopeOutput::of(ties.part(TieSlot::In {
+                    work,
+                    tie: Tie::Estimate,
+                }))?,
+            });
+        }
+        let mut commits_by_place = CommitsByPlace {
+            groups: 0,
+            outside: BTreeMap::new(),
+        };
+        for judged in by.outcomes.commits() {
+            match *judged.place().work() {
+                CommitWork::In { .. } => {
+                    commits_by_place.groups = commits_by_place.groups.saturating_add(1);
+                }
+                CommitWork::Outside(reason) => {
+                    let number = commits_by_place.outside.entry(reason).or_insert(0);
+                    *number = number.saturating_add(1);
+                }
+            }
+        }
+        Ok(Self {
+            parts: WorkPartsOutput { parts, outside },
+            works,
+            commits_by_place,
+        })
+    }
+
+    /// The lines of the text: the parts of work, then the pieces of work.
+    fn lines(&self, lines: &mut Vec<String>) {
+        lines.push("work parts (each tie apart, never added into one figure):".to_owned());
+        for (part, ties) in &self.parts.parts {
+            lines.push(format!(
+                "  {}: by record",
+                wire_names::work_outcome(*part).replace('_', " ")
+            ));
+            ties.record.lines(lines, "    ");
+            lines.push(format!(
+                "  {}: by estimate",
+                wire_names::work_outcome(*part).replace('_', " ")
+            ));
+            ties.estimate.lines(lines, "    ");
+        }
+        for (reason, scope) in &self.parts.outside {
+            lines.push(format!(
+                "  {}: {}",
+                outside_part(*reason).replace('_', " "),
+                wire_names::call_outside(*reason)
+            ));
+            scope.lines(lines, "    ");
+        }
+        for row in &self.works {
+            lines.push(format!("work {}: {}", row.work, row.part.replace('_', " ")));
+            lines.push("  by record".to_owned());
+            row.record.lines(lines, "    ");
+            lines.push("  by estimate".to_owned());
+            row.estimate.lines(lines, "    ");
+        }
+        let outside: Vec<String> = self
+            .commits_by_place
+            .outside
+            .iter()
+            .map(|(reason, number)| format!("{} {number}", wire_names::commit_outside(*reason)))
+            .collect();
+        lines.push(format!(
+            "commits placed in a piece of work: {}; in none: {}",
+            self.commits_by_place.groups,
+            if outside.is_empty() {
+                "none".to_owned()
+            } else {
+                outside.join(", ")
+            }
+        ));
     }
 }
 
@@ -528,16 +904,36 @@ pub(super) const fn part_label(part: OutcomePart) -> &'static str {
 }
 
 impl OutcomesOutput {
-    /// The output of `account`, with what could not be counted beside it.
+    /// The output of `account`, with what could not be counted beside it, and,
+    /// under a definition of unit `work`, what came of each piece of work
+    /// (`by_work`, made from the same account).
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
         account: &OutcomeAccount,
         kinds: Option<(&KindStates, &ClassRules)>,
+        by_work: Option<&ByWork<'_, '_>>,
         github: Option<&str>,
         unreadable: Unreadable<'_>,
     ) -> Result<Self, TotalsError> {
-        let commits = account.units().iter().map(CommitOutput::of).collect();
+        // Under the unit `work` each judged commit is read from
+        // `WorkOutcomes::commits`, which holds its unit with its place: no
+        // commit is paired with another's place, and none is left out.
+        let commits: Vec<CommitOutput> = match by_work {
+            Some(by) => by
+                .outcomes
+                .commits()
+                .map(|judged| CommitOutput::of(judged.unit(), Some(judged)))
+                .collect(),
+            None => account
+                .units()
+                .iter()
+                .map(|unit| CommitOutput::of(unit, None))
+                .collect(),
+        };
+        let work = by_work
+            .map(|by| WorkOutcomesOutput::of(account, by))
+            .transpose()?;
         let split = account.runs();
         let mut parts = Vec::new();
         for part in OutcomePart::ALL {
@@ -557,7 +953,7 @@ impl OutcomesOutput {
             v: OUTCOMES_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            definition: DefinitionOutput::of(account.definition()),
+            definition: UnitDefinitionOutput::of(account),
             estimates: EstimatesName(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
@@ -578,6 +974,7 @@ impl OutcomesOutput {
             totals: ScopeOutput::of(all)?,
             parts: PartsOutput(parts),
             runs,
+            work,
             kinds: kinds
                 .map(|(states, rules)| KindsOutput::of(states, rules))
                 .transpose()?,
@@ -604,7 +1001,8 @@ impl OutcomesOutput {
                 None => "session: all".to_owned(),
                 Some(id) => format!("session: {id}"),
             },
-            self.definition.line(),
+            self.definition.named.line(),
+            format!("unit: {}", self.definition.unit),
             self.estimates.line(),
             format!("judged at: {}", self.judged_at),
             match &self.github {
@@ -626,6 +1024,9 @@ impl OutcomesOutput {
             commit.lines(&mut lines);
         }
         self.totals.lines(&mut lines, "");
+        if let Some(work) = &self.work {
+            work.lines(&mut lines);
+        }
         for (part, scope) in &self.parts.0 {
             lines.push(format!("{}:", part_label(*part)));
             scope.lines(&mut lines, "  ");

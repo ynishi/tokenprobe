@@ -10,6 +10,63 @@ and this project adheres to
 
 ### Added
 
+- What came of a piece of work (ADR-111). A linked commit is placed in the
+  piece of work of the tool calls that made it: the claims of its link as
+  strong as the link that rest on an entry added in the call's span. A commit
+  only printed by a call is not placed by it; a commit is outside any work
+  with `linked_by_correction`, `maker_not_in_span`, `makers_disagree` or the
+  reason of the one place its makers reached. A definition of format 2
+  declares its `unit`, `run` or `work`; format 1 is read as before, with the
+  unit `run`. The templates `work-merged-pull-request`, `work-default-branch`
+  and `work-tag` are of unit `work`. Under the unit `work`, `outcomes` writes
+  `work`: each piece of work's part (`yield`, `loss`, `pending`, `unknown`,
+  `mixed`, `no_link`, `not_observed`) with its calls in the ties `record` and
+  `estimate`, the calls outside by reason, and the commits by place; each
+  commit gets `work` and `counted`. Under `estimates` `excluded` a work
+  placement of basis `estimate` decides nothing for a commit, a commit
+  sighting or a call of the range: each is read at the last placement of
+  another basis in its chain, so a `stated` placement an estimate follows
+  still acts, or at the place under them (the stamp and the route); under
+  `counted` it acts, and the commit's tie says it is an estimate's. So a
+  commit placed in a piece of work is counted, and under `excluded` the calls
+  of a piece of work's part can differ from its group of `report --by work`;
+  the ties of each piece of work in `work.works` are read as the parts are,
+  so its rows add up to each part.
+  `outcomes --session` is refused under the unit `work`, with `--rules` and
+  `--sorted` too, and the core's reading of the outcomes and of the classed
+  outcomes refuses one session under the unit `work` itself. Every document of
+  `outcomes` adds `definition.unit`; the lines of `outcomes --sorted` add
+  `work_outcome` (`null` under the unit `run`; the part, and in a piece of
+  work the `tie` the judgement read, which under `excluded` can differ from
+  the line's `work`), and its header `unit` in
+  `definition` and the convention of `work_outcome`. A commit made by a call
+  whose journal could not be read is claimed from its output alone and is
+  outside any work with `maker_not_in_span`; a piece of work that made no
+  commit and kept no sighting is `not_observed`, never 0. Under a definition
+  of format 1 the output is what it was but for the members added. No `v` is
+  raised.
+- `tokenprobe work say ID done|dropped` keeps a statement of a piece of work
+  (ADR-111), one chain per work: the same word again is already kept, the
+  other word is added after it, and work no start or declaration made known is
+  refused. `work status` writes the last statement of the work it names
+  (`stated`), and its `damaged_files` counts the statement files that could
+  not be read after the others. No part and no definition reads a statement.
+  The work statement is a new kind of fact of the ledger's format 2.
+- `tokenprobe work export [--definition FILE | --template NAME]` writes the
+  JSON lines `tokenprobe.works` (version 1): a header with the definition and
+  its unit, one line a piece of work (label, whether open, marks, statements,
+  the commits placed in it by tie, its part), one line a linked commit (its
+  link, its place and tie, the tool calls that made it, whether it counts,
+  its state) and an end line with the counts and the files that could not be
+  read: `place_damaged_files`, those a place is decided from, as an export
+  names them, and `work_damaged_files`, those a piece of work is read from, as
+  `work.damaged_files` of `report --by work` names them, with the statement
+  files after them. A definition of unit `run` is refused (exit code 2,
+  nothing written): a piece of work has a part only under the unit `work`.
+  Without a definition the links are read under records only and each part
+  and state is `not_judged`. The times, the cost and the count of calls
+  of a piece of work are not repeated: the lines of `export --format json` and
+  `outcomes --sorted` carry the id of each call's work.
 - `tokenprobe work place` puts a prompt or a call in a piece of work
   afterwards, or in none, or withdraws what was put (ADR-110): a work
   placement, a fact received and kept as it is said, named with its basis

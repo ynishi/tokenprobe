@@ -31,6 +31,14 @@
 //!   placement_broken_*()  the calls whose placements are not one chain, per subject kind
 //!   no_prompt()           the calls placed as calls of a main run that carry no prompt id
 //!   disagreements(), open_work(), work_without_calls()
+//!
+//! tokenprobe work say ID done|dropped  (ADR-111)
+//!   CheckedStatement::of(work, says, .., DeclaredWork, WorkStatements)
+//!     UnknownWork | ChainBroken: nothing is written
+//!     the last statement says the same ─> Already: nothing is written
+//!     else New: the next statement of the work's chain
+//! WorkStatements::new(kept*, unread)  one chain per piece of work
+//!   of(work)   Chain | Broken     last(work)   none when broken
 //! ```
 //!
 //! A piece of work is received, never worked out: a mark says that work is open
@@ -70,6 +78,12 @@
 //!   placed apart by the placements of the calls, so one prompt can be among
 //!   the prompts of several groups and of the part outside. A call whose route
 //!   reaches no prompt adds no prompt; outside, it is counted by its run.
+//! - Whether a work statement is accepted is [`CheckedStatement::of`] alone: it
+//!   names work a start or a declaration made known ([`DeclaredWork`], the set
+//!   a work placement is checked against), and follows the last statement of
+//!   the work's chain. A statement that is refused, or that says what the last
+//!   one says, is never written. A statement is read by no part of a call and
+//!   no definition.
 //!
 //! # Errors
 //!
@@ -81,6 +95,8 @@
 //!   hexadecimal characters.
 //! - [`StampError`]: a stored stamp names no source, or a disagreement of fewer
 //!   than two pieces of work.
+//! - [`StatementRefused`]: a work statement is not accepted; each variant's
+//!   message says what to do.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -93,7 +109,7 @@ use super::label::Breakage;
 use super::measured::Measured;
 use super::observation::{RunRef, SeenPlace};
 use super::place::{PlaceFacts, RunStop};
-use super::placement::{Basis, DeclaredWork, SubjectKind, WorkDeclarations};
+use super::placement::{Basis, ChainBreakage, DeclaredWork, SubjectKind, WorkDeclarations};
 use super::price::Pricing;
 use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::time::Timestamp;
@@ -456,6 +472,29 @@ impl WorkMarks {
     /// Every piece of work a start declared, each once, in the order of the ids.
     pub fn declared_work(&self) -> BTreeSet<&WorkId> {
         self.starts().map(|(work, _)| work).collect()
+    }
+
+    /// The marks of every scope that name `work`, with their scope, in the
+    /// order of the scopes and of each chain: each start and continue that
+    /// opens it, and each stop whose mark before it in the chain opened it
+    /// (the stop that closed it). The one reading of which marks are a piece of
+    /// work's (ADR-111).
+    pub fn marks_of(&self, work: &WorkId) -> Vec<(&WorkScope, &KeptWorkMark)> {
+        let mut named = Vec::new();
+        for (scope, chain) in &self.chains {
+            let mut open: Option<&WorkId> = None;
+            for kept in chain {
+                let names = match kept.mark.says.opens() {
+                    Some(opened) => opened == work,
+                    None => open == Some(work),
+                };
+                if names {
+                    named.push((scope, kept));
+                }
+                open = kept.mark.says.opens();
+            }
+        }
+        named
     }
 
     /// The scopes that have work open now, each with that work, in the order of
@@ -1577,6 +1616,367 @@ impl<'c> WorkPlaces<'c> {
     }
 }
 
+// ---- work statements (ADR-111) ---------------------------------------------------
+
+/// What a person or an agent says of a piece of work: that it is done, or that
+/// it was dropped. It is kept as said and is read by no part and no definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkStated {
+    /// The work is done.
+    Done,
+    /// The work was dropped.
+    Dropped,
+}
+
+impl WorkStated {
+    /// Every word, in the order of the type.
+    pub const ALL: [WorkStated; 2] = [WorkStated::Done, WorkStated::Dropped];
+}
+
+/// The name of a work statement in the ledger: a digest made outside the
+/// domain from its work and the statement it follows, and nothing more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StatementKey([u8; 32]);
+
+impl StatementKey {
+    /// Wraps a SHA-256 digest made outside the domain.
+    pub fn from_sha256(bytes: &[u8; 32]) -> Self {
+        Self(*bytes)
+    }
+
+    /// The digest as 64 lowercase hexadecimal characters.
+    pub fn to_hex(&self) -> String {
+        lower_hex(&self.0)
+    }
+
+    /// The key that `text` writes, as [`StatementKey::to_hex`] makes it.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkKeyError::NotLowerHex`]: the text is not 64 characters of `0-9`
+    /// and `a-f`.
+    pub fn from_hex(text: &str) -> Result<Self, WorkKeyError> {
+        from_lower_hex::<32>(text)
+            .map(Self)
+            .ok_or(WorkKeyError::NotLowerHex)
+    }
+}
+
+/// A statement that a piece of work is done or dropped (ADR-111): a fact of
+/// its own, written once and never changed, following the statement of the
+/// same work before it, so that the statements of a piece of work are one
+/// chain and an earlier one is never taken back (REQ-14). The time it was
+/// received is data: it neither orders nor names a statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkStatement {
+    work: WorkId,
+    says: WorkStated,
+    after: Option<StatementKey>,
+    made_at: Timestamp,
+    made_in: Option<SessionId>,
+}
+
+impl WorkStatement {
+    /// A statement of `work` saying `says`, following the statement `after`
+    /// (none for the first), received at `made_at` by a command run in
+    /// `made_in` when that is known.
+    pub fn new(
+        work: WorkId,
+        says: WorkStated,
+        after: Option<StatementKey>,
+        made_at: Timestamp,
+        made_in: Option<SessionId>,
+    ) -> Self {
+        Self {
+            work,
+            says,
+            after,
+            made_at,
+            made_in,
+        }
+    }
+
+    /// The piece of work it is said of.
+    pub fn work(&self) -> &WorkId {
+        &self.work
+    }
+
+    /// What it says.
+    pub fn says(&self) -> WorkStated {
+        self.says
+    }
+
+    /// The statement of the same work it follows; none for the first.
+    pub fn after(&self) -> Option<&StatementKey> {
+        self.after.as_ref()
+    }
+
+    /// When it was received: data, never compared.
+    pub fn made_at(&self) -> Timestamp {
+        self.made_at
+    }
+
+    /// The session the command that received it ran in, when known.
+    pub fn made_in(&self) -> Option<&SessionId> {
+        self.made_in.as_ref()
+    }
+}
+
+/// A statement as the ledger keeps it, with its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptWorkStatement {
+    key: StatementKey,
+    statement: WorkStatement,
+}
+
+impl KeptWorkStatement {
+    /// The statement kept under `key`.
+    pub fn new(key: StatementKey, statement: WorkStatement) -> Self {
+        Self { key, statement }
+    }
+
+    /// Its name in the ledger.
+    pub fn key(&self) -> &StatementKey {
+        &self.key
+    }
+
+    /// The statement.
+    pub fn statement(&self) -> &WorkStatement {
+        &self.statement
+    }
+}
+
+/// The statements of one piece of work, as [`WorkStatements::of`] reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementsOf<'a> {
+    /// One chain, from the statement that follows none to the one no other
+    /// follows; empty when the work has no statement.
+    Chain(&'a [KeptWorkStatement]),
+    /// Not one chain, so no statement is the last one.
+    Broken(ChainBreakage),
+}
+
+/// The statements of one piece of work, held whole or as broken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StatementChain {
+    Whole(Vec<KeptWorkStatement>),
+    Broken(ChainBreakage),
+}
+
+/// The statements of the ledger, in one chain for each piece of work; a piece
+/// of work whose statements are not one chain is held as broken, never as an
+/// error, so that nothing stops for it (ADR-108).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkStatements {
+    chains: BTreeMap<WorkId, StatementChain>,
+}
+
+impl WorkStatements {
+    /// Puts each piece of work's statements in one chain, from the one that
+    /// follows none to the one no other follows: the one place that says
+    /// whether they are one chain. A piece of work in `unread` (a file under
+    /// its name could not be read) is broken whatever was read of it; one with
+    /// two statements that follow the same one is a branch; one with
+    /// statements the chain from the first does not reach is unreached.
+    pub fn new(kept: Vec<KeptWorkStatement>, unread: BTreeSet<WorkId>) -> WorkStatements {
+        let mut by_work: BTreeMap<WorkId, Vec<KeptWorkStatement>> = BTreeMap::new();
+        for one in kept {
+            by_work
+                .entry(one.statement.work.clone())
+                .or_default()
+                .push(one);
+        }
+        for work in &unread {
+            by_work.entry(work.clone()).or_default();
+        }
+        let chains = by_work
+            .into_iter()
+            .map(|(work, statements)| {
+                let chain = if unread.contains(&work) {
+                    StatementChain::Broken(ChainBreakage::Unread)
+                } else {
+                    statement_chain(statements)
+                };
+                (work, chain)
+            })
+            .collect();
+        WorkStatements { chains }
+    }
+
+    /// The statements of `work`: its chain, empty when it has none, or that
+    /// they are not one chain.
+    pub fn of(&self, work: &WorkId) -> StatementsOf<'_> {
+        match self.chains.get(work) {
+            None => StatementsOf::Chain(&[]),
+            Some(StatementChain::Whole(kept)) => StatementsOf::Chain(kept),
+            Some(StatementChain::Broken(breakage)) => StatementsOf::Broken(*breakage),
+        }
+    }
+
+    /// The last statement of `work`: none when it has none, or when its
+    /// statements are not one chain (then no statement is the last one).
+    pub fn last(&self, work: &WorkId) -> Option<&WorkStatement> {
+        match self.of(work) {
+            StatementsOf::Chain(kept) => kept.last().map(KeptWorkStatement::statement),
+            StatementsOf::Broken(_) => None,
+        }
+    }
+}
+
+/// A statement the intake accepted, ready to be written. Only the intake
+/// makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedStatement {
+    statement: WorkStatement,
+}
+
+impl CheckedStatement {
+    /// A statement as given, unchecked, for the tests of a store.
+    #[cfg(test)]
+    pub(crate) fn unchecked(statement: WorkStatement) -> Self {
+        Self { statement }
+    }
+
+    /// The statement to write.
+    pub fn statement(&self) -> &WorkStatement {
+        &self.statement
+    }
+
+    /// The statement that `work` is `says`, after the last statement of the
+    /// work, or why it is refused (ADR-111). `made_at` is when it is received,
+    /// and `made_in` the session the command ran in: data, neither compared nor
+    /// ordered.
+    ///
+    /// The checks, in order: a start or a declaration made the work known
+    /// (`known`, the set a work placement is checked against); the work's
+    /// statements are one chain. A statement that says what the last one says
+    /// is already kept, and nothing is to be written; one that says otherwise
+    /// follows the last one, which stays (REQ-14).
+    ///
+    /// # Errors
+    ///
+    /// [`StatementRefused::UnknownWork`] and
+    /// [`StatementRefused::ChainBroken`].
+    pub fn of(
+        work: WorkId,
+        says: WorkStated,
+        made_at: Timestamp,
+        made_in: Option<SessionId>,
+        known: &DeclaredWork<'_>,
+        statements: &WorkStatements,
+    ) -> Result<StatementChecked, StatementRefused> {
+        if !known.placeable(&work) {
+            return Err(StatementRefused::UnknownWork(work));
+        }
+        let after = match statements.of(&work) {
+            StatementsOf::Broken(breakage) => {
+                return Err(StatementRefused::ChainBroken { work, breakage });
+            }
+            StatementsOf::Chain(kept) => match kept.last() {
+                Some(last) if last.statement().says() == says => {
+                    return Ok(StatementChecked::Already(last.clone()));
+                }
+                Some(last) => Some(*last.key()),
+                None => None,
+            },
+        };
+        Ok(StatementChecked::New(CheckedStatement {
+            statement: WorkStatement::new(work, says, after, made_at, made_in),
+        }))
+    }
+
+    /// Whether `kept`, found under the name this statement would take (its
+    /// work and the statement it follows), is the same statement: it says the
+    /// same of the same work after the same one. The time and the session are
+    /// data and are not compared.
+    ///
+    /// # Errors
+    ///
+    /// [`StatementRefused::Differs`]: another statement of the work was
+    /// written after the same one first.
+    pub fn against(&self, kept: &KeptWorkStatement) -> Result<(), StatementRefused> {
+        let found = kept.statement();
+        if found.work() == self.statement.work()
+            && found.says() == self.statement.says()
+            && found.after() == self.statement.after()
+        {
+            Ok(())
+        } else {
+            Err(StatementRefused::Differs)
+        }
+    }
+}
+
+/// What the intake made of a statement asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementChecked {
+    /// A new statement, to be written.
+    New(CheckedStatement),
+    /// The last statement of the work says the same: that one, and nothing is
+    /// to be written.
+    Already(KeptWorkStatement),
+}
+
+/// Why a work statement is not accepted. Nothing is written for it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StatementRefused {
+    /// No start and no declaration made the work known.
+    #[error(
+        "no start or declaration made the work {} known; declare it with `tokenprobe work \
+         declare {}`",
+        .0.as_str(),
+        .0.as_str()
+    )]
+    UnknownWork(WorkId),
+    /// The statements of the work are not one chain, so no statement is the
+    /// last one to follow.
+    #[error(
+        "the statements of the work {} are not one chain (a statement file of it cannot be \
+         read, or does not follow the others), so nothing is put after them; restore its \
+         statement files from a backup, or move the ones that break the chain out of the ledger",
+        .work.as_str()
+    )]
+    ChainBroken {
+        /// The work.
+        work: WorkId,
+        /// How its chain is broken.
+        breakage: ChainBreakage,
+    },
+    /// Another statement of the work was written after the same one at the
+    /// same time.
+    #[error(
+        "another command made a statement of this work at the same time; run the command again \
+         to put this statement after that one"
+    )]
+    Differs,
+}
+
+/// The chain of one piece of work's statements, or how it is broken.
+fn statement_chain(statements: Vec<KeptWorkStatement>) -> StatementChain {
+    let mut followers: BTreeMap<Option<StatementKey>, usize> = BTreeMap::new();
+    for one in &statements {
+        *followers.entry(one.statement.after).or_default() += 1;
+    }
+    if followers.values().any(|count| *count > 1) {
+        return StatementChain::Broken(ChainBreakage::Branch);
+    }
+    let mut next: BTreeMap<Option<StatementKey>, KeptWorkStatement> = statements
+        .into_iter()
+        .map(|one| (one.statement.after, one))
+        .collect();
+    let mut order = Vec::new();
+    let mut after = None;
+    while let Some(one) = next.remove(&after) {
+        after = Some(one.key);
+        order.push(one);
+    }
+    if next.is_empty() {
+        StatementChain::Whole(order)
+    } else {
+        StatementChain::Broken(ChainBreakage::Unreached)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2539,5 +2939,203 @@ mod tests {
         let (a, b, fix, s2) = (work("a"), work("b"), label("fix"), label("s2"));
         assert_eq!(labels, BTreeMap::from([(&a, Some(&fix)), (&b, Some(&s2))]));
         assert_eq!(places.work_without_calls(), &[work("c")]);
+    }
+
+    fn statement(work_id: &str, says: WorkStated, key: u8, after: Option<u8>) -> KeptWorkStatement {
+        KeptWorkStatement::new(
+            StatementKey::from_sha256(&[key; 32]),
+            WorkStatement::new(
+                work(work_id),
+                says,
+                after.map(|after| StatementKey::from_sha256(&[after; 32])),
+                Timestamp::from_unix_nanos(i64::from(key)),
+                None,
+            ),
+        )
+    }
+
+    #[test]
+    fn the_statements_of_a_piece_of_work_are_one_chain_and_the_last_one_is_its_statement() {
+        // Given in the reverse order: the chain is made from the names, never
+        // from the order read or the time.
+        let statements = WorkStatements::new(
+            vec![
+                statement("a", WorkStated::Dropped, 2, Some(1)),
+                statement("a", WorkStated::Done, 1, None),
+                statement("b", WorkStated::Done, 3, None),
+            ],
+            BTreeSet::new(),
+        );
+        match statements.of(&work("a")) {
+            StatementsOf::Chain(kept) => {
+                let says: Vec<WorkStated> = kept.iter().map(|one| one.statement().says()).collect();
+                assert_eq!(says, [WorkStated::Done, WorkStated::Dropped]);
+            }
+            other => panic!("expected one chain, got {other:?}"),
+        }
+        assert_eq!(
+            statements.last(&work("a")).map(WorkStatement::says),
+            Some(WorkStated::Dropped)
+        );
+        assert_eq!(
+            statements.last(&work("b")).map(WorkStatement::says),
+            Some(WorkStated::Done)
+        );
+        // A piece of work with no statement has an empty chain, and no last one.
+        assert_eq!(statements.of(&work("c")), StatementsOf::Chain(&[]));
+        assert_eq!(statements.last(&work("c")), None);
+    }
+
+    #[test]
+    fn statements_that_are_not_one_chain_are_broken_and_none_of_them_is_the_last() {
+        let branch = WorkStatements::new(
+            vec![
+                statement("a", WorkStated::Done, 1, None),
+                statement("a", WorkStated::Dropped, 2, None),
+            ],
+            BTreeSet::new(),
+        );
+        assert_eq!(
+            branch.of(&work("a")),
+            StatementsOf::Broken(ChainBreakage::Branch)
+        );
+        assert_eq!(branch.last(&work("a")), None);
+
+        let unreached = WorkStatements::new(
+            vec![
+                statement("a", WorkStated::Done, 1, None),
+                statement("a", WorkStated::Dropped, 3, Some(2)),
+            ],
+            BTreeSet::new(),
+        );
+        assert_eq!(
+            unreached.of(&work("a")),
+            StatementsOf::Broken(ChainBreakage::Unreached)
+        );
+
+        // A file under the work's name that could not be read breaks its chain
+        // whatever was read, and leaves the other work as it is.
+        let unread = WorkStatements::new(
+            vec![
+                statement("a", WorkStated::Done, 1, None),
+                statement("b", WorkStated::Done, 2, None),
+            ],
+            BTreeSet::from([work("a"), work("c")]),
+        );
+        assert_eq!(
+            unread.of(&work("a")),
+            StatementsOf::Broken(ChainBreakage::Unread)
+        );
+        assert_eq!(
+            unread.of(&work("c")),
+            StatementsOf::Broken(ChainBreakage::Unread)
+        );
+        assert_eq!(unread.last(&work("a")), None);
+        assert_eq!(
+            unread.last(&work("b")).map(WorkStatement::says),
+            Some(WorkStated::Done)
+        );
+    }
+
+    /// ADR-111: a statement names work a start or a declaration made known,
+    /// follows the last statement of the work, and says nothing new when it
+    /// says what the last one says.
+    #[test]
+    fn a_statement_is_checked_against_the_known_work_and_the_last_statement() {
+        let marks = mark(
+            &WorkMarks::default(),
+            &WorkScope::Session(session("s1")),
+            WorkAsked::Start {
+                work: work("started"),
+                label: None,
+            },
+        );
+        let declarations =
+            WorkDeclarations::new([WorkDeclaration::new(work("declared"), None, at(1), None)]);
+        let known = DeclaredWork::of(&marks, &declarations);
+        let statements = WorkStatements::new(
+            vec![statement("declared", WorkStated::Done, 1, None)],
+            BTreeSet::from([work("unread")]),
+        );
+        let check = |id: &str, says: WorkStated| {
+            CheckedStatement::of(work(id), says, at(5), None, &known, &statements)
+        };
+
+        // Work nothing made known is refused.
+        assert_eq!(
+            check("nobody", WorkStated::Done),
+            Err(StatementRefused::UnknownWork(work("nobody")))
+        );
+        // The first statement of work a start made known follows none.
+        match check("started", WorkStated::Done) {
+            Ok(StatementChecked::New(checked)) => {
+                assert_eq!(checked.statement().work(), &work("started"));
+                assert_eq!(checked.statement().says(), WorkStated::Done);
+                assert_eq!(checked.statement().after(), None);
+            }
+            other => panic!("expected a new statement, got {other:?}"),
+        }
+        // The same word as the last one is already kept: that one.
+        assert_eq!(
+            check("declared", WorkStated::Done),
+            Ok(StatementChecked::Already(statement(
+                "declared",
+                WorkStated::Done,
+                1,
+                None
+            )))
+        );
+        // Another word follows the last one, which stays.
+        let next = match check("declared", WorkStated::Dropped) {
+            Ok(StatementChecked::New(checked)) => checked,
+            other => panic!("expected a new statement, got {other:?}"),
+        };
+        assert_eq!(
+            next.statement().after(),
+            Some(&StatementKey::from_sha256(&[1; 32]))
+        );
+        // Found under its name: the same statement is accepted, another is not.
+        let same = KeptWorkStatement::new(
+            StatementKey::from_sha256(&[2; 32]),
+            WorkStatement::new(
+                work("declared"),
+                WorkStated::Dropped,
+                Some(StatementKey::from_sha256(&[1; 32])),
+                at(9),
+                Some(session("s2")),
+            ),
+        );
+        assert_eq!(next.against(&same), Ok(()));
+        let other = statement("declared", WorkStated::Done, 2, Some(1));
+        assert_eq!(next.against(&other), Err(StatementRefused::Differs));
+
+        // Known work whose statements are not one chain takes none after them.
+        let broken_known =
+            WorkDeclarations::new([WorkDeclaration::new(work("unread"), None, at(1), None)]);
+        assert_eq!(
+            CheckedStatement::of(
+                work("unread"),
+                WorkStated::Done,
+                at(5),
+                None,
+                &DeclaredWork::of(&marks, &broken_known),
+                &statements,
+            ),
+            Err(StatementRefused::ChainBroken {
+                work: work("unread"),
+                breakage: ChainBreakage::Unread,
+            })
+        );
+    }
+
+    #[test]
+    fn a_statement_key_is_written_and_read_as_64_lowercase_hexadecimal_characters() {
+        let key = StatementKey::from_sha256(&[0xab; 32]);
+        assert_eq!(key.to_hex(), "ab".repeat(32));
+        assert_eq!(StatementKey::from_hex(&key.to_hex()), Ok(key));
+        assert_eq!(
+            StatementKey::from_hex(&"AB".repeat(32)),
+            Err(WorkKeyError::NotLowerHex)
+        );
     }
 }

@@ -142,6 +142,7 @@ mod measure;
 mod outcomes;
 mod sorted;
 mod work;
+mod works;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -184,10 +185,15 @@ pub(crate) use classes::{ClassesOutput, LabelOutput};
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
 pub(crate) use measure::MeasureOutput;
-pub(crate) use outcomes::OutcomesOutput;
+pub(crate) use outcomes::{ByWork, OutcomesOutput};
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
 pub(crate) use work::{
-    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSection, WorkStatusOutput, place_lines_text,
+    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSayOutput, WorkSection, WorkStatusOutput,
+    place_lines_text,
+};
+pub(crate) use works::{
+    CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkFacts, WorkLine, WorksDefinition,
+    WorksEnd, WorksHeader,
 };
 
 /// The version of every document that has not a version of its own: `classes`

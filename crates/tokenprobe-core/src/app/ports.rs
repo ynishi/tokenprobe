@@ -38,6 +38,9 @@
 //!   prompts ──put_submission──> SubmissionStore   keeps a prompt submission, once per
 //!           ──submissions─────>                   session and prompt id; reads them all
 //!   classes ──agent_name──────> TraitReader       the agent's name a fact says
+//!   work say ──put_statement──> StatementStore    keeps a work statement, once per work
+//!            ──statements─────>                   and the statement it follows (module
+//!                                                 statement); reads them all
 //! ```
 //!
 //! Invariants:
@@ -116,6 +119,7 @@
 pub mod hook;
 pub mod outcome;
 pub mod placement;
+pub mod statement;
 pub mod tie;
 pub mod work;
 

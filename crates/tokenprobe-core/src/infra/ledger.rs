@@ -107,8 +107,9 @@ use crate::app::ports::{
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
     DeclareError, DeclarePorts, Marked, PlaceAsked, PlaceError, PlaceOutcome, PlacePorts,
-    ReadMarksError, ReadWorkError, ScopeAsked, WorkError, WorkFacts, WorkPorts, declare, mark,
-    place, read_declarations, read_marks, read_place_facts, read_work_facts, scope_of,
+    ReadMarksError, ReadWorkError, SayError, SayPorts, ScopeAsked, WorkError, WorkFacts, WorkPorts,
+    declare, mark, place, read_declarations, read_marks, read_place_facts, read_statements,
+    read_work_facts, say, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
@@ -119,11 +120,14 @@ use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::Definition;
 use crate::domain::place::PlaceFacts;
-use crate::domain::placement::{WorkDeclaration, WorkDeclarations};
+use crate::domain::placement::{DeclaredWork, WorkDeclaration, WorkDeclarations};
 use crate::domain::price::Pricing;
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
-use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope};
+use crate::domain::work::{
+    KeptWorkStatement, VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope,
+    WorkStated, WorkStatements,
+};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -581,6 +585,29 @@ impl Ledger {
         )
     }
 
+    /// Keeps the statement that `work` is `says`, after the work's last
+    /// statement, once (ADR-111). `made_in` is the session the variable
+    /// [`SESSION_VARIABLE`] of the caller's environment names, if any.
+    pub fn work_say(
+        &self,
+        work: WorkId,
+        says: WorkStated,
+        made_in: Option<SessionId>,
+    ) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
+        say(
+            work,
+            says,
+            made_in,
+            &SayPorts {
+                statements: &self.files,
+                placements: &self.files,
+                work: &self.files,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
     /// The scope `asked` names: a session as it is, a directory as its worktree.
     pub fn work_scope(&self, asked: ScopeAsked) -> Result<WorkScope, WorkError> {
         scope_of(asked, &self.git)
@@ -597,6 +624,21 @@ impl Ledger {
     /// not declared (ADR-110). A ledger of format 1 holds none.
     pub fn work_declarations(&self) -> Result<(WorkDeclarations, Damaged), StoreError> {
         read_declarations(&self.files)
+    }
+
+    /// Every work statement the ledger holds, one chain for each piece of work,
+    /// with the statement files that could not be read (ADR-85, ADR-111). A file
+    /// under the name of work a start or a declaration made known breaks that
+    /// work's chain. A ledger of format 1, or one with no statement, holds none.
+    pub fn work_statements(&self) -> Result<(WorkStatements, Damaged), ReadWorkError> {
+        let (marks, _) = read_marks(&self.files)?;
+        let (declarations, _) = read_declarations(&self.files)?;
+        let works: Vec<WorkId> = DeclaredWork::of(&marks, &declarations)
+            .declared_work()
+            .into_iter()
+            .cloned()
+            .collect();
+        Ok(read_statements(&self.files, works)?)
     }
 
     /// What each call's place on the axis of work is decided from: the prompt

@@ -58,6 +58,11 @@
 //!   definition with neither `--definition` nor `--template`, or both. The
 //!   argument parser (an `ArgGroup`) refuses that first, as a usage error with
 //!   exit code 2, so this is only what is left should one ever get through.
+//! - `SessionUnderWorkUnit`: `outcomes --session` with a definition of unit
+//!   `work` (ADR-111). It is found before the ledger is opened.
+//! - `WorkExportUnderRunUnit`: `work export` with a definition of unit `run`
+//!   (ADR-111). It is found before the ledger is opened, and nothing is
+//!   written.
 //! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
 //! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
 //!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
@@ -124,6 +129,13 @@
 //! - `WorkDeclare`: the declaration is not recorded (another label, or a store
 //!   or the clock failed). `WorkDeclared`: it was written and cannot be read
 //!   back.
+//! - `WorkSay`: the work statement is not recorded (no start or declaration
+//!   made the work known, its statements are not one chain, another command
+//!   made a statement of it at the same time, or a store or the clock failed);
+//!   nothing is written. `WorkSaid`: it was written and cannot be read back.
+//!   `WorkStatements`: the work statements cannot be listed (`work status`); a
+//!   statement file that cannot be read is no error, but a damaged file the
+//!   output counts.
 //! - `WorkMarks`: the work marks cannot be read (`work status`).
 //!   `WorkDeclarations`: the work declarations cannot be listed (`work
 //!   status`); a declaration file that cannot be read is no error, but a
@@ -193,7 +205,7 @@ use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::app::work::{
-    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, WorkError,
+    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, SayError, WorkError,
 };
 use tokenprobe::domain::placement::PlacementRefused;
 
@@ -271,6 +283,19 @@ pub(crate) enum CliError {
     /// Neither `--definition` nor `--template` was given, or both were.
     #[error("give one of --definition FILE and --template NAME")]
     DefinitionChoice,
+    /// `--session` was given with a definition of unit `work`: a piece of work
+    /// spans sessions, so what came of it is not told for one session
+    /// (ADR-111).
+    #[error(
+        "--session cannot be given with a definition of unit work: a piece of work spans sessions; leave --session out, or use a definition of unit run"
+    )]
+    SessionUnderWorkUnit,
+    /// `work export` was given a definition of unit `run`: the part of a piece
+    /// of work is defined only under the unit `work` (ADR-111).
+    #[error(
+        "work export cannot be given a definition of unit run: the part of a piece of work is judged only under a definition of unit work; give one of unit work, or leave the definition out"
+    )]
+    WorkExportUnderRunUnit,
     /// The repository given to `--github` is not `OWNER/NAME`.
     #[error("the repository given to --github is not valid")]
     GitHubRepository(#[source] RepositoryNameError),
@@ -387,6 +412,19 @@ pub(crate) enum CliError {
          the command again with the same label changes nothing"
     )]
     WorkDeclared(#[source] DeclareError),
+    /// The work statement is not recorded: the ledger does not accept it, or
+    /// what it is checked against cannot be read before it is written.
+    #[error("the work statement is not recorded")]
+    WorkSay(#[source] SayError),
+    /// The work statement is recorded, and it cannot be read back.
+    #[error(
+        "the work statement is recorded, but what was recorded cannot be read back; running \
+         the command again with the same word changes nothing"
+    )]
+    WorkSaid(#[source] SayError),
+    /// The work statements cannot be read from the ledger (`work status`).
+    #[error("the ledger's work statements cannot be read")]
+    WorkStatements(#[source] ReadWorkError),
     /// What the ledger holds about work (the prompt submissions, the prompt
     /// stamps, the records of runs and the work marks) cannot be read:
     /// `report --by work`.

@@ -20,6 +20,15 @@
 //!        classed(): ClassedOutcomes { outcomes, rules, classified, states }
 //!          ─> OutcomesOutput(outcomes, states, rules) ─> text | JSON
 //!          ─> --sorted: SortedEntries::of_outcomes ─> one line a call ─> out
+//! under a definition of unit `work` (ADR-111), --session refused before the
+//! ledger is opened, then:
+//!   Ledger::work_facts() ─> PlaceFacts, marks, declarations (read once)
+//!   ReadOutcomes::work | ReadClassedOutcomes::work ─> WorkOutcomes
+//!     (parts and split_ties: one reading of each call's place, under the
+//!      definition's switch; every figure of work.parts and work.works)
+//!   WorkPlaces::of(range_calls) ─> groups   (report --by work's: which pieces
+//!                                            of work have a row, no figure)
+//!     ─> OutcomesOutput { work, commits[].work, commits[].counted }
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -44,13 +53,16 @@ use std::io::Write;
 use std::path::Path;
 
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
+use tokenprobe::domain::outcome::Unit;
+use tokenprobe::domain::placement::DeclaredWork;
+use tokenprobe::domain::work::WorkPlaces;
 use tokenprobe::infra::definition::template;
 use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 
 use super::args::Args;
 use super::files::{self, DefinitionAsked, Given, RulesAsked, Wanted, pricing_of};
-use super::output::OutcomesOutput;
+use super::output::{ByWork, OutcomesOutput};
 use super::sorted;
 use super::{
     CliError, Environment, Finished, Platform, open_existing, parse_session, render, scope,
@@ -110,6 +122,12 @@ pub(super) fn run(
         rules,
     } = given;
     let definition = definition.ok_or(CliError::DefinitionChoice)?;
+    // A piece of work spans sessions: under the unit `work` what came of it is
+    // not told for one session (ADR-111).
+    let by_work = definition.unit() == Unit::Work;
+    if by_work && session.is_some() {
+        return Err(CliError::SessionUnderWorkUnit);
+    }
     let github = asked
         .github
         .map(GitHubRepository::try_from)
@@ -123,6 +141,14 @@ pub(super) fn run(
         .map(|reader| reader as &dyn PullRequestEvidence);
     let range = scope(session.as_ref());
     let pricing = pricing_of(table.as_ref());
+    // Under the unit `work` the place facts, the marks and the declarations of
+    // the whole ledger, read once: what the commits and the calls are placed
+    // by, and which groups `report --by work` has over the same calls.
+    let work_facts = if by_work {
+        Some(ledger.work_facts().map_err(CliError::WorkFacts)?)
+    } else {
+        None
+    };
     let output = match rules {
         // Without rules the commits are judged and nothing is classified.
         None => {
@@ -130,14 +156,39 @@ pub(super) fn run(
                 .outcomes(&range, &definition, &pricing, &repository, pull_requests)
                 .map_err(CliError::Outcomes)?;
             let uncounted = unreadable(&ledger, read.damaged())?;
-            OutcomesOutput::new(
-                location,
-                session.as_ref(),
-                read.account(),
-                None,
-                asked.github,
-                uncounted,
-            )?
+            match &work_facts {
+                None => OutcomesOutput::new(
+                    location,
+                    session.as_ref(),
+                    read.account(),
+                    None,
+                    None,
+                    asked.github,
+                    uncounted,
+                )?,
+                Some(facts) => {
+                    let outcomes = read.work(facts.placed(), &pricing)?;
+                    let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+                    let places = WorkPlaces::of(
+                        read.account().range_calls(),
+                        facts.placed(),
+                        &declared,
+                        facts.marks(),
+                    );
+                    OutcomesOutput::new(
+                        location,
+                        session.as_ref(),
+                        read.account(),
+                        None,
+                        Some(&ByWork {
+                            outcomes: &outcomes,
+                            places: &places,
+                        }),
+                        asked.github,
+                        uncounted,
+                    )?
+                }
+            }
         }
         // With rules the kind of each run is worked out over the same calls as
         // the outcomes, in one read, so that every commit judged is counted
@@ -170,14 +221,40 @@ pub(super) fn run(
                 );
             }
             let classed = read.classed();
-            OutcomesOutput::new(
-                location,
-                session.as_ref(),
-                classed.outcomes(),
-                Some((classed.states(), classed.rules())),
-                asked.github,
-                uncounted,
-            )?
+            let kinds = Some((classed.states(), classed.rules()));
+            match &work_facts {
+                None => OutcomesOutput::new(
+                    location,
+                    session.as_ref(),
+                    classed.outcomes(),
+                    kinds,
+                    None,
+                    asked.github,
+                    uncounted,
+                )?,
+                Some(facts) => {
+                    let outcomes = read.work(facts.placed(), &pricing)?;
+                    let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+                    let places = WorkPlaces::of(
+                        classed.outcomes().range_calls(),
+                        facts.placed(),
+                        &declared,
+                        facts.marks(),
+                    );
+                    OutcomesOutput::new(
+                        location,
+                        session.as_ref(),
+                        classed.outcomes(),
+                        kinds,
+                        Some(&ByWork {
+                            outcomes: &outcomes,
+                            places: &places,
+                        }),
+                        asked.github,
+                        uncounted,
+                    )?
+                }
+            }
         }
     };
     render(args.json, &output, OutcomesOutput::text).map(Finished::done)

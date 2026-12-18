@@ -1,6 +1,6 @@
 //! The outcome definition as a file: what a user writes, read into the domain's
 //! [`Definition`], and the templates tokenprobe ships (REQ-15, REQ-16, REQ-19;
-//! ADR-11, ADR-81).
+//! ADR-11, ADR-81, ADR-111).
 //!
 //! A definition is the user's, as a price table is (TERM-7, ADR-81). [`read`]
 //! reads the file given to `--definition` in the price table's way: one object,
@@ -15,20 +15,28 @@
 //! file bytes ──┬─ SHA-256 ─────────────────────────────────────────┐
 //!              │                                                    v
 //!              └─ serde_json ──> DTO ──(checked, in file order)──> Definition { DefinitionRef, .. }
+//!                    │                  ├─ v, unit ──> the unit (`run` for v 1; ADR-111)
 //!                    │                  ├─ id, version, date ──> the reference
 //!                    │                  ├─ estimates ──> the one switch (ADR-11)
 //!                    │                  ├─ per row: evidence, condition, state
 //!                    │                  └─ otherwise
 //!                    └─ not JSON, not an object, an unknown, a missing or a repeated
-//!                       member, another `v`, an unknown kind of evidence, a member of a
+//!                       member, another `v`, `unit` in v 1 or not a unit in v 2, an
+//!                       unknown kind of evidence, a member of a
 //!                       condition its kind does not list, a state that is not one
 //!                               \_____ DefinitionFileError
 //! ```
 //!
-//! # File format, version 1
+//! # File format, versions 1 and 2
 //!
-//! A file is one UTF-8 JSON object, for example the template for work that ends
-//! in a merged pull request ([`MERGED_PULL_REQUEST`]):
+//! A file is one UTF-8 JSON object. Version 1 has no member `unit`: its unit is
+//! `run`, each commit linked to a run. Version 2 is version 1 with the member
+//! `unit`, written always, which declares the unit the figures are counted over
+//! (ADR-111): `run`, as version 1, or `work`, each piece of work with the
+//! commits placed in it by the tool calls that made them. The rows, the switch
+//! and every other member are the same in both, and so is the state each
+//! commit is judged to be in. For example the template for work that ends in a
+//! merged pull request ([`MERGED_PULL_REQUEST`]), of version 1:
 //!
 //! ```text
 //! {
@@ -46,13 +54,18 @@
 //! }
 //! ```
 //!
+//! The same rows counted by piece of work ([`WORK_MERGED_PULL_REQUEST`]) are
+//! written with `"v": 2` and `"unit": "work"` first, then the id
+//! `work-merged-pull-request` and the other members as above.
+//!
 //! | member | meaning |
 //! |--------|---------|
-//! | `v` | the version of the format, 1; a file of another version is refused |
+//! | `v` | the version of the format, 1 or 2; a file of another version is refused |
+//! | `unit` | version 2 only, and always written there: `run` or `work`. Left out, `null` or another word in version 2 is refused, as is the member in version 1: a unit left out would decide the figures without being seen (ADR-81) |
 //! | `id` | the name of the definition across its writings; the rules of an id: not empty, at most 256 bytes, no control character |
 //! | `version` | the name of this writing, with the rules of an id |
 //! | `date` | the day it was written, `YYYY-MM-DD` |
-//! | `estimates` | `excluded` (records only) or `counted`: the one switch of estimates for the links, the replacements followed and the evidence of outcomes. Always written |
+//! | `estimates` | `excluded` (records only) or `counted`: the one switch of estimates for the links, the replacements followed and the evidence of outcomes, and, under the unit `work`, for the work placements of basis `estimate` that put a commit in a piece of work: under `excluded` such a commit is placed and not counted. Always written |
 //! | `rules` | one row or more, read in the order of the file; the first that holds gives the state |
 //! | `otherwise` | the state when no row holds |
 //!
@@ -81,15 +94,20 @@
 //!
 //! # Templates
 //!
-//! [`template`] gives three, all `excluded` (ADR-11) and all naming
-//! `refs/heads/main` as the default branch; a repository whose default branch
-//! has another name changes the ref:
+//! [`template`] gives six ([`TEMPLATE_NAMES`]), all `excluded` (ADR-11) and all
+//! naming `refs/heads/main` as the default branch; a repository whose default
+//! branch has another name changes the ref. Three are of version 1, unit
+//! `run`:
 //!
 //! - [`MERGED_PULL_REQUEST`]: work that ends in a merged pull request. Its rows
 //!   past the first ask GitHub, so without `--github` they give `unknown`.
 //! - [`DEFAULT_BRANCH`]: work that ends on the default branch with no pull
 //!   request (REQ-19).
 //! - [`TAG`]: work that ends in a tag.
+//!
+//! and three of version 2, unit `work`, each with the rows of the one its name
+//! ends with (ADR-111): [`WORK_MERGED_PULL_REQUEST`], [`WORK_DEFAULT_BRANCH`]
+//! and [`WORK_TAG`].
 //!
 //! # Errors
 //!
@@ -98,7 +116,8 @@
 //!
 //! - `Io`: the file cannot be read. Check the path given to `--definition`.
 //! - `Format`: not JSON, not an object, a member missing, unknown or written
-//!   twice, a member of another type, another `v`, an unknown kind of evidence,
+//!   twice, a member of another type, another `v`, `unit` written in version 1
+//!   or left out, `null` or not a unit in version 2, an unknown kind of evidence,
 //!   state or switch, or a condition that names a member its kind does not list
 //!   or lacks one it needs. A member of a condition written as `null` is
 //!   written: one the kind does not list is refused as such, and one it lists
@@ -119,15 +138,18 @@ use crate::domain::link::links::EvidencePolicy;
 use crate::domain::outcome::{
     Condition, ConditionKind, Definition, DefinitionDigest, DefinitionError, DefinitionId,
     DefinitionRef, DefinitionVersion, OutcomeState, PullRequestState, RefName, RefNameError,
-    RefPrefix, RefTarget, Rule,
+    RefPrefix, RefTarget, Rule, Unit,
 };
 use crate::infra::object::Obj;
 use crate::infra::quoted_alternatives;
 use crate::infra::rfc3339::{TimeTextError, parse_date};
 use crate::infra::wire_names;
 
-/// The version of the format this module reads.
-const VERSION: u64 = 1;
+/// The first version of the format: the unit is `run` and is not written.
+const VERSION_1: u64 = 1;
+
+/// The second version of the format: the unit is written always (ADR-111).
+const VERSION_2: u64 = 2;
 
 /// The template for work that ends in a merged pull request.
 pub const MERGED_PULL_REQUEST: &str = r#"{
@@ -175,8 +197,68 @@ pub const TAG: &str = r#"{
 }
 "#;
 
+/// The template for work that ends in a merged pull request, counted by piece
+/// of work: the rows of [`MERGED_PULL_REQUEST`] under the unit `work`.
+pub const WORK_MERGED_PULL_REQUEST: &str = r#"{
+  "v": 2,
+  "unit": "work",
+  "id": "work-merged-pull-request",
+  "version": "1",
+  "date": "2026-12-18",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "pull_request", "condition": { "state": "merged" }, "state": "yield" },
+    { "evidence": "pull_request", "condition": { "state": "open" }, "state": "pending" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
+/// The template for work that ends on the default branch with no pull request,
+/// counted by piece of work: the rows of [`DEFAULT_BRANCH`] under the unit
+/// `work`.
+pub const WORK_DEFAULT_BRANCH: &str = r#"{
+  "v": 2,
+  "unit": "work",
+  "id": "work-default-branch",
+  "version": "1",
+  "date": "2026-12-18",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "reachable", "condition": { "ref": "refs/heads/main" }, "state": "yield" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
+/// The template for work that ends in a tag, counted by piece of work: the rows
+/// of [`TAG`] under the unit `work`.
+pub const WORK_TAG: &str = r#"{
+  "v": 2,
+  "unit": "work",
+  "id": "work-tag",
+  "version": "1",
+  "date": "2026-12-18",
+  "estimates": "excluded",
+  "rules": [
+    { "evidence": "reverted", "condition": { "ref": "refs/heads/main" }, "state": "loss" },
+    { "evidence": "reachable", "condition": { "ref_prefix": "refs/tags/" }, "state": "yield" }
+  ],
+  "otherwise": "pending"
+}
+"#;
+
 /// The names of the templates, in the order the help lists them.
-pub const TEMPLATE_NAMES: [&str; 3] = ["merged-pull-request", "default-branch", "tag"];
+pub const TEMPLATE_NAMES: [&str; 6] = [
+    "merged-pull-request",
+    "default-branch",
+    "tag",
+    "work-merged-pull-request",
+    "work-default-branch",
+    "work-tag",
+];
 
 /// The template named `name`, or `None` when there is none of that name.
 pub fn template(name: &str) -> Option<&'static str> {
@@ -184,6 +266,9 @@ pub fn template(name: &str) -> Option<&'static str> {
         "merged-pull-request" => Some(MERGED_PULL_REQUEST),
         "default-branch" => Some(DEFAULT_BRANCH),
         "tag" => Some(TAG),
+        "work-merged-pull-request" => Some(WORK_MERGED_PULL_REQUEST),
+        "work-default-branch" => Some(WORK_DEFAULT_BRANCH),
+        "work-tag" => Some(WORK_TAG),
         _ => None,
     }
 }
@@ -268,14 +353,15 @@ pub fn definition_of(path: &Path, bytes: &[u8]) -> Result<Definition, Definition
     };
     let Obj(probe): Obj<VersionProbe> =
         serde_json::from_slice(bytes).map_err(|error| refused(error.to_string()))?;
-    if probe.v != VERSION {
+    if probe.v != VERSION_1 && probe.v != VERSION_2 {
         return Err(refused(format!(
-            "`v` is {}, and this reader reads only {VERSION}",
+            "`v` is {}, and this reader reads only {VERSION_1} or {VERSION_2}",
             probe.v
         )));
     }
     let Obj(dto): Obj<DefinitionDto> =
         serde_json::from_slice(bytes).map_err(|error| refused(error.to_string()))?;
+    let unit = unit_of(probe.v, dto.unit.as_ref()).map_err(refused)?;
     let id = DefinitionId::try_from(dto.id.as_str()).map_err(|source| DefinitionFileError::Id {
         path: path.to_path_buf(),
         field: "id",
@@ -309,9 +395,40 @@ pub fn definition_of(path: &Path, bytes: &[u8]) -> Result<Definition, Definition
     }
     let digest: [u8; 32] = Sha256::digest(bytes).into();
     let reference = DefinitionRef::new(id, version, date, DefinitionDigest::from_sha256(&digest));
-    Definition::new(reference, estimates, rules, otherwise).map_err(|error| match error {
+    Definition::new(reference, unit, estimates, rules, otherwise).map_err(|error| match error {
         DefinitionError::NoRule => refused("`rules` has no row; write one or more".to_owned()),
     })
+}
+
+/// The unit of a definition of version `v`, whose member `unit` is `written`
+/// (`None` when it is not written, `Some(None)` when it is `null`): the one
+/// place that says it. Version 1 has the unit `run` and no member `unit`;
+/// version 2 writes it always, and one left out decides nothing in its place
+/// (ADR-81, ADR-111).
+///
+/// # Errors
+///
+/// The words of the refusal: `unit` written in version 1, or left out,
+/// `null` or not a unit in version 2.
+fn unit_of(v: u64, written: Option<&Option<String>>) -> Result<Unit, String> {
+    let units = || quoted_alternatives(&Unit::ALL.map(wire_names::unit), "or");
+    match (v, written) {
+        (VERSION_1, None) => Ok(Unit::Run),
+        (VERSION_1, Some(_)) => Err(format!(
+            "`unit` is not a member of version {VERSION_1}, whose unit is \"{}\"; write `\"v\": \
+             {VERSION_2}` to declare it",
+            wire_names::unit(Unit::Run)
+        )),
+        (_, None) => Err(format!(
+            "missing field `unit`: version {VERSION_2} declares its unit, {}",
+            units()
+        )),
+        (_, Some(None)) => Err(format!("`unit` is null, and it is {}", units())),
+        (_, Some(Some(text))) => Unit::ALL
+            .into_iter()
+            .find(|unit| wire_names::unit(*unit) == text)
+            .ok_or_else(|| format!("`unit` is {}", units())),
+    }
 }
 
 /// The states, as the file writes them, for the words of a refusal: the names
@@ -453,6 +570,10 @@ struct VersionProbe {
 struct DefinitionDto {
     #[serde(rename = "v")]
     _v: u64,
+    /// The unit: `None` when it is not written, `Some(None)` when it is
+    /// `null`; whether it may be or must be written is [`unit_of`]'s.
+    #[serde(default, deserialize_with = "written")]
+    unit: Option<Option<String>>,
     id: String,
     version: String,
     date: String,
@@ -530,6 +651,56 @@ mod tests {
         assert!(template("other").is_none());
     }
 
+    #[test]
+    fn a_definition_of_version_1_has_the_unit_run_and_one_of_version_2_declares_it() {
+        for (name, unit) in [
+            ("merged-pull-request", Unit::Run),
+            ("default-branch", Unit::Run),
+            ("tag", Unit::Run),
+            ("work-merged-pull-request", Unit::Work),
+            ("work-default-branch", Unit::Work),
+            ("work-tag", Unit::Work),
+        ] {
+            let definition = of(template(name).expect("named")).expect("read");
+            assert_eq!(definition.unit(), unit, "{name}");
+        }
+        // The same rows under either unit: only the unit and the names differ.
+        let run = of(DEFAULT_BRANCH).expect("read");
+        let work = of(WORK_DEFAULT_BRANCH).expect("read");
+        assert_eq!(run.rules(), work.rules());
+        assert_eq!(run.estimates(), work.estimates());
+        assert_eq!(run.otherwise(), work.otherwise());
+        let declared_run =
+            of(&WORK_DEFAULT_BRANCH.replace("\"unit\": \"work\"", "\"unit\": \"run\""))
+                .expect("read");
+        assert_eq!(declared_run.unit(), Unit::Run);
+    }
+
+    #[test]
+    fn a_unit_left_out_of_version_2_or_written_in_version_1_is_refused() {
+        // Left out, null, or a word that is not a unit, in version 2.
+        let left_out = WORK_TAG.replace("\"unit\": \"work\",", "");
+        assert!(reason(&left_out).contains("missing field `unit`"));
+        let null = WORK_TAG.replace("\"unit\": \"work\"", "\"unit\": null");
+        assert!(reason(&null).contains("`unit` is null"));
+        let task = WORK_TAG.replace("\"unit\": \"work\"", "\"unit\": \"task\"");
+        assert!(reason(&task).contains("`unit` is \"run\" or \"work\""));
+        // Written twice.
+        let twice = WORK_TAG.replace(
+            "\"unit\": \"work\"",
+            "\"unit\": \"work\", \"unit\": \"work\"",
+        );
+        assert!(reason(&twice).contains("unit"));
+        // Written in version 1, whatever its value.
+        for written in ["\"work\"", "\"run\"", "null"] {
+            let text = TAG.replace("\"v\": 1,", &format!("\"v\": 1, \"unit\": {written},"));
+            assert!(
+                reason(&text).contains("`unit` is not a member of version 1"),
+                "{text}"
+            );
+        }
+    }
+
     /// A definition whose one row is `row`, or none when `row` is empty.
     fn with_row(row: &str) -> String {
         format!(
@@ -581,7 +752,9 @@ mod tests {
 
     #[test]
     fn what_the_format_does_not_list_is_refused() {
-        assert!(reason(&DEFAULT_BRANCH.replace("\"v\": 1", "\"v\": 2")).contains("reads only 1"));
+        assert!(
+            reason(&DEFAULT_BRANCH.replace("\"v\": 1", "\"v\": 3")).contains("reads only 1 or 2")
+        );
         assert!(
             reason(&DEFAULT_BRANCH.replace("\"otherwise\"", "\"other\"")).contains("unknown field")
         );

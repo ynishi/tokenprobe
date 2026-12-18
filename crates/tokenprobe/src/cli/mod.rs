@@ -335,6 +335,27 @@ pub(crate) fn run(
                     let (location, ledger) = open_existing_to_write(args, environment, platform)?;
                     work::declare(args.json, &ledger, location, id, label, environment)
                 }
+                work::Asked::Say(id, says) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::say(args.json, &ledger, location, id, says, environment)
+                }
+                work::Asked::Export {
+                    definition,
+                    template,
+                    repository,
+                    github,
+                } => work::export(
+                    args,
+                    environment,
+                    platform,
+                    out,
+                    &work::ExportAsked {
+                        definition: definition.as_deref(),
+                        template: template.as_deref(),
+                        repository: repository.as_deref(),
+                        github: github.as_deref(),
+                    },
+                ),
                 work::Asked::Place(asked) => {
                     let (location, ledger) = open_existing_to_write(args, environment, platform)?;
                     work::place(args.json, &ledger, location, asked)

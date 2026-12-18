@@ -27,6 +27,8 @@
 //!     every unread placement file ─> the damaged files of the place
 //! read_work_facts ─── read_place_facts, read_marks, read_declarations ─> WorkFacts
 //!                      report --by work; damaged: place, marks, declarations
+//! read_statements ─── the statements (ADR-111), one chain per piece of work
+//!                      an unread file under a known work's name ─> that work broken
 //!
 //! place(asked, calls)  (work place, one line or a batch; ADR-110)
 //!   read_marks, read_declarations ─> DeclaredWork      read_stamps, submissions, calls,
@@ -44,6 +46,12 @@
 //! declare(work, label)  (work declare; ADR-110)
 //!   CheckedDeclaration::of ─ Already ─> the declaration kept
 //!                          └ New ─> put_declaration ─> keep_once (against)
+//! say(work, says)  (work say; ADR-111)
+//!   read_marks, read_declarations ─> DeclaredWork (the work known)
+//!   read_statements(the work known) ─> WorkStatements    clock.now() once
+//!   CheckedStatement::of ─ Err ─> SayError::Refused: nothing written
+//!                        ├ Already(last) ─> the last statement, nothing written
+//!                        └ New ─> put_statement ─> keep_once (against)
 //! ```
 //!
 //! Invariants:
@@ -68,6 +76,9 @@
 //! the mark was written ([`WorkError::was_written`]). [`stamp`] fails only with
 //! [`StoreError`], when the stamp itself cannot be written. [`read_place_facts`]
 //! fails with [`StoreError`] alone; [`read_work_facts`] with [`ReadWorkError`].
+//! [`say`] fails with [`SayError`]: `Refused` (the message says why and what to
+//! do; nothing was written), and `KeptUnread` and `Lost` after the statement
+//! was written ([`SayError::was_written`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,6 +87,7 @@ use crate::app::hook::{Receipt, receive_once};
 use crate::app::kept::{KeepOutcome, Kept, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
 use crate::app::ports::placement::PlacementStore;
+use crate::app::ports::statement::StatementStore;
 use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{AdapterId, Clock, ClockError, PutOutcome, StoreError, SubmissionStore};
@@ -92,8 +104,9 @@ use crate::domain::prompt::{PromptRef, Submissions};
 use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 use crate::domain::work::WorkLabel;
 use crate::domain::work::{
-    BrokenWorkMarks, CheckedMark, KeptWorkMark, PromptStamp, StampField, Stamped, Stamps,
-    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
+    BrokenWorkMarks, CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, PromptStamp,
+    StampField, Stamped, Stamps, StatementChecked, StatementRefused, StatementsOf, Undecided,
+    WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorkStated, WorkStatements, WorktreeSeen,
 };
 
 /// The ports a work mark is kept through, and the adapter it is kept as.
@@ -539,6 +552,46 @@ pub fn read_placements(
     Ok((Placements::new(found.kept, unread), damaged))
 }
 
+/// Every work statement kept, put in one chain for each piece of work, and the
+/// statement files that could not be read (ADR-85, ADR-111).
+///
+/// A file that cannot be read is filed under the name of its work: the one
+/// place that turns that name back into a piece of work. `works` are the
+/// pieces of work the caller knows; with the works of the statements read, each
+/// is named by the store, and a file under one of those names breaks that
+/// work's chain. A file under a name no known work has is counted and breaks
+/// nothing, since its work cannot be told. A ledger with no statement gives
+/// none.
+///
+/// # Errors
+///
+/// [`StoreError`]: the store failed.
+pub fn read_statements(
+    store: &dyn StatementStore,
+    works: impl IntoIterator<Item = WorkId>,
+) -> Result<(WorkStatements, Damaged), StoreError> {
+    let found = store.statements()?;
+    let names: BTreeMap<String, WorkId> = works
+        .into_iter()
+        .chain(
+            found
+                .kept
+                .iter()
+                .map(|kept| kept.statement().work().clone()),
+        )
+        .map(|work| (store.work_name(&work), work))
+        .collect();
+    let mut unread = BTreeSet::new();
+    let mut damaged = Damaged::default();
+    for (name, file) in found.unread {
+        if let Some(work) = names.get(&name) {
+            unread.insert(work.clone());
+        }
+        damaged.push(file);
+    }
+    Ok((WorkStatements::new(found.kept, unread), damaged))
+}
+
 /// The ports work placements are received through, and the adapter they are
 /// kept as.
 pub struct PlacePorts<'a> {
@@ -902,6 +955,99 @@ pub fn declare(
                     now.of(&work).cloned().ok_or(DeclareError::Lost)
                 },
                 |found| checked.against(found).map_err(DeclareError::from),
+            )
+        }
+    }
+}
+
+/// The ports a work statement is kept through, and the adapter it is kept as.
+pub struct SayPorts<'a> {
+    /// The statements.
+    pub statements: &'a dyn StatementStore,
+    /// The declarations, which make work known.
+    pub placements: &'a dyn PlacementStore,
+    /// The work marks, whose starts make work known.
+    pub work: &'a dyn WorkStore,
+    /// The time a statement is received at.
+    pub clock: &'a dyn Clock,
+    /// The adapter it is kept as.
+    pub adapter: &'a AdapterId,
+}
+
+/// Why a work statement could not be kept.
+#[derive(Debug, thiserror::Error)]
+pub enum SayError {
+    /// The work marks could not be read.
+    #[error(transparent)]
+    Marks(#[from] ReadMarksError),
+    /// A store failed before the statement was written.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The clock could not be read.
+    #[error(transparent)]
+    Clock(#[from] ClockError),
+    /// The statement is not accepted.
+    #[error(transparent)]
+    Refused(#[from] StatementRefused),
+    /// The statement was written, and the statements could not be read again
+    /// to find it.
+    #[error("the work statements cannot be read again after the statement was written")]
+    KeptUnread(#[source] StoreError),
+    /// The statement was written and is not among the statements read again.
+    #[error("the work statement written is not among the statements read again")]
+    Lost,
+}
+
+impl SayError {
+    /// Whether the statement was written before this failed.
+    pub fn was_written(&self) -> bool {
+        matches!(self, Self::KeptUnread(_) | Self::Lost)
+    }
+}
+
+/// Keeps the statement that `work` is `says`, after the work's last statement
+/// (ADR-111): once, since a statement that says what the last one says is
+/// already kept and nothing is written. The work is one a start or a
+/// declaration made known, the set a work placement is checked against.
+/// `made_in` is the session the agent's environment names for the command, if
+/// any: data.
+///
+/// # Errors
+///
+/// [`SayError`], each variant as its doc says.
+pub fn say(
+    work: WorkId,
+    says: WorkStated,
+    made_in: Option<SessionId>,
+    ports: &SayPorts<'_>,
+) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
+    let (marks, _) = read_marks(ports.work)?;
+    let (declarations, _) = read_declarations(ports.placements)?;
+    let known = DeclaredWork::of(&marks, &declarations);
+    let known_work: Vec<WorkId> = known.declared_work().into_iter().cloned().collect();
+    // A statement file that cannot be read, under the name of known work,
+    // breaks that work's chain, so nothing is put after it.
+    let (statements, _) = read_statements(ports.statements, known_work)?;
+    let at = ports.clock.now()?;
+    match CheckedStatement::of(work.clone(), says, at, made_in, &known, &statements)? {
+        StatementChecked::Already(last) => Ok(KeepOutcome::of(Kept::Already, last)),
+        StatementChecked::New(checked) => {
+            let put = ports.statements.put_statement(&checked, ports.adapter)?;
+            keep_once(
+                put,
+                || {
+                    let (now, _) = read_statements(ports.statements, [work.clone()])
+                        .map_err(SayError::KeptUnread)?;
+                    match now.of(&work) {
+                        StatementsOf::Chain(kept) => kept
+                            .iter()
+                            .find(|kept| kept.statement().after() == checked.statement().after())
+                            .cloned()
+                            .ok_or(SayError::Lost),
+                        StatementsOf::Broken(_) => Err(SayError::Lost),
+                    }
+                },
+                |found| checked.against(found).map_err(SayError::from),
             )
         }
     }

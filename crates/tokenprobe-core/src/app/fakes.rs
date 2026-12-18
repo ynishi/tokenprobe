@@ -12,6 +12,7 @@ use crate::app::ports::hook::{
     SightingRecord, SightingStore, WorkingDir,
 };
 use crate::app::ports::placement::{FoundPlacements, PlacementStore};
+use crate::app::ports::statement::{FoundStatements, StatementStore};
 use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
@@ -42,7 +43,8 @@ use crate::domain::tie::{
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
 use crate::domain::work::{
-    CheckedMark, KeptWorkMark, PromptStamp, VariableSeen, WorkMarkKey, WorktreeRef,
+    CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, PromptStamp, StatementKey,
+    VariableSeen, WorkId, WorkMarkKey, WorkStatement, WorktreeRef,
 };
 
 /// Locks `mutex`. A double that panicked in another test thread left the data
@@ -1524,6 +1526,69 @@ impl FakePlacementStore {
     }
 }
 
+/// A store of work statements over a list. Its every read finds the files of
+/// `unread` it was given, by the name of their work's directory.
+#[derive(Default)]
+pub(crate) struct FakeStatementStore {
+    statements: Mutex<Vec<KeptWorkStatement>>,
+    /// The statement files every read finds and cannot read.
+    unread: Vec<(String, DamagedFile)>,
+}
+
+impl FakeStatementStore {
+    /// A store that holds `kept`, and whose every read finds the statement
+    /// files of `unread`, which it cannot read.
+    pub(crate) fn holding(
+        kept: Vec<KeptWorkStatement>,
+        unread: Vec<(String, DamagedFile)>,
+    ) -> Self {
+        Self {
+            statements: Mutex::new(kept),
+            unread,
+        }
+    }
+
+    /// The statements kept, in the order they were first kept.
+    pub(crate) fn statements_kept(&self) -> Vec<KeptWorkStatement> {
+        locked(&self.statements).clone()
+    }
+}
+
+impl StatementStore for FakeStatementStore {
+    fn put_statement(
+        &self,
+        checked: &CheckedStatement,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptWorkStatement>, StoreError> {
+        let statement = checked.statement();
+        let mut kept = locked(&self.statements);
+        if let Some(held) = kept.iter().find(|held| {
+            held.statement().work() == statement.work()
+                && held.statement().after() == statement.after()
+        }) {
+            return Ok(PutOutcome::Exists(held.clone()));
+        }
+        // A double holds a few statements; past 255 the keys would repeat.
+        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
+        kept.push(KeptWorkStatement::new(
+            StatementKey::from_sha256(&[number; 32]),
+            statement.clone(),
+        ));
+        Ok(PutOutcome::Created)
+    }
+
+    fn statements(&self) -> Result<FoundStatements, StoreError> {
+        Ok(FoundStatements {
+            kept: locked(&self.statements).clone(),
+            unread: self.unread.clone(),
+        })
+    }
+
+    fn work_name(&self, work: &WorkId) -> String {
+        format!("work-{}", work.as_str())
+    }
+}
+
 impl PlacementStore for FakePlacementStore {
     fn put_placement(
         &self,
@@ -1786,5 +1851,49 @@ mod tests {
             PutOutcome::Exists(declaration.clone())
         );
         assert_eq!(store.declarations().expect("read").items(), [declaration]);
+    }
+
+    #[test]
+    fn the_statement_store_keeps_one_statement_per_name_and_finds_its_unread_files() {
+        use crate::domain::work::WorkStated;
+
+        let work = WorkId::try_from("w1").expect("valid");
+        let unread = (
+            "work-w2".to_owned(),
+            DamagedFile::new("work_statements/v1/x.json".to_owned(), "broken".to_owned()),
+        );
+        let store = FakeStatementStore::holding(Vec::new(), vec![unread.clone()]);
+        let first = WorkStatement::new(
+            work.clone(),
+            WorkStated::Done,
+            None,
+            Timestamp::from_unix_nanos(1),
+            None,
+        );
+        assert_eq!(
+            store
+                .put_statement(&CheckedStatement::unchecked(first.clone()), &adapter())
+                .expect("kept"),
+            PutOutcome::Created
+        );
+        let again = WorkStatement::new(
+            work.clone(),
+            WorkStated::Dropped,
+            None,
+            Timestamp::from_unix_nanos(2),
+            None,
+        );
+        match store
+            .put_statement(&CheckedStatement::unchecked(again), &adapter())
+            .expect("kept")
+        {
+            PutOutcome::Exists(held) => assert_eq!(held.statement(), &first),
+            other => panic!("expected the one kept, got {other:?}"),
+        }
+        assert_eq!(store.statements_kept().len(), 1);
+        let found = store.statements().expect("read");
+        assert_eq!(found.kept, store.statements_kept());
+        assert_eq!(found.unread, [unread]);
+        assert_eq!(store.work_name(&work), "work-w1");
     }
 }

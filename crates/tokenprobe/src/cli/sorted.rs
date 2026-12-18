@@ -7,6 +7,9 @@
 //!                          work placements; no marks, no declarations)
 //! classes:  ReadClasses ─ account, PlaceFacts ─> SortedEntries::of
 //! outcomes: ReadClassedOutcomes ─ classed, PlaceFacts ─> SortedEntries::of_outcomes
+//!           under the unit `work`: ReadClassedOutcomes::work(PlaceFacts)
+//!             ─> WorkOutcomes::slot_of_call ─> each line's work_outcome
+//!                (the part, with the tie the judgement read)
 //!
 //!   SortedHeader (the rule that located the ledger, the rules, what the kinds
 //!                 were read with, the definition for outcomes, the pricing)  ─┐
@@ -55,6 +58,7 @@ use std::io::Write;
 use tokenprobe::app::classed_outcomes::ReadClassedOutcomes;
 use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::domain::ids::SessionId;
+use tokenprobe::domain::outcome::Unit;
 use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::sorted::SortedEntries;
 use tokenprobe::domain::uncounted::Damaged;
@@ -116,6 +120,12 @@ pub(super) fn run_outcomes(
     let classed = read.classed();
     let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let rules = classed.rules();
+    // Under the unit `work`, what came of the piece of work of each call, from
+    // the same place facts the lines' `work` is written from (ADR-111).
+    let by_work = match classed.outcomes().unit() {
+        Unit::Work => Some(read.work(&facts, pricing)?),
+        Unit::Run => None,
+    };
     let entries = SortedEntries::of_outcomes(classed, &facts);
     let count = entries.len();
     let definition = DefinitionHeader::of(classed.outcomes(), github);
@@ -130,7 +140,13 @@ pub(super) fn run_outcomes(
     write_line(out, &header)?;
     for entry in entries {
         let cost = priced(pricing, entry.call())?;
-        write_line(out, &SortedEntryLine::of_outcomes(&entry, rules, &cost)?)?;
+        let work = by_work
+            .as_ref()
+            .map(|outcomes| outcomes.slot_of_call(entry.call()));
+        write_line(
+            out,
+            &SortedEntryLine::of_outcomes(&entry, rules, work, &cost)?,
+        )?;
     }
     finish(out, count, unreadable, facts.damaged())
 }
