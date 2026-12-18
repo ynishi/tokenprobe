@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::app::work::Marked;
 use tokenprobe::domain::totals::{CallSplit, ScopeView, TotalsError};
-use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
 use tokenprobe::domain::work::{
     DisagreedPrompt, KeptWorkMark, OutsideWork, StampSource, WorkGroup, WorkId, WorkMarks,
     WorkPlaces, WorkScope, WorkSlot,
@@ -428,14 +428,15 @@ fn work_phrase(number: usize) -> String {
 }
 
 impl WorkSection {
-    /// What `places` and `split` say, with the stamp files and the mark files
-    /// that could not be read. `split` must be of the calls `places` was made
-    /// from.
-    pub(crate) fn of<'a>(
+    /// What `places` and `split` say, with the prompt files, the stamp files
+    /// and the mark files that could not be read (`damaged`, in that order, as
+    /// the app's `WorkFacts::damaged` gives them). `split` must be of the calls
+    /// `places` was made from.
+    pub(crate) fn of<'a, 'd>(
         places: &'a WorkPlaces<'_>,
         split: &CallSplit<WorkSlot<'a>>,
         marks: &WorkMarks,
-        damaged: &Damaged,
+        damaged: impl IntoIterator<Item = &'d DamagedFile>,
     ) -> Result<Self, TotalsError> {
         let mut groups = Vec::new();
         for group in places.groups() {
@@ -447,7 +448,7 @@ impl WorkSection {
         let unknown = split.part(WorkSlot::NoPrompt);
         let unknown_totals = unknown.totals();
         Ok(Self {
-            damaged_files: DamagedFilesOutput::of(damaged),
+            damaged_files: DamagedFilesOutput::of_files(damaged),
             groups,
             outside: OutsideWorkOutput {
                 reasons: OutsideReasons::of(places.outside_calls()),

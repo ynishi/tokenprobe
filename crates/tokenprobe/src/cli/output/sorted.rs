@@ -8,7 +8,9 @@
 //!                 conventions, the cost state)                        first line
 //! SortedEntryLine::of_classes | of_outcomes
 //!                (SortedEntry + what Pricing::price made of its call) one line a call
-//! SortedEnd      (how many entries, what could not be read)           last line
+//!                its `work`: SortedEntry::work, as export writes it
+//! SortedEnd      (how many entries, what could not be read, the       last line
+//!                 prompt and stamp files not read)
 //! ```
 //!
 //! It writes what the core holds and decides nothing: the place of a call on
@@ -51,6 +53,7 @@ use tokenprobe::domain::outcome::{OutcomeAccount, RunOutcome};
 use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::wire_names;
 
 use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
@@ -334,7 +337,7 @@ impl<O> SortedEntryLine<O> {
             .collect();
         let class = ClassPlaces::of(entry.class(), entry.run_kind(), rules);
         Ok(Self::assemble(
-            CallValues::of(entry.call(), cost)?,
+            CallValues::of(entry.call(), cost, entry.work())?,
             agent_types,
             class,
             outcome,
@@ -378,18 +381,25 @@ pub(crate) struct SortedEnd {
     entries: u64,
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
+    place_damaged_files: DamagedFilesOutput,
 }
 
 impl SortedEnd {
     /// The end of a document of `entries` entries, read with `unreadable` beside
     /// them: the records of unreadable input, and the files that could not be
-    /// read, whose calls are not among the entries.
-    pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>) -> Self {
+    /// read, whose calls are not among the entries. `place_damaged` is the
+    /// prompt files and the stamp files of the whole ledger that could not be
+    /// read (the core's `StampFacts::damaged`): the calls of their prompts are
+    /// among the entries. Those of a prompt whose stamp file is one are outside
+    /// any work; a prompt file that is one changes only a prompt with no
+    /// readable stamp, from `stamp_missing` to `submission_not_seen`.
+    pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>, place_damaged: &Damaged) -> Self {
         Self {
             kind: END_KIND,
             entries,
             unreadable_records: unreadable.records,
             damaged_files: DamagedFilesOutput::of(unreadable.damaged),
+            place_damaged_files: DamagedFilesOutput::of(place_damaged),
         }
     }
 }
@@ -408,13 +418,15 @@ mod tests {
         DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
     };
     use tokenprobe::domain::price::TableDate;
+    use tokenprobe::domain::prompt::OutsidePrompt;
     use tokenprobe::domain::time::Timestamp;
-    use tokenprobe::domain::uncounted::Damaged;
+    use tokenprobe::domain::work::{CallWork, OutsideWork, WorkId};
     use tokenprobe::infra::classes::{rules_of, template};
 
+    use super::super::call::WorkPlaceOutput;
     use super::super::{
         AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PresenceName, RunName,
-        SplitValue, TableRefOutput, TokenValue, time_observed,
+        SplitValue, TableRefOutput, TokenValue, WORK_CONVENTION, time_observed,
     };
     use super::*;
 
@@ -502,10 +514,15 @@ mod tests {
                     1_767_225_600_000_000_000,
                 ))),
             ),
-            prompt: CallPrompt::new(Observed {
-                value: Some("p1".to_owned()),
-                absent_reason: None,
-            }),
+            prompt: CallPrompt::new(
+                Observed {
+                    value: Some("p1".to_owned()),
+                    absent_reason: None,
+                },
+                WorkPlaceOutput::of(CallWork::In(
+                    &WorkId::try_from("issue-151").expect("valid work id"),
+                )),
+            ),
             presence: CallPresence::new(PresenceName::of(
                 tokenprobe::domain::call::ObservedBy::Both,
             )),
@@ -650,7 +667,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151"},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
             ),
             "{text}"
         );
@@ -660,7 +677,8 @@ mod tests {
     fn a_line_of_classes_is_written_byte_for_byte() {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
-            r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151"},"model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
             r#""tokens":{"value":null,"absent_reason":"not_carried"},"#,
@@ -684,7 +702,8 @@ mod tests {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","#,
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
-            r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151"},"model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
             r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"#,
@@ -744,7 +763,7 @@ mod tests {
         let conventions = &value["conventions"];
         assert_eq!(
             names(conventions),
-            set(["input", "time", "not_observed", "links"])
+            set(["input", "time", "work", "not_observed", "links"])
         );
         assert_eq!(
             conventions["input"],
@@ -777,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn the_conventions_are_written_input_then_time_then_not_observed_then_links() {
+    fn the_conventions_are_written_input_then_time_then_work_then_not_observed_then_links() {
         let text = serde_json::to_string(&classes_header()).expect("text");
         let at = text.find(r#""conventions":"#).expect("conventions");
         let conventions = &text[at..];
@@ -785,8 +804,10 @@ mod tests {
             concat!(
                 r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+                r#""work":"{work}","#,
                 r#""not_observed":"{not_observed}","links":"{links}"}},"#,
             ),
+            work = WORK_CONVENTION,
             not_observed = NOT_OBSERVED_CONVENTION,
             links = LINKS_CONVENTION,
         );
@@ -887,10 +908,55 @@ mod tests {
         // A place no row gave has no row, and is not a kind.
         assert_eq!(classes["class"]["share"], "not_observed");
         assert_eq!(classes["class"]["share_row"], Value::Null);
+        // The work of a line is its part with the id or the reason, and nothing
+        // else: no label, scope, source or path.
+        assert_eq!(names(&classes["work"]), set(["part", "work"]));
         // No member carries a path or the text of a prompt.
-        for name in names(&classes).into_iter().chain(names(&classes["class"])) {
+        for name in names(&classes)
+            .into_iter()
+            .chain(names(&classes["class"]))
+            .chain(names(&classes["work"]))
+        {
             assert!(!name.contains("path"), "{name}");
             assert!(!name.contains("text"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_work_of_a_line_is_written_in_the_words_of_report_by_work() {
+        let place = |work| serde_json::to_value(WorkPlaceOutput::of(work)).expect("a value");
+        let id = WorkId::try_from("issue-151").expect("valid work id");
+        assert_eq!(
+            place(CallWork::In(&id)),
+            json!({ "part": "groups", "work": "issue-151" })
+        );
+        for (reason, word) in [
+            (OutsideWork::StampedNone, "stamped_none"),
+            (OutsideWork::SourcesDisagree, "sources_disagree"),
+            (OutsideWork::StampUndecided, "stamp_undecided"),
+            (OutsideWork::StampMissing, "stamp_missing"),
+            (OutsideWork::SubmissionNotSeen, "submission_not_seen"),
+        ] {
+            assert_eq!(
+                place(CallWork::Outside(reason)),
+                json!({ "part": "outside", "reason": word })
+            );
+        }
+        for (path, word) in [
+            (OutsidePrompt::EventCarriedNone, "event_carried_none"),
+            (
+                OutsidePrompt::TranscriptCarriedNone,
+                "transcript_carried_none",
+            ),
+            (
+                OutsidePrompt::EventCarriedNoneTranscriptNotRead,
+                "event_carried_none_transcript_not_read",
+            ),
+        ] {
+            assert_eq!(
+                place(CallWork::NoPrompt(path)),
+                json!({ "part": "no_prompt", "reason": word })
+            );
         }
     }
 
@@ -903,6 +969,7 @@ mod tests {
                 records: 2,
                 damaged: &damaged,
             },
+            &damaged,
         );
         assert_eq!(
             serde_json::to_value(end).expect("a value"),
@@ -910,7 +977,8 @@ mod tests {
                 "kind": "end",
                 "entries": 3,
                 "unreadable_records": 2,
-                "damaged_files": { "count": 0, "files": [] }
+                "damaged_files": { "count": 0, "files": [] },
+                "place_damaged_files": { "count": 0, "files": [] }
             })
         );
     }

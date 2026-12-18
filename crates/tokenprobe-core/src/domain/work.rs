@@ -12,9 +12,14 @@
 //!   open(scope)           the work a scope has
 //!                         open now
 //!
-//! Calls, Stamps, Submissions, WorkMarks ──> WorkPlaces::of
+//! StampFacts (Submissions, Stamps)
+//!   work_of(call)         Stamps::work_of_call: the one place a call is placed
 //!   call ─ prompt id ─> stamp ─ work id ─> the work        (two equalities of ids)
-//!   split(..)             In(work) | Outside | NoPrompt
+//!                         -> CallWork: In(work) | Outside(reason)
+//!                            | NoPrompt(path)      the line of each call
+//!
+//! Calls, StampFacts, WorkMarks ──> WorkPlaces::of
+//!   split(..)             CallWork::slot: In(work) | Outside | NoPrompt
 //!   groups()              each piece of work with a call
 //!   outside_calls()       the calls of prompts in no work, per reason
 //!   no_prompt()           the calls that carry no prompt id
@@ -67,9 +72,10 @@ use super::ids::{SessionId, id_newtype};
 use super::label::Breakage;
 use super::measured::Measured;
 use super::price::Pricing;
-use super::prompt::{PromptRef, Submissions};
+use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::time::Timestamp;
 use super::totals::{CallSplit, Totals, TotalsError};
+use super::uncounted::Damaged;
 
 id_newtype!(
     /// The id of a piece of work, which the person or agent that names it
@@ -866,6 +872,115 @@ impl Stamps {
     pub fn of(&self, prompt: &PromptRef) -> Option<&Stamped> {
         self.0.get(prompt)
     }
+
+    /// Where `prompt` stands on the axis of work: in the work its stamp names,
+    /// or in none, with the reason. `submissions` tells a prompt whose stamp is
+    /// missing from one no hook ran for.
+    ///
+    /// This is the one place that reads a stamp as a place; the sums of
+    /// [`WorkPlaces`] and the line of each call read it.
+    pub fn work_of(&self, prompt: &PromptRef, submissions: &Submissions) -> PromptWork<'_> {
+        match self.of(prompt) {
+            Some(Stamped::Work(stamped)) => PromptWork::In(stamped.work()),
+            Some(Stamped::NoWork) => PromptWork::Outside(OutsideWork::StampedNone),
+            Some(Stamped::Disagree(_)) => PromptWork::Outside(OutsideWork::SourcesDisagree),
+            Some(Stamped::Undecided(_)) => PromptWork::Outside(OutsideWork::StampUndecided),
+            None if submissions.holds(prompt) => PromptWork::Outside(OutsideWork::StampMissing),
+            None => PromptWork::Outside(OutsideWork::SubmissionNotSeen),
+        }
+    }
+
+    /// Where `call` stands on the axis of work: where its prompt stands
+    /// ([`Stamps::work_of`]), or, when it carries no prompt id, that its work is
+    /// not observed, with the path that carried none ([`OutsidePrompt::of`]).
+    ///
+    /// This is the one place that says where a call stands: the line of each
+    /// call and the parts of [`WorkPlaces::split`] read it.
+    pub fn work_of_call(&self, call: &Call, submissions: &Submissions) -> CallWork<'_> {
+        match PromptRef::of_call(call) {
+            Some(prompt) => match self.work_of(&prompt, submissions) {
+                PromptWork::In(work) => CallWork::In(work),
+                PromptWork::Outside(reason) => CallWork::Outside(reason),
+            },
+            None => CallWork::NoPrompt(OutsidePrompt::of(call.observed_by())),
+        }
+    }
+}
+
+/// The facts a call's place on the axis of work is decided from: the prompt
+/// submissions and the prompt stamps, with the files of the two kinds that
+/// could not be read. The work marks are not among them: a call's place does
+/// not depend on them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StampFacts {
+    submissions: Submissions,
+    stamps: Stamps,
+    damaged: Damaged,
+}
+
+impl StampFacts {
+    /// The facts of `submissions` and `stamps`, with `damaged`, the prompt files
+    /// and the stamp files that could not be read.
+    pub fn new(submissions: Submissions, stamps: Stamps, damaged: Damaged) -> Self {
+        Self {
+            submissions,
+            stamps,
+            damaged,
+        }
+    }
+
+    /// The prompt submissions.
+    pub fn submissions(&self) -> &Submissions {
+        &self.submissions
+    }
+
+    /// The prompt stamps.
+    pub fn stamps(&self) -> &Stamps {
+        &self.stamps
+    }
+
+    /// The prompt files and the stamp files of the whole ledger that could not
+    /// be read.
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// Where `call` stands on the axis of work ([`Stamps::work_of_call`]).
+    pub fn work_of(&self, call: &Call) -> CallWork<'_> {
+        self.stamps.work_of_call(call, &self.submissions)
+    }
+}
+
+/// Where a prompt stands on the axis of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptWork<'a> {
+    /// Its stamp names this work.
+    In(&'a WorkId),
+    /// It is in no piece of work, for this reason.
+    Outside(OutsideWork),
+}
+
+/// Where one call stands on the axis of work: what its line says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallWork<'a> {
+    /// Its prompt is stamped with this work.
+    In(&'a WorkId),
+    /// Its prompt is in no piece of work, for this reason.
+    Outside(OutsideWork),
+    /// It carries no prompt id, so its work is not observed; the path that
+    /// carried none (ADR-101).
+    NoPrompt(OutsidePrompt),
+}
+
+impl<'a> CallWork<'a> {
+    /// The part of `report --by work` this place is summed in.
+    pub fn slot(self) -> WorkSlot<'a> {
+        match self {
+            CallWork::In(work) => WorkSlot::In(work),
+            CallWork::Outside(_) => WorkSlot::Outside,
+            CallWork::NoPrompt(_) => WorkSlot::NoPrompt,
+        }
+    }
 }
 
 /// Why a call that carries a prompt id is in no piece of work.
@@ -975,8 +1090,8 @@ impl DisagreedPrompt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkPlaces<'c> {
     calls: &'c Calls,
+    facts: &'c StampFacts,
     groups: Vec<WorkGroup>,
-    in_work: BTreeMap<PromptRef, WorkId>,
     outside_calls: BTreeMap<OutsideWork, u64>,
     outside_prompts: BTreeMap<OutsideWork, u64>,
     no_prompt: u64,
@@ -990,15 +1105,14 @@ impl<'c> WorkPlaces<'c> {
     /// outside every piece of work with its reason, or among the calls with no
     /// prompt id. The result holds `calls`, which [`WorkPlaces::split`] sums.
     ///
-    /// `stamps`, `submissions` and `marks` are the ledger's. A stamp is found by
-    /// the session and the prompt id of the call together, so a stamp of another
-    /// session is never read for it.
-    pub fn of(
-        calls: &'c Calls,
-        stamps: &Stamps,
-        submissions: &Submissions,
-        marks: &WorkMarks,
-    ) -> WorkPlaces<'c> {
+    /// `facts` and `marks` are the ledger's. A stamp is found by the session and
+    /// the prompt id of the call together, so a stamp of another session is
+    /// never read for it. The place of each call is the one [`StampFacts::work_of`]
+    /// says; the marks give only the labels, what is open and the work with no
+    /// call.
+    pub fn of(calls: &'c Calls, facts: &'c StampFacts, marks: &WorkMarks) -> WorkPlaces<'c> {
+        let stamps = facts.stamps();
+        let submissions = facts.submissions();
         // The prompts with a call, each with the earliest time a call carries.
         let mut prompts: BTreeMap<PromptRef, (u64, Option<Timestamp>)> = BTreeMap::new();
         let mut no_prompt = 0_u64;
@@ -1028,9 +1142,8 @@ impl<'c> WorkPlaces<'c> {
         }
         let mut disagreements = Vec::new();
         for (prompt, (count, first_call_at)) in &prompts {
-            let reason = match stamps.of(prompt) {
-                Some(Stamped::Work(stamped)) => {
-                    let work = stamped.work();
+            let reason = match stamps.work_of(prompt, submissions) {
+                PromptWork::In(work) => {
                     let group = by_work.entry(work.clone()).or_insert_with(|| WorkGroup {
                         work: work.clone(),
                         label: marks.label_of(work).cloned(),
@@ -1045,18 +1158,15 @@ impl<'c> WorkPlaces<'c> {
                         .min();
                     continue;
                 }
-                Some(Stamped::NoWork) => OutsideWork::StampedNone,
-                Some(Stamped::Disagree(named)) => {
-                    disagreements.push(DisagreedPrompt {
-                        prompt: prompt.clone(),
-                        named: named.clone(),
-                    });
-                    OutsideWork::SourcesDisagree
-                }
-                Some(Stamped::Undecided(_)) => OutsideWork::StampUndecided,
-                None if submissions.holds(prompt) => OutsideWork::StampMissing,
-                None => OutsideWork::SubmissionNotSeen,
+                PromptWork::Outside(reason) => reason,
             };
+            // What the sources named is listed beside the count of its reason.
+            if let Some(Stamped::Disagree(named)) = stamps.of(prompt) {
+                disagreements.push(DisagreedPrompt {
+                    prompt: prompt.clone(),
+                    named: named.clone(),
+                });
+            }
             let calls_of = outside_calls.entry(reason).or_insert(0);
             *calls_of = calls_of.saturating_add(*count);
             let prompts_of = outside_prompts.entry(reason).or_insert(0);
@@ -1071,16 +1181,6 @@ impl<'c> WorkPlaces<'c> {
                 &b.work,
             ))
         });
-        // Every prompt with a call is in a group or was counted outside with its
-        // reason, above; so the prompts not held here are the ones the reasons
-        // count, and the part outside adds up to them.
-        let mut in_work: BTreeMap<PromptRef, WorkId> = BTreeMap::new();
-        for group in &groups {
-            for prompt in &group.prompts {
-                in_work.insert(prompt.clone(), group.work.clone());
-            }
-        }
-
         let with_calls: BTreeSet<&WorkId> = groups.iter().map(|group| &group.work).collect();
         let work_without_calls = marks
             .declared_work()
@@ -1096,8 +1196,8 @@ impl<'c> WorkPlaces<'c> {
 
         WorkPlaces {
             calls,
+            facts,
             groups,
-            in_work,
             outside_calls,
             outside_prompts,
             no_prompt,
@@ -1122,15 +1222,10 @@ impl<'c> WorkPlaces<'c> {
         Totals::split_calls(self.calls, pricing, |call| self.slot(call))
     }
 
-    /// The place of `call`, a call of the calls this holds.
-    fn slot(&self, call: &Call) -> WorkSlot<'_> {
-        match PromptRef::of_call(call) {
-            Some(name) => match self.in_work.get(&name) {
-                Some(work) => WorkSlot::In(work),
-                None => WorkSlot::Outside,
-            },
-            None => WorkSlot::NoPrompt,
-        }
+    /// The part `call` is summed in: the place [`StampFacts::work_of`] says,
+    /// the same place the line of the call writes.
+    fn slot(&self, call: &Call) -> WorkSlot<'c> {
+        self.facts.work_of(call).slot()
     }
 
     /// The pieces of work with a call in range, ordered by first call time
@@ -1514,8 +1609,9 @@ mod tests {
             ),
         ]);
         let submissions = Submissions::new([PromptSubmission::new(named("s1", "p5"))]);
+        let facts = StampFacts::new(submissions, stamps, Damaged::default());
 
-        let places = WorkPlaces::of(&calls, &stamps, &submissions, &marks);
+        let places = WorkPlaces::of(&calls, &facts, &marks);
 
         let groups: Vec<&WorkGroup> = places.groups().collect();
         assert_eq!(groups.len(), 1);
@@ -1552,6 +1648,56 @@ mod tests {
         let unknown = split.part(WorkSlot::NoPrompt).totals().calls();
         assert_eq!((in_group, outside, unknown), (3, 5, 1));
         assert_eq!(split.all().totals().calls(), 9);
+
+        // Each part is the calls whose own place says it: the sums and the
+        // lines are made from one decision.
+        let mut recounted: BTreeMap<WorkSlot<'_>, u64> = BTreeMap::new();
+        for call in calls.iter() {
+            let count = recounted.entry(facts.work_of(call).slot()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        for (slot, count) in &recounted {
+            assert_eq!(split.part(*slot).totals().calls(), *count);
+        }
+        assert_eq!(
+            recounted,
+            BTreeMap::from([
+                (WorkSlot::In(group.work()), 3),
+                (WorkSlot::Outside, 5),
+                (WorkSlot::NoPrompt, 1),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_call_with_no_prompt_id_says_the_path_that_carried_none() {
+        let calls = calls_of(&[
+            FactSpec::event("r1").no_prompt(),
+            FactSpec::transcript("m2", "r2").no_prompt(),
+            FactSpec::event("r3").no_prompt(),
+            FactSpec::transcript("m3", "r3").no_prompt(),
+        ]);
+        let facts = StampFacts::new(Submissions::new([]), Stamps::default(), Damaged::default());
+        let place_of = |request: &str| {
+            calls
+                .iter()
+                .find(|call| call.request_id().as_str() == request)
+                .map(|call| facts.work_of(call))
+        };
+        assert_eq!(
+            place_of("r1"),
+            Some(CallWork::NoPrompt(OutsidePrompt::EventCarriedNone))
+        );
+        assert_eq!(
+            place_of("r2"),
+            Some(CallWork::NoPrompt(OutsidePrompt::TranscriptCarriedNone))
+        );
+        assert_eq!(
+            place_of("r3"),
+            Some(CallWork::NoPrompt(
+                OutsidePrompt::EventCarriedNoneTranscriptNotRead
+            ))
+        );
     }
 
     #[test]
@@ -1562,7 +1708,8 @@ mod tests {
             &WorkScope::Session(session("s1")),
             start("a"),
         );
-        let places = WorkPlaces::of(&calls, &Stamps::default(), &Submissions::new([]), &marks);
+        let facts = StampFacts::new(Submissions::new([]), Stamps::default(), Damaged::default());
+        let places = WorkPlaces::of(&calls, &facts, &marks);
         assert_eq!(places.groups().len(), 0);
         assert_eq!(places.work_without_calls(), &[work("a")]);
         assert_eq!(

@@ -7,11 +7,15 @@
 //! Ledger::read_calls(scope) ─> ReadCalls { calls, damaged }
 //!
 //! --format json
+//!   Ledger::stamp_facts() ─> StampFacts (submissions, stamps; no marks)
 //!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
-//!       Pricing::price(call) ─> ExportCall::of                       │
-//!   ExportEnd (Calls::len, the damaged files)                       ─┘
+//!       Pricing::price(call), StampFacts::work_of(call)              │
+//!         ─> ExportCall::of                                          │
+//!   ExportEnd (Calls::len, the damaged files,                        │
+//!              the prompt and stamp files not read)                 ─┘
 //!   damaged files ─> a notice on standard error as well
+//!   prompt and stamp files not read ─> a notice of their own
 //!
 //! --format otel-genai
 //!   otel_genai::export(&Calls, &Pricing) ─> GenAiExport ─┬─ lines() ─> out, a line each
@@ -32,6 +36,11 @@
 //!   puts the count in a notice.
 //! - The calls are written in the order of [`tokenprobe::domain::call::Calls::iter`],
 //!   and the last line of the `json` form holds `Calls::len`.
+//! - The `work` of a line of the `json` form is the place
+//!   [`tokenprobe::domain::work::StampFacts::work_of`] says, read from the
+//!   submissions and the stamps of the whole ledger, whatever `--session`
+//!   says; the work marks are not read. `otel-genai` writes no work: it keeps
+//!   the form OTLP gives it.
 //!
 //! What the lines promise a reader, the order and the last line included, is
 //! the "`export`" part of the crate doc.
@@ -39,7 +48,11 @@
 //! # Errors
 //!
 //! Those of `report` ([`super::error`]), `GenAi` for `otel-genai`, and `Write`:
-//! a line could not be written; look at where the standard output goes.
+//! a line could not be written; look at where the standard output goes. For
+//! `json`, `StampFacts` too: the prompt submissions or the prompt stamps could
+//! not be listed ([`tokenprobe::app::ports::StoreError`]). A prompt or stamp
+//! file that cannot be read is not an error: it is named in the end line's
+//! `place_damaged_files` and in a notice.
 
 use std::io::Write;
 
@@ -72,21 +85,30 @@ pub(super) fn run(
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     let calls = read.calls();
+    // The submissions and the stamps of the whole ledger: a call finds its stamp
+    // by its own session and prompt id. The work marks are not read.
+    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
 
     write_line(out, &ExportHeader::new(from, session, pricing))?;
     for call in calls.iter() {
         let cost = priced(pricing, call)?;
-        write_line(out, &ExportCall::of(call, &cost)?)?;
+        write_line(out, &ExportCall::of(call, &cost, facts.work_of(call))?)?;
     }
     // A count of calls in memory fits a `u64`; the saturation only keeps the
     // conversion total.
     let number = u64::try_from(calls.len()).unwrap_or(u64::MAX);
-    write_line(out, &ExportEnd::new(number, read.damaged()))?;
+    write_line(
+        out,
+        &ExportEnd::new(number, read.damaged(), facts.damaged()),
+    )?;
     out.flush().map_err(CliError::Write)?;
     let mut finished = Finished::done(String::new());
     finished
         .notices
         .extend(damaged_notice(read.damaged().count()));
+    finished
+        .notices
+        .extend(place_damaged_notice(facts.damaged().count()));
     Ok(finished)
 }
 
@@ -153,6 +175,37 @@ pub(super) fn damaged_notice(number: u64) -> Option<String> {
     }
 }
 
+/// The sentence that says how many prompt or stamp files of the ledger could not
+/// be read, and what that does to the work of the calls of their prompts; none
+/// when none is damaged. A stamp file that cannot be read leaves its prompt with
+/// no stamp, so the calls of that prompt are written outside any work, under
+/// `stamp_missing` or `submission_not_seen`; a prompt file that cannot be read
+/// changes only a prompt with no readable stamp, from `stamp_missing` to
+/// `submission_not_seen` (the core's `Stamps::work_of` reads the stamp first).
+/// It is apart from [`damaged_notice`]: these calls are in the output.
+/// `classes --sorted` and `outcomes --sorted` say it the same way
+/// ([`super::sorted`]).
+pub(super) fn place_damaged_notice(number: u64) -> Option<String> {
+    match number {
+        0 => None,
+        1 => Some(
+            "1 prompt or stamp file of the ledger could not be read: if it is a stamp, the \
+             calls of its prompt are written outside any work, under stamp_missing or \
+             submission_not_seen; if it is a prompt file, only a prompt with no readable \
+             stamp is written under submission_not_seen and not stamp_missing; \
+             report --by work names it"
+                .to_owned(),
+        ),
+        number => Some(format!(
+            "{number} prompt or stamp files of the ledger could not be read: the calls of a \
+             prompt whose stamp is among them are written outside any work, under \
+             stamp_missing or submission_not_seen; a prompt with no readable stamp whose \
+             prompt file is among them is written under submission_not_seen and not \
+             stamp_missing; report --by work names them"
+        )),
+    }
+}
+
 /// The sentence that says how many calls were not written as spans, and where
 /// they are.
 fn without_time_notice(number: u64) -> String {
@@ -177,6 +230,22 @@ pub(super) fn write_line<T: Serialize>(out: &mut dyn Write, line: &T) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notice_of_prompt_and_stamp_files_is_its_own_and_none_for_none() {
+        assert_eq!(place_damaged_notice(0), None);
+        assert_eq!(
+            place_damaged_notice(2).as_deref(),
+            Some(
+                "2 prompt or stamp files of the ledger could not be read: the calls of a \
+                 prompt whose stamp is among them are written outside any work, under \
+                 stamp_missing or submission_not_seen; a prompt with no readable stamp \
+                 whose prompt file is among them is written under submission_not_seen and \
+                 not stamp_missing; report --by work names them"
+            )
+        );
+        assert_ne!(place_damaged_notice(1), damaged_notice(1));
+    }
 
     #[test]
     fn the_notice_says_how_many_calls_were_left_out_and_where_they_are() {

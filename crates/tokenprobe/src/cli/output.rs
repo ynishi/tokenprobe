@@ -108,7 +108,13 @@
 //! - The values of a call are made once, by `CallValues::of` (`output/call.rs`),
 //!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
 //!   parts, so the two documents write the same bytes for the same call. A line
-//!   lists no member of a call again.
+//!   lists no member of a call again. Its `work` is the place the core's
+//!   `StampFacts::work_of` says, the one `report --by work` sums, named by
+//!   `wire_names::{work_part, outside_work, outside_prompt}`.
+//! - The end line of `export` and of the sorted entries keeps `damaged_files`
+//!   for the files whose facts are not among the lines, and writes the prompt
+//!   and stamp files of the whole ledger that could not be read apart, in
+//!   `place_damaged_files`: the calls of their prompts are among the lines.
 //! - `report --by prompt` writes what the core's [`tokenprobe::domain::prompt::Prompts`]
 //!   decided and the figures of the one `Prompts::split`: which prompt a call is
 //!   in, why a call is outside every prompt, and which prompts were submitted
@@ -161,7 +167,8 @@ use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
     CallSplit, ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
-use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
+use tokenprobe::domain::work::CallWork;
 use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
@@ -231,16 +238,24 @@ pub(crate) struct DamagedFilesOutput {
 impl DamagedFilesOutput {
     /// What `damaged` holds.
     pub(crate) fn of(damaged: &Damaged) -> Self {
+        Self::of_files(damaged.files())
+    }
+
+    /// The files `files` gives, in its order: for files held in more than one
+    /// value, given as one sequence without being copied into one.
+    pub(crate) fn of_files<'a>(files: impl IntoIterator<Item = &'a DamagedFile>) -> Self {
+        let files: Vec<DamagedFileOutput> = files
+            .into_iter()
+            .map(|file| DamagedFileOutput {
+                path: file.location().to_owned(),
+                reason: file.reason().to_owned(),
+            })
+            .collect();
         Self {
-            count: damaged.count(),
-            files: damaged
-                .files()
-                .iter()
-                .map(|file| DamagedFileOutput {
-                    path: file.location().to_owned(),
-                    reason: file.reason().to_owned(),
-                })
-                .collect(),
+            // A count of files in memory fits a `u64`; the saturation only
+            // keeps the conversion total, as `Damaged::count` does.
+            count: u64::try_from(files.len()).unwrap_or(u64::MAX),
+            files,
         }
     }
 
@@ -1920,15 +1935,20 @@ impl TimeConvention {
     }
 }
 
-/// What the tokens and the time of every call mean: the conventions an export's
-/// header states, and the sorted entries' header states as well (flattened into
-/// theirs). The name `input` and its sentence are written here; the `time`
-/// member is [`TimeConvention`]'s.
+/// What the `work` of every call's line says: its part is the part of
+/// `report --by work` the call is summed in.
+const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work";
+
+/// What the tokens, the time and the work of every call mean: the conventions
+/// an export's header states, and the sorted entries' header states as well
+/// (flattened into theirs). The names `input` and `work` and their sentences
+/// are written here; the `time` member is [`TimeConvention`]'s.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Conventions {
     input: &'static str,
     #[serde(flatten)]
     times: TimeConvention,
+    work: &'static str,
 }
 
 impl Conventions {
@@ -1937,6 +1957,7 @@ impl Conventions {
         Self {
             input: INPUT_CONVENTION,
             times: TimeConvention::new(),
+            work: WORK_CONVENTION,
         }
     }
 }
@@ -2132,9 +2153,15 @@ impl ExportCall {
     /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
     /// written as RFC 3339 in UTC, the form the header's `conventions.time`
     /// states and the text the sorted entries write for the same call
-    /// (`time_observed`); every nanosecond of it is in the fraction.
-    pub(crate) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
-        Ok(Self::assemble(CallValues::of(call, cost)?))
+    /// (`time_observed`); every nanosecond of it is in the fraction. `work` is
+    /// the call's place on the axis of work, which the core's
+    /// `StampFacts::work_of` says.
+    pub(crate) fn of(
+        call: &Call,
+        cost: &CallCost<'_>,
+        work: CallWork<'_>,
+    ) -> Result<Self, TotalsError> {
+        Ok(Self::assemble(CallValues::of(call, cost, work)?))
     }
 
     /// The line of an export holding `values`: the one place the parts go into
@@ -2165,16 +2192,23 @@ pub(crate) struct ExportEnd {
     kind: &'static str,
     calls: u64,
     damaged_files: DamagedFilesOutput,
+    place_damaged_files: DamagedFilesOutput,
 }
 
 impl ExportEnd {
     /// The end of an export of `calls` calls, read with `damaged` files that
-    /// could not be read: their facts are not among the calls.
-    pub(crate) fn new(calls: u64, damaged: &Damaged) -> Self {
+    /// could not be read: their facts are not among the calls. `place_damaged`
+    /// is the prompt files and the stamp files of the whole ledger that could
+    /// not be read (the core's `StampFacts::damaged`): the calls of their
+    /// prompts are among the lines. Those of a prompt whose stamp file is one
+    /// are outside any work; a prompt file that is one changes only a prompt
+    /// with no readable stamp, from `stamp_missing` to `submission_not_seen`.
+    pub(crate) fn new(calls: u64, damaged: &Damaged, place_damaged: &Damaged) -> Self {
         Self {
             kind: END_KIND,
             calls,
             damaged_files: DamagedFilesOutput::of(damaged),
+            place_damaged_files: DamagedFilesOutput::of(place_damaged),
         }
     }
 }
@@ -2395,7 +2429,10 @@ mod tests {
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
     use tokenprobe::domain::uncounted::DamagedFile;
+    use tokenprobe::domain::work::WorkId;
     use tokenprobe::infra::claude_code::hook_settings;
+
+    use super::call::WorkPlaceOutput;
 
     use super::*;
 
@@ -3595,7 +3632,12 @@ open connections: cut short";
                     1_767_225_600_000_000_000,
                 ))),
             ),
-            prompt: CallPrompt::new(present("p1".to_owned())),
+            prompt: CallPrompt::new(
+                present("p1".to_owned()),
+                WorkPlaceOutput::of(CallWork::In(
+                    &WorkId::try_from("issue-151").expect("valid work id"),
+                )),
+            ),
             presence: CallPresence::new(PresenceName(ObservedBy::Both)),
             measures: CallMeasures::new(
                 Observed {
@@ -3624,7 +3666,10 @@ open connections: cut short";
                 agent_run("a1", Parent::Agent(agent("a0"))),
             ),
             origin: CallOrigin::new("example-model-large", missing(AbsentReason::NotCarried)),
-            prompt: CallPrompt::new(missing(AbsentReason::NotCarried)),
+            prompt: CallPrompt::new(
+                missing(AbsentReason::NotCarried),
+                WorkPlaceOutput::of(CallWork::NoPrompt(OutsidePrompt::TranscriptCarriedNone)),
+            ),
             presence: CallPresence::new(PresenceName(ObservedBy::TranscriptOnly)),
             measures: CallMeasures::new(
                 missing(AbsentReason::AmbiguousTranscript),
@@ -3645,7 +3690,8 @@ open connections: cut short";
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"argument"},"session":null,"#,
                 r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
+                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+                r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work"},"#,
                 r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
             )
@@ -3659,7 +3705,8 @@ open connections: cut short";
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"environment"},"session":"s1","#,
                 r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
+                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+                r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work"},"#,
                 r#""cost":{"computed":{"state":"computed"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
             )
@@ -3672,7 +3719,8 @@ open connections: cut short";
             r#"{"kind":"call","request_id":"req_ex01","session":"s1","run":{"kind":"main"},"#,
             r#""model":"example-model-small","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
-            r#""prompt":{"value":"p1","absent_reason":null},"presence":"both","#,
+            r#""prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151"},"presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
@@ -3693,7 +3741,9 @@ open connections: cut short";
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"agent","id":"a0"}},"#,
             r#""model":"example-model-large","#,
             r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
-            r#""prompt":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only","#,
+            r#""prompt":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""work":{"part":"no_prompt","reason":"transcript_carried_none"},"#,
+            r#""presence":"transcript_only","#,
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
@@ -3760,7 +3810,12 @@ open connections: cut short";
     fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
         let line = |nanos| {
             serde_json::to_value(
-                ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line"),
+                ExportCall::of(
+                    &a_call_at(nanos),
+                    &CallCost::NotComputed,
+                    CallWork::NoPrompt(OutsidePrompt::EventCarriedNone),
+                )
+                .expect("a line"),
             )
             .expect("serializes")
         };
@@ -3828,24 +3883,46 @@ open connections: cut short";
 
     #[test]
     fn the_end_of_an_export_counts_its_calls() {
+        let none = Damaged::default();
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(0, &Damaged::default())).expect("serializes"),
-            r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
+            serde_json::to_string(&ExportEnd::new(0, &none, &none)).expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
         );
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(10_000, &Damaged::default()))
-                .expect("serializes"),
-            r#"{"kind":"end","calls":10000,"damaged_files":{"count":0,"files":[]}}"#
+            serde_json::to_string(&ExportEnd::new(10_000, &none, &none)).expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":10000,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
         );
         assert_eq!(
             serde_json::to_string(&ExportEnd::new(
                 3,
-                &damage(&[("facts/v1/ab/f.json", "cut short")])
+                &damage(&[("facts/v1/ab/f.json", "cut short")]),
+                &none,
             ))
             .expect("serializes"),
             concat!(
                 r#"{"kind":"end","calls":3,"damaged_files":{"count":1,"#,
-                r#""files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]}}"#
+                r#""files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
+        );
+        // A stamp file that cannot be read is apart from the facts' files.
+        assert_eq!(
+            serde_json::to_string(&ExportEnd::new(
+                3,
+                &none,
+                &damage(&[("stamps/v1/ab/s.json", "cut short")]),
+            ))
+            .expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":3,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":1,"#,
+                r#""files":[{"path":"stamps/v1/ab/s.json","reason":"cut short"}]}}"#
             )
         );
     }

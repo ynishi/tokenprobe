@@ -19,7 +19,7 @@ type Group = &'static [&'static str];
 // The five parts both lines share, in the order inside each part.
 const IDENTITY: Group = &["request_id", "session", "run"];
 const ORIGIN: Group = &["model", "occurred_at"];
-const PROMPT: Group = &["prompt"];
+const PROMPT: Group = &["prompt", "work"];
 const PRESENCE: Group = &["presence"];
 const MEASURES: Group = &[
     "tokens",

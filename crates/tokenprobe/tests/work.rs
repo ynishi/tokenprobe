@@ -8,14 +8,22 @@
 //! prompt submitted asks git for the worktree of its directory, so every test
 //! here needs git and passes without checking anything where it is missing, as
 //! the tests of the hook do.
+//!
+//! The lines of a call of `export --format json` and of `classes --sorted` say
+//! the part of `report --by work` each call is summed in, and the lines of each
+//! part add up to that part (ADR-101, ADR-106, ADR-108).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 const SESSION: &str = "c7000000-0000-4000-8000-000000000000";
+/// A session the ledger holds no call of.
+const OTHER_SESSION: &str = "d7000000-0000-4000-8000-000000000000";
 const FIRST_PROMPT: &str = "c7000000-0000-4000-8000-0000000000b1";
 const SECOND_PROMPT: &str = "c7000000-0000-4000-8000-0000000000b2";
 
@@ -193,6 +201,231 @@ impl Case {
             .as_u64()
             .expect("a count")
     }
+
+    /// `export --format json` with `further` options, which succeeds.
+    fn export(&self, further: &[&str]) -> Lines {
+        let mut arguments = vec!["export", "--format", "json"];
+        arguments.extend_from_slice(further);
+        self.lines(&arguments)
+    }
+
+    /// `classes --template conventional --sorted`, which succeeds.
+    fn sorted(&self) -> Lines {
+        self.lines(&["classes", "--template", "conventional", "--sorted"])
+    }
+
+    /// A command that writes a document of lines and succeeds: its header, the
+    /// lines of its calls and its end line.
+    fn lines(&self, arguments: &[&str]) -> Lines {
+        let run = self.run(arguments, &[], b"");
+        assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+        let mut values: Vec<Value> = run
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+            .collect();
+        assert!(values.len() >= 2, "{}", run.stdout);
+        let end = values.pop().expect("an end line");
+        let calls = values.split_off(1);
+        Lines {
+            header: values.pop().expect("a header"),
+            calls,
+            end,
+            stdout: run.stdout,
+            stderr: run.stderr,
+        }
+    }
+}
+
+/// A document of lines: the header, the lines of the calls, the end line, as
+/// values, and what the command wrote, as text.
+struct Lines {
+    header: Value,
+    calls: Vec<Value>,
+    end: Value,
+    stdout: String,
+    stderr: String,
+}
+
+impl Lines {
+    /// The lines of the calls whose prompt is `prompt`.
+    fn of_prompt(&self, prompt: &str) -> Vec<&Value> {
+        self.calls
+            .iter()
+            .filter(|line| line["prompt"]["value"] == prompt)
+            .collect()
+    }
+}
+
+/// The `work` of each line of a call in `stdout`, as its bytes are written, by
+/// request id: the header and the end line have none.
+fn written_work(stdout: &str) -> BTreeMap<String, String> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let members: BTreeMap<&str, &RawValue> =
+                serde_json::from_str(line).expect("a line is one JSON object");
+            let work = members.get("work")?;
+            let request: String =
+                serde_json::from_str(members["request_id"].get()).expect("a request id");
+            Some((request, work.get().to_owned()))
+        })
+        .collect()
+}
+
+/// Every file below `dir`, in the order of their paths.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for item in fs::read_dir(&current).expect("a directory") {
+            let path = item.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The kinds of token a line and a block of a report both write.
+const TOKEN_KINDS: [&str; 5] = ["input", "output", "cache_read", "cache_write", "total"];
+
+/// The figures of some calls that the lines and `report --by work` are
+/// compared on: how many calls, each kind of token, and the reported cost in
+/// billionths.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Figures {
+    calls: u64,
+    tokens: [u64; 5],
+    reported: u64,
+}
+
+impl Figures {
+    /// Adds the call of `line`: a value that is absent adds nothing, as the
+    /// report leaves it out of its sum.
+    fn add(&mut self, line: &Value) {
+        self.calls += 1;
+        for (at, kind) in TOKEN_KINDS.iter().enumerate() {
+            self.tokens[at] += line["tokens"]["value"][kind].as_u64().unwrap_or(0);
+        }
+        self.reported += nanos(line["reported_cost"]["value"]["amount"].as_str());
+    }
+
+    /// The figures of a block of `report --by work`: a group, `outside` or
+    /// `no_prompt`.
+    fn of_block(block: &Value) -> Self {
+        let mut tokens = [0; 5];
+        for (at, kind) in TOKEN_KINDS.iter().enumerate() {
+            tokens[at] = block["tokens"]["value"][kind].as_u64().unwrap_or(0);
+        }
+        Self {
+            calls: block["calls"].as_u64().expect("a count"),
+            tokens,
+            reported: nanos(block["reported_cost"]["value"]["amount"].as_str()),
+        }
+    }
+}
+
+/// The names of the members of an object, in the order written.
+fn member_names(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+/// Checks that each reason `reasons` (an object of counts, as a report writes
+/// it) names is counted as often among the lines (`counted`), and that the
+/// lines name no other reason.
+fn assert_reasons(mut counted: BTreeMap<String, u64>, reasons: &Value) {
+    for (reason, count) in reasons.as_object().expect("the reasons") {
+        assert_eq!(
+            counted.remove(reason).unwrap_or(0),
+            count.as_u64().expect("a count"),
+            "{reason}"
+        );
+    }
+    assert!(
+        counted.is_empty(),
+        "reasons the report has not: {counted:?}"
+    );
+}
+
+/// Checks that the lines of `export --format json` say, for each call, the part
+/// of `report --by work` it is summed in: the lines of each part add up to that
+/// part in each figure compared and by reason, the work of a line is its part
+/// and its id or reason only, and `classes --sorted` writes the same bytes of
+/// `work` for the same call. Gives the lines of the export.
+fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
+    let report = case.by_work();
+    let by_prompt = case.json(&["report", "--by", "prompt"]);
+    let export = case.export(&[]);
+    assert_eq!(export.stderr, "");
+    assert_eq!(export.end["calls"], report["calls"]);
+
+    let mut groups: BTreeMap<String, Figures> = BTreeMap::new();
+    let mut outside = Figures::default();
+    let mut no_prompt = Figures::default();
+    let mut outside_reasons: BTreeMap<String, u64> = BTreeMap::new();
+    let mut no_prompt_reasons: BTreeMap<String, u64> = BTreeMap::new();
+    for line in &export.calls {
+        let work = &line["work"];
+        let reason = || work["reason"].as_str().expect("a reason").to_owned();
+        match work["part"].as_str() {
+            Some("groups") => {
+                assert_eq!(member_names(work), ["part", "work"], "{line}");
+                let id = work["work"].as_str().expect("a work id").to_owned();
+                groups.entry(id).or_default().add(line);
+            }
+            Some("outside") => {
+                assert_eq!(member_names(work), ["part", "reason"], "{line}");
+                outside.add(line);
+                *outside_reasons.entry(reason()).or_insert(0) += 1;
+            }
+            Some("no_prompt") => {
+                assert_eq!(member_names(work), ["part", "reason"], "{line}");
+                // A call with no prompt id has no prompt: never 0, never another
+                // piece of work.
+                assert_eq!(line["prompt"]["value"], Value::Null, "{line}");
+                no_prompt.add(line);
+                *no_prompt_reasons.entry(reason()).or_insert(0) += 1;
+            }
+            other => panic!("{other:?} is not a part of report --by work: {line}"),
+        }
+    }
+
+    let reported: BTreeMap<String, Figures> = report["work"]["groups"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|group| {
+            let id = group["work"].as_str().expect("a work id").to_owned();
+            (id, Figures::of_block(group))
+        })
+        .collect();
+    assert_eq!(groups, reported);
+    assert_eq!(outside, Figures::of_block(&report["work"]["outside"]));
+    assert_eq!(no_prompt, Figures::of_block(&report["work"]["no_prompt"]));
+    assert_reasons(outside_reasons, &report["work"]["outside"]["reasons"]);
+    // The path that carried no prompt id, as `report --by prompt` counts it.
+    assert_reasons(
+        no_prompt_reasons,
+        &by_prompt["prompts"]["outside"]["reasons"],
+    );
+
+    // The sorted entries write the same bytes for the same call.
+    let sorted = case.sorted();
+    assert_eq!(sorted.stderr, "");
+    let exported = written_work(&export.stdout);
+    assert_eq!(exported.len(), export.calls.len());
+    assert_eq!(written_work(&sorted.stdout), exported);
+    export
 }
 
 /// A decimal amount as the documents write it (`0.019`), in billionths; 0 for a
@@ -521,4 +754,295 @@ fn work_started_in_a_worktree_takes_the_prompts_of_every_session_submitted_there
         assert_eq!(run.code, Some(2));
         assert!(run.stderr.contains("is in no worktree"), "{}", run.stderr);
     }
+}
+
+#[test]
+fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up_to_it() {
+    let Some(case) = Case::new("lines") else {
+        return;
+    };
+
+    // No prompt submitted: every call with a prompt id is outside, not seen.
+    assert_the_lines_add_up_to_report_by_work(&case);
+
+    case.json(&["work", "start", "issue-12", "--session", SESSION]);
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "stop", "--session", SESSION]);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    for line in export.of_prompt(FIRST_PROMPT) {
+        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+    }
+    let second = export.of_prompt(SECOND_PROMPT);
+    assert!(!second.is_empty());
+    for line in second {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "submission_not_seen"})
+        );
+    }
+
+    // The second prompt in a second piece of work.
+    case.submit_in(&case.root, SECOND_PROMPT, &[("TOKENPROBE_WORK", "task-9")]);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    for line in export.of_prompt(SECOND_PROMPT) {
+        assert_eq!(line["work"], json!({"part": "groups", "work": "task-9"}));
+    }
+    // The calls with no prompt id, one by each path, each with its path.
+    let mut paths: BTreeMap<&str, u64> = BTreeMap::new();
+    for line in &export.calls {
+        if line["prompt"]["value"].is_null() {
+            assert_eq!(line["work"]["part"], "no_prompt", "{line}");
+            *paths
+                .entry(line["work"]["reason"].as_str().expect("a reason"))
+                .or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        paths,
+        BTreeMap::from([
+            ("event_carried_none", 1),
+            ("event_carried_none_transcript_not_read", 1),
+            ("transcript_carried_none", 1),
+        ])
+    );
+
+    // Both headers say what `work` is, in the same sentence, and keep their
+    // version.
+    let sorted = case.sorted();
+    for header in [&export.header, &sorted.header] {
+        assert_eq!(header["v"], 2);
+        assert!(
+            header["conventions"]["work"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("the part of report --by work")),
+            "{header}"
+        );
+    }
+    assert_eq!(
+        export.header["conventions"]["work"],
+        sorted.header["conventions"]["work"]
+    );
+}
+
+#[test]
+fn a_prompt_stamped_with_no_work_is_outside_on_its_lines_too() {
+    let Some(case) = Case::new("lines_outside") else {
+        return;
+    };
+
+    case.submit(FIRST_PROMPT);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let first = export.of_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in first {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "stamped_none"})
+        );
+    }
+}
+
+#[test]
+fn a_ledger_no_hook_wrote_into_puts_each_call_with_a_prompt_id_outside_as_not_seen() {
+    let Some(case) = Case::new("lines_format_1") else {
+        return;
+    };
+    let marker: Value = serde_json::from_str(
+        &fs::read_to_string(case.ledger.join("ledger.json")).expect("the marker is read"),
+    )
+    .expect("the marker is JSON");
+    assert_eq!(marker["v"], 1);
+
+    let export = case.export(&[]);
+    assert_eq!(export.stderr, "");
+    let mut with_a_prompt = 0;
+    for line in &export.calls {
+        if line["prompt"]["value"].is_string() {
+            with_a_prompt += 1;
+            assert_eq!(
+                line["work"],
+                json!({"part": "outside", "reason": "submission_not_seen"})
+            );
+        } else {
+            assert_eq!(line["work"]["part"], "no_prompt", "{line}");
+        }
+    }
+    assert!(with_a_prompt > 0);
+    assert_eq!(
+        export.end["place_damaged_files"],
+        json!({"count": 0, "files": []})
+    );
+}
+
+#[test]
+fn a_stamp_file_that_cannot_be_read_is_named_apart_and_its_calls_are_on_the_lines() {
+    let Some(case) = Case::new("lines_stamp_damaged") else {
+        return;
+    };
+    case.json(&["work", "start", "issue-12", "--session", SESSION]);
+    case.submit(FIRST_PROMPT);
+    let stamps = files_under(&case.ledger.join("stamps"));
+    assert_eq!(stamps.len(), 1, "{stamps:?}");
+    fs::write(&stamps[0], "{").expect("the stamp file is damaged");
+
+    let notice = "1 prompt or stamp file of the ledger could not be read";
+    // Of the whole ledger, whatever the session asked for.
+    for further in [
+        &[][..],
+        &["--session", SESSION][..],
+        &["--session", OTHER_SESSION][..],
+    ] {
+        let export = case.export(further);
+        assert_eq!(
+            export.end["damaged_files"],
+            json!({"count": 0, "files": []}),
+            "{further:?}"
+        );
+        assert_eq!(export.end["place_damaged_files"]["count"], 1, "{further:?}");
+        let path = export.end["place_damaged_files"]["files"][0]["path"]
+            .as_str()
+            .expect("a path");
+        assert!(path.starts_with("stamps/"), "{path}");
+        assert!(export.stderr.contains(notice), "{}", export.stderr);
+        // The notice of the files whose facts are not in the output is not told.
+        assert!(
+            !export
+                .stderr
+                .contains("1 file of the ledger could not be read"),
+            "{}",
+            export.stderr
+        );
+    }
+
+    // The calls of the prompt are on the lines, outside any work.
+    let export = case.export(&[]);
+    let first = export.of_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in &first {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "stamp_missing"})
+        );
+    }
+    assert_eq!(export.end["calls"], 7);
+
+    // The sorted entries say the same.
+    let sorted = case.sorted();
+    assert_eq!(
+        sorted.end["place_damaged_files"],
+        export.end["place_damaged_files"]
+    );
+    assert_eq!(sorted.end["damaged_files"]["count"], 0);
+    assert!(sorted.stderr.contains(notice), "{}", sorted.stderr);
+    assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
+
+    // And `report --by work` counts them where the lines put them.
+    let run = case.run(&["--json", "report", "--by", "work"], &[], b"");
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).expect("a document");
+    assert_eq!(report["work"]["damaged_files"]["count"], 1);
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["stamp_missing"],
+        u64::try_from(first.len()).expect("a count")
+    );
+}
+
+#[test]
+fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_work() {
+    let Some(case) = Case::new("lines_submission_damaged") else {
+        return;
+    };
+    case.json(&["work", "start", "issue-12", "--session", SESSION]);
+    case.submit(FIRST_PROMPT);
+    let submissions = files_under(&case.ledger.join("prompts"));
+    assert_eq!(submissions.len(), 1, "{submissions:?}");
+    fs::write(&submissions[0], "{").expect("the prompt file is damaged");
+
+    // The file is named apart, and the stamp still places the calls of its
+    // prompt: the stamp is read before the submission.
+    let notice = "1 prompt or stamp file of the ledger could not be read";
+    let export = case.export(&[]);
+    assert_eq!(
+        export.end["damaged_files"],
+        json!({"count": 0, "files": []})
+    );
+    assert_eq!(export.end["place_damaged_files"]["count"], 1);
+    let path = export.end["place_damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("prompts/"), "{path}");
+    assert!(export.stderr.contains(notice), "{}", export.stderr);
+    let first = export.of_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in &first {
+        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+    }
+    let sorted = case.sorted();
+    assert_eq!(
+        sorted.end["place_damaged_files"],
+        export.end["place_damaged_files"]
+    );
+    assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
+
+    // `report --by work` counts them in the work, as the lines do.
+    let run = case.run(&["--json", "report", "--by", "work"], &[], b"");
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).expect("a document");
+    assert_eq!(report["work"]["damaged_files"]["count"], 1);
+    let group = report["work"]["groups"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|group| group["work"] == "issue-12")
+        .expect("the group of the work");
+    assert_eq!(group["calls"], u64::try_from(first.len()).expect("a count"));
+
+    // With no readable stamp, the prompt that cannot be read is not seen: its
+    // calls are under `submission_not_seen`, and not `stamp_missing`.
+    let stamps = files_under(&case.ledger.join("stamps"));
+    assert_eq!(stamps.len(), 1, "{stamps:?}");
+    fs::remove_file(&stamps[0]).expect("the stamp is moved out");
+    let export = case.export(&[]);
+    assert_eq!(export.end["place_damaged_files"]["count"], 1);
+    let first = export.of_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in &first {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "submission_not_seen"})
+        );
+    }
+}
+
+#[test]
+fn marks_that_are_not_one_chain_stop_report_by_work_and_not_the_lines() {
+    let Some(case) = Case::new("lines_broken_marks") else {
+        return;
+    };
+    case.json(&["work", "start", "issue-12", "--session", SESSION]);
+    let start = files_under(&case.ledger.join("work_marks"));
+    assert_eq!(start.len(), 1, "{start:?}");
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "stop", "--session", SESSION]);
+    assert_eq!(files_under(&case.ledger.join("work_marks")).len(), 2);
+    // The start is moved out: the stop follows a mark that is not there, and
+    // the chain of the scope does not reach it.
+    fs::remove_file(&start[0]).expect("the start is removed");
+
+    let refused = case.run(&["--json", "report", "--by", "work"], &[], b"");
+    assert_ne!(refused.code, Some(0), "{}", refused.stdout);
+    assert_eq!(refused.stdout, "");
+
+    // The lines read no mark: the stamp written under the start still places
+    // the calls of its prompt.
+    let export = case.export(&[]);
+    assert_eq!(export.stderr, "");
+    let first = export.of_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in first {
+        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+    }
+    let sorted = case.sorted();
+    assert_eq!(sorted.stderr, "");
+    assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
 }

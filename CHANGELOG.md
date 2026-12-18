@@ -10,6 +10,22 @@ and this project adheres to
 
 ### Added
 
+- `tokenprobe export --format json`, `tokenprobe classes --sorted` and
+  `tokenprobe outcomes --sorted` write, on the line of each call after `prompt`,
+  `work`: the part of `report --by work` the call is summed in (`groups` with
+  the id of its piece of work, `outside` with the reason its prompt is in none,
+  or `no_prompt` with the path that carried no prompt id), so the calls of a
+  piece of work are handed over one by one, and the lines of each part add up to
+  that part of `report --by work`. The headers say so in `conventions.work`. The
+  end lines gain `place_damaged_files`, the prompt and stamp files of the
+  ledger that could not be read, whose calls are among the lines, with a
+  notice of their own on standard error: the calls of a prompt whose stamp
+  file cannot be read are outside any work, and a prompt file that cannot be
+  read only turns a prompt with no readable stamp from `stamp_missing` to
+  `submission_not_seen`; `damaged_files` is unchanged. The work marks are not
+  read for these lines, so marks that cannot be read do not stop them. The
+  versions are not raised (both stay 2). `export --format otel-genai` is
+  unchanged (ADR-108).
 - `tokenprobe label --json`, `tokenprobe measure --json` and
   `tokenprobe outcomes --json` state the form of their times in
   `conventions.time`, the sentence of `export`, the sorted entries, `links` and

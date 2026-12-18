@@ -510,21 +510,15 @@ fn report(
         ReportBy::Work => {
             // The stamps, the submissions and the marks of the whole ledger: a
             // call finds its stamp by its own session and prompt id, and
-            // `WorkPlaces` holds the calls its split sums.
-            let (submissions, damaged_prompts) =
-                ledger.read_submissions().map_err(CliError::Submissions)?;
-            let (stamps, damaged_stamps) = ledger.stamps().map_err(CliError::Stamps)?;
-            let (marks, damaged_marks) = ledger.work_marks().map_err(CliError::WorkMarks)?;
+            // `WorkPlaces` holds the calls its split sums, each in the place
+            // the stamp facts say, as the lines of `export` write it.
             // A prompt whose file cannot be read is counted outside as not seen
-            // or without a stamp, so every file that could not be read is shown
-            // beside those counts.
-            let mut damaged = damaged_prompts;
-            for file in damaged_stamps.files().iter().chain(damaged_marks.files()) {
-                damaged.push(file.clone());
-            }
-            let places = WorkPlaces::of(read.calls(), &stamps, &submissions, &marks);
+            // or without a stamp, so the facts carry every file of the three
+            // kinds that could not be read, shown beside those counts.
+            let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
+            let places = WorkPlaces::of(read.calls(), facts.stamped(), facts.marks());
             let split = places.split(pricing)?;
-            let section = WorkSection::of(&places, &split, &marks, &damaged)?;
+            let section = WorkSection::of(&places, &split, facts.marks(), facts.damaged())?;
             Ok(ReportOutput::by_work(
                 location, session, &totals, unreadable, section,
             )?)

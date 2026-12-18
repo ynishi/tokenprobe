@@ -105,8 +105,8 @@ use crate::app::ports::{
 };
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
-    Marked, ReadMarksError, ScopeAsked, WorkError, WorkPorts, mark, read_marks, read_stamps,
-    scope_of,
+    Marked, ReadMarksError, ReadWorkError, ScopeAsked, WorkError, WorkFacts, WorkPorts, mark,
+    read_marks, read_stamp_facts, read_work_facts, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
@@ -119,7 +119,7 @@ use crate::domain::outcome::Definition;
 use crate::domain::price::Pricing;
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
-use crate::domain::work::{Stamps, VariableSeen, WorkAsked, WorkId, WorkMarks, WorkScope};
+use crate::domain::work::{StampFacts, VariableSeen, WorkAsked, WorkId, WorkMarks, WorkScope};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -537,10 +537,21 @@ impl Ledger {
         read_marks(&self.files)
     }
 
-    /// Every prompt stamp the ledger holds, of every session, with the stamp
-    /// files that could not be read (ADR-85). A ledger of format 1 holds none.
-    pub fn stamps(&self) -> Result<(Stamps, Damaged), StoreError> {
-        read_stamps(&self.files)
+    /// What each call's place on the axis of work is decided from: the prompt
+    /// submissions and the prompt stamps of every session, with the files of the
+    /// two kinds that could not be read (ADR-85). The work marks are not read. A
+    /// ledger of format 1 holds none of them, and every call with a prompt id is
+    /// then outside any work, its submission not seen.
+    pub fn stamp_facts(&self) -> Result<StampFacts, StoreError> {
+        read_stamp_facts(&self.files, &self.files)
+    }
+
+    /// What the ledger holds about work, read once: the prompt submissions, the
+    /// prompt stamps and the work marks of every session, with the files of the
+    /// three kinds that could not be read (ADR-85). A ledger of format 1 holds
+    /// none of them.
+    pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
+        read_work_facts(&self.files, &self.files)
     }
 
     /// The calls of `scope` classified under `rules`, priced as `pricing` says,

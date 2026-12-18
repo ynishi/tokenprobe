@@ -160,6 +160,7 @@ pub(super) fn run(
                 // line each; `--json` changes nothing.
                 return sorted::run_outcomes(
                     out,
+                    &ledger,
                     &read,
                     location.from,
                     session.as_ref(),

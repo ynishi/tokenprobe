@@ -5,13 +5,14 @@
 //! REQ-26, REQ-31; ADR-88, ADR-91, TERM-26).
 //!
 //! ```text
-//! SortedEntries::of(&ClassAccount)
+//! SortedEntries::of(&ClassAccount, &StampFacts)
 //!   the account's calls, in the order of Calls::iter (request id), each with
 //!     Classified::placed(call)    its Classification (the places and the rows),
 //!                                 the agent names it was read with, and the kind
 //!                                 of its run
+//!     work = StampFacts::work_of(call)    its place on the axis of work
 //!     outcome = ()
-//! SortedEntries::of_outcomes(&ClassedOutcomes)
+//! SortedEntries::of_outcomes(&ClassedOutcomes, &StampFacts)
 //!   the calls of the range the outcomes chose, each with the same, and
 //!     outcome = OutcomeAccount::outcome_of_call(call)     a RunOutcome: the
 //!                                 commits of the run, and its part
@@ -20,7 +21,8 @@
 //! Nothing is worked out here: every place, every kind of a run and every
 //! outcome of a run is read from the value the account already holds, the one
 //! that the totals of the same account are made from. A line therefore cannot
-//! disagree with a total.
+//! disagree with a total. The place on the axis of work is read from the one
+//! place that says it ([`StampFacts::work_of`]), which `report --by work` sums.
 //!
 //! Invariants:
 //!
@@ -41,6 +43,7 @@ use crate::domain::call::{Call, Calls};
 use crate::domain::classed::ClassedOutcomes;
 use crate::domain::classify::{AgentName, ClassAccount, Classification, Classified, RunKind};
 use crate::domain::outcome::RunOutcome;
+use crate::domain::work::{CallWork, StampFacts};
 
 /// One call as it was sorted (TERM-26). `O` is what the account it came from
 /// adds: `()` from `classes`, what became of the run ([`RunOutcome`]) from
@@ -51,6 +54,7 @@ pub struct SortedEntry<'a, O> {
     agents: &'a BTreeSet<AgentName>,
     class: Classification,
     run_kind: RunKind,
+    work: CallWork<'a>,
     outcome: O,
 }
 
@@ -76,6 +80,11 @@ impl<'a, O: Copy> SortedEntry<'a, O> {
         self.run_kind
     }
 
+    /// Where the call stands on the axis of work.
+    pub fn work(&self) -> CallWork<'a> {
+        self.work
+    }
+
     /// What the account adds: what became of the call's run, or nothing.
     pub fn outcome(&self) -> O {
         self.outcome
@@ -90,10 +99,16 @@ pub struct SortedEntries<'a, O> {
 }
 
 impl<'a, O: Copy> SortedEntries<'a, O> {
-    /// The entries of `calls`, each read from `classified` and given what
-    /// `outcome_of` says of it. A call `classified` was not made from has no
-    /// entry; the accounts that call this pass the calls they made it from.
-    fn read(calls: &'a Calls, classified: &'a Classified, outcome_of: impl Fn(&Call) -> O) -> Self {
+    /// The entries of `calls`, each read from `classified`, placed on the axis
+    /// of work by `facts` and given what `outcome_of` says of it. A call
+    /// `classified` was not made from has no entry; the accounts that call this
+    /// pass the calls they made it from.
+    fn read(
+        calls: &'a Calls,
+        classified: &'a Classified,
+        facts: &'a StampFacts,
+        outcome_of: impl Fn(&Call) -> O,
+    ) -> Self {
         let entries: Vec<SortedEntry<'a, O>> = calls
             .iter()
             .filter_map(|call| {
@@ -103,6 +118,7 @@ impl<'a, O: Copy> SortedEntries<'a, O> {
                     agents,
                     class,
                     run_kind,
+                    work: facts.work_of(call),
                     outcome: outcome_of(call),
                 })
             })
@@ -114,20 +130,25 @@ impl<'a, O: Copy> SortedEntries<'a, O> {
 }
 
 impl<'a> SortedEntries<'a, ()> {
-    /// The entries of the calls `classes` sorted.
-    pub fn of(account: &'a ClassAccount) -> Self {
-        Self::read(account.calls(), account.classified(), |_| ())
+    /// The entries of the calls `classes` sorted, each placed on the axis of
+    /// work by `facts`, the ledger's.
+    pub fn of(account: &'a ClassAccount, facts: &'a StampFacts) -> Self {
+        Self::read(account.calls(), account.classified(), facts, |_| ())
     }
 }
 
 impl<'a> SortedEntries<'a, RunOutcome<'a>> {
     /// The entries of the calls of the range the outcomes chose, each with what
-    /// became of its run: the commits it is linked to and its outcome part.
-    pub fn of_outcomes(account: &'a ClassedOutcomes) -> Self {
+    /// became of its run: the commits it is linked to and its outcome part; and
+    /// each placed on the axis of work by `facts`, the ledger's.
+    pub fn of_outcomes(account: &'a ClassedOutcomes, facts: &'a StampFacts) -> Self {
         let outcomes = account.outcomes();
-        Self::read(outcomes.range_calls(), account.classified(), |call| {
-            outcomes.outcome_of_call(call)
-        })
+        Self::read(
+            outcomes.range_calls(),
+            account.classified(),
+            facts,
+            |call| outcomes.outcome_of_call(call),
+        )
     }
 }
 
@@ -173,9 +194,12 @@ mod tests {
         OutcomeAccount, OutcomePart, OutcomeState, Presence, RefName, RefTarget, Rule,
     };
     use crate::domain::price::{Pricing, TableDate};
+    use crate::domain::prompt::Submissions;
     use crate::domain::time::Timestamp;
     use crate::domain::tokens::TokenCounts;
     use crate::domain::totals::ScopeView;
+    use crate::domain::uncounted::Damaged;
+    use crate::domain::work::Stamps;
 
     /// What a place adds up to: the calls, the tokens of those that have any,
     /// how many had tokens and how many had none.
@@ -221,6 +245,11 @@ mod tests {
             counted: figure.counted(),
             absent: figure.absent(),
         }
+    }
+
+    /// The facts of a ledger with no submission and no stamp.
+    fn no_stamps() -> StampFacts {
+        StampFacts::new(Submissions::new([]), Stamps::default(), Damaged::default())
     }
 
     fn reference() -> RulesRef {
@@ -390,7 +419,8 @@ mod tests {
     #[test]
     fn the_entries_of_each_place_add_up_to_the_figure_of_that_place() {
         let account = account();
-        let entries: Vec<SortedEntry<'_, ()>> = SortedEntries::of(&account).collect();
+        let facts = no_stamps();
+        let entries: Vec<SortedEntry<'_, ()>> = SortedEntries::of(&account, &facts).collect();
         assert_eq!(entries.len(), 5);
 
         for slot in account.rules().kind_slots() {
@@ -452,7 +482,8 @@ mod tests {
     #[test]
     fn an_entry_carries_the_call_its_rows_its_agents_and_the_kind_of_its_run() {
         let account = account();
-        let entries = SortedEntries::of(&account);
+        let facts = no_stamps();
+        let entries = SortedEntries::of(&account, &facts);
         assert_eq!(entries.len(), account.calls().len());
         let mut seen_ids = Vec::new();
         for entry in entries {
@@ -579,8 +610,9 @@ mod tests {
             &Pricing::NoTable,
         )
         .expect("sums");
+        let facts = no_stamps();
         let entries: Vec<SortedEntry<'_, RunOutcome<'_>>> =
-            SortedEntries::of_outcomes(&classed).collect();
+            SortedEntries::of_outcomes(&classed, &facts).collect();
         assert_eq!(entries.len(), 5);
 
         // Both the run that is not observed and the run with no link are here.

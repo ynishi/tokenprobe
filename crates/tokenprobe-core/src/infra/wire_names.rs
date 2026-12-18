@@ -38,7 +38,7 @@
 //! kind_slot          KindSlot        run_kind_of        RunKind
 //! unit_kind          UnitKind        made_by            MadeBy
 //! submitted          Submitted       outside_prompt     OutsidePrompt
-//! seen_without_calls SeenWithoutCalls
+//! seen_without_calls SeenWithoutCalls  work_part        WorkSlot
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -86,7 +86,7 @@ use crate::domain::outcome::{
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
 use crate::domain::totals::ScopeCost;
-use crate::domain::work::{OutsideWork, StampSource, WorkSays, WorkScope};
+use crate::domain::work::{OutsideWork, StampSource, WorkSays, WorkScope, WorkSlot};
 
 /// The name of a kind of finding.
 pub const fn finding(kind: FindingKind) -> &'static str {
@@ -717,6 +717,17 @@ pub const fn outside_work(reason: OutsideWork) -> &'static str {
         OutsideWork::StampUndecided => "stamp_undecided",
         OutsideWork::StampMissing => "stamp_missing",
         OutsideWork::SubmissionNotSeen => "submission_not_seen",
+    }
+}
+
+/// The name of the part of `report --by work` a call's place is summed in:
+/// `groups`, `outside` or `no_prompt`, the names of the members `work.groups`,
+/// `work.outside` and `work.no_prompt` of `report --by work`.
+pub const fn work_part(slot: &WorkSlot<'_>) -> &'static str {
+    match slot {
+        WorkSlot::In(_) => "groups",
+        WorkSlot::Outside => "outside",
+        WorkSlot::NoPrompt => "no_prompt",
     }
 }
 

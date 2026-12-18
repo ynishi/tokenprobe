@@ -110,8 +110,12 @@
 //! - `WorkRecorded`: the mark was written, and the marks could not be read again
 //!   to show it; as `LabelRecorded` is for a label. `work status` shows what the
 //!   scope has open.
-//! - `WorkMarks` and `Stamps`: the work marks, or the prompt stamps, cannot be
-//!   read (`work status`, `report --by work`).
+//! - `WorkMarks`: the work marks cannot be read (`work status`). `WorkFacts`:
+//!   the prompt submissions, the prompt stamps or the work marks cannot be read
+//!   (`report --by work`). `StampFacts`: the prompt submissions or the prompt
+//!   stamps cannot be listed (`export --format json`, the sorted entries); the
+//!   work marks are not read for them, so marks that are not one chain do not
+//!   stop them.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
@@ -168,7 +172,7 @@ use tokenprobe::app::measure::ReadMeasureError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
-use tokenprobe::app::work::{ReadMarksError, WorkError};
+use tokenprobe::app::work::{ReadMarksError, ReadWorkError, WorkError};
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
@@ -311,9 +315,15 @@ pub(crate) enum CliError {
     /// The work marks cannot be read from the ledger.
     #[error("the ledger's work marks cannot be read")]
     WorkMarks(#[source] ReadMarksError),
-    /// The prompt stamps cannot be read from the ledger (`report --by work`).
-    #[error("the ledger's prompt stamps cannot be read")]
-    Stamps(#[source] StoreError),
+    /// What the ledger holds about work (the prompt submissions, the prompt
+    /// stamps and the work marks) cannot be read: `report --by work`.
+    #[error("what the ledger holds about work cannot be read")]
+    WorkFacts(#[source] ReadWorkError),
+    /// The prompt submissions or the prompt stamps, which place each call on
+    /// the axis of work, cannot be listed: `export --format json` and the
+    /// sorted entries. The work marks are not read for them.
+    #[error("the ledger's prompt submissions or prompt stamps cannot be read")]
+    StampFacts(#[source] StoreError),
     /// The calls of the ledger cannot be classified.
     #[error("the ledger's classes cannot be worked out")]
     Classes(#[source] ReadClassesError),

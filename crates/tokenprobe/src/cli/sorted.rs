@@ -3,15 +3,18 @@
 //! REQ-26, REQ-35, REQ-39; ADR-88).
 //!
 //! ```text
-//! classes:  ReadClasses ─ account ─> SortedEntries::of
-//! outcomes: ReadClassedOutcomes ─ classed ─> SortedEntries::of_outcomes
+//! Ledger::stamp_facts() ─> StampFacts (submissions, stamps; no marks)
+//! classes:  ReadClasses ─ account, StampFacts ─> SortedEntries::of
+//! outcomes: ReadClassedOutcomes ─ classed, StampFacts ─> SortedEntries::of_outcomes
 //!
 //!   SortedHeader (the rule that located the ledger, the rules, what the kinds
 //!                 were read with, the definition for outcomes, the pricing)  ─┐
 //!   for each entry, in the order of Calls::iter:                               ├─> out, a line each
 //!       Pricing::price(call) ─> SortedEntryLine::of_classes | of_outcomes     │
-//!   SortedEnd (ExactSizeIterator::len, what could not be read)               ─┘
+//!   SortedEnd (ExactSizeIterator::len, what could not be read,                │
+//!              the prompt and stamp files not read)                          ─┘
 //!   damaged files ─> a notice on standard error as well
+//!   prompt and stamp files not read ─> a notice of their own
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -36,7 +39,10 @@
 //!
 //! # Errors
 //!
-//! Those of `classes` and `outcomes` ([`super::error`]), `Totals` for a sum or a
+//! Those of `classes` and `outcomes` ([`super::error`]), `StampFacts` when the
+//! prompt submissions or the prompt stamps could not be listed
+//! ([`tokenprobe::app::ports::StoreError`]; a file of them that cannot be read
+//! is not an error, but `place_damaged_files` and a notice), `Totals` for a sum or a
 //! computed cost that does not fit, and `Write`: a line could not be written;
 //! look at where the standard output goes. A line is written as soon as it is
 //! made, so an error that comes after the first line leaves a document without
@@ -49,8 +55,10 @@ use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::sorted::SortedEntries;
+use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::infra::ledger::Ledger;
 
-use super::export::{damaged_notice, priced, write_line};
+use super::export::{damaged_notice, place_damaged_notice, priced, write_line};
 use super::location::Source;
 use super::output::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader, Unreadable};
 use super::{CliError, Finished};
@@ -62,15 +70,17 @@ use super::{CliError, Finished};
 /// not part of the output.
 pub(super) fn run_classes(
     out: &mut dyn Write,
+    ledger: &Ledger,
     read: &ReadClasses,
     from: Source,
     session: Option<&SessionId>,
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
+    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
     let account = read.account();
     let rules = account.rules();
-    let entries = SortedEntries::of(account);
+    let entries = SortedEntries::of(account, &facts);
     let count = entries.len();
     let header = SortedHeader::of_classes(from, session, rules, read.kind_sources(), pricing);
     write_line(out, &header)?;
@@ -78,7 +88,7 @@ pub(super) fn run_classes(
         let cost = priced(pricing, entry.call())?;
         write_line(out, &SortedEntryLine::of_classes(&entry, rules, &cost)?)?;
     }
-    finish(out, count, unreadable)
+    finish(out, count, unreadable, facts.damaged())
 }
 
 /// Writes the entries of what `outcomes` read with rules to `out`: one line for
@@ -87,8 +97,13 @@ pub(super) fn run_classes(
 /// end line.
 ///
 /// `github` is the repository `--github` was given, which the header repeats.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ledger, what was read and what the header and end line repeat; grouping them would only move the list"
+)]
 pub(super) fn run_outcomes(
     out: &mut dyn Write,
+    ledger: &Ledger,
     read: &ReadClassedOutcomes,
     from: Source,
     session: Option<&SessionId>,
@@ -96,9 +111,10 @@ pub(super) fn run_outcomes(
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
+    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
     let classed = read.classed();
     let rules = classed.rules();
-    let entries = SortedEntries::of_outcomes(classed);
+    let entries = SortedEntries::of_outcomes(classed, &facts);
     let count = entries.len();
     let definition = DefinitionHeader::of(classed.outcomes(), github);
     let header = SortedHeader::of_outcomes(
@@ -114,24 +130,30 @@ pub(super) fn run_outcomes(
         let cost = priced(pricing, entry.call())?;
         write_line(out, &SortedEntryLine::of_outcomes(&entry, rules, &cost)?)?;
     }
-    finish(out, count, unreadable)
+    finish(out, count, unreadable, facts.damaged())
 }
 
 /// Writes the end line, which counts the `entries` written and says what could
-/// not be read, flushes `out`, and gives the notice of the damaged files.
+/// not be read, flushes `out`, and gives the notice of the damaged files and
+/// that of the prompt and stamp files that could not be read
+/// (`place_damaged`).
 fn finish(
     out: &mut dyn Write,
     entries: usize,
     unreadable: Unreadable<'_>,
+    place_damaged: &Damaged,
 ) -> Result<Finished, CliError> {
     // A count of entries in memory fits a `u64`; the saturation only keeps the
     // conversion total.
     let number = u64::try_from(entries).unwrap_or(u64::MAX);
-    write_line(out, &SortedEnd::new(number, unreadable))?;
+    write_line(out, &SortedEnd::new(number, unreadable, place_damaged))?;
     out.flush().map_err(CliError::Write)?;
     let mut finished = Finished::done(String::new());
     finished
         .notices
         .extend(damaged_notice(unreadable.damaged.count()));
+    finished
+        .notices
+        .extend(place_damaged_notice(place_damaged.count()));
     Ok(finished)
 }

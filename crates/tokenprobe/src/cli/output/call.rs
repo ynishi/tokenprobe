@@ -6,10 +6,10 @@
 //! member by member, and each line keeps its own order of the parts.
 //!
 //! ```text
-//! Call + CallCost ──CallValues::of──> CallValues
+//! Call + CallCost + CallWork ──CallValues::of──> CallValues
 //!                                       identity  request_id session run
 //!                                       origin    model occurred_at
-//!                                       prompt    prompt
+//!                                       prompt    prompt work
 //!                                       presence  presence
 //!                                       measures  tokens cache_write_split reported_cost computed_cost marks
 //!   ExportCall       kind identity origin prompt presence measures
@@ -22,14 +22,21 @@
 //!   is their only maker outside tests: a line cannot build a value of a call
 //!   in another way.
 //! - A part is a struct with named fields, because a flattened value must be
-//!   one: `prompt` and `presence` are one-field parts for that reason.
+//!   one: `presence` is a one-field part for that reason.
+//! - `work` is the place the core's `StampFacts::work_of` says (the one place
+//!   that decides it, and the one `report --by work` sums), written in the
+//!   names of `report --by work`: so the lines of each part add up to that part.
 //! - The order of the members inside a part is the order of both documents;
 //!   the order of the parts in a line is that line's (its struct).
 
 use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::domain::call::Call;
 use tokenprobe::domain::price::CallCost;
+use tokenprobe::domain::prompt::OutsidePrompt;
 use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::domain::work::{CallWork, OutsideWork, WorkId};
+use tokenprobe::infra::wire_names;
 
 use super::{
     CallCostOutput, CostValue, FindingOutput, Moment, Observed, PresenceName, RunName, SplitValue,
@@ -49,10 +56,15 @@ pub(super) struct CallValues {
 
 impl CallValues {
     /// The values of `call`, with what the run's `Pricing` made of it
-    /// (`cost`). The time is written by `time_observed`, the form the headers'
-    /// `conventions.time` states. Fails as a sum of tokens that does not fit
-    /// fails (`TokenValue::of`, `FindingOutput::of`).
-    pub(super) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
+    /// (`cost`) and its place on the axis of work (`work`, which the core's
+    /// `StampFacts::work_of` says). The time is written by `time_observed`, the
+    /// form the headers' `conventions.time` states. Fails as a sum of tokens
+    /// that does not fit fails (`TokenValue::of`, `FindingOutput::of`).
+    pub(super) fn of(
+        call: &Call,
+        cost: &CallCost<'_>,
+        work: CallWork<'_>,
+    ) -> Result<Self, TotalsError> {
         Ok(Self {
             identity: CallIdentity {
                 request_id: call.request_id().as_str().to_owned(),
@@ -65,6 +77,7 @@ impl CallValues {
             },
             prompt: CallPrompt {
                 prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
+                work: WorkPlaceOutput::of(work),
             },
             presence: CallPresence {
                 presence: PresenceName::of(call.observed_by()),
@@ -127,17 +140,82 @@ impl CallOrigin {
     }
 }
 
-/// The id of the prompt the call answered, never its text.
+/// The id of the prompt the call answered, never its text, and the piece of
+/// work that prompt was stamped with or why it is in none.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct CallPrompt {
     prompt: Observed<String>,
+    work: WorkPlaceOutput,
 }
 
 #[cfg(test)]
 impl CallPrompt {
     /// A part given member by member, as `CallIdentity::new` gives one.
-    pub(super) fn new(prompt: Observed<String>) -> Self {
-        Self { prompt }
+    pub(super) fn new(prompt: Observed<String>, work: WorkPlaceOutput) -> Self {
+        Self { prompt, work }
+    }
+}
+
+/// A call's place on the axis of work, as every line of a call writes it:
+/// `part` is the name of the part of `report --by work` the call is summed in
+/// (`wire_names::work_part`), followed by the id of the work for `groups`, or
+/// by the reason for `outside` and `no_prompt`, in the words of the `reasons`
+/// of `report --by work`.
+///
+/// ```text
+/// {"part":"groups","work":"<work id>"}
+/// {"part":"outside","reason":"<wire_names::outside_work>"}
+/// {"part":"no_prompt","reason":"<wire_names::outside_prompt>"}
+/// ```
+///
+/// It holds the place itself, one variant for each part, so a part cannot be
+/// written with what follows another; the names are read from it when it is
+/// written, as `OutcomePlace` of the sorted entries is.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WorkPlaceOutput {
+    /// The call's prompt is stamped with this piece of work.
+    Groups(WorkId),
+    /// The call's prompt is in no piece of work, for this reason.
+    Outside(OutsideWork),
+    /// The call carries no prompt id, by this path.
+    NoPrompt(OutsidePrompt),
+}
+
+impl WorkPlaceOutput {
+    /// The place `work` says.
+    pub(super) fn of(work: CallWork<'_>) -> Self {
+        match work {
+            CallWork::In(id) => Self::Groups(id.clone()),
+            CallWork::Outside(reason) => Self::Outside(reason),
+            CallWork::NoPrompt(path) => Self::NoPrompt(path),
+        }
+    }
+
+    /// The place held, as the core says it.
+    fn place(&self) -> CallWork<'_> {
+        match self {
+            Self::Groups(id) => CallWork::In(id),
+            Self::Outside(reason) => CallWork::Outside(*reason),
+            Self::NoPrompt(path) => CallWork::NoPrompt(*path),
+        }
+    }
+}
+
+impl Serialize for WorkPlaceOutput {
+    /// `part` is `wire_names::work_part` of the slot the place is summed in, so
+    /// a line and `report --by work` name a part alike; it and the member after
+    /// it are both read from the one place held.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let place = self.place();
+        let (key, value) = match place {
+            CallWork::In(id) => ("work", id.as_str()),
+            CallWork::Outside(reason) => ("reason", wire_names::outside_work(reason)),
+            CallWork::NoPrompt(path) => ("reason", wire_names::outside_prompt(path)),
+        };
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("part", wire_names::work_part(&place.slot()))?;
+        map.serialize_entry(key, value)?;
+        map.end()
     }
 }
 

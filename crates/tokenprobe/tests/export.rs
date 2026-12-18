@@ -202,7 +202,12 @@ struct Export {
 
 /// The end line of an export of `calls` calls with no damaged file.
 fn end_of(calls: usize) -> Value {
-    json!({"kind": "end", "calls": calls, "damaged_files": {"count": 0, "files": []}})
+    json!({
+        "kind": "end",
+        "calls": calls,
+        "damaged_files": {"count": 0, "files": []},
+        "place_damaged_files": {"count": 0, "files": []}
+    })
 }
 
 /// An export that was written whole: exit 0, nothing on standard error, a
@@ -373,7 +378,10 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
     }
     assert_eq!(
         export.lines[5],
-        r#"{"kind":"end","calls":4,"damaged_files":{"count":0,"files":[]}}"#
+        concat!(
+            r#"{"kind":"end","calls":4,"damaged_files":{"count":0,"files":[]},"#,
+            r#""place_damaged_files":{"count":0,"files":[]}}"#
+        )
     );
     // Every line is a line: one JSON value, and no line break inside it.
     assert_eq!(run.stdout.matches('\n').count(), 6);
@@ -410,7 +418,8 @@ fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_no_cost_wa
             "session": null,
             "conventions": {
                 "input": "excludes cache reads and cache writes",
-                "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"
+                "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one",
+                "work": "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work"
             },
             "cost": {
                 "computed": {"state": "not_computed", "reason": "no price table"},
@@ -904,7 +913,10 @@ fn an_empty_ledger_is_a_header_and_an_end_of_no_calls() {
     assert!(export.calls.is_empty());
     assert_eq!(
         export.lines[1],
-        r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
+        concat!(
+            r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]},"#,
+            r#""place_damaged_files":{"count":0,"files":[]}}"#
+        )
     );
 
     // With a table, the header says a cost is computed, though there is no call.
@@ -1884,8 +1896,10 @@ fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
 
 // ---- a large ledger ---------------------------------------------------------------
 
-/// How many calls the large ledger holds.
-const MANY: usize = 10_000;
+/// How many calls the large ledger holds: enough that the lines are far more
+/// than a pipe holds, and no more, because each call is a file written and
+/// synced to the disk.
+const MANY: usize = 1_000;
 
 /// A ledger of one session of `MANY` calls of the model the example table
 /// prices, made once for the tests that need it.

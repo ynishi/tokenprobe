@@ -14,6 +14,11 @@
 //!                 Exists(kept) ─ checked.against(&kept)
 //!                    Ok ──> Kept::Already
 //!                    Err ─> WorkError::Refused(RecordedAtOnce)
+//!
+//! read_stamp_facts ── submissions, stamps (no marks) ─> StampFacts
+//!                      the lines of the calls (export, the sorted entries)
+//! read_work_facts ─── read_stamp_facts, then read_marks ─> WorkFacts
+//!                      report --by work
 //! ```
 //!
 //! Invariants:
@@ -36,7 +41,8 @@
 //! asked), `NoWorktree` (the directory is in none), `Refused` (the message says
 //! why and what to do; nothing was written), and `KeptUnread` and `Lost`, after
 //! the mark was written ([`WorkError::was_written`]). [`stamp`] fails only with
-//! [`StoreError`], when the stamp itself cannot be written.
+//! [`StoreError`], when the stamp itself cannot be written. [`read_stamp_facts`]
+//! fails with [`StoreError`] alone; [`read_work_facts`] with [`ReadWorkError`].
 
 use std::collections::BTreeSet;
 
@@ -44,14 +50,14 @@ use crate::app::hook::{Receipt, receive_once};
 use crate::app::kept::{KeepOutcome, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
-use crate::app::ports::{AdapterId, Clock, ClockError, StoreError};
+use crate::app::ports::{AdapterId, Clock, ClockError, StoreError, SubmissionStore};
 use crate::domain::ids::SessionId;
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::prompt::PromptRef;
+use crate::domain::prompt::{PromptRef, Submissions};
 use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 use crate::domain::work::{
-    BrokenWorkMarks, CheckedMark, KeptWorkMark, PromptStamp, StampField, Stamped, Stamps,
-    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
+    BrokenWorkMarks, CheckedMark, KeptWorkMark, PromptStamp, StampFacts, StampField, Stamped,
+    Stamps, Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
 };
 
 /// The ports a work mark is kept through, and the adapter it is kept as.
@@ -220,6 +226,88 @@ pub fn read_marks(store: &dyn WorkStore) -> Result<(WorkMarks, Damaged), ReadMar
 pub fn read_stamps(store: &dyn WorkStore) -> Result<(Stamps, Damaged), StoreError> {
     let (kept, damaged) = store.stamps()?.into_parts();
     Ok((Stamps::new(kept), damaged))
+}
+
+/// Why the facts of work could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadWorkError {
+    /// The prompt submissions or the prompt stamps could not be read.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The work marks could not be read.
+    #[error(transparent)]
+    Marks(#[from] ReadMarksError),
+}
+
+/// Reads what a call's place on the axis of work is decided from: the prompt
+/// submissions and the prompt stamps of the whole ledger, with the files of the
+/// two kinds that could not be read. The work marks are not read, so marks that
+/// are not one chain do not stop the lines of the calls.
+///
+/// # Errors
+///
+/// [`StoreError`]: the submissions or the stamps could not be listed.
+pub fn read_stamp_facts(
+    submissions: &dyn SubmissionStore,
+    work: &dyn WorkStore,
+) -> Result<StampFacts, StoreError> {
+    let (kept, mut damaged) = submissions.submissions()?.into_parts();
+    let (stamps, damaged_stamps) = read_stamps(work)?;
+    for file in damaged_stamps.files() {
+        damaged.push(file.clone());
+    }
+    Ok(StampFacts::new(Submissions::new(kept), stamps, damaged))
+}
+
+/// What a ledger holds about work, read once: the facts a call is placed by
+/// ([`StampFacts`]) and the work marks. Each file that could not be read is
+/// held once: a prompt or stamp file in the stamp facts, a mark file beside the
+/// marks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkFacts {
+    stamped: StampFacts,
+    marks: WorkMarks,
+    mark_damaged: Damaged,
+}
+
+impl WorkFacts {
+    /// The facts a call is placed by; [`StampFacts::work_of`] says where.
+    pub fn stamped(&self) -> &StampFacts {
+        &self.stamped
+    }
+
+    /// The work marks.
+    pub fn marks(&self) -> &WorkMarks {
+        &self.marks
+    }
+
+    /// The prompt files, the stamp files and the work mark files of the whole
+    /// ledger that could not be read: those of `stamped`, then the mark files.
+    pub fn damaged(&self) -> impl Iterator<Item = &DamagedFile> + '_ {
+        self.stamped
+            .damaged()
+            .files()
+            .iter()
+            .chain(self.mark_damaged.files())
+    }
+}
+
+/// Reads what the ledger holds about work: [`read_stamp_facts`], then the marks.
+///
+/// # Errors
+///
+/// [`ReadWorkError`]: a store failed, or the marks of a scope are not one chain.
+pub fn read_work_facts(
+    submissions: &dyn SubmissionStore,
+    work: &dyn WorkStore,
+) -> Result<WorkFacts, ReadWorkError> {
+    let stamped = read_stamp_facts(submissions, work)?;
+    let (marks, mark_damaged) = read_marks(work)?;
+    Ok(WorkFacts {
+        stamped,
+        marks,
+        mark_damaged,
+    })
 }
 
 /// The scope `asked` names: a session as it is, a directory as its worktree.
