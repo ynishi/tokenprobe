@@ -54,7 +54,10 @@
 //! lines: the copy (the lines holding a `tool_use` whose id is the meta file's
 //! `toolUseId`, and every line their parent links reach) and the openings (in a
 //! file that holds a copy, the user lines holding a `tool_result` of that id; in
-//! another, the user lines with no parent that are not a compact summary). The
+//! another, the user lines that are not a compact summary whose parent links
+//! pass only `attachment` lines up to a line with no parent, none at all when
+//! the user line has no parent (ADR-113): a line of another kind on the way, a
+//! parent the file does not hold, or a loop, makes it no opening). The
 //! walk follows `parentUuid` from the call's first line and stops at the first
 //! line, the call's own included, that is, in this order:
 //!
@@ -1241,15 +1244,46 @@ impl FileShape {
                                 .any(|id| id == started_by.as_str())
                         })
                     } else {
-                        // Else, a user line with no parent that is not a compact
-                        // summary.
-                        link.parent == Member::Missing
-                            && link.shape.is_compact_summary != Member::Is(true)
+                        // Else, a user line that is not a compact summary and
+                        // whose parent links pass only attachment lines up to a
+                        // line with no parent (ADR-113).
+                        link.shape.is_compact_summary != Member::Is(true)
+                            && root_through_attachments(link, index)
                     }
             })
             .map(|(uuid, _)| uuid.clone())
             .collect();
         FileShape { copy, openings }
+    }
+}
+
+/// The kind of a line the provider writes beside the run's instructions, that
+/// can stand above the opening instruction (ADR-113).
+const ATTACHMENT: &str = "attachment";
+
+/// Whether the parent links from `link` pass only attachment lines up to a line
+/// with no parent: `link` itself has none, or its parent is an attachment line
+/// for which this holds (ADR-113). A parent the file does not hold, one that is
+/// not text, a line of another kind, or a loop, ends it with no.
+fn root_through_attachments(link: &Link, index: &HashMap<String, Link>) -> bool {
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut parent = &link.parent;
+    loop {
+        let up = match parent {
+            Member::Missing => return true,
+            Member::Wrong => return false,
+            Member::Is(up) => up.as_str(),
+        };
+        if !visited.insert(up) {
+            return false;
+        }
+        let Some(next) = index.get(up) else {
+            return false;
+        };
+        if !matches!(&next.shape.kind, Member::Is(kind) if kind == ATTACHMENT) {
+            return false;
+        }
+        parent = &next.parent;
     }
 }
 
@@ -2290,6 +2324,81 @@ mod tests {
         assert_eq!(
             found.run_starts.first().map(RunStart::by),
             Some(&StartedBy::NotCarried)
+        );
+    }
+
+    /// An attachment line of `uuid` under `parent`.
+    fn attachment(uuid: &str, parent: Option<&str>) -> String {
+        line(
+            "attachment",
+            uuid,
+            parent,
+            json!({ "attachment": { "content": SECRET } }),
+        )
+    }
+
+    /// A user line of `uuid` under `parent`, an instruction carrying no prompt id.
+    fn instruction(uuid: &str, parent: Option<&str>) -> String {
+        line(
+            "user",
+            uuid,
+            parent,
+            json!({ "message": { "content": SECRET } }),
+        )
+    }
+
+    #[test]
+    fn an_opening_under_an_attachment_with_no_parent_is_the_opening() {
+        let lines = vec![
+            attachment("at1", None),
+            instruction("l1", Some("at1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("opening-under-attachment", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn an_opening_under_two_attachments_is_the_opening() {
+        let lines = vec![
+            attachment("at1", None),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("opening-under-two-attachments", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn a_user_line_under_a_line_of_another_kind_is_no_opening() {
+        let lines = vec![
+            line("system", "x1", None, json!({ "subtype": "a-subtype" })),
+            instruction("l1", Some("x1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("user-under-system", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::NoParent))]
+        );
+    }
+
+    #[test]
+    fn a_user_line_under_an_attachment_whose_parent_is_not_in_the_file_is_no_opening() {
+        let lines = vec![
+            attachment("at1", Some("not-in-the-file")),
+            instruction("l1", Some("at1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("attachment-parent-not-in-file", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::ParentNotInFile))]
         );
     }
 

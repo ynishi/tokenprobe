@@ -323,6 +323,11 @@ and this project adheres to
 
 ### Changed
 
+- The opening instruction of a subagent's run whose file holds no copy of the
+  starting tool call is a user line, not a compact summary, whose parent links
+  pass only attachment lines up to a line with no parent (ADR-113). A run whose
+  file begins with attachment lines above its opening instruction was outside
+  any work with `instruction_not_reached`, and is placed through its start.
 - `place_damaged_files` also counts the work mark files that could not be
   read, since whether a tool made one cannot be read (ADR-112); the marks of
   tools are read each file by itself, so a chain of marks that is not one
