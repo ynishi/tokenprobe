@@ -205,6 +205,7 @@ mod tests {
         self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
         OutcomeAccount, OutcomePart, OutcomeState, Presence, RefName, RefTarget, Rule,
     };
+    use crate::domain::placement::Placements;
     use crate::domain::price::{Pricing, TableDate};
     use crate::domain::prompt::Submissions;
     use crate::domain::tie::{RunStarts, ToolCallRecords};
@@ -269,6 +270,7 @@ mod tests {
             ToolCallRecords::default(),
             RunStarts::default(),
             CallInstructions::default(),
+            Placements::default(),
             Damaged::default(),
         )
     }

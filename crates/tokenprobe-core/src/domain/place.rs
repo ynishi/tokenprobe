@@ -14,7 +14,7 @@
 //!                        ─> place_of_tool_call(T, P)
 //!     OpeningNotUnique ─> instruction_opening_not_unique
 //!     MainRun(p)      ─> the main run's tool calls that sent a message to a,
-//!                        whose prompt (R4) is p: one or more ─> place_of_prompt(p)
+//!                        whose prompt is p: one or more ─> place_of_prompt(p)
 //!                        none ─> instruction_not_confirmed
 //!     MainRun(none)   ─> instruction_prompt_not_carried
 //!     OtherRun(b)     ─> instruction_from_run (the sender b)
@@ -23,29 +23,50 @@
 //!                        P = main: its own prompt id, as a call of the main run
 //!                        P = agent b: the same path, as a call of b
 //! place_of_tool_call(T, run R)
-//!   R = main     ─> the hook's tie and the main file's tool use (R4)
+//!   R = main     ─> the hook's tie and the main file's tool use
 //!                   one prompt named ─> place_of_prompt ; two that differ ─> stop
 //!   R = agent b  ─> the tool use of T in b's file ─> the instruction its line
 //!                   answers, followed as a call of b is
 //! a run reached twice ─> run_start_loops
-//! place_of_prompt(prompt) ─> Stamps::work_of
+//! place_of_prompt(prompt) ─> PromptPlace { base: Stamps::work_of, late: current(Prompt) }
+//!
+//! the work placements over the path (ADR-110), in this order:
+//!   current(Call(request id))   Placed ─> LateOf::Call   Broken ─> LateOf::Broken
+//!     Nothing ─> the prompt the path reached: place_of_prompt(P).late()
+//!                  Placed ─> LateOf::Prompt  Broken ─> LateOf::Broken  Nothing ─> LateOf::Nothing
+//!                no prompt reached ─> LateOf::Nothing
+//! work = work_over(base, late.effect())
+//!   none                       ─> base (In { by: Stamp } as the stamp put it)
+//!   Placed: Work(w)            ─> In { work: w, by: Placement(basis) }
+//!           NoWork             ─> PlacedNone(basis)
+//!   Broken                     ─> PlacementBroken(kind of the subject)
 //! ```
 //!
 //! Invariants:
 //!
 //! - This is the one place a prompt, a call or a tool call is placed: the line
-//!   of each call and `report --by work` read [`PlaceFacts::place_of`] (R1).
+//!   of each call and `report --by work` read [`PlaceFacts::place_of`].
+//! - The work placements are read over the path, never in it: the path, the
+//!   stamps and the place without placements ([`CallPlace::base`]) stay as
+//!   they are. A call's own placements come before those of the prompt its
+//!   path reached, and those before the stamp (ADR-110). A placement of a call
+//!   holds wherever its path ended; a call's placements that are not one chain
+//!   put it outside by name, without reading the prompt's or the stamp.
+//! - The placements of a prompt are read by [`PlaceFacts::place_of_prompt`]
+//!   alone, and a placement is turned into a place by one function,
+//!   `work_over`, for a prompt and for a call alike.
+//! - No basis ranks above another, and no time of a placement is read (ADR-110).
 //! - A call of the main run is placed by its own prompt id; a call of a
 //!   subagent's run by the instruction it answers, never by the prompt id it
-//!   carries (R2).
+//!   carries.
 //! - Only equalities of ids are read: no time, no order of lines, no
-//!   neighbouring call (R3). The parent of a nested run is the one its start
-//!   names, never the parent a call's run holds (R7).
+//!   neighbouring call. The parent of a nested run is the one its start
+//!   names, never the parent a call's run holds.
 //! - The prompt of a tool call of the main run is the one its records name;
-//!   records that name different prompts stop the path, and neither is chosen
-//!   (R4). A path that stops says where and why, and falls back to nothing (R5).
-//! - A tool use is read only in the file of the run the path names (R6). A
-//!   record with a dispute stops the path (R13).
+//!   records that name different prompts stop the path, and neither is chosen.
+//!   A path that stops says where and why, and falls back to nothing.
+//! - A tool use is read only in the file of the run the path names. A
+//!   record with a dispute stops the path.
 //!
 //! Nothing here fails: what is not seen or cannot be read is a reason a path
 //! stops.
@@ -58,16 +79,18 @@ use super::instruction::{Answers, CallInstructions, WalkEnd};
 use super::link::sighting::CallKey;
 use super::measured::Measured;
 use super::observation::{Parent, RunRef, SeenPlace};
+use super::placement::{BrokenChain, Current, Late, LateSays, PlacementSubject, Placements};
 use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::tie::{CarriedPrompt, Read, RunStarts, StartedBy, ToolCallRecords};
 use super::uncounted::Damaged;
-use super::work::{CallWork, PromptWork, Stamps};
+use super::work::{CallWork, PlacedBy, PromptWork, Stamps};
 
 /// The facts the place of a prompt, a call or a tool call is decided from: the
 /// prompt submissions and stamps, the records of tool calls, the starts of
-/// subagents' runs and the instructions their calls answer, with every file of
-/// those kinds that could not be read. The work marks are not among them: a
-/// place does not depend on them.
+/// subagents' runs, the instructions their calls answer and the work
+/// placements, with every file of those kinds that could not be read. The work
+/// marks and the work declarations are not among them: a place does not depend
+/// on them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceFacts {
     submissions: Submissions,
@@ -75,6 +98,7 @@ pub struct PlaceFacts {
     records: ToolCallRecords,
     starts: RunStarts,
     instructions: CallInstructions,
+    placements: Placements,
     damaged: Damaged,
 }
 
@@ -87,6 +111,7 @@ impl PlaceFacts {
         records: ToolCallRecords,
         starts: RunStarts,
         instructions: CallInstructions,
+        placements: Placements,
         damaged: Damaged,
     ) -> Self {
         Self {
@@ -95,6 +120,7 @@ impl PlaceFacts {
             records,
             starts,
             instructions,
+            placements,
             damaged,
         }
     }
@@ -119,9 +145,21 @@ impl PlaceFacts {
         &self.damaged
     }
 
-    /// Where `prompt` stands on the axis of work ([`Stamps::work_of`]).
-    pub fn place_of_prompt(&self, prompt: &PromptRef) -> PromptWork<'_> {
-        self.stamps.work_of(prompt, &self.submissions)
+    /// The work placements, one chain for each subject.
+    pub fn placements(&self) -> &Placements {
+        &self.placements
+    }
+
+    /// Where `prompt` stands on the axis of work: by its stamp
+    /// ([`Stamps::work_of`]), and the work placements of the prompt that hold
+    /// over it. This is the one place the placements of a prompt are read.
+    pub fn place_of_prompt(&self, prompt: &PromptRef) -> PromptPlace<'_> {
+        PromptPlace {
+            base: self.stamps.work_of(prompt, &self.submissions),
+            late: self
+                .placements
+                .current(&PlacementSubject::Prompt(prompt.clone())),
+        }
     }
 
     /// Where `call` stands on the axis of work, and the path that put it there.
@@ -131,15 +169,44 @@ impl PlaceFacts {
             RunRef::Main => self.own_prompt(call),
             RunRef::Agent { id, .. } => self.call_of_run(call, id, &mut walk),
         };
-        walk.into_place(end)
+        // The call's own placements come first, wherever its path ended; only
+        // when none holds are the prompt's read (ADR-110).
+        let late = match self
+            .placements
+            .current(&PlacementSubject::Call(call.request_id().clone()))
+        {
+            Current::Placed(late) => LateOf::Call(late),
+            Current::Broken(broken) => LateOf::Broken(broken),
+            Current::Nothing => self.prompt_late(call.session(), &end),
+        };
+        walk.into_place(end, late)
     }
 
     /// Where the tool call `key`, made in `run`, stands on the axis of work, and
-    /// the path that put it there.
+    /// the path that put it there. A placement of a call is of a provider's
+    /// call, never of a tool call: only the prompt's placements are read.
     pub fn place_of_tool_call<'a>(&'a self, key: &'a CallKey, run: &'a SeenPlace) -> CallPlace<'a> {
         let mut walk = Walk::default();
         let end = self.tool_call(key.session(), key.call(), RunAt::of_seen(run), &mut walk);
-        walk.into_place(end)
+        let late = self.prompt_late(key.session(), &end);
+        walk.into_place(end, late)
+    }
+
+    /// What the placements of the prompt `end` reached, in `session`, say
+    /// over it: read through [`PlaceFacts::place_of_prompt`]. Nothing when the
+    /// path reached no prompt.
+    fn prompt_late<'a>(&'a self, session: &SessionId, end: &End<'a>) -> LateOf<'a> {
+        let Some(prompt) = end.prompt() else {
+            return LateOf::Nothing;
+        };
+        match *self
+            .place_of_prompt(&PromptRef::new(session.clone(), prompt.clone()))
+            .late()
+        {
+            Current::Nothing => LateOf::Nothing,
+            Current::Placed(late) => LateOf::Prompt(late),
+            Current::Broken(broken) => LateOf::Broken(broken),
+        }
     }
 
     /// A call placed by its own prompt id, as a call of the main run is.
@@ -147,7 +214,9 @@ impl PlaceFacts {
         match call.prompt() {
             Measured::Present(prompt) => End::OwnPrompt {
                 prompt,
-                work: self.place_of_prompt(&PromptRef::new(call.session().clone(), prompt.clone())),
+                work: self
+                    .place_of_prompt(&PromptRef::new(call.session().clone(), prompt.clone()))
+                    .base(),
             },
             Measured::Absent(_) => End::NoPrompt(OutsidePrompt::of(call.observed_by())),
         }
@@ -248,7 +317,7 @@ impl PlaceFacts {
 
     /// A later instruction of the main run to `agent`, whose line carries
     /// `prompt`: placed by that prompt when a tool call of the main run made in
-    /// it sent a message to `agent` (R15).
+    /// it sent a message to `agent`.
     fn later_instruction<'a>(
         &'a self,
         session: &'a SessionId,
@@ -270,7 +339,9 @@ impl PlaceFacts {
             run: agent,
             prompt,
             by,
-            work: self.place_of_prompt(&PromptRef::new(session.clone(), prompt.clone())),
+            work: self
+                .place_of_prompt(&PromptRef::new(session.clone(), prompt.clone()))
+                .base(),
         }
     }
 
@@ -292,7 +363,8 @@ impl PlaceFacts {
                         from,
                         prompt,
                         work: self
-                            .place_of_prompt(&PromptRef::new(session.clone(), prompt.clone())),
+                            .place_of_prompt(&PromptRef::new(session.clone(), prompt.clone()))
+                            .base(),
                     }),
                     Err(why) => stop(why),
                 };
@@ -315,8 +387,8 @@ impl PlaceFacts {
         }
     }
 
-    /// The prompt a tool call of the main run was made in, by its two records
-    /// (R4), and which of them named it; or why it is not known.
+    /// The prompt a tool call of the main run was made in, by its two records,
+    /// and which of them named it; or why it is not known.
     fn main_tool_call_prompt<'a>(
         &'a self,
         key: &CallKey,
@@ -407,16 +479,120 @@ impl<'a> Walk<'a> {
         self.visited.insert(agent)
     }
 
-    fn into_place(self, end: End<'a>) -> CallPlace<'a> {
+    fn into_place(self, end: End<'a>, late: LateOf<'a>) -> CallPlace<'a> {
         CallPlace {
             steps: self.steps,
             end,
+            late,
+        }
+    }
+}
+
+/// What the work placements say over a place: a placement that holds, or
+/// placements that are not one chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateEffect<'a> {
+    /// This placement holds.
+    Placed(Late<'a>),
+    /// The placements of the subject are not one chain.
+    Broken(&'a BrokenChain),
+}
+
+impl<'a> Current<'a> {
+    /// What the placements of a subject do to its place: none when no
+    /// placement holds.
+    pub fn effect(&self) -> Option<LateEffect<'a>> {
+        match *self {
+            Current::Nothing => None,
+            Current::Placed(late) => Some(LateEffect::Placed(late)),
+            Current::Broken(broken) => Some(LateEffect::Broken(broken)),
+        }
+    }
+}
+
+/// Turns the work placements that hold over a place into the place: the one
+/// place a placement becomes a place, for a prompt and for a call alike
+/// (ADR-110).
+///
+/// With none, the place without placements stays. A placement of a piece of
+/// work puts the subject in it, placed by the placement and its basis; one of
+/// none puts it outside under `placed_none` with its basis; placements that
+/// are not one chain put it outside under `placement_broken`, with the kind of
+/// their subject.
+fn work_over<'a>(base: CallWork<'a>, late: Option<LateEffect<'a>>) -> CallWork<'a> {
+    match late {
+        None => base,
+        Some(LateEffect::Placed(late)) => {
+            let basis = late.placement().basis();
+            match late.says() {
+                LateSays::Work(work) => CallWork::In {
+                    work,
+                    by: PlacedBy::Placement(basis),
+                },
+                LateSays::NoWork => CallWork::PlacedNone(basis),
+            }
+        }
+        Some(LateEffect::Broken(broken)) => CallWork::PlacementBroken(broken.subject().kind()),
+    }
+}
+
+/// Where a prompt stands on the axis of work: by its stamp, and the work
+/// placements of the prompt over it.
+///
+/// It is made by [`PlaceFacts::place_of_prompt`] alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptPlace<'a> {
+    base: PromptWork<'a>,
+    late: Current<'a>,
+}
+
+impl<'a> PromptPlace<'a> {
+    /// The place without placements: what the stamp says.
+    pub fn base(&self) -> PromptWork<'a> {
+        self.base
+    }
+
+    /// What the placements of the prompt say now.
+    pub fn late(&self) -> &Current<'a> {
+        &self.late
+    }
+
+    /// The place of a call whose path reached this prompt and has no placement
+    /// of its own.
+    pub fn work(&self) -> CallWork<'a> {
+        work_over(self.base.as_call_work(), self.late.effect())
+    }
+}
+
+/// Which subject's work placements hold over a call's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateOf<'a> {
+    /// None holds: the call's have none or end in a withdraw, and so do those
+    /// of the prompt its path reached, or the path reached no prompt.
+    Nothing,
+    /// A placement of the call.
+    Call(Late<'a>),
+    /// A placement of the prompt the call's path reached.
+    Prompt(Late<'a>),
+    /// The placements that would decide the place are not one chain: the
+    /// call's, or, when the call has none that holds, the prompt's.
+    Broken(&'a BrokenChain),
+}
+
+impl<'a> LateOf<'a> {
+    /// What these placements do to the place: none when none holds.
+    pub fn effect(&self) -> Option<LateEffect<'a>> {
+        match *self {
+            LateOf::Nothing => None,
+            LateOf::Call(late) | LateOf::Prompt(late) => Some(LateEffect::Placed(late)),
+            LateOf::Broken(broken) => Some(LateEffect::Broken(broken)),
         }
     }
 }
 
 /// Where a call (or a tool call) stands on the axis of work, and through what:
-/// the runs its path went up, and where the path ended.
+/// the runs its path went up, where the path ended, and the work placements
+/// over it.
 ///
 /// It is made by [`PlaceFacts::place_of`] and [`PlaceFacts::place_of_tool_call`]
 /// alone.
@@ -424,6 +600,7 @@ impl<'a> Walk<'a> {
 pub struct CallPlace<'a> {
     steps: Vec<Step<'a>>,
     end: End<'a>,
+    late: LateOf<'a>,
 }
 
 impl<'a> CallPlace<'a> {
@@ -437,28 +614,32 @@ impl<'a> CallPlace<'a> {
         &self.end
     }
 
-    /// The call's part of `report --by work` and the line's `work`.
-    pub fn work(&self) -> CallWork<'a> {
-        let reached = |work: PromptWork<'a>| match work {
-            PromptWork::In(work) => CallWork::In(work),
-            PromptWork::Outside(reason) => CallWork::Outside(reason),
-        };
+    /// The place without placements: where the path and the stamp put the
+    /// call.
+    pub fn base(&self) -> CallWork<'a> {
         match &self.end {
-            End::OwnPrompt { work, .. } | End::Instruction { work, .. } => reached(*work),
-            End::ToolCall(found) => reached(found.work),
+            End::OwnPrompt { work, .. } | End::Instruction { work, .. } => work.as_call_work(),
+            End::ToolCall(found) => found.work.as_call_work(),
             End::NoPrompt(path) => CallWork::NoPrompt(*path),
             End::Stopped(stop) => CallWork::RunStopped(stop.reason()),
         }
     }
 
+    /// The work placements that hold over the place.
+    pub fn late(&self) -> &LateOf<'a> {
+        &self.late
+    }
+
+    /// The call's part of `report --by work` and the line's `work`: the place
+    /// without placements, with the placements that hold over it.
+    pub fn work(&self) -> CallWork<'a> {
+        work_over(self.base(), self.late.effect())
+    }
+
     /// The prompt the call was placed by: its own for the main run, the one
     /// reached for a subagent's; none when the path reached no prompt.
     pub fn prompt(&self) -> Option<&'a PromptId> {
-        match &self.end {
-            End::OwnPrompt { prompt, .. } | End::Instruction { prompt, .. } => Some(*prompt),
-            End::ToolCall(found) => Some(found.prompt),
-            End::NoPrompt(_) | End::Stopped(_) => None,
-        }
+        self.end.prompt()
     }
 
     /// The tool call that started the call's own run: that of the first
@@ -501,12 +682,13 @@ pub enum End<'a> {
     OwnPrompt {
         /// The prompt id.
         prompt: &'a PromptId,
-        /// Where that prompt stands.
+        /// Where that prompt stands by its stamp: the place without
+        /// placements ([`PromptPlace::base`]).
         work: PromptWork<'a>,
     },
     /// A call of the main run that carries no prompt id (ADR-101).
     NoPrompt(OutsidePrompt),
-    /// A tool call of the main run, by its records (R4).
+    /// A tool call of the main run, by its records.
     ToolCall(ToolCallPrompt<'a>),
     /// A later instruction of the main run to `run`, sent by the main run's
     /// tool calls `by`.
@@ -518,11 +700,23 @@ pub enum End<'a> {
         /// The tool calls of the main run, made in that prompt, that sent a
         /// message to `run`: at least one.
         by: Vec<&'a ToolCallId>,
-        /// Where that prompt stands.
+        /// Where that prompt stands by its stamp: the place without
+        /// placements ([`PromptPlace::base`]).
         work: PromptWork<'a>,
     },
     /// The path stopped: where, and why.
     Stopped(Stop<'a>),
+}
+
+impl<'a> End<'a> {
+    /// The prompt the path reached; none when it reached none.
+    fn prompt(&self) -> Option<&'a PromptId> {
+        match self {
+            End::OwnPrompt { prompt, .. } | End::Instruction { prompt, .. } => Some(*prompt),
+            End::ToolCall(found) => Some(found.prompt),
+            End::NoPrompt(_) | End::Stopped(_) => None,
+        }
+    }
 }
 
 /// The tool call of the main run a path ended at, and the prompt its records
@@ -551,7 +745,8 @@ impl<'a> ToolCallPrompt<'a> {
         self.prompt
     }
 
-    /// Where the prompt stands.
+    /// Where the prompt stands by its stamp: the place without placements
+    /// ([`PromptPlace::base`]).
     pub fn work(&self) -> PromptWork<'a> {
         self.work
     }
@@ -775,12 +970,18 @@ mod tests {
     use super::*;
     use crate::domain::call::{Calls, Received};
     use crate::domain::ids::RequestId;
+    use crate::domain::ids::WriterName;
     use crate::domain::kind::EventKind;
     use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::placement::{
+        Basis, ChainBreakage, KeptPlacement, Placement, PlacementContent, PlacementKey,
+        PlacementSays, SubjectKind,
+    };
     use crate::domain::prompt::PromptSubmission;
     use crate::domain::tie::{
         Addressee, Kept, TiedCall, ToolCallTie, ToolUseRun, TranscriptToolUse,
     };
+    use crate::domain::time::Timestamp;
     use crate::domain::work::{OutsideWork, PromptStamp, StampSource, Stamped, WorkId};
 
     fn session() -> SessionId {
@@ -801,6 +1002,36 @@ mod tests {
 
     fn work(text: &str) -> WorkId {
         WorkId::try_from(text).expect("valid")
+    }
+
+    /// The place of a call the stamp put in `work`.
+    fn stamped(work: &WorkId) -> CallWork<'_> {
+        CallWork::In {
+            work,
+            by: PlacedBy::Stamp,
+        }
+    }
+
+    /// The place of a call a placement of `basis` put in `work`.
+    fn placed(work: &WorkId, basis: Basis) -> CallWork<'_> {
+        CallWork::In {
+            work,
+            by: PlacedBy::Placement(basis),
+        }
+    }
+
+    /// The prompt `text` of session s1, as a subject of placements.
+    fn on_prompt(text: &str) -> PlacementSubject {
+        PlacementSubject::Prompt(PromptRef::new(session(), prompt(text)))
+    }
+
+    /// The call `request`, as a subject of placements.
+    fn on_call(request: &str) -> PlacementSubject {
+        PlacementSubject::Call(RequestId::try_from(request).expect("valid"))
+    }
+
+    fn into(text: &str) -> PlacementSays {
+        PlacementSays::Work(work(text))
     }
 
     fn key(text: &str) -> CallKey {
@@ -824,6 +1055,8 @@ mod tests {
         start_disputes: Vec<(SessionId, AgentId)>,
         instructions: Vec<((SessionId, AgentId, RequestId), Answers)>,
         instruction_disputes: Vec<(SessionId, AgentId, RequestId)>,
+        placements: Vec<KeptPlacement>,
+        unread: BTreeSet<PlacementSubject>,
     }
 
     impl Ledger {
@@ -889,6 +1122,46 @@ mod tests {
             self
         }
 
+        /// Puts a placement of `subject` saying `says` with `basis` after the
+        /// last one of its chain. Each is received earlier than the one before
+        /// it, so that only the chain can order them (ADR-110).
+        fn place(mut self, subject: PlacementSubject, says: PlacementSays, basis: Basis) -> Self {
+            let after = self
+                .placements
+                .iter()
+                .rfind(|kept| kept.placement().subject() == &subject)
+                .map(|kept| *kept.key());
+            let number = u8::try_from(self.placements.len() + 1).expect("few placements");
+            // An estimate names its method; the other bases name none.
+            let method = (basis == Basis::Estimate)
+                .then(|| crate::domain::ids::MethodId::try_from("window/1").expect("valid"));
+            let content = PlacementContent::new(
+                subject,
+                says,
+                crate::domain::placement::Grounds::of(basis, method)
+                    .expect("an estimate names its method"),
+                WriterName::try_from("reader").expect("valid"),
+            );
+            self.placements.push(KeptPlacement::new(
+                PlacementKey::from_sha256(&[number; 32]),
+                Placement::new(
+                    content,
+                    after,
+                    None,
+                    None,
+                    Timestamp::from_unix_nanos(1_000 - i64::from(number)),
+                    None,
+                ),
+            ));
+            self
+        }
+
+        /// A file under the name of `subject` could not be read.
+        fn unread(mut self, subject: PlacementSubject) -> Self {
+            self.unread.insert(subject);
+            self
+        }
+
         fn facts(self) -> PlaceFacts {
             let stamps = Stamps::new(self.stamps.iter().map(|(p, w)| {
                 PromptStamp::new(
@@ -908,6 +1181,7 @@ mod tests {
                 ToolCallRecords::new(self.ties, self.tie_disputes, self.uses, self.use_disputes),
                 RunStarts::new(Kept::new(self.starts, self.start_disputes)),
                 CallInstructions::new(Kept::new(self.instructions, self.instruction_disputes)),
+                Placements::new(self.placements, self.unread),
                 Damaged::default(),
             )
         }
@@ -964,7 +1238,7 @@ mod tests {
         let place = facts.place_of(only(&calls));
         assert!(place.steps().is_empty());
         assert!(matches!(place.end(), End::OwnPrompt { .. }));
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert_eq!(place.prompt(), Some(&prompt("p1")));
 
         let none = call("r2", None, None);
@@ -977,7 +1251,7 @@ mod tests {
         assert_eq!(place.prompt(), None);
     }
 
-    /// R2 (b): the call answers its run's opening instruction and carries the
+    /// The call answers its run's opening instruction and carries the
     /// id of a later prompt that sent the run nothing.
     #[test]
     fn a_subagents_call_answering_its_opening_is_in_the_work_of_the_tool_call_that_started_it() {
@@ -989,7 +1263,7 @@ mod tests {
             .facts();
         let calls = call("r1", Some("a"), Some("p2"));
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert_eq!(place.prompt(), Some(&prompt("p1")));
         assert_eq!(place.started_by(), Some(&tool("T")));
         assert_eq!(
@@ -1007,7 +1281,7 @@ mod tests {
         assert_eq!(found.prompt_from(), PromptFrom::Transcript);
     }
 
-    /// R2 (a) and R15: a later instruction of the main run, sent in p2.
+    /// A later instruction of the main run, sent in p2.
     #[test]
     fn a_call_answering_a_later_instruction_is_in_the_work_of_the_prompt_that_sent_it() {
         let base = || {
@@ -1024,7 +1298,7 @@ mod tests {
             .main_use("T2", message_to("a"), carried("p2"))
             .facts();
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("B")));
+        assert_eq!(place.work(), stamped(&work("B")));
         assert!(place.steps().is_empty());
         assert_eq!(place.started_by(), None);
         let End::Instruction {
@@ -1063,7 +1337,7 @@ mod tests {
         );
     }
 
-    /// R3: the place reads ids only; the call's time changes nothing.
+    /// The place reads ids only; the call's time changes nothing.
     #[test]
     fn the_time_of_a_call_does_not_move_it() {
         let facts = starts_main("a", "T")
@@ -1082,7 +1356,7 @@ mod tests {
         assert_eq!(facts.place_of(only(&early)), facts.place_of(only(&late)));
     }
 
-    /// R4: the two records of a tool call of the main run.
+    /// The two records of a tool call of the main run.
     #[test]
     fn a_tool_call_of_the_main_run_takes_the_prompt_its_records_name() {
         let calls = call("r1", Some("a"), Some("p9"));
@@ -1143,7 +1417,7 @@ mod tests {
         );
     }
 
-    /// R5 and R13: a path that stops says where and why, and the prompt id the
+    /// A path that stops says where and why, and the prompt id the
     /// call carries never places it.
     #[test]
     fn a_path_that_stops_says_why_and_falls_back_to_nothing() {
@@ -1260,7 +1534,7 @@ mod tests {
         assert_eq!(reason(looping), RunStop::Start(StartStop::Loops));
     }
 
-    /// R14 on the side of the place: what the reader decided stops the path
+    /// On the side of the place, what the reader decided stops the path
     /// with its own reason, and names the sender of a message.
     #[test]
     fn an_instruction_that_places_nothing_says_which() {
@@ -1304,7 +1578,7 @@ mod tests {
         }
     }
 
-    /// R6: the tool use read is the one in the file of the run the path names,
+    /// The tool use read is the one in the file of the run the path names,
     /// not a copy of it in another run's file.
     #[test]
     fn a_tool_call_is_read_in_the_file_of_its_own_run() {
@@ -1316,13 +1590,10 @@ mod tests {
             .answers("a", "r1", Answers::Opening)
             .facts();
         let calls = call("r1", Some("a"), Some("p2"));
-        assert_eq!(
-            facts.place_of(only(&calls)).work(),
-            CallWork::In(&work("A"))
-        );
+        assert_eq!(facts.place_of(only(&calls)).work(), stamped(&work("A")));
     }
 
-    /// R7: the parent of a nested run is the one its start names, not the one
+    /// The parent of a nested run is the one its start names, not the one
     /// the call's run holds (here main, as an event that carries none gives it).
     #[test]
     fn a_nested_run_follows_its_starts_to_the_main_run() {
@@ -1345,7 +1616,7 @@ mod tests {
             .agent_use("U", "a", Answers::Opening)
             .facts();
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert_eq!(
             place.steps(),
             &[
@@ -1383,12 +1654,12 @@ mod tests {
             .agent_use("U", "a", Answers::MainRun(Some(prompt("p2"))))
             .facts();
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("B")));
+        assert_eq!(place.work(), stamped(&work("B")));
         assert_eq!(place.steps().len(), 1);
         assert!(matches!(place.end(), End::Instruction { .. }));
     }
 
-    /// R16: a response copied into a's file from the run that started a is
+    /// A response copied into a's file from the run that started a is
     /// placed as a call of that run.
     #[test]
     fn a_copied_response_is_placed_as_a_call_of_the_run_that_started_it() {
@@ -1405,7 +1676,7 @@ mod tests {
         let calls = call("r1", Some("a"), Some("p9"));
         let facts = ledger().facts();
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert_eq!(
             place.steps(),
             &[
@@ -1429,11 +1700,11 @@ mod tests {
             .facts();
         let calls = call("r1", Some("a"), Some("p1"));
         let place = facts.place_of(only(&calls));
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert!(matches!(place.end(), End::OwnPrompt { .. }));
     }
 
-    /// R12: a ledger with none of the records of runs places a subagent's call
+    /// A ledger with none of the records of runs places a subagent's call
     /// outside, its start not seen, whatever prompt id it carries.
     #[test]
     fn with_no_records_a_subagents_call_is_outside_its_start_not_seen() {
@@ -1455,7 +1726,7 @@ mod tests {
         let tool_key = key("U");
         let run = SeenPlace::Agent(agent("a"));
         let place = facts.place_of_tool_call(&tool_key, &run);
-        assert_eq!(place.work(), CallWork::In(&work("A")));
+        assert_eq!(place.work(), stamped(&work("A")));
         assert_eq!(place.started_by(), Some(&tool("T")));
 
         let main_key = key("T");
@@ -1490,5 +1761,205 @@ mod tests {
             ("instruction", InstructionStopWord::ALL.len()),
         ]);
         assert_eq!(parts.values().sum::<usize>(), 18);
+    }
+
+    /// ADR-110: the last placement of a chain holds, whatever its basis and
+    /// whenever it was received; a withdraw returns the subject to the place
+    /// without placements, which stays as the base.
+    #[test]
+    fn the_last_placement_of_a_chain_holds_and_a_withdraw_returns_to_the_stamp() {
+        let calls = call("r1", None, Some("p1"));
+        let (a, c) = (work("A"), work("C"));
+        let holds = |ledger: Ledger, wanted: CallWork<'_>, by_prompt: bool| {
+            let facts = ledger.facts();
+            let place = facts.place_of(only(&calls));
+            assert_eq!(place.base(), stamped(&a));
+            assert_eq!(place.prompt(), Some(&prompt("p1")));
+            assert_eq!(place.work(), wanted);
+            assert_eq!(matches!(place.late(), LateOf::Prompt(_)), by_prompt);
+        };
+        let stamped_a = || Ledger::default().stamp("p1", "A");
+
+        holds(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Stated)
+                .place(on_prompt("p1"), into("C"), Basis::Estimate),
+            placed(&c, Basis::Estimate),
+            true,
+        );
+        holds(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Estimate)
+                .place(on_prompt("p1"), into("C"), Basis::Stated),
+            placed(&c, Basis::Stated),
+            true,
+        );
+        holds(
+            stamped_a()
+                .place(on_prompt("p1"), into("B"), Basis::Stated)
+                .place(on_prompt("p1"), PlacementSays::Withdraw, Basis::Stated),
+            stamped(&a),
+            false,
+        );
+        holds(
+            stamped_a().place(on_prompt("p1"), PlacementSays::NoWork, Basis::Test),
+            CallWork::PlacedNone(Basis::Test),
+            true,
+        );
+    }
+
+    /// ADR-110: a call's placement comes before its prompt's, and the prompt's
+    /// before the stamp; a call whose placements are not one chain is outside
+    /// by name, whatever its prompt's say. A prompt and a call read the same
+    /// placement into the same place.
+    #[test]
+    fn a_calls_placement_comes_before_its_prompts_and_both_before_the_stamp() {
+        let calls = calls_of(&[
+            FactSpec::transcript("m-r1", "r1").prompt("p1"),
+            FactSpec::transcript("m-r2", "r2").prompt("p1"),
+        ]);
+        let of = |request: &str| {
+            calls
+                .iter()
+                .find(|call| call.request_id().as_str() == request)
+                .expect("the call")
+        };
+        let stamped_x = || {
+            Ledger::default()
+                .stamp("p1", "X")
+                .place(on_prompt("p1"), into("Y"), Basis::Estimate)
+        };
+
+        let facts = stamped_x()
+            .place(on_call("r1"), into("Z"), Basis::Stated)
+            .facts();
+        let first = facts.place_of(of("r1"));
+        assert_eq!(first.work(), placed(&work("Z"), Basis::Stated));
+        assert!(matches!(first.late(), LateOf::Call(_)));
+        assert_eq!(first.base(), stamped(&work("X")));
+        let second = facts.place_of(of("r2"));
+        assert_eq!(second.work(), placed(&work("Y"), Basis::Estimate));
+        assert!(matches!(second.late(), LateOf::Prompt(_)));
+        assert_eq!(second.base(), stamped(&work("X")));
+        // The prompt's own place and the place of a call with no placement of
+        // its own are one reading of the same placement.
+        let prompt_place = facts.place_of_prompt(&PromptRef::new(session(), prompt("p1")));
+        assert_eq!(prompt_place.work(), second.work());
+        assert_eq!(prompt_place.base(), PromptWork::In(&work("X")));
+
+        let broken = stamped_x()
+            .place(on_call("r1"), into("Z"), Basis::Stated)
+            .unread(on_call("r1"))
+            .facts();
+        let first = broken.place_of(of("r1"));
+        assert_eq!(first.work(), CallWork::PlacementBroken(SubjectKind::Call));
+        let LateOf::Broken(chain) = first.late() else {
+            panic!("expected a broken chain, got {:?}", first.late());
+        };
+        assert_eq!(chain.breakage(), ChainBreakage::Unread);
+        assert_eq!(first.base(), stamped(&work("X")));
+        assert_eq!(
+            broken.place_of(of("r2")).work(),
+            placed(&work("Y"), Basis::Estimate)
+        );
+
+        // A call whose own chain ends in a withdraw reads its prompt's.
+        let withdrawn = stamped_x()
+            .place(on_call("r1"), into("Z"), Basis::Stated)
+            .place(on_call("r1"), PlacementSays::Withdraw, Basis::Stated)
+            .facts();
+        assert_eq!(
+            withdrawn.place_of(of("r1")).work(),
+            placed(&work("Y"), Basis::Estimate)
+        );
+
+        // A prompt whose chain is broken puts every call it reaches outside.
+        let prompt_broken = Ledger::default()
+            .stamp("p1", "X")
+            .unread(on_prompt("p1"))
+            .facts();
+        assert_eq!(
+            prompt_broken.place_of(of("r2")).work(),
+            CallWork::PlacementBroken(SubjectKind::Prompt)
+        );
+        assert_eq!(
+            prompt_broken
+                .place_of_prompt(&PromptRef::new(session(), prompt("p1")))
+                .work(),
+            CallWork::PlacementBroken(SubjectKind::Prompt)
+        );
+    }
+
+    /// ADR-110: a call's placement holds wherever its path ended: on a call whose
+    /// path stopped before a prompt, and on a call with no prompt id. The base
+    /// keeps the reason.
+    #[test]
+    fn a_calls_placement_holds_where_its_path_reached_no_prompt() {
+        let stopped = call("r1", Some("a"), Some("p1"));
+        let facts = Ledger::default()
+            .stamp("p1", "A")
+            .place(on_call("r1"), into("B"), Basis::Estimate)
+            .facts();
+        let place = facts.place_of(only(&stopped));
+        assert_eq!(place.work(), placed(&work("B"), Basis::Estimate));
+        assert_eq!(
+            place.base(),
+            CallWork::RunStopped(RunStop::Start(StartStop::NotSeen))
+        );
+        assert_eq!(place.prompt(), None);
+
+        let none = call("r2", None, None);
+        let facts = Ledger::default()
+            .place(on_call("r2"), PlacementSays::NoWork, Basis::Stated)
+            .facts();
+        let place = facts.place_of(only(&none));
+        assert_eq!(place.work(), CallWork::PlacedNone(Basis::Stated));
+        assert_eq!(
+            place.base(),
+            CallWork::NoPrompt(OutsidePrompt::TranscriptCarriedNone)
+        );
+    }
+
+    /// ADR-110: a prompt's placement reaches, by ids alone, every call whose path
+    /// reaches the prompt: the subagent's call answering its opening, through
+    /// the tool call made in the prompt, the call answering a later
+    /// instruction sent in it, and a tool call placed by the same path.
+    #[test]
+    fn a_prompts_placement_reaches_every_call_its_path_reaches() {
+        let facts = starts_main("a", "T")
+            .stamp("p1", "A")
+            .main_use("T", start_tool(), carried("p1"))
+            .main_use("T2", message_to("a"), carried("p1"))
+            .agent_use("U", "a", Answers::Opening)
+            .answers("a", "r1", Answers::Opening)
+            .answers("a", "r2", Answers::MainRun(Some(prompt("p1"))))
+            .place(on_prompt("p1"), into("B"), Basis::Stated)
+            .facts();
+        let calls = calls_of(&[
+            FactSpec::transcript("m-r1", "r1")
+                .prompt("p9")
+                .run(RunRef::Agent {
+                    id: agent("a"),
+                    parent: Parent::Main,
+                }),
+            FactSpec::transcript("m-r2", "r2")
+                .prompt("p9")
+                .run(RunRef::Agent {
+                    id: agent("a"),
+                    parent: Parent::Main,
+                }),
+        ]);
+        for call in calls.iter() {
+            let place = facts.place_of(call);
+            assert_eq!(place.prompt(), Some(&prompt("p1")));
+            assert_eq!(place.base(), stamped(&work("A")));
+            assert_eq!(place.work(), placed(&work("B"), Basis::Stated));
+        }
+        let tool_key = key("U");
+        let run = SeenPlace::Agent(agent("a"));
+        assert_eq!(
+            facts.place_of_tool_call(&tool_key, &run).work(),
+            placed(&work("B"), Basis::Stated)
+        );
     }
 }

@@ -81,6 +81,10 @@
 //! ids tie
 //!  `-- instruction                 the instruction a call of a subagent's run
 //!                                  answers, read by the transcript import
+//! ids time prompt work
+//!  `-- placement                   the work placements received afterwards, one
+//!                                  chain per prompt or call, their senders'
+//!                                  keys, and the declarations of work
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -150,7 +154,10 @@
 //! ([`work::CheckedMark::of`]), which work a scope has open
 //! ([`work::WorkMarks::open`]), what a prompt is stamped with
 //! ([`work::Stamped::decide`]), the place of each call on the axis of work
-//! ([`work::WorkPlaces::of`]), and which kind of evidence a row asks
+//! ([`work::WorkPlaces::of`]), whether the work placements of a subject are
+//! one chain ([`placement::Placements::new`]) and which placement holds for it
+//! ([`placement::Placements::current`]), where a placement may put a subject
+//! ([`placement::DeclaredWork::placeable`]), and which kind of evidence a row asks
 //! after ([`outcome::Condition::kind`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
@@ -179,6 +186,7 @@ pub mod nonempty;
 pub mod observation;
 pub mod outcome;
 pub mod place;
+pub mod placement;
 pub mod price;
 pub mod prompt;
 pub mod reconcile;

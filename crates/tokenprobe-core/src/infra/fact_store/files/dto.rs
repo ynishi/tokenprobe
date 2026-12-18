@@ -102,11 +102,17 @@ pub(super) enum Kind {
     CallInstructions,
     /// `call_instruction_disputes/v1`.
     CallInstructionDisputes,
+    /// `work_placements/v1`.
+    WorkPlacements,
+    /// `work_placement_keys/v1`.
+    WorkPlacementKeys,
+    /// `work_declarations/v1`.
+    WorkDeclarations,
 }
 
 impl Kind {
     /// Every kind.
-    pub(super) const ALL: [Kind; 18] = [
+    pub(super) const ALL: [Kind; 21] = [
         Kind::Facts,
         Kind::Differing,
         Kind::Unreadable,
@@ -125,6 +131,9 @@ impl Kind {
         Kind::RunStartDisputes,
         Kind::CallInstructions,
         Kind::CallInstructionDisputes,
+        Kind::WorkPlacements,
+        Kind::WorkPlacementKeys,
+        Kind::WorkDeclarations,
     ];
 
     /// The format a ledger is at once a fact of this kind is in it: the number the
@@ -141,7 +150,8 @@ impl Kind {
             // The kinds of format 2 came in one release: a ledger that holds any
             // of them is refused by a build that reads format 1 alone. No release
             // wrote format 2 before the records of tool calls, run starts and
-            // instructions were added to it.
+            // instructions, and the work placements, their keys and the work
+            // declarations, were added to it.
             Kind::Prompts
             | Kind::Stamps
             | Kind::WorkMarks
@@ -152,7 +162,10 @@ impl Kind {
             | Kind::RunStarts
             | Kind::RunStartDisputes
             | Kind::CallInstructions
-            | Kind::CallInstructionDisputes => 2,
+            | Kind::CallInstructionDisputes
+            | Kind::WorkPlacements
+            | Kind::WorkPlacementKeys
+            | Kind::WorkDeclarations => 2,
         }
     }
 }

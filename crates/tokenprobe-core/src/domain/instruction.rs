@@ -22,6 +22,7 @@
 //!   or by the order of lines; this module only holds what the reader decided.
 
 use crate::domain::ids::{AgentId, PromptId, RequestId, SessionId};
+use crate::domain::prompt::PromptRef;
 use crate::domain::tie::{Kept, Read};
 
 /// The instruction a call of a subagent's run answers.
@@ -127,6 +128,26 @@ impl CallInstructions {
     ) -> Read<'_, Answers> {
         self.0
             .read(&(session.clone(), agent.clone(), request.clone()))
+    }
+
+    /// Every prompt a later instruction of the main run names, of the
+    /// instructions with no dispute, each with the session of its call: the
+    /// prompts a route can reach through an instruction. A prompt may come more
+    /// than once.
+    pub fn prompts(&self) -> impl Iterator<Item = PromptRef> + '_ {
+        self.0
+            .undisputed()
+            .filter_map(|((session, _, _), answers)| match answers {
+                Answers::MainRun(Some(prompt)) => {
+                    Some(PromptRef::new(session.clone(), prompt.clone()))
+                }
+                Answers::Opening
+                | Answers::OpeningNotUnique
+                | Answers::MainRun(None)
+                | Answers::OtherRun(_)
+                | Answers::Copied
+                | Answers::NotReached(_) => None,
+            })
     }
 }
 

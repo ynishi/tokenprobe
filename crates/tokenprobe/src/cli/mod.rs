@@ -29,7 +29,9 @@
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ label: --session ID LABEL ─> Ledger::label ─> LabelOutput
 //!                             ├─ work: start ID | continue [ID] | stop ─> Ledger::work_mark ─> WorkOutput
-//!                             │        status ─> Ledger::work_marks ─> WorkStatusOutput
+//!                             │        status ─> Ledger::work_marks, work_declarations ─> WorkStatusOutput
+//!                             │        declare ID ─> Ledger::work_declare ─> WorkDeclareOutput
+//!                             │        place (one | --stdin) ─> Ledger::work_place ─> WorkPlaceOutput | lines
 //!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
 //!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
 //!                             │             Ledger::classes ─> ClassesOutput <────────────┘
@@ -74,7 +76,8 @@
 //!   `classes --sorted` and `outcomes --sorted`, which write their lines as
 //!   `export` does) go to the writer of standard output, so that the lines are
 //!   not formed into one text, and `hook` reads its one input from `input`,
-//!   which is standard input.
+//!   which is standard input, as `work place --stdin` reads its lines there
+//!   (every line checked for its form before the ledger is opened).
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -137,6 +140,7 @@ use args::{Command, ExportFormat, ReportBy};
 use files::Wanted;
 use location::{Location, resolve};
 use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable, WorkSection};
+use tokenprobe::domain::placement::DeclaredWork;
 use tokenprobe::domain::work::WorkPlaces;
 
 /// The exit code of a command that did what it was asked, and whose answer is
@@ -327,6 +331,29 @@ pub(crate) fn run(
                     let (location, ledger) = open_existing(args, environment, platform)?;
                     work::status(args.json, &ledger, location, scope)
                 }
+                work::Asked::Declare(id, label) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::declare(args.json, &ledger, location, id, label, environment)
+                }
+                work::Asked::Place(asked) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::place(args.json, &ledger, location, asked)
+                }
+                work::Asked::PlaceStdin { writer, batch } => {
+                    // Every line is read and checked for its form before the
+                    // ledger is opened.
+                    let lines = work::read_lines(input)?;
+                    let (_, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::place_lines(
+                        &ledger,
+                        tokenprobe::app::work::PlaceAsked {
+                            lines,
+                            writer,
+                            batch,
+                            made_in: work::session_of(environment),
+                        },
+                    )
+                }
             }
         }
         Command::Classes {
@@ -516,9 +543,11 @@ fn report(
             // held, so the facts carry every file of those kinds that could not
             // be read, shown beside the counts.
             let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
-            let places = WorkPlaces::of(read.calls(), facts.placed(), facts.marks());
+            let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+            let places = WorkPlaces::of(read.calls(), facts.placed(), &declared, facts.marks());
             let split = places.split(pricing)?;
-            let section = WorkSection::of(&places, &split, facts.marks(), facts.damaged())?;
+            let ties = places.split_ties(pricing)?;
+            let section = WorkSection::of(&places, &split, &ties, &declared, facts.damaged())?;
             Ok(ReportOutput::by_work(
                 location, session, &totals, unreadable, section,
             )?)

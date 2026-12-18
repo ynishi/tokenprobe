@@ -10,7 +10,7 @@
 //!                (SortedEntry + what Pricing::price made of its call) one line a call
 //!                its `work`: SortedEntry::work, as export writes it
 //! SortedEnd      (how many entries, what could not be read, the       last line
-//!                 prompt and stamp files not read)
+//!                 files a place is decided from not read)
 //! ```
 //!
 //! It writes what the core holds and decides nothing: the place of a call on
@@ -420,7 +420,7 @@ mod tests {
     use tokenprobe::domain::price::TableDate;
     use tokenprobe::domain::prompt::OutsidePrompt;
     use tokenprobe::domain::time::Timestamp;
-    use tokenprobe::domain::work::{CallWork, OutsideWork, WorkId};
+    use tokenprobe::domain::work::{CallWork, OutsideWork, PlacedBy, WorkId};
     use tokenprobe::infra::classes::{rules_of, template};
 
     use super::super::call::{PlacedOutput, WorkPlaceOutput};
@@ -520,9 +520,10 @@ mod tests {
                     value: Some("p1".to_owned()),
                     absent_reason: None,
                 },
-                WorkPlaceOutput::of(CallWork::In(
-                    &WorkId::try_from("issue-151").expect("valid work id"),
-                )),
+                WorkPlaceOutput::of(CallWork::In {
+                    work: &WorkId::try_from("issue-151").expect("valid work id"),
+                    by: PlacedBy::Stamp,
+                }),
                 PlacedOutput::own_prompt("p1"),
             ),
             presence: CallPresence::new(PresenceName::of(
@@ -669,7 +670,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
             ),
             "{text}"
         );
@@ -680,8 +681,8 @@ mod tests {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
             r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
@@ -707,8 +708,8 @@ mod tests {
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","#,
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
             r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
@@ -916,9 +917,10 @@ mod tests {
         // A place no row gave has no row, and is not a kind.
         assert_eq!(classes["class"]["share"], "not_observed");
         assert_eq!(classes["class"]["share_row"], Value::Null);
-        // The work of a line is its part with the id or the reason, and nothing
-        // else: no label, scope, source or path.
-        assert_eq!(names(&classes["work"]), set(["part", "work"]));
+        // The work of a line is its part with the id or the reason, and, in a
+        // group, its tie and what put it there (ADR-110), and nothing else: no
+        // label, scope, source or path.
+        assert_eq!(names(&classes["work"]), set(["part", "work", "tie", "by"]));
         // No member carries a path or the text of a prompt.
         for name in names(&classes)
             .into_iter()
@@ -935,8 +937,11 @@ mod tests {
         let place = |work| serde_json::to_value(WorkPlaceOutput::of(work)).expect("a value");
         let id = WorkId::try_from("issue-151").expect("valid work id");
         assert_eq!(
-            place(CallWork::In(&id)),
-            json!({ "part": "groups", "work": "issue-151" })
+            place(CallWork::In {
+                work: &id,
+                by: PlacedBy::Stamp,
+            }),
+            json!({ "part": "groups", "work": "issue-151", "tie": "record", "by": "stamp" })
         );
         for (reason, word) in [
             (OutsideWork::StampedNone, "stamped_none"),
@@ -964,6 +969,43 @@ mod tests {
             assert_eq!(
                 place(CallWork::NoPrompt(path)),
                 json!({ "part": "no_prompt", "reason": word })
+            );
+        }
+        for (basis, word, tie) in [
+            (
+                tokenprobe::domain::placement::Basis::Estimate,
+                "estimate",
+                "estimate",
+            ),
+            (
+                tokenprobe::domain::placement::Basis::Stated,
+                "stated",
+                "record",
+            ),
+            (tokenprobe::domain::placement::Basis::Test, "test", "record"),
+        ] {
+            assert_eq!(
+                place(CallWork::In {
+                    work: &id,
+                    by: PlacedBy::Placement(basis),
+                }),
+                json!({
+                    "part": "groups", "work": "issue-151", "tie": tie,
+                    "by": "placement", "basis": word
+                })
+            );
+            assert_eq!(
+                place(CallWork::PlacedNone(basis)),
+                json!({ "part": "outside", "reason": "placed_none", "basis": word })
+            );
+        }
+        for (kind, word) in [
+            (tokenprobe::domain::placement::SubjectKind::Call, "call"),
+            (tokenprobe::domain::placement::SubjectKind::Prompt, "prompt"),
+        ] {
+            assert_eq!(
+                place(CallWork::PlacementBroken(kind)),
+                json!({ "part": "outside", "reason": "placement_broken", "subject": word })
             );
         }
     }

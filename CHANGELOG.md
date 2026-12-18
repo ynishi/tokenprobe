@@ -10,6 +10,46 @@ and this project adheres to
 
 ### Added
 
+- `tokenprobe work place` puts a prompt or a call in a piece of work
+  afterwards, or in none, or withdraws what was put (ADR-110): a work
+  placement, a fact received and kept as it is said, named with its basis
+  (`estimate`, with the `--method` that made it; `stated`; `test`), its
+  writer, an optional batch and an optional key, and the time it was received.
+  tokenprobe compares no time: a tool that ties calls to work by their times
+  sends what it computed. A placement changes no stamp and no record of the
+  route; the placements of a subject are one chain, and the last one holds,
+  over the placements of a prompt and over the stamp. One placement is given by
+  options; with `--stdin`, one JSON object a line is a batch, checked as a whole
+  before any line is written, whose output says what each line came to
+  (`kept`, `already`, `refused` with the reason, `not_checked`, `not_written`)
+  and whether it was written in all, in none or in part, with exit code 0 only
+  for all. The same send again under the same key is already kept, another send
+  under that key is refused, and a send that stopped between its key and its
+  placement is written again only if no placement of its subject came in
+  between (`key_chain_moved`), so a tool run again never overwrites what a
+  person stated. Placements that are not one chain stop no command: the calls
+  they would place are outside any work under `placement_broken`.
+- `tokenprobe work declare <ID> [--label <WORD>]` makes a piece of work known
+  without a scope, for placements to name: it opens and closes nothing, gives
+  the work its label and lists it among the work with no call; a continue still
+  names only work a start made known. `tokenprobe work status` shows the
+  label a declaration gave, and its `damaged_files` counts the declaration
+  files that could not be read after the mark files. The work placement, the
+  key of a work placement and the work declaration are three new kinds of fact
+  of the ledger's format 2.
+- The line of each call of `tokenprobe export --format json`,
+  `tokenprobe classes --sorted` and `tokenprobe outcomes --sorted` says how its
+  place was decided: `work` gains `tie` (`record` or `estimate`), `by` (`stamp`
+  or `placement`) and, for a placement, `basis`; a call a placement put in no
+  work is `placed_none` with its basis, and one whose placements are not one
+  chain `placement_broken` with the kind of subject; `placed` gains `late`, the
+  placement that holds (its subject, method, writer, batch, key and the time
+  it was received) or how its chain is broken, with `base`, the place without
+  placements. `place_damaged_files` counts the work placement files that could
+  not be read as well. `tokenprobe report --by work`: `work.outside` gains
+  `placed_none` and `placement_broken`, each with calls, prompts and runs;
+  `work.damaged_files` counts the work placement and work declaration files.
+  No `v` is raised.
 - A call of a subagent's run is placed in the piece of work of the instruction
   it answers (ADR-109): the prompt of the tool call that started its run, or of
   the main run's tool call that sent it a later instruction, found by ids alone.
@@ -194,6 +234,17 @@ and this project adheres to
 
 ### Changed
 
+- `tokenprobe report --by work` writes the calls, figures and findings of each
+  piece of work in two ties that are never added into one figure (ADR-110;
+  REQ-4, REQ-11): `record`, the calls the stamp and the route put in it, or a
+  placement of basis `stated` or `test`, with each of the three apart in `by`;
+  and `estimate`, the calls a placement of basis `estimate` put in it. They
+  were members of the group itself; no member adds the two. A group's
+  `prompts` counts only the prompts its calls' routes reached, and a prompt
+  part of whose calls are placed elsewhere is counted in each part, so prompts
+  are not added up across parts. In text, a group has a block `by record` and
+  a block `by estimate`. The work a declaration made known is listed with the
+  work with no call, and its label is the group's label.
 - Where a call of a subagent's run is placed on the axis of work (ADR-109): it
   is never placed by the prompt id it carries, which is the last prompt of the
   main session when its line was written. A call after the result of a tool,

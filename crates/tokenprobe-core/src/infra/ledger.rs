@@ -106,8 +106,9 @@ use crate::app::ports::{
 };
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
-    Marked, ReadMarksError, ReadWorkError, ScopeAsked, WorkError, WorkFacts, WorkPorts, mark,
-    read_marks, read_place_facts, read_work_facts, scope_of,
+    DeclareError, DeclarePorts, Marked, PlaceAsked, PlaceError, PlaceOutcome, PlacePorts,
+    ReadMarksError, ReadWorkError, ScopeAsked, WorkError, WorkFacts, WorkPorts, declare, mark,
+    place, read_declarations, read_marks, read_place_facts, read_work_facts, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
@@ -118,10 +119,11 @@ use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::Definition;
 use crate::domain::place::PlaceFacts;
+use crate::domain::placement::{WorkDeclaration, WorkDeclarations};
 use crate::domain::price::Pricing;
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
-use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkMarks, WorkScope};
+use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -527,7 +529,52 @@ impl Ledger {
             made_in,
             &WorkPorts {
                 store: &self.files,
+                declarations: &self.files,
                 worktrees: &self.git,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Receives the work placements `asked` makes (ADR-110): one, or the
+    /// lines of a batch, checked as a whole on the calls, the prompts (those
+    /// a route reaches through the records of runs included) and the
+    /// placements of the whole ledger, and written in order. A batch with a
+    /// line refused writes nothing; the outcome says what each line came to.
+    pub fn work_place(&self, asked: PlaceAsked) -> Result<PlaceOutcome, PlaceError> {
+        let calls = self.calls(&Scope::All).map_err(PlaceError::Calls)?;
+        place(
+            asked,
+            &calls,
+            &PlacePorts {
+                placements: &self.files,
+                work: &self.files,
+                submissions: &self.files,
+                records: &self.files,
+                instructions: &self.files,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Keeps the declaration of `work` with `label`, once (ADR-110). `made_in`
+    /// is the session the variable [`SESSION_VARIABLE`] of the caller's
+    /// environment names, if any.
+    pub fn work_declare(
+        &self,
+        work: WorkId,
+        label: Option<WorkLabel>,
+        made_in: Option<SessionId>,
+    ) -> Result<KeepOutcome<WorkDeclaration>, DeclareError> {
+        declare(
+            work,
+            label,
+            made_in,
+            &DeclarePorts {
+                placements: &self.files,
+                work: &self.files,
                 clock: &self.clock,
                 adapter: &self.work_adapter,
             },
@@ -545,29 +592,48 @@ impl Ledger {
         read_marks(&self.files)
     }
 
-    /// What each call's place on the axis of work is decided from: the prompt
-    /// submissions, the prompt stamps, the records of tool calls, the starts of
-    /// subagents' runs and the instructions their calls answer, of every
-    /// session, with the files of those kinds that could not be read (ADR-85).
-    /// The work marks are not read. A ledger of format 1 holds none of them:
-    /// every call of a main run with a prompt id is then outside any work, its
-    /// submission not seen, and every call of a subagent's run is outside, its
-    /// run's start not seen.
-    pub fn place_facts(&self) -> Result<PlaceFacts, StoreError> {
-        read_place_facts(
-            &self.files,
-            &self.files,
-            &self.files,
-            &self.files,
-            &self.files,
-        )
+    /// Every work declaration the ledger holds, with the declaration files that
+    /// could not be read (ADR-85). A declaration that cannot be read is a work
+    /// not declared (ADR-110). A ledger of format 1 holds none.
+    pub fn work_declarations(&self) -> Result<(WorkDeclarations, Damaged), StoreError> {
+        read_declarations(&self.files)
     }
 
-    /// What the ledger holds about work, read once: [`Ledger::place_facts`] and
-    /// the work marks of every session, with the files that could not be read
-    /// (ADR-85). A ledger of format 1 holds none of them.
+    /// What each call's place on the axis of work is decided from: the prompt
+    /// submissions, the prompt stamps, the records of tool calls, the starts of
+    /// subagents' runs, the instructions their calls answer and the work
+    /// placements, of every session, with the files of those kinds that could
+    /// not be read (ADR-85). The work marks and the work declarations are not
+    /// read. The calls of the whole ledger are read here, whatever range the
+    /// caller places, so that a placement file that cannot be read breaks the
+    /// chain of the call or the prompt it is filed under for every command
+    /// alike, a prompt reached only through a route included
+    /// ([`read_place_facts`]). A ledger of format 1 holds none of them: every
+    /// call of a main run with a prompt id is then outside any work, its
+    /// submission not seen, and every call of a subagent's run is outside, its
+    /// run's start not seen.
+    pub fn place_facts(&self) -> Result<PlaceFacts, ReadError> {
+        let calls = self.calls(&Scope::All)?;
+        Ok(read_place_facts(
+            &calls,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+        )?)
+    }
+
+    /// What the ledger holds about work, read once: [`Ledger::place_facts`],
+    /// the work marks of every session and the work declarations, with the
+    /// files that could not be read (ADR-85). A ledger of format 1 holds none
+    /// of them.
     pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
+        let calls = self.calls(&Scope::All).map_err(ReadWorkError::Calls)?;
         read_work_facts(
+            &calls,
+            &self.files,
             &self.files,
             &self.files,
             &self.files,

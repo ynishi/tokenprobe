@@ -15,7 +15,9 @@
 //! calls, run starts and instructions
 //! ([`ToolCallStore`](crate::app::ports::tie::ToolCallStore),
 //! [`RunStartStore`](crate::app::ports::tie::RunStartStore),
-//! [`InstructionStore`](crate::app::ports::tie::InstructionStore)) as well.
+//! [`InstructionStore`](crate::app::ports::tie::InstructionStore)), and the port
+//! of work placements and declarations
+//! ([`PlacementStore`](crate::app::ports::placement::PlacementStore)) as well.
 //!
 //! # Layout
 //!
@@ -50,6 +52,10 @@
 //!   call_instructions/v1/<hh>/<name>.json        the instruction a call answers
 //!   call_instruction_disputes/v1/<hh>/<dispute>.json
 //!                                                a later one of the key that is not equal
+//!   work_placements/v1/<subject>/<key>.json      one work placement of a prompt or a call,
+//!                                                written once
+//!   work_placement_keys/v1/<hh>/<name>.json      the key a sender gave a placement, written once
+//!   work_declarations/v1/<hh>/<name>.json        one declaration of a piece of work, written once
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -67,7 +73,10 @@
 //! name of a prompt submission under [Prompt submissions](#prompt-submissions),
 //! and the names of the records of tool calls, run starts and instructions and
 //! of their disputes under
-//! [Records of tool calls, run starts and instructions](#records-of-tool-calls-run-starts-and-instructions).
+//! [Records of tool calls, run starts and instructions](#records-of-tool-calls-run-starts-and-instructions),
+//! and the names of the work placements, their keys and the work declarations
+//! under
+//! [Work placements, their keys and work declarations](#work-placements-their-keys-and-work-declarations).
 //!
 //! `ledger.json` is the marker of the ledger. It holds the format of the ledger
 //! and nothing else (see [Format](#format) and [Opening](#opening)); a directory
@@ -178,6 +187,12 @@
 //!             walk the records and their disputes ──> read, map and check EVERY
 //!                           file ──> the records by key, the keys disputed, and the
 //!                               damaged files beside; a ledger of format 1 has none
+//! placements() walk work_placements/v1 ──> read, map and check EVERY placement
+//!                           ──> each with its key, and each file that could not be
+//!                               read with the name of its subject's directory
+//! sent_key(key) look at the one name of the key ──> none | not a file | read and check
+//! declarations() walk work_declarations/v1 ──> read, map and check EVERY
+//!                           declaration ──> the declarations, and the damaged files
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -727,6 +742,74 @@
 #![doc = include_str!("../../../../tests/golden/call-instruction-v1.json")]
 #![doc = "```"]
 //!
+//! # Work placements, their keys and work declarations
+//!
+//! A work placement says, afterwards, that a prompt or a call is in a piece of
+//! work, or in none, or withdraws what was put, with the basis it rests on
+//! (`estimate`, `stated` or `test`) and the name its writer gives (ADR-110). A
+//! sender may give a placement a key, whose file is kept apart so that the same
+//! send made again is told from a new one. A work declaration names a piece of
+//! work and its label without a scope. All three are kinds of format 2, and
+//! their rules are the rules of the labels' files, with the names and the
+//! directories made as follows.
+//!
+//! - The name of a subject is the SHA-256 of the text `placement subject`, then
+//!   `prompt`, the session id and the prompt id, or `call` and the request id,
+//!   one to a line. The key of a placement is the SHA-256 of the text `work
+//!   placement`, the name of its subject and the key of the placement it follows
+//!   (or `first`), one to a line. So the placements of a subject are one chain,
+//!   and under one name there is one placement. The file is
+//!   `work_placements/v1/<subject>/<key>.json`: in the directory of its subject,
+//!   not of the first two characters of its name, so that a file that cannot be
+//!   read still says whose it is. The walk has one directory level, as
+//!   `labels/v1` has; a file that cannot be read, or is not under the name of
+//!   what it holds, is returned with the name of its directory.
+//! - The name of a key's file is the SHA-256 of the text `placement key` and the
+//!   key, one to a line; the file is `work_placement_keys/v1/<hh>/<name>.json`.
+//!   It is never walked: it is looked for by its name, and one that cannot be
+//!   read fails the look.
+//! - The name of a declaration is the SHA-256 of the text `work declaration` and
+//!   the work id, one to a line; the file is
+//!   `work_declarations/v1/<hh>/<name>.json`, walked as `labels/v1` is. A piece
+//!   of work has one declaration: a second writer of the name is returned the one
+//!   kept.
+//! - Every member is written, in the order below. One that may be absent is
+//!   `null` when it is, never left out: a file without it is refused. Times are
+//!   data: they are neither names nor compared. No file holds a path or the text
+//!   of a prompt: ids and words only.
+//!
+//! The members, in this order:
+//!
+//! ```text
+//! placement    "v", "adapter",
+//!              "subject"     {"prompt":{"session":"…","prompt":"…"}}
+//!                            | {"call":{"request":"…"}}
+//!              "after"       "<the key it follows>" | null
+//!              "says"        {"work":"…"} | "none" | "withdraw"
+//!              "basis"       "estimate" | "stated" | "test"
+//!              "method"      "…" | null
+//!              "writer"      "…"
+//!              "key"         "…" | null
+//!              "batch"       "…" | null
+//!              "placed_at"   <i64>, when it was received
+//!              "made_in"     "<session id>" | null
+//! key          "v", "adapter", "key", "subject", "says", "basis", "method",
+//!              "writer",     each as in a placement
+//!              "after"       "<the key of the last placement of the subject when the
+//!                            send was checked>" | null
+//! declaration  "v", "adapter", "work",
+//!              "label"       "…" | null
+//!              "declared_at" <i64>
+//!              "made_in"     "<session id>" | null
+//! ```
+//!
+//! A placement of a prompt, received from a reader that estimated it, which
+//! follows another placement of the prompt (here a made-up key):
+//!
+//! ```json
+//! {"v":1,"adapter":{"name":"tokenprobe","version":"0.1.0"},"subject":{"prompt":{"session":"sess_01","prompt":"prompt_01"}},"after":"abab…ab","says":{"work":"issue-12"},"basis":"estimate","method":"window/1","writer":"reader","key":"reader/p1","batch":"b-1","placed_at":1700000000000000000,"made_in":null}
+//! ```
+//!
 //! # Opening
 //!
 //! There are two ways in (ADR-85).
@@ -772,7 +855,8 @@
 //! inputs, the marks, the sightings, the corrections and the labels; the prompt
 //! submissions, the prompt stamps, the work marks, the tool call ties, the
 //! transcript tool uses, the run starts and the call instructions, and the
-//! disputes of the last four, are the second. The highest format among the kinds is the highest
+//! disputes of the last four, and the work placements, their keys and the work
+//! declarations, are the second. The highest format among the kinds is the highest
 //! marker this build reads, worked out from them and written nowhere else.
 //!
 //! ```text
@@ -784,7 +868,8 @@
 //!   2             a fact of the second format was written: a prompt submission,
 //!                 a tie by the hook before a tool call (every call that carries
 //!                 the id of the tool call), or a run start, a tool use or a call
-//!                 instruction by an import
+//!                 instruction by an import, or a work placement, its key or a
+//!                 work declaration
 //!   later         refused: NewerLedger, nothing read or written
 //! ```
 //!
@@ -869,6 +954,8 @@ mod hook;
 mod hook_dto;
 mod label;
 mod label_dto;
+mod placement;
+mod placement_dto;
 mod prompt;
 mod prompt_dto;
 mod tie;

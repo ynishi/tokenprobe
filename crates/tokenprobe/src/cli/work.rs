@@ -12,7 +12,8 @@
 //!     a ledger is refused and nothing is made in it), then to write
 //!     Ledger::work_mark(asked, scope, made_in) ─> Marked ─> WorkOutput
 //!   status: the ledger opened to read
-//!     Ledger::work_scope, Ledger::work_marks ─> WorkStatusOutput
+//!     Ledger::work_scope, Ledger::work_marks, Ledger::work_declarations
+//!       ─> DeclaredWork (the labels) ─> WorkStatusOutput
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -30,19 +31,30 @@
 //! `WorkId`, `WorkLabel` and `Session` for the words given, `NoSession` and
 //! `NoWorkingDir` for a scope that cannot be named, `Work` for what the ledger
 //! did not accept or could not do before it wrote the mark, `WorkRecorded` for a
-//! mark that was written and could not be read back, and `WorkMarks` for marks
-//! that cannot be read: see [`super::error`].
+//! mark that was written and could not be read back, and `WorkMarks` and
+//! `WorkDeclarations` for marks or declarations that cannot be listed: see
+//! [`super::error`].
 
+use std::io::Read;
+
+use serde::Deserialize;
 use tokenprobe::app::ports::hook::WorkingDir;
-use tokenprobe::app::work::ScopeAsked;
-use tokenprobe::domain::ids::SessionId;
+use tokenprobe::app::work::{PlaceAsked, ScopeAsked};
+use tokenprobe::domain::ids::{BatchId, IdError, SessionId, WriterName};
+use tokenprobe::domain::placement::{
+    Basis, DeclaredWork, LineResult, PlacementAsked, PlacementSays, SubjectAsked, Written,
+};
+use tokenprobe::domain::prompt::PromptRef;
 use tokenprobe::domain::work::{WorkAsked, WorkId, WorkLabel};
 use tokenprobe::infra::ledger::Ledger;
+use tokenprobe::infra::wire_names;
 
-use super::args::{ScopeArgs, WorkAction};
+use super::args::{BasisArg, PlaceArgs, ScopeArgs, WorkAction};
 use super::location::{Environment, Location};
-use super::output::{WorkOutput, WorkStatusOutput};
-use super::{CliError, Finished, render};
+use super::output::{
+    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkStatusOutput, place_lines_text,
+};
+use super::{CliError, EXIT_DISAGREE, EXIT_OK, Finished, render};
 
 /// What a `work` command asks, its words checked by the core's constructors.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,10 +63,300 @@ pub(super) enum Asked {
     Mark(WorkAsked, ScopeAsked),
     /// Show this scope.
     Status(ScopeAsked),
+    /// Keep this declaration.
+    Declare(WorkId, Option<WorkLabel>),
+    /// Receive this one placement.
+    Place(PlaceAsked),
+    /// Receive the placements of standard input, sent by this writer in this
+    /// batch.
+    PlaceStdin {
+        /// The name the writer gives.
+        writer: WriterName,
+        /// The batch, when one is named.
+        batch: Option<BatchId>,
+    },
+}
+
+/// Why a line of standard input is not a placement.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LineProblem {
+    /// It is not the JSON object of a placement.
+    #[error("it is not a JSON object of a placement")]
+    Json(#[source] serde_json::Error),
+    /// A value is not an id.
+    #[error("its {0} is not valid")]
+    Word(&'static str, #[source] IdError),
+    /// It names neither a prompt nor a call, or both.
+    #[error("it names neither a prompt nor a call, or both")]
+    Subject,
+    /// Its `says` is not `{"work":ID}`, `"none"` or `"withdraw"`.
+    #[error("its says is not {{\"work\":ID}}, \"none\" or \"withdraw\"")]
+    Says,
+    /// Its `basis` is not `estimate`, `stated` or `test`.
+    #[error("its basis is not estimate, stated or test")]
+    Basis,
+}
+
+/// A line of standard input, as it is written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineDto {
+    prompt: Option<PromptDto>,
+    call: Option<CallDto>,
+    says: SaysDto,
+    basis: String,
+    method: Option<String>,
+    key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptDto {
+    session: String,
+    prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallDto {
+    session: String,
+    request: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum SaysDto {
+    Word(String),
+    Work(WorkDto),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkDto {
+    work: String,
+}
+
+/// The id `text` names, or why it is not one.
+fn id_of<'t, T>(text: &'t str) -> Result<T, IdError>
+where
+    T: TryFrom<&'t str, Error = IdError>,
+{
+    T::try_from(text)
+}
+
+/// The id the option `what` was given, or the error that names the option.
+fn option_id<'t, T>(what: &'static str, text: &'t str) -> Result<T, CliError>
+where
+    T: TryFrom<&'t str, Error = IdError>,
+{
+    id_of(text).map_err(|source| CliError::PlaceWord { what, source })
+}
+
+/// The basis a word of the format names.
+fn basis_named(word: &str) -> Option<Basis> {
+    Basis::ALL
+        .into_iter()
+        .find(|basis| wire_names::placement_basis(*basis) == word)
+}
+
+/// The placement one line of standard input asks for.
+fn line_of(text: &str) -> Result<PlacementAsked, LineProblem> {
+    let line: LineDto = serde_json::from_str(text).map_err(LineProblem::Json)?;
+    let subject = match (&line.prompt, &line.call) {
+        (Some(prompt), None) => SubjectAsked::Prompt(PromptRef::new(
+            id_of(&prompt.session).map_err(|source| LineProblem::Word("session", source))?,
+            id_of(&prompt.prompt).map_err(|source| LineProblem::Word("prompt", source))?,
+        )),
+        (None, Some(call)) => SubjectAsked::Call {
+            session: id_of(&call.session).map_err(|source| LineProblem::Word("session", source))?,
+            request: id_of(&call.request).map_err(|source| LineProblem::Word("request", source))?,
+        },
+        _ => return Err(LineProblem::Subject),
+    };
+    let says = match &line.says {
+        SaysDto::Work(work) => PlacementSays::Work(
+            id_of(&work.work).map_err(|source| LineProblem::Word("work", source))?,
+        ),
+        SaysDto::Word(said) if said == wire_names::placement_says(&PlacementSays::NoWork) => {
+            PlacementSays::NoWork
+        }
+        SaysDto::Word(said) if said == wire_names::placement_says(&PlacementSays::Withdraw) => {
+            PlacementSays::Withdraw
+        }
+        SaysDto::Word(_) => return Err(LineProblem::Says),
+    };
+    Ok(PlacementAsked {
+        subject,
+        says,
+        basis: basis_named(&line.basis).ok_or(LineProblem::Basis)?,
+        method: line
+            .method
+            .as_deref()
+            .map(id_of)
+            .transpose()
+            .map_err(|source| LineProblem::Word("method", source))?,
+        key: line
+            .key
+            .as_deref()
+            .map(id_of)
+            .transpose()
+            .map_err(|source| LineProblem::Word("key", source))?,
+    })
+}
+
+/// The placements of standard input, every line checked before the ledger is
+/// opened: a line that is not a placement stops the command, and nothing is
+/// written.
+pub(super) fn read_lines(input: &mut dyn Read) -> Result<Vec<PlacementAsked>, CliError> {
+    let mut text = String::new();
+    input
+        .read_to_string(&mut text)
+        .map_err(CliError::PlaceInput)?;
+    text.lines()
+        .enumerate()
+        .map(|(number, line)| {
+            line_of(line).map_err(|source| CliError::PlaceLine {
+                line: number.saturating_add(1),
+                source,
+            })
+        })
+        .collect()
+}
+
+/// What the options of `work place` ask, every word checked.
+fn place_of(place: &PlaceArgs, environment: &Environment) -> Result<Asked, CliError> {
+    let writer: WriterName = option_id("--writer", &place.writer)?;
+    let batch: Option<BatchId> = place
+        .batch
+        .as_deref()
+        .map(|text| option_id("--batch", text))
+        .transpose()?;
+    if place.stdin {
+        return Ok(Asked::PlaceStdin { writer, batch });
+    }
+    let session: SessionId = option_id(
+        "--session",
+        place
+            .session
+            .as_deref()
+            .ok_or(CliError::PlaceNeeds("--session"))?,
+    )?;
+    let subject = match (&place.prompt, &place.call) {
+        (Some(prompt), None) => {
+            SubjectAsked::Prompt(PromptRef::new(session, option_id("--prompt", prompt)?))
+        }
+        (None, Some(call)) => SubjectAsked::Call {
+            session,
+            request: option_id("--call", call)?,
+        },
+        _ => return Err(CliError::PlaceNeeds("one of --prompt and --call")),
+    };
+    let says = match (&place.work, place.none, place.withdraw) {
+        (Some(work), false, false) => PlacementSays::Work(option_id("--work", work)?),
+        (None, true, false) => PlacementSays::NoWork,
+        (None, false, true) => PlacementSays::Withdraw,
+        _ => return Err(CliError::PlaceNeeds("one of --work, --none and --withdraw")),
+    };
+    let basis = match place.basis.ok_or(CliError::PlaceNeeds("--basis"))? {
+        BasisArg::Estimate => Basis::Estimate,
+        BasisArg::Stated => Basis::Stated,
+        BasisArg::Test => Basis::Test,
+    };
+    Ok(Asked::Place(PlaceAsked {
+        lines: vec![PlacementAsked {
+            subject,
+            says,
+            basis,
+            method: place
+                .method
+                .as_deref()
+                .map(|text| option_id("--method", text))
+                .transpose()?,
+            key: place
+                .key
+                .as_deref()
+                .map(|text| option_id("--key", text))
+                .transpose()?,
+        }],
+        writer,
+        batch,
+        made_in: session_of(environment),
+    }))
+}
+
+/// Keeps the declaration of `work` in `ledger` and writes what came of it.
+pub(super) fn declare(
+    json: bool,
+    ledger: &Ledger,
+    location: Location,
+    work: WorkId,
+    label: Option<WorkLabel>,
+    environment: &Environment,
+) -> Result<Finished, CliError> {
+    let kept = ledger
+        .work_declare(work, label, session_of(environment))
+        .map_err(|source| {
+            if source.was_written() {
+                CliError::WorkDeclared(source)
+            } else {
+                CliError::WorkDeclare(source)
+            }
+        })?;
+    let output = WorkDeclareOutput::new(location, &kept);
+    render(json, &output, WorkDeclareOutput::text).map(Finished::done)
+}
+
+/// Receives the one placement of `asked` in `ledger` and writes what came of
+/// it: a placement the ledger does not accept is an error, as a mark is.
+pub(super) fn place(
+    json: bool,
+    ledger: &Ledger,
+    location: Location,
+    asked: PlaceAsked,
+) -> Result<Finished, CliError> {
+    let mut outcome = ledger
+        .work_place(asked.clone())
+        .map_err(CliError::WorkPlace)?;
+    if let Some(stop) = outcome.stopped_by.take() {
+        return Err(CliError::PlaceStopped(stop));
+    }
+    let result = outcome.lines.into_iter().next();
+    match result {
+        Some(LineResult::Refused(refused)) => Err(CliError::Placement(refused)),
+        Some(result) => {
+            let output = WorkPlaceOutput::new(location, &asked, &result);
+            render(json, &output, WorkPlaceOutput::text).map(Finished::done)
+        }
+        None => Err(CliError::PlaceNeeds("a placement")),
+    }
+}
+
+/// Receives the placements of standard input in `ledger` and writes, a JSON
+/// line each, what every line came to. The code is 0 only when every line was
+/// kept or already kept; what stopped the writing, if anything did, is a
+/// notice.
+pub(super) fn place_lines(ledger: &Ledger, asked: PlaceAsked) -> Result<Finished, CliError> {
+    let outcome = ledger
+        .work_place(asked.clone())
+        .map_err(CliError::WorkPlace)?;
+    let text = place_lines_text(&asked, &outcome).map_err(CliError::Json)?;
+    Ok(Finished {
+        text,
+        notices: outcome
+            .stopped_by
+            .iter()
+            .map(|stop| super::error::chain(stop))
+            .collect(),
+        code: if outcome.written == Written::All {
+            EXIT_OK
+        } else {
+            EXIT_DISAGREE
+        },
+    })
 }
 
 /// The session the agent's environment names, when it names one that is an id.
-fn session_of(environment: &Environment) -> Option<SessionId> {
+pub(super) fn session_of(environment: &Environment) -> Option<SessionId> {
     environment
         .session_id
         .as_deref()
@@ -105,6 +407,14 @@ pub(super) fn asked_of(action: &WorkAction, environment: &Environment) -> Result
             Ok(Asked::Mark(WorkAsked::Stop, scope_of(scope, environment)?))
         }
         WorkAction::Status { scope } => Ok(Asked::Status(scope_of(scope, environment)?)),
+        WorkAction::Declare { id, label } => Ok(Asked::Declare(
+            work(id)?,
+            label
+                .as_deref()
+                .map(|word| WorkLabel::try_from(word).map_err(CliError::WorkLabel))
+                .transpose()?,
+        )),
+        WorkAction::Place(place) => place_of(place, environment),
     }
 }
 
@@ -141,7 +451,20 @@ pub(super) fn status(
 ) -> Result<Finished, CliError> {
     let scope = ledger.work_scope(scope).map_err(CliError::Work)?;
     let (marks, damaged) = ledger.work_marks().map_err(CliError::WorkMarks)?;
-    let output = WorkStatusOutput::new(location, &scope, &marks, &damaged);
+    // The label of a piece of work is its start's or its declaration's
+    // (ADR-110). A declaration file that cannot be read is a work not
+    // declared, and is counted with the damaged mark files (ADR-85).
+    let (declarations, damaged_declarations) = ledger
+        .work_declarations()
+        .map_err(CliError::WorkDeclarations)?;
+    let declared = DeclaredWork::of(&marks, &declarations);
+    let output = WorkStatusOutput::new(
+        location,
+        &scope,
+        &marks,
+        &declared,
+        damaged.files().iter().chain(damaged_declarations.files()),
+    );
     render(json, &output, WorkStatusOutput::text).map(Finished::done)
 }
 

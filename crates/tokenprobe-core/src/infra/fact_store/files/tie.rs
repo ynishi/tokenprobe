@@ -411,7 +411,7 @@ mod tests {
             assert_eq!(kind.format(), 2, "{kind:?}");
             assert!(Kind::ALL.contains(&kind), "{kind:?}");
         }
-        assert_eq!(Kind::ALL.len(), 18);
+        assert_eq!(Kind::ALL.len(), 21);
         assert_eq!(super::super::dto::KNOWN, 2);
     }
 }

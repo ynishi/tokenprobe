@@ -110,13 +110,32 @@
 //! - `WorkRecorded`: the mark was written, and the marks could not be read again
 //!   to show it; as `LabelRecorded` is for a label. `work status` shows what the
 //!   scope has open.
-//! - `WorkMarks`: the work marks cannot be read (`work status`). `WorkFacts`:
-//!   the prompt submissions, the prompt stamps, the records of runs or the work
-//!   marks cannot be read (`report --by work`). `PlaceFacts`: the prompt
-//!   submissions, the prompt stamps or the records of runs (tool call records,
-//!   run starts, call instructions) cannot be listed (`export --format json`,
-//!   the sorted entries); the work marks are not read for them, so marks that
-//!   are not one chain do not stop them.
+//! - `PlaceWord`, `PlaceNeeds`, `PlaceInput` and `PlaceLine`: what was given
+//!   to `work place` is not a placement (a value that is not an id, a missing
+//!   option, standard input that cannot be read, a line that is not one). Found
+//!   before the ledger is opened; nothing is written.
+//! - `WorkPlace`: what the check of placements reads (the calls, the marks,
+//!   the stamps, the submissions, the placements, the declarations, the keys'
+//!   files) cannot be read, or the clock failed; nothing is written.
+//!   `Placement`: the one placement of `work place` is not accepted (the
+//!   source says why and what to do); nothing is written. `PlaceStopped`: it
+//!   was accepted and could not be written. With --stdin a refused line is no
+//!   error: the output says what each line came to, and the code is 1.
+//! - `WorkDeclare`: the declaration is not recorded (another label, or a store
+//!   or the clock failed). `WorkDeclared`: it was written and cannot be read
+//!   back.
+//! - `WorkMarks`: the work marks cannot be read (`work status`).
+//!   `WorkDeclarations`: the work declarations cannot be listed (`work
+//!   status`); a declaration file that cannot be read is no error, but a
+//!   damaged file the output counts. `WorkFacts`:
+//!   the calls of the whole ledger, the prompt submissions, the prompt stamps,
+//!   the records of runs or the work marks cannot be read (`report --by
+//!   work`). `PlaceFacts`: the calls of the whole ledger, the prompt
+//!   submissions, the prompt stamps, the records of runs (tool call records,
+//!   run starts, call instructions) or the work placements cannot be listed
+//!   (`export --format json`, the sorted entries); the work marks and the work
+//!   declarations are not read for them, so marks that are not one chain do
+//!   not stop them.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
@@ -173,7 +192,12 @@ use tokenprobe::app::measure::ReadMeasureError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
-use tokenprobe::app::work::{ReadMarksError, ReadWorkError, WorkError};
+use tokenprobe::app::work::{
+    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, WorkError,
+};
+use tokenprobe::domain::placement::PlacementRefused;
+
+use super::work::LineProblem;
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
@@ -316,20 +340,69 @@ pub(crate) enum CliError {
     /// The work marks cannot be read from the ledger.
     #[error("the ledger's work marks cannot be read")]
     WorkMarks(#[source] ReadMarksError),
+    /// The work declarations cannot be listed from the ledger (`work status`).
+    #[error("the ledger's work declarations cannot be read")]
+    WorkDeclarations(#[source] StoreError),
+    /// A value given to an option of `work place` is not an id. Found before
+    /// the ledger is opened.
+    #[error("the value given to {what} is not valid")]
+    PlaceWord {
+        /// The option.
+        what: &'static str,
+        /// Why.
+        #[source]
+        source: IdError,
+    },
+    /// `work place` without --stdin lacks what a placement needs.
+    #[error("work place needs {0}, or --stdin")]
+    PlaceNeeds(&'static str),
+    /// Standard input cannot be read (`work place --stdin`).
+    #[error("standard input cannot be read; nothing was written")]
+    PlaceInput(#[source] io::Error),
+    /// A line of standard input is not a placement (`work place --stdin`).
+    /// Found before the ledger is opened; nothing was written.
+    #[error("line {line} of standard input is not a work placement; nothing was written")]
+    PlaceLine {
+        /// The line, counted from 1.
+        line: usize,
+        /// Why.
+        #[source]
+        source: LineProblem,
+    },
+    /// What the check of placements needs cannot be read; nothing was written.
+    #[error("the work placements are not recorded")]
+    WorkPlace(#[source] PlaceError),
+    /// The one placement of `work place` is not accepted; nothing was written.
+    #[error("the work placement is not recorded")]
+    Placement(#[source] PlacementRefused),
+    /// The one placement of `work place` could not be written.
+    #[error("the work placement is not recorded")]
+    PlaceStopped(#[source] PlaceStop),
+    /// The work declaration is not recorded.
+    #[error("the work declaration is not recorded")]
+    WorkDeclare(#[source] DeclareError),
+    /// The work declaration is recorded, and it cannot be read back.
+    #[error(
+        "the work declaration is recorded, but what was recorded cannot be read back; running \
+         the command again with the same label changes nothing"
+    )]
+    WorkDeclared(#[source] DeclareError),
     /// What the ledger holds about work (the prompt submissions, the prompt
     /// stamps, the records of runs and the work marks) cannot be read:
     /// `report --by work`.
     #[error("what the ledger holds about work cannot be read")]
     WorkFacts(#[source] ReadWorkError),
-    /// The prompt submissions, the prompt stamps or the records of runs (the
-    /// tool call records, the run starts, the call instructions), which place
-    /// each call on the axis of work, cannot be listed: `export --format json`
-    /// and the sorted entries. The work marks are not read for them.
+    /// The calls of the whole ledger, the prompt submissions, the prompt
+    /// stamps, the records of runs (the tool call records, the run starts,
+    /// the call instructions) or the work placements, which place each call on
+    /// the axis of work, cannot be listed: `export --format json` and the
+    /// sorted entries. The work marks and the work declarations are not read
+    /// for them.
     #[error(
-        "the ledger's prompt submissions, prompt stamps or records of tool calls, run starts or \
-         call instructions cannot be read"
+        "the ledger's calls, prompt submissions, prompt stamps, records of tool calls, run \
+         starts or call instructions, or work placements cannot be read"
     )]
-    PlaceFacts(#[source] StoreError),
+    PlaceFacts(#[source] ReadError),
     /// The calls of the ledger cannot be classified.
     #[error("the ledger's classes cannot be worked out")]
     Classes(#[source] ReadClassesError),

@@ -115,6 +115,7 @@
 
 pub mod hook;
 pub mod outcome;
+pub mod placement;
 pub mod tie;
 pub mod work;
 

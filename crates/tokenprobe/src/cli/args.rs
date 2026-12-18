@@ -486,6 +486,107 @@ pub(crate) enum WorkAction {
         #[command(flatten)]
         scope: ScopeArgs,
     },
+    /// Make a piece of work known without a scope: it opens and closes nothing,
+    /// gives the work its label, and makes it one `work place` can put prompts
+    /// and calls in. A continue still names only work a start made known.
+    /// Declaring the same work again with the same label changes nothing.
+    Declare {
+        /// The id of the work, with the rules of an id.
+        #[arg(value_name = "ID")]
+        id: String,
+
+        /// A word to show the work with. A work has one label: a declaration
+        /// or a start of the same id with another label is refused.
+        #[arg(long, value_name = "WORD")]
+        label: Option<String>,
+    },
+    /// Put a prompt or a call in a piece of work afterwards, or in none, or
+    /// withdraw what was put: a fact received and kept as it is said, named
+    /// with its basis and its writer, that changes no stamp. tokenprobe
+    /// compares no time: an estimate is made by the sender, which names the
+    /// method. The work must be one a start or `work declare` made known.
+    /// With --stdin, every line of standard input is one placement, checked
+    /// all together before any is written: one refused line writes nothing.
+    /// The output then says, a JSON line each, what every line came to, and
+    /// the code is 0 only when every line was kept or already kept. A send
+    /// without --key (or a line without "key") is a new fact each time it is
+    /// sent, so sending the same input again adds it again; with a key, the
+    /// same send again is already kept.
+    Place(PlaceArgs),
+}
+
+/// The options of `work place`.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub(crate) struct PlaceArgs {
+    /// The name of whoever sends the placements: a tool or a person. Kept with
+    /// each placement.
+    #[arg(long, value_name = "NAME", required = true)]
+    pub(crate) writer: String,
+
+    /// A name for this send, kept with each placement.
+    #[arg(long, value_name = "ID")]
+    pub(crate) batch: Option<String>,
+
+    /// Read the placements from standard input, one JSON object a line, as in
+    /// {"prompt":{"session":"S","prompt":"P"},"says":{"work":"W"},
+    /// "basis":"estimate","method":"M","key":"K"} or
+    /// {"call":{"session":"S","request":"R"},"says":"none","basis":"stated"};
+    /// "says" is {"work":ID}, "none" or "withdraw".
+    #[arg(
+        long,
+        conflicts_with_all = ["key", "session", "prompt", "call", "work", "none", "withdraw", "basis", "method"]
+    )]
+    pub(crate) stdin: bool,
+
+    /// The sender's name for this send: the same send again under the same
+    /// key is already kept, and another under it is refused.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) key: Option<String>,
+
+    /// The session of the prompt or of the call.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: Option<String>,
+
+    /// Place the prompt with this prompt id.
+    #[arg(long, value_name = "ID", conflicts_with = "call")]
+    pub(crate) prompt: Option<String>,
+
+    /// Place the call with this request id.
+    #[arg(long, value_name = "REQUEST_ID")]
+    pub(crate) call: Option<String>,
+
+    /// Put the prompt or the call in this piece of work.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["none", "withdraw"])]
+    pub(crate) work: Option<String>,
+
+    /// Put the prompt or the call in no piece of work.
+    #[arg(long, conflicts_with = "withdraw")]
+    pub(crate) none: bool,
+
+    /// Withdraw what was put: the prompt or the call is back at its place
+    /// without placements.
+    #[arg(long)]
+    pub(crate) withdraw: bool,
+
+    /// What the placement rests on: estimate (made by comparing times; give
+    /// --method), stated (said by a person or an agent), or test.
+    #[arg(long, value_enum, value_name = "BASIS")]
+    pub(crate) basis: Option<BasisArg>,
+
+    /// The id of the method that made an estimate. Required for an estimate.
+    #[arg(long, value_name = "ID")]
+    pub(crate) method: Option<String>,
+}
+
+/// The bases of a placement. The names are the values of `--basis`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum BasisArg {
+    /// Made by comparing times, by the method named.
+    Estimate,
+    /// Said by a person or an agent.
+    Stated,
+    /// Put in to check the tool.
+    Test,
 }
 
 /// The scope a `work` command applies to. Without either option it is the

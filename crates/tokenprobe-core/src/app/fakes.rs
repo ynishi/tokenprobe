@@ -11,6 +11,7 @@ use crate::app::ports::hook::{
     MarkStore, Opened, Repositories, Repository, RepositoryError, RepositoryNow, RepositoryStep,
     SightingRecord, SightingStore, WorkingDir,
 };
+use crate::app::ports::placement::{FoundPlacements, PlacementStore};
 use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
@@ -21,7 +22,7 @@ use crate::app::ports::{
 };
 use crate::domain::classify::AgentName;
 use crate::domain::commit::{Candidate, ShortHash};
-use crate::domain::ids::{ObservationId, RequestId};
+use crate::domain::ids::{ObservationId, RequestId, SendKey};
 use crate::domain::instruction::{CallInstruction, CallInstructions};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
@@ -30,6 +31,10 @@ use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCor
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
+use crate::domain::placement::{
+    CheckedDeclaration, CheckedPlacement, KeptPlacement, PlacementKey, PlacementSubject, SentKey,
+    WorkDeclaration,
+};
 use crate::domain::prompt::PromptSubmission;
 use crate::domain::tie::{
     Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse,
@@ -1456,6 +1461,168 @@ impl InstructionStore for FakeRecordStore {
     }
 }
 
+/// A store of work placements, of their senders' keys and of declarations over
+/// lists. Its every read of the placements finds the files of `unread` it was
+/// given, by the name of their subject's directory.
+#[derive(Default)]
+pub(crate) struct FakePlacementStore {
+    placements: Mutex<Vec<KeptPlacement>>,
+    keys: Mutex<Vec<SentKey>>,
+    declarations: Mutex<Vec<WorkDeclaration>>,
+    /// The placement files every read finds and cannot read.
+    unread: Vec<(String, DamagedFile)>,
+    /// The declaration files every read finds and cannot read.
+    unread_declarations: Vec<DamagedFile>,
+    /// Placements another sender writes between the check and the write: each
+    /// is put in just before a put of a placement of its name (its subject and
+    /// the placement it follows).
+    racing: Mutex<Vec<KeptPlacement>>,
+    /// Keys' files another sender writes between the check and the write: each
+    /// is put in just before a put of a file of its key.
+    racing_keys: Mutex<Vec<SentKey>>,
+}
+
+impl FakePlacementStore {
+    /// This store, in which another sender writes `placements` and the keys'
+    /// files `keys` after a send was checked: each is found under its name
+    /// when the send's own file of that name is put.
+    pub(crate) fn racing(self, placements: Vec<KeptPlacement>, keys: Vec<SentKey>) -> Self {
+        Self {
+            racing: Mutex::new(placements),
+            racing_keys: Mutex::new(keys),
+            ..self
+        }
+    }
+
+    /// This store, whose every read of the declarations also finds the files of
+    /// `unread`, which it cannot read.
+    pub(crate) fn with_unread_declarations(self, unread: Vec<DamagedFile>) -> Self {
+        Self {
+            unread_declarations: unread,
+            ..self
+        }
+    }
+
+    /// A store that holds `kept`, and whose every read finds the placement
+    /// files of `unread`, which it cannot read.
+    pub(crate) fn holding(kept: Vec<KeptPlacement>, unread: Vec<(String, DamagedFile)>) -> Self {
+        Self {
+            placements: Mutex::new(kept),
+            unread,
+            ..Self::default()
+        }
+    }
+
+    /// The placements kept, in the order they were first kept.
+    pub(crate) fn placements_kept(&self) -> Vec<KeptPlacement> {
+        locked(&self.placements).clone()
+    }
+
+    /// The keys' files kept, in the order they were first kept.
+    pub(crate) fn keys_kept(&self) -> Vec<SentKey> {
+        locked(&self.keys).clone()
+    }
+}
+
+impl PlacementStore for FakePlacementStore {
+    fn put_placement(
+        &self,
+        placement: &CheckedPlacement,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptPlacement>, StoreError> {
+        let wanted = placement.placement();
+        let mut kept = locked(&self.placements);
+        let same_name = |held: &KeptPlacement| {
+            held.placement().subject() == wanted.subject()
+                && held.placement().after() == wanted.after()
+        };
+        let mut racing = locked(&self.racing);
+        if let Some(at) = racing.iter().position(same_name) {
+            kept.push(racing.remove(at));
+        }
+        drop(racing);
+        if let Some(held) = kept.iter().find(|held| same_name(held)) {
+            return Ok(PutOutcome::Exists(held.clone()));
+        }
+        // A double holds a few placements; past 255 the keys would repeat.
+        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
+        kept.push(KeptPlacement::new(
+            PlacementKey::from_sha256(&[number; 32]),
+            wanted.clone(),
+        ));
+        Ok(PutOutcome::Created)
+    }
+
+    fn put_sent_key(
+        &self,
+        sent: &SentKey,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<SentKey>, StoreError> {
+        let mut kept = locked(&self.keys);
+        let mut racing = locked(&self.racing_keys);
+        if let Some(at) = racing.iter().position(|held| held.key() == sent.key()) {
+            kept.push(racing.remove(at));
+        }
+        drop(racing);
+        match kept.iter().find(|held| held.key() == sent.key()) {
+            Some(held) => Ok(PutOutcome::Exists(held.clone())),
+            None => {
+                kept.push(sent.clone());
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn sent_key(&self, key: &SendKey) -> Result<Option<SentKey>, StoreError> {
+        Ok(locked(&self.keys)
+            .iter()
+            .find(|held| held.key() == key)
+            .cloned())
+    }
+
+    fn placements(&self) -> Result<FoundPlacements, StoreError> {
+        Ok(FoundPlacements {
+            kept: locked(&self.placements).clone(),
+            unread: self.unread.clone(),
+        })
+    }
+
+    fn subject_name(&self, subject: &PlacementSubject) -> String {
+        match subject {
+            PlacementSubject::Prompt(prompt) => format!(
+                "prompt-{}-{}",
+                prompt.session().as_str(),
+                prompt.prompt().as_str()
+            ),
+            PlacementSubject::Call(request) => format!("call-{}", request.as_str()),
+        }
+    }
+
+    fn put_declaration(
+        &self,
+        declaration: &CheckedDeclaration,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<WorkDeclaration>, StoreError> {
+        let wanted = declaration.declaration();
+        let mut kept = locked(&self.declarations);
+        match kept.iter().find(|held| held.work() == wanted.work()) {
+            Some(held) => Ok(PutOutcome::Exists(held.clone())),
+            None => {
+                kept.push(wanted.clone());
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn declarations(&self) -> Result<Found<WorkDeclaration>, StoreError> {
+        let mut damaged = Damaged::default();
+        for file in &self.unread_declarations {
+            damaged.push(file.clone());
+        }
+        Ok(Found::new(locked(&self.declarations).clone(), damaged))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,5 +1712,79 @@ mod tests {
             records.value().transcript_use(&key, &SeenPlace::Main),
             Read::Kept(&used)
         );
+    }
+
+    #[test]
+    fn the_placement_store_keeps_one_of_a_name_and_finds_its_unread_files() {
+        use crate::domain::ids::WriterName;
+        use crate::domain::placement::{Grounds, Placement, PlacementContent, PlacementSays};
+        use crate::domain::work::WorkId;
+
+        let subject = PlacementSubject::Call(RequestId::try_from("r1").expect("valid"));
+        let content = PlacementContent::new(
+            subject.clone(),
+            PlacementSays::Work(WorkId::try_from("w1").expect("valid")),
+            Grounds::Stated(None),
+            WriterName::try_from("person").expect("valid"),
+        );
+        let placement = Placement::new(
+            content.clone(),
+            None,
+            Some(SendKey::try_from("k1").expect("valid")),
+            None,
+            Timestamp::from_unix_nanos(1),
+            None,
+        );
+        let unread = (
+            "call-r2".to_owned(),
+            DamagedFile::new("work_placements/x.json".to_owned(), "cut short".to_owned()),
+        );
+        let store = FakePlacementStore::holding(Vec::new(), vec![unread.clone()]);
+        let checked = CheckedPlacement::unchecked(placement, None);
+        assert_eq!(
+            store.put_placement(&checked, &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+        let kept = store.placements_kept();
+        let first = kept.first().cloned().expect("one placement");
+        assert_eq!(
+            store.put_placement(&checked, &adapter()).expect("kept"),
+            PutOutcome::Exists(first)
+        );
+        let found = store.placements().expect("read");
+        assert_eq!(found.kept, kept);
+        assert_eq!(found.unread, vec![unread]);
+        assert_eq!(store.subject_name(&subject), "call-r1");
+
+        let key = SendKey::try_from("k1").expect("valid");
+        let sent = SentKey::new(key.clone(), content, None);
+        assert_eq!(store.sent_key(&key).expect("read"), None);
+        assert_eq!(
+            store.put_sent_key(&sent, &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+        assert_eq!(
+            store.put_sent_key(&sent, &adapter()).expect("kept"),
+            PutOutcome::Exists(sent.clone())
+        );
+        assert_eq!(store.sent_key(&key).expect("read"), Some(sent.clone()));
+        assert_eq!(store.keys_kept(), vec![sent]);
+
+        let declaration = WorkDeclaration::new(
+            WorkId::try_from("w1").expect("valid"),
+            None,
+            Timestamp::from_unix_nanos(1),
+            None,
+        );
+        let checked = CheckedDeclaration::unchecked(declaration.clone());
+        assert_eq!(
+            store.put_declaration(&checked, &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+        assert_eq!(
+            store.put_declaration(&checked, &adapter()).expect("kept"),
+            PutOutcome::Exists(declaration.clone())
+        );
+        assert_eq!(store.declarations().expect("read").items(), [declaration]);
     }
 }

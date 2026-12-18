@@ -8,6 +8,7 @@
 //! ```text
 //! &str --TryFrom--> RequestId | MessageId | SessionId | PromptId
 //!                   | AgentId | ModelId | ToolCallId
+//!                   | MethodId | WriterName | BatchId | SendKey
 //!        \--------> IdError
 //!
 //! uuid::Uuid --ObservationId::from_uuid--> ObservationId
@@ -124,6 +125,25 @@ id_newtype!(
     /// The provider's id of one tool call: the hook after the call finds the
     /// mark of the hook before it by this id and the session (ADR-61).
     ToolCallId
+);
+id_newtype!(
+    /// The id of the method that made an estimate a work placement carries:
+    /// a word its sender chooses, with the version of the method in it.
+    MethodId
+);
+id_newtype!(
+    /// The name the writer of a work placement gives itself: a reader, a
+    /// command, a person.
+    WriterName
+);
+id_newtype!(
+    /// The id of a batch of work placements, which its sender names.
+    BatchId
+);
+id_newtype!(
+    /// The key a sender gives one send of a work placement, so that the same
+    /// send made again is told from a new one.
+    SendKey
 );
 
 /// The id a received observation is given, and the only thing that tells two

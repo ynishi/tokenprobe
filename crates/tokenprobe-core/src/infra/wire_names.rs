@@ -41,7 +41,13 @@
 //! seen_without_calls SeenWithoutCalls  work_part        WorkSlot
 //! run_stop           RunStop         place_step         Step
 //! place_end          End             prompt_from        PromptFrom
-//! stopped_at         place::Stop
+//! stopped_at         place::Stop     placement_basis    placement::Basis
+//! placement_subject  SubjectKind     placement_says     PlacementSays
+//! chain_breakage     ChainBreakage   placement_refused  PlacementRefused
+//! line_result        LineResult      written            placement::Written
+//! tie                Tie             placed_by          PlacedBy
+//! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
+//!                                    CallWork::PlacementBroken
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -89,10 +95,14 @@ use crate::domain::outcome::{
 use crate::domain::place::{
     End, InstructionStopWord, PromptFrom, RunStop, StartStop, Step, Stop as PlaceStop, ToolCallStop,
 };
+use crate::domain::placement::{
+    Basis as PlacementBasis, ChainBreakage, LineResult, PlacementRefused, PlacementSays,
+    SubjectKind, Written,
+};
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
 use crate::domain::totals::ScopeCost;
-use crate::domain::work::{OutsideWork, StampSource, WorkSays, WorkScope, WorkSlot};
+use crate::domain::work::{OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot};
 
 /// The name of a kind of finding.
 pub const fn finding(kind: FindingKind) -> &'static str {
@@ -781,7 +791,7 @@ pub const fn place_end(end: &End<'_>) -> &'static str {
 }
 
 /// The name of the records of a tool call of the main run that named its
-/// prompt, as a line's `placed.prompt_from` (R4).
+/// prompt, as a line's `placed.prompt_from`.
 pub const fn prompt_from(from: PromptFrom) -> &'static str {
     match from {
         PromptFrom::Hook => "hook",
@@ -805,9 +815,40 @@ pub const fn stopped_at(stop: &PlaceStop<'_>) -> &'static str {
 /// `work.outside` and `work.no_prompt` of `report --by work`.
 pub const fn work_part(slot: &WorkSlot<'_>) -> &'static str {
     match slot {
-        WorkSlot::In(_) => "groups",
+        WorkSlot::In { .. } => "groups",
         WorkSlot::Outside => "outside",
         WorkSlot::NoPrompt => "no_prompt",
+    }
+}
+
+/// The reason of a call a work placement put in no piece of work
+/// ([`crate::domain::work::CallWork::PlacedNone`]): the `reason` of a line's
+/// `work`, and the member of the part `outside` of `report --by work` that
+/// counts those calls.
+pub const PLACED_NONE: &str = "placed_none";
+
+/// The reason of a call whose place the work placements of a subject would
+/// decide and that are not one chain
+/// ([`crate::domain::work::CallWork::PlacementBroken`]): the `reason` of a
+/// line's `work`, and the member of the part `outside` of `report --by work`
+/// that counts those calls.
+pub const PLACEMENT_BROKEN: &str = "placement_broken";
+
+/// The name of what put a call in a piece of work: `stamp` or `placement`,
+/// the `by` of a line's `work`.
+pub const fn placed_by(by: &PlacedBy) -> &'static str {
+    match by {
+        PlacedBy::Stamp => "stamp",
+        PlacedBy::Placement(_) => "placement",
+    }
+}
+
+/// The name of a part of a group: `record` or `estimate`, the `tie` of a
+/// line's `work` and a member of a group of `report --by work`.
+pub const fn tie(part: Tie) -> &'static str {
+    match part {
+        Tie::Record => "record",
+        Tie::Estimate => "estimate",
     }
 }
 
@@ -834,6 +875,80 @@ pub const fn work_says(says: &WorkSays) -> &'static str {
         WorkSays::Start { .. } => "start",
         WorkSays::Continue { .. } => "continue",
         WorkSays::Stop => "stop",
+    }
+}
+
+/// The name of the basis of a work placement: the word of the member `basis`
+/// of its file, of a line and of the intake.
+pub const fn placement_basis(basis: PlacementBasis) -> &'static str {
+    match basis {
+        PlacementBasis::Estimate => "estimate",
+        PlacementBasis::Stated => "stated",
+        PlacementBasis::Test => "test",
+    }
+}
+
+/// The name of the kind of the subject of a work placement.
+pub const fn placement_subject(kind: SubjectKind) -> &'static str {
+    match kind {
+        SubjectKind::Prompt => "prompt",
+        SubjectKind::Call => "call",
+    }
+}
+
+/// The name of what a work placement says, as a word: `work` for a piece of
+/// work, whose id is written beside it.
+pub const fn placement_says(says: &PlacementSays) -> &'static str {
+    match says {
+        PlacementSays::Work(_) => "work",
+        PlacementSays::NoWork => "none",
+        PlacementSays::Withdraw => "withdraw",
+    }
+}
+
+/// The name of how the work placements of a subject fail to be one chain.
+pub const fn chain_breakage(breakage: ChainBreakage) -> &'static str {
+    match breakage {
+        ChainBreakage::Branch => "branch",
+        ChainBreakage::Unreached => "unreached",
+        ChainBreakage::Unread => "unread",
+    }
+}
+
+/// The name of why a work placement is not accepted: the `reason` of a line of
+/// `work place`.
+pub const fn placement_refused(refused: &PlacementRefused) -> &'static str {
+    match refused {
+        PlacementRefused::UnknownPrompt => "unknown_prompt",
+        PlacementRefused::UnknownCall => "unknown_call",
+        PlacementRefused::CallSessionDiffers { .. } => "call_session_differs",
+        PlacementRefused::Undeclared(_) => "undeclared",
+        PlacementRefused::MethodMissing => "method_missing",
+        PlacementRefused::NothingToWithdraw => "nothing_to_withdraw",
+        PlacementRefused::KeyDiffers(_) => "key_differs",
+        PlacementRefused::KeyChainMoved { .. } => "key_chain_moved",
+        PlacementRefused::ChainBroken(_) => "chain_broken",
+        PlacementRefused::Differs => "differs",
+    }
+}
+
+/// The name of what a line of `work place` came to: the `result` of the line.
+pub const fn line_result(result: &LineResult) -> &'static str {
+    match result {
+        LineResult::Kept => "kept",
+        LineResult::Already => "already",
+        LineResult::Refused(_) => "refused",
+        LineResult::NotChecked => "not_checked",
+        LineResult::NotWritten => "not_written",
+    }
+}
+
+/// The name of how much of a batch of `work place` was written.
+pub const fn written(written: Written) -> &'static str {
+    match written {
+        Written::All => "all",
+        Written::None => "none",
+        Written::Part => "part",
     }
 }
 
@@ -1737,6 +1852,71 @@ mod tests {
                 .split('_')
                 .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
             assert!(in_words, "{entry} is not snake case");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_work_placement_are_distinct_in_each_kind() {
+        use crate::domain::work::WorkId;
+
+        let bases = PlacementBasis::ALL.map(placement_basis);
+        assert_eq!(bases, ["estimate", "stated", "test"]);
+        let subjects = SubjectKind::ALL.map(placement_subject);
+        assert_eq!(subjects, ["prompt", "call"]);
+        let breakages = ChainBreakage::ALL.map(chain_breakage);
+        assert_eq!(breakages, ["branch", "unreached", "unread"]);
+        let says = [
+            PlacementSays::Work(WorkId::try_from("w").expect("valid")),
+            PlacementSays::NoWork,
+            PlacementSays::Withdraw,
+        ];
+        let says: Vec<&str> = says.iter().map(placement_says).collect();
+        assert_eq!(says, ["work", "none", "withdraw"]);
+        for names in [&bases[..], &subjects[..], &breakages[..], &says[..]] {
+            assert!(all_distinct(names), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_the_intake_of_placements_are_distinct_in_each_kind() {
+        use crate::domain::ids::{SendKey, SessionId};
+        use crate::domain::work::WorkId;
+
+        let key = || SendKey::try_from("k").expect("valid");
+        let refused = [
+            PlacementRefused::UnknownPrompt,
+            PlacementRefused::UnknownCall,
+            PlacementRefused::CallSessionDiffers {
+                call_session: SessionId::try_from("s").expect("valid"),
+            },
+            PlacementRefused::Undeclared(WorkId::try_from("w").expect("valid")),
+            PlacementRefused::MethodMissing,
+            PlacementRefused::NothingToWithdraw,
+            PlacementRefused::KeyDiffers(key()),
+            PlacementRefused::KeyChainMoved { key: key() },
+            PlacementRefused::ChainBroken(ChainBreakage::Branch),
+            PlacementRefused::Differs,
+        ];
+        let reasons: Vec<&str> = refused.iter().map(placement_refused).collect();
+        assert!(reasons.contains(&"key_chain_moved"));
+        let results: Vec<&str> = [
+            LineResult::Kept,
+            LineResult::Already,
+            LineResult::Refused(PlacementRefused::Differs),
+            LineResult::NotChecked,
+            LineResult::NotWritten,
+        ]
+        .iter()
+        .map(line_result)
+        .collect();
+        assert_eq!(
+            results,
+            ["kept", "already", "refused", "not_checked", "not_written"]
+        );
+        let amounts = [Written::All, Written::None, Written::Part].map(written);
+        assert_eq!(amounts, ["all", "none", "part"]);
+        for names in [&reasons[..], &results[..], &amounts[..]] {
+            assert!(all_distinct(names), "{names:?}");
         }
     }
 }

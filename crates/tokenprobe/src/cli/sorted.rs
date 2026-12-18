@@ -3,7 +3,8 @@
 //! REQ-26, REQ-35, REQ-39; ADR-88).
 //!
 //! ```text
-//! Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs; no marks)
+//! Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs,
+//!                          work placements; no marks, no declarations)
 //! classes:  ReadClasses ─ account, PlaceFacts ─> SortedEntries::of
 //! outcomes: ReadClassedOutcomes ─ classed, PlaceFacts ─> SortedEntries::of_outcomes
 //!
@@ -12,9 +13,9 @@
 //!   for each entry, in the order of Calls::iter:                               ├─> out, a line each
 //!       Pricing::price(call) ─> SortedEntryLine::of_classes | of_outcomes     │
 //!   SortedEnd (ExactSizeIterator::len, what could not be read,                │
-//!              the prompt and stamp files not read)                          ─┘
+//!              the files a place is decided from not read)                   ─┘
 //!   damaged files ─> a notice on standard error as well
-//!   prompt and stamp files not read ─> a notice of their own
+//!   files a place is decided from not read ─> a notice of their own
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
@@ -40,8 +41,8 @@
 //! # Errors
 //!
 //! Those of `classes` and `outcomes` ([`super::error`]), `PlaceFacts` when the
-//! prompt submissions, the prompt stamps or the records of runs could not be
-//! listed
+//! calls of the whole ledger, the prompt submissions, the prompt stamps, the
+//! records of runs or the work placements could not be listed
 //! ([`tokenprobe::app::ports::StoreError`]; a file of them that cannot be read
 //! is not an error, but `place_damaged_files` and a notice), `Totals` for a sum or a
 //! computed cost that does not fit, and `Write`: a line could not be written;
@@ -78,8 +79,8 @@ pub(super) fn run_classes(
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
-    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let account = read.account();
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let rules = account.rules();
     let entries = SortedEntries::of(account, &facts);
     let count = entries.len();
@@ -112,8 +113,8 @@ pub(super) fn run_outcomes(
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
-    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let classed = read.classed();
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let rules = classed.rules();
     let entries = SortedEntries::of_outcomes(classed, &facts);
     let count = entries.len();

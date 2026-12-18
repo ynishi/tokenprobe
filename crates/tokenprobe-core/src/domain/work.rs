@@ -16,15 +16,19 @@
 //!   prompt ─> stamp ─ work id ─> the work
 //!
 //! PlaceFacts::place_of(call) (domain::place)  the one place a call is placed
-//!                         -> CallWork: In(work) | Outside(reason)
-//!                            | RunStopped(reason) | NoPrompt(path)
+//!                         -> CallWork: In { work, by: Stamp | Placement(basis) }
+//!                            | Outside(reason) | RunStopped(reason) | NoPrompt(path)
+//!                            | PlacedNone(basis) | PlacementBroken(subject kind)
 //!                                                  the line of each call
+//!   PlacedBy::tie         Record | Estimate (only a placement of basis estimate)
 //!
-//! Calls, PlaceFacts, WorkMarks ──> WorkPlaces::of
-//!   split(..)             CallWork::slot: In(work) | Outside | NoPrompt
+//! Calls, PlaceFacts, DeclaredWork, WorkMarks ──> WorkPlaces::of
+//!   split(..)             CallWork::slot: In { work, by } | Outside | NoPrompt
 //!   groups()              each piece of work with a call
 //!   outside_calls()       the calls of prompts in no work, per reason
 //!   run_stopped_calls()   the calls whose route reached no prompt, per reason
+//!   placed_none_*()       the calls a placement put in no work, per basis
+//!   placement_broken_*()  the calls whose placements are not one chain, per subject kind
 //!   no_prompt()           the calls placed as calls of a main run that carry no prompt id
 //!   disagreements(), open_work(), work_without_calls()
 //! ```
@@ -33,8 +37,9 @@
 //! in a scope, and the stamp of a prompt, made when the prompt is submitted,
 //! says which work the prompt is in. A call reaches its work by ids alone: the
 //! prompt its place reaches ([`PlaceFacts::place_of`]) names a stamp, and the
-//! stamp names the work. No time is compared anywhere in this module; the times
-//! it holds are data.
+//! stamp names the work, unless a work placement received afterwards holds for
+//! the call or for that prompt ([`crate::domain::placement`]). No time is
+//! compared anywhere in this module; the times it holds are data.
 //!
 //! Invariants:
 //!
@@ -47,16 +52,24 @@
 //!   source is ranked above another.
 //! - A stamp is never changed: the work open when a prompt was submitted is the
 //!   work of the prompt, whatever was marked later.
-//! - A call is in a piece of work exactly when the prompt its place reaches is
-//!   stamped with the work: its own prompt for a call of the main run, the
-//!   prompt of the instruction it answers for a call of a subagent's run
-//!   ([`PlaceFacts::place_of`]). Every other call is outside every piece of
-//!   work, with its reason, or is a call of a main run with no prompt id: never
-//!   placed by its time, its session or its neighbours, and never left out of
-//!   the sums.
-//! - A piece of work is a group only when it has a call in range. Work with no
-//!   call is named in [`WorkPlaces::work_without_calls`], never a group of
-//!   nothing.
+//! - A call is in the piece of work its place names: the last work placement
+//!   of the call, else the last work placement of the prompt its route
+//!   reaches, else the stamp of that prompt: its own prompt for a call of the
+//!   main run, the prompt of the instruction it answers for a call of a
+//!   subagent's run ([`PlaceFacts::place_of`]). Every other call is outside
+//!   every piece of work, with its reason, or is a call of a main run with no
+//!   prompt id: never placed by its time, its session or its neighbours, and
+//!   never left out of the sums.
+//! - Which basis puts a call in the part `estimate` of a group is
+//!   [`PlacedBy::tie`] alone: a placement of basis estimate. Every other call
+//!   of a group is in the part `record`.
+//! - A piece of work is a group only when it has a call in range. Work a start
+//!   or a work declaration made known with no call is named in
+//!   [`WorkPlaces::work_without_calls`], never a group of nothing.
+//! - The prompts of the parts are not added up: the calls of one prompt can be
+//!   placed apart by the placements of the calls, so one prompt can be among
+//!   the prompts of several groups and of the part outside. A call whose route
+//!   reaches no prompt adds no prompt; outside, it is counted by its run.
 //!
 //! # Errors
 //!
@@ -80,6 +93,7 @@ use super::label::Breakage;
 use super::measured::Measured;
 use super::observation::{RunRef, SeenPlace};
 use super::place::{PlaceFacts, RunStop};
+use super::placement::{Basis, DeclaredWork, SubjectKind, WorkDeclarations};
 use super::price::Pricing;
 use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::time::Timestamp;
@@ -515,6 +529,22 @@ pub enum WorkRefused {
         /// The label the start gave.
         wanted: WorkLabel,
     },
+    /// A declaration of work a start or a declaration made known with another
+    /// label, or with none where it has one (or one where it has none).
+    #[error(
+        "the work {} is declared with the label {}, not {}; declare it with the label it has",
+        .work.as_str(),
+        .kept.as_ref().map_or("(none)", WorkLabel::as_str),
+        .wanted.as_ref().map_or("(none)", WorkLabel::as_str)
+    )]
+    DeclarationLabelDiffers {
+        /// The work.
+        work: WorkId,
+        /// The label it has.
+        kept: Option<WorkLabel>,
+        /// The label the declaration gave.
+        wanted: Option<WorkLabel>,
+    },
     /// Another command marked the scope after the same mark at the same time,
     /// and said something else.
     #[error(
@@ -538,7 +568,10 @@ impl CheckedMark {
     ///
     /// One work is open per scope. A start closes the work that was open; a
     /// start or a continue of the work already open is accepted and changes
-    /// nothing but the chain.
+    /// nothing but the chain. The label a start gives is checked against the
+    /// one a start or a declaration gave ([`DeclaredWork::label_of`]); whether a
+    /// continue may name the work is read from the starts alone
+    /// ([`WorkMarks::declared`]).
     ///
     /// # Errors
     ///
@@ -549,11 +582,13 @@ impl CheckedMark {
         made_in: Option<SessionId>,
         made_at: Timestamp,
         marks: &WorkMarks,
+        declarations: &WorkDeclarations,
     ) -> Result<CheckedMark, WorkRefused> {
         let open = marks.open(&scope).cloned();
+        let declared = DeclaredWork::of(marks, declarations);
         let says = match asked {
             WorkAsked::Start { work, label } => {
-                if let (Some(wanted), Some(kept)) = (&label, marks.label_of(&work))
+                if let (Some(wanted), Some(kept)) = (&label, declared.label_of(&work))
                     && wanted != kept
                 {
                     return Err(WorkRefused::LabelDiffers {
@@ -881,6 +916,11 @@ impl Stamps {
         self.0.get(prompt)
     }
 
+    /// The prompts a readable stamp names, in the order of their names.
+    pub fn prompts(&self) -> impl Iterator<Item = &PromptRef> {
+        self.0.keys()
+    }
+
     /// Where `prompt` stands on the axis of work: in the work its stamp names,
     /// or in none, with the reason. `submissions` tells a prompt whose stamp is
     /// missing from one no hook ran for.
@@ -899,7 +939,8 @@ impl Stamps {
     }
 }
 
-/// Where a prompt stands on the axis of work.
+/// Where a prompt stands on the axis of work by its stamp, without the work
+/// placements: the place without placements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptWork<'a> {
     /// Its stamp names this work.
@@ -908,11 +949,32 @@ pub enum PromptWork<'a> {
     Outside(OutsideWork),
 }
 
+impl<'a> PromptWork<'a> {
+    /// The place of a call whose route reached a prompt that stands here, with
+    /// no placement over it: in the stamp's work, placed by the stamp, or
+    /// outside with the prompt's reason.
+    pub fn as_call_work(self) -> CallWork<'a> {
+        match self {
+            PromptWork::In(work) => CallWork::In {
+                work,
+                by: PlacedBy::Stamp,
+            },
+            PromptWork::Outside(reason) => CallWork::Outside(reason),
+        }
+    }
+}
+
 /// Where one call stands on the axis of work: what its line says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallWork<'a> {
-    /// The prompt its place reached is stamped with this work.
-    In(&'a WorkId),
+    /// In this piece of work, placed by `by`: the stamp of the prompt its
+    /// route reached, or a work placement.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// What put the call there.
+        by: PlacedBy,
+    },
     /// The prompt its place reached is in no piece of work, for this reason.
     Outside(OutsideWork),
     /// The path of a call of a subagent's run stopped before a prompt, for
@@ -921,17 +983,65 @@ pub enum CallWork<'a> {
     /// A call of the main run that carries no prompt id, so its work is not
     /// observed; the path that carried none (ADR-101).
     NoPrompt(OutsidePrompt),
+    /// A work placement of this basis put the call, or the prompt its route
+    /// reached, in no piece of work.
+    PlacedNone(Basis),
+    /// The work placements that would decide the place, those of a subject of
+    /// this kind, are not one chain, so the place is not known: outside, by
+    /// name (ADR-108: nothing stops for it).
+    PlacementBroken(SubjectKind),
 }
 
 impl<'a> CallWork<'a> {
     /// The part of `report --by work` this place is summed in.
     pub fn slot(self) -> WorkSlot<'a> {
         match self {
-            CallWork::In(work) => WorkSlot::In(work),
-            CallWork::Outside(_) | CallWork::RunStopped(_) => WorkSlot::Outside,
+            CallWork::In { work, by } => WorkSlot::In { work, by },
+            CallWork::Outside(_)
+            | CallWork::RunStopped(_)
+            | CallWork::PlacedNone(_)
+            | CallWork::PlacementBroken(_) => WorkSlot::Outside,
             CallWork::NoPrompt(_) => WorkSlot::NoPrompt,
         }
     }
+}
+
+/// What put a call in a piece of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlacedBy {
+    /// The stamp of the prompt its route reached (ADR-106, ADR-109).
+    Stamp,
+    /// A work placement of this basis, of the call or of that prompt.
+    Placement(Basis),
+}
+
+impl PlacedBy {
+    /// The part of a group the call is summed in: `estimate` exactly when a
+    /// placement of basis estimate put it there, `record` otherwise (REQ-4,
+    /// REQ-11). This is the one place that says which basis is an estimate's
+    /// part.
+    pub fn tie(&self) -> Tie {
+        match self {
+            PlacedBy::Placement(Basis::Estimate) => Tie::Estimate,
+            PlacedBy::Stamp | PlacedBy::Placement(Basis::Stated | Basis::Test) => Tie::Record,
+        }
+    }
+}
+
+/// A part of a group: the calls tied to the work by record, or by estimate.
+/// The two are never added into one figure (REQ-4, REQ-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tie {
+    /// By the stamp and the route, or by a placement its sender states or puts
+    /// in to check the tool.
+    Record,
+    /// By a placement its sender made by comparing times.
+    Estimate,
+}
+
+impl Tie {
+    /// Every tie, in the order of the type.
+    pub const ALL: [Tie; 2] = [Tie::Record, Tie::Estimate];
 }
 
 /// Why a call that carries a prompt id is in no piece of work.
@@ -962,17 +1072,57 @@ impl OutsideWork {
 }
 
 /// A call's key in [`Totals::split_calls`], which [`WorkPlaces::split`] asks
-/// for: one part for each piece of work, one for the calls of prompts in no
-/// work, and one for the calls that carry no prompt id.
+/// for: one part for each piece of work and what put the call there, one for
+/// the calls in no work, and one for the calls that carry no prompt id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WorkSlot<'a> {
-    /// The call's prompt is stamped with this work.
-    In(&'a WorkId),
-    /// The prompt the call's place reached is in no piece of work, or its path
-    /// reached no prompt.
+    /// The call is in this work, put there by `by`.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// What put the call there.
+        by: PlacedBy,
+    },
+    /// The prompt the call's place reached is in no piece of work, its path
+    /// reached no prompt, a placement put it in none, or its placements are
+    /// not one chain.
     Outside,
     /// A call of the main run that carries no prompt id, so its prompt is not
     /// known.
+    NoPrompt,
+}
+
+impl<'a> WorkSlot<'a> {
+    /// The part of [`WorkPlaces::split_ties`] this slot is summed in: the
+    /// tie of what put the call in its work ([`PlacedBy::tie`]), or the same
+    /// part outside.
+    pub fn tie_slot(self) -> TieSlot<'a> {
+        match self {
+            WorkSlot::In { work, by } => TieSlot::In {
+                work,
+                tie: by.tie(),
+            },
+            WorkSlot::Outside => TieSlot::Outside,
+            WorkSlot::NoPrompt => TieSlot::NoPrompt,
+        }
+    }
+}
+
+/// A call's key in [`WorkPlaces::split_ties`]: one part for each piece of work
+/// and tie, one for the calls in no work, and one for the calls that carry no
+/// prompt id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TieSlot<'a> {
+    /// The call is in this work, tied to it by `tie`.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// The part of the group.
+        tie: Tie,
+    },
+    /// As [`WorkSlot::Outside`].
+    Outside,
+    /// As [`WorkSlot::NoPrompt`].
     NoPrompt,
 }
 
@@ -992,13 +1142,17 @@ impl WorkGroup {
         &self.work
     }
 
-    /// The word it is shown with, when a start gave one.
+    /// The word it is shown with, when its start or its declaration gave one
+    /// ([`DeclaredWork::label_of`]).
     pub fn label(&self) -> Option<&WorkLabel> {
         self.label.as_ref()
     }
 
-    /// The prompts stamped with it that a call in range was placed by
-    /// ([`CallPlace::prompt`](crate::domain::place::CallPlace::prompt)).
+    /// The prompts reached by the routes of its calls in range
+    /// ([`CallPlace::prompt`](crate::domain::place::CallPlace::prompt)). A
+    /// call whose route reached no prompt adds none; a prompt part of whose
+    /// calls are placed elsewhere is among the prompts of each part it has a
+    /// call in, so the prompts of groups are not added up.
     pub fn prompts(&self) -> &BTreeSet<PromptRef> {
         &self.prompts
     }
@@ -1051,24 +1205,109 @@ pub struct WorkPlaces<'c> {
     outside_prompts: BTreeMap<OutsideWork, u64>,
     run_stopped_calls: BTreeMap<RunStop, u64>,
     run_stopped_runs: BTreeMap<RunStop, u64>,
+    placed_none: LateCounts<Basis>,
+    placement_broken: LateCounts<SubjectKind>,
     no_prompt: u64,
     disagreements: Vec<DisagreedPrompt>,
     open_work: Vec<(WorkScope, WorkId)>,
     work_without_calls: Vec<WorkId>,
 }
 
+/// The calls a work placement put outside, counted per key (a basis, or the
+/// kind of a subject): every call, the prompts their routes reached, and the
+/// runs of the calls whose routes reached no prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LateCounts<K> {
+    calls: BTreeMap<K, u64>,
+    prompts: BTreeMap<K, u64>,
+    runs: BTreeMap<K, u64>,
+}
+
+/// A run, named by its session and its agent id, never by its parent.
+type RunName<'r> = (&'r SessionId, SeenPlace);
+
+/// The run of `call`: `main`, or its agent id, in its session.
+fn run_name(call: &Call) -> RunName<'_> {
+    let run = match call.run() {
+        RunRef::Main => SeenPlace::Main,
+        RunRef::Agent { id, .. } => SeenPlace::Agent(id.clone()),
+    };
+    (call.session(), run)
+}
+
+/// The calls counted outside under one key, and the prompts and runs they
+/// were counted by, before the sets are counted.
+struct Tally<'r> {
+    calls: u64,
+    prompts: BTreeSet<PromptRef>,
+    runs: BTreeSet<RunName<'r>>,
+}
+
+impl<'r> Tally<'r> {
+    fn new() -> Self {
+        Self {
+            calls: 0,
+            prompts: BTreeSet::new(),
+            runs: BTreeSet::new(),
+        }
+    }
+
+    /// Counts `call`: by the prompt its route reached, or else by its run.
+    fn count(&mut self, call: &'r Call, reached: Option<PromptRef>) {
+        self.calls = self.calls.saturating_add(1);
+        match reached {
+            Some(prompt) => {
+                self.prompts.insert(prompt);
+            }
+            None => {
+                self.runs.insert(run_name(call));
+            }
+        }
+    }
+}
+
+impl<K: Ord + Copy> LateCounts<K> {
+    /// The counts of `tallies`, one for each key of `all`, 0 included.
+    fn of(all: &[K], tallies: &BTreeMap<K, Tally<'_>>) -> Self {
+        let count_of = |set_len: usize| u64::try_from(set_len).unwrap_or(u64::MAX);
+        let mut counts = Self {
+            calls: BTreeMap::new(),
+            prompts: BTreeMap::new(),
+            runs: BTreeMap::new(),
+        };
+        for key in all {
+            let (calls, prompts, runs) = tallies.get(key).map_or((0, 0, 0), |tally| {
+                (
+                    tally.calls,
+                    count_of(tally.prompts.len()),
+                    count_of(tally.runs.len()),
+                )
+            });
+            counts.calls.insert(*key, calls);
+            counts.prompts.insert(*key, prompts);
+            counts.runs.insert(*key, runs);
+        }
+        counts
+    }
+}
+
 impl<'c> WorkPlaces<'c> {
-    /// Puts each call of `calls` in the work of the prompt its place reaches,
-    /// or outside every piece of work with its reason, or among the calls of a
-    /// main run with no prompt id. The result holds `calls`, which
-    /// [`WorkPlaces::split`] sums.
+    /// Puts each call of `calls` in the work its place names, or outside every
+    /// piece of work with its reason, or among the calls of a main run with no
+    /// prompt id. The result holds `calls`, which [`WorkPlaces::split`] sums.
     ///
-    /// `facts` and `marks` are the ledger's. A stamp is found by the session and
-    /// the prompt id the place reached together, so a stamp of another session
-    /// is never read for it. The place of each call is the one
-    /// [`PlaceFacts::place_of`] says; the marks give only the labels, what is
-    /// open and the work with no call.
-    pub fn of(calls: &'c Calls, facts: &'c PlaceFacts, marks: &WorkMarks) -> WorkPlaces<'c> {
+    /// `facts`, `declared` and `marks` are the ledger's. A stamp is found by
+    /// the session and the prompt id the place reached together, so a stamp of
+    /// another session is never read for it. The place of each call is the one
+    /// [`PlaceFacts::place_of`] says; `declared` gives only the labels and the
+    /// work with no call (a start's or a declaration's), and `marks` what is
+    /// open.
+    pub fn of(
+        calls: &'c Calls,
+        facts: &'c PlaceFacts,
+        declared: &DeclaredWork<'_>,
+        marks: &WorkMarks,
+    ) -> WorkPlaces<'c> {
         let stamps = facts.stamps();
         let open: BTreeSet<&WorkId> = marks.open_now().into_iter().map(|(_, work)| work).collect();
         let mut placed: Vec<(&'c Call, WorkSlot<'c>)> = Vec::new();
@@ -1077,12 +1316,12 @@ impl<'c> WorkPlaces<'c> {
             .into_iter()
             .map(|reason| (reason, (0, BTreeSet::new())))
             .collect();
-        /// A run is named by its session and its agent id, never by its parent.
-        type RunName<'r> = (&'r SessionId, SeenPlace);
         let mut stopped: BTreeMap<RunStop, (u64, BTreeSet<RunName<'c>>)> = RunStop::ALL
             .into_iter()
             .map(|reason| (reason, (0, BTreeSet::new())))
             .collect();
+        let mut placed_none: BTreeMap<Basis, Tally<'c>> = BTreeMap::new();
+        let mut placement_broken: BTreeMap<SubjectKind, Tally<'c>> = BTreeMap::new();
         let mut disagreements: BTreeMap<PromptRef, Disagreement> = BTreeMap::new();
         let mut no_prompt = 0_u64;
         for call in calls.iter() {
@@ -1094,10 +1333,10 @@ impl<'c> WorkPlaces<'c> {
                 .prompt()
                 .map(|prompt| PromptRef::new(call.session().clone(), prompt.clone()));
             match work {
-                CallWork::In(id) => {
+                CallWork::In { work: id, .. } => {
                     let group = by_work.entry(id.clone()).or_insert_with(|| WorkGroup {
                         work: id.clone(),
-                        label: marks.label_of(id).cloned(),
+                        label: declared.label_of(id).cloned(),
                         prompts: BTreeSet::new(),
                         open: open.contains(id),
                         first_call_at: None,
@@ -1126,15 +1365,23 @@ impl<'c> WorkPlaces<'c> {
                 CallWork::RunStopped(reason) => {
                     let (count, runs) = stopped.entry(reason).or_default();
                     *count = count.saturating_add(1);
-                    let run = match call.run() {
-                        RunRef::Main => SeenPlace::Main,
-                        RunRef::Agent { id, .. } => SeenPlace::Agent(id.clone()),
-                    };
-                    runs.insert((call.session(), run));
+                    runs.insert(run_name(call));
                 }
                 CallWork::NoPrompt(_) => no_prompt = no_prompt.saturating_add(1),
+                // A call whose route reached a prompt is counted by that
+                // prompt; one whose route reached none, by its run (ADR-110).
+                CallWork::PlacedNone(basis) => placed_none
+                    .entry(basis)
+                    .or_insert_with(Tally::new)
+                    .count(call, reached),
+                CallWork::PlacementBroken(kind) => placement_broken
+                    .entry(kind)
+                    .or_insert_with(Tally::new)
+                    .count(call, reached),
             }
         }
+        let placed_none = LateCounts::of(&Basis::ALL, &placed_none);
+        let placement_broken = LateCounts::of(&SubjectKind::ALL, &placement_broken);
         let count_of = |set_len: usize| u64::try_from(set_len).unwrap_or(u64::MAX);
         let outside_calls = outside
             .iter()
@@ -1166,7 +1413,7 @@ impl<'c> WorkPlaces<'c> {
             ))
         });
         let with_calls: BTreeSet<&WorkId> = groups.iter().map(|group| &group.work).collect();
-        let work_without_calls = marks
+        let work_without_calls = declared
             .declared_work()
             .into_iter()
             .filter(|work| !with_calls.contains(work))
@@ -1185,6 +1432,8 @@ impl<'c> WorkPlaces<'c> {
             outside_prompts,
             run_stopped_calls,
             run_stopped_runs,
+            placed_none,
+            placement_broken,
             no_prompt,
             disagreements,
             open_work,
@@ -1209,6 +1458,27 @@ impl<'c> WorkPlaces<'c> {
         Totals::split_placed(self.placed.iter().copied(), pricing)
     }
 
+    /// The sums of the same calls as [`WorkPlaces::split`], with the calls of a
+    /// piece of work put in one part for each tie ([`PlacedBy::tie`]) in
+    /// place of one for each `by`: the `record` and `estimate` of a group,
+    /// which are never added into one figure (REQ-4, REQ-11). The part of
+    /// each call is the slot it was placed in, read through
+    /// [`WorkSlot::tie_slot`], so a tie is the sum of its `by` parts of
+    /// [`WorkPlaces::split`] in every figure.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Totals::split_placed`], for the same calls and the same
+    /// pricing.
+    pub fn split_ties(&self, pricing: &Pricing<'_>) -> Result<CallSplit<TieSlot<'_>>, TotalsError> {
+        Totals::split_placed(
+            self.placed
+                .iter()
+                .map(|(call, slot)| (*call, slot.tie_slot())),
+            pricing,
+        )
+    }
+
     /// The pieces of work with a call in range, ordered by first call time
     /// (groups with no time last), then by id. Time orders; it places nothing.
     pub fn groups(&self) -> impl ExactSizeIterator<Item = &WorkGroup> {
@@ -1228,8 +1498,10 @@ impl<'c> WorkPlaces<'c> {
     }
 
     /// The calls whose path reached no prompt, counted per reason; every reason
-    /// is present, 0 included. With [`WorkPlaces::outside_calls`] they are the
-    /// calls of the part `outside`.
+    /// is present, 0 included. With [`WorkPlaces::outside_calls`],
+    /// [`WorkPlaces::placed_none_calls`] and
+    /// [`WorkPlaces::placement_broken_calls`] they are the calls of the part
+    /// `outside`.
     pub fn run_stopped_calls(&self) -> &BTreeMap<RunStop, u64> {
         &self.run_stopped_calls
     }
@@ -1238,6 +1510,46 @@ impl<'c> WorkPlaces<'c> {
     /// every reason is present, 0 included.
     pub fn run_stopped_runs(&self) -> &BTreeMap<RunStop, u64> {
         &self.run_stopped_runs
+    }
+
+    /// The calls a work placement put in no piece of work, counted per basis;
+    /// every basis is present, 0 included.
+    pub fn placed_none_calls(&self) -> &BTreeMap<Basis, u64> {
+        &self.placed_none.calls
+    }
+
+    /// The prompts the routes of those calls reached, counted per basis; a
+    /// call whose route reached no prompt is counted by its run instead
+    /// ([`WorkPlaces::placed_none_runs`]). Every basis is present, 0 included.
+    pub fn placed_none_prompts(&self) -> &BTreeMap<Basis, u64> {
+        &self.placed_none.prompts
+    }
+
+    /// The runs (a session and an agent id, or main) of those calls whose route
+    /// reached no prompt, counted per basis; every basis is present, 0
+    /// included.
+    pub fn placed_none_runs(&self) -> &BTreeMap<Basis, u64> {
+        &self.placed_none.runs
+    }
+
+    /// The calls whose place the work placements of a subject would decide and
+    /// that are not one chain, counted per kind of that subject; every kind is
+    /// present, 0 included.
+    pub fn placement_broken_calls(&self) -> &BTreeMap<SubjectKind, u64> {
+        &self.placement_broken.calls
+    }
+
+    /// The prompts the routes of those calls reached, counted per kind of
+    /// subject; a call whose route reached no prompt is counted by its run
+    /// instead. Every kind is present, 0 included.
+    pub fn placement_broken_prompts(&self) -> &BTreeMap<SubjectKind, u64> {
+        &self.placement_broken.prompts
+    }
+
+    /// The runs of those calls whose route reached no prompt, counted per kind
+    /// of subject; every kind is present, 0 included.
+    pub fn placement_broken_runs(&self) -> &BTreeMap<SubjectKind, u64> {
+        &self.placement_broken.runs
     }
 
     /// How many calls of a main run carry no prompt id: their prompt is not
@@ -1258,8 +1570,8 @@ impl<'c> WorkPlaces<'c> {
         &self.open_work
     }
 
-    /// The work a start of the whole ledger declared that has no call in range,
-    /// in the order of the ids. It is never a group.
+    /// The work a start or a work declaration of the whole ledger declared that
+    /// has no call in range, in the order of the ids. It is never a group.
     pub fn work_without_calls(&self) -> &[WorkId] {
         &self.work_without_calls
     }
@@ -1269,6 +1581,7 @@ impl<'c> WorkPlaces<'c> {
 mod tests {
     use super::*;
     use crate::domain::call::Received;
+    use crate::domain::ids::WriterName;
     use crate::domain::ids::{AgentId, PromptId, RequestId, ToolCallId};
     use crate::domain::instruction::{Answers, CallInstructions};
     use crate::domain::kind::EventKind;
@@ -1276,6 +1589,10 @@ mod tests {
     use crate::domain::observation::Parent;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::place::{InstructionStopWord, StartStop, ToolCallStop};
+    use crate::domain::placement::{
+        KeptPlacement, Placement, PlacementContent, PlacementKey, PlacementSays, PlacementSubject,
+        Placements, WorkDeclaration,
+    };
     use crate::domain::prompt::PromptSubmission;
     use crate::domain::tie::{
         CarriedPrompt, Kept, RunStarts, StartedBy, TiedCall, ToolCallRecords, ToolUseRun,
@@ -1291,8 +1608,28 @@ mod tests {
             ToolCallRecords::default(),
             RunStarts::default(),
             CallInstructions::default(),
+            Placements::default(),
             Damaged::default(),
         )
+    }
+
+    /// The places of `calls`, with the work the starts of `marks` declared and
+    /// no work declaration.
+    fn places_of<'c>(calls: &'c Calls, facts: &'c PlaceFacts, marks: &WorkMarks) -> WorkPlaces<'c> {
+        WorkPlaces::of(
+            calls,
+            facts,
+            &DeclaredWork::of(marks, &WorkDeclarations::default()),
+            marks,
+        )
+    }
+
+    /// The slot of the calls the stamp put in `work`.
+    fn stamped_in(work: &WorkId) -> WorkSlot<'_> {
+        WorkSlot::In {
+            work,
+            by: PlacedBy::Stamp,
+        }
     }
 
     fn session(text: &str) -> SessionId {
@@ -1330,7 +1667,15 @@ mod tests {
     /// Keeps `asked` in `scope` after what `marks` holds, under a key made from
     /// how many marks there are, and gives the marks with it.
     fn mark(marks: &WorkMarks, scope: &WorkScope, asked: WorkAsked) -> WorkMarks {
-        let checked = CheckedMark::of(asked, scope.clone(), None, at(1), marks).expect("accepted");
+        let checked = CheckedMark::of(
+            asked,
+            scope.clone(),
+            None,
+            at(1),
+            marks,
+            &WorkDeclarations::default(),
+        )
+        .expect("accepted");
         let mut kept: Vec<KeptWorkMark> = marks.chains.values().flatten().cloned().collect();
         let number = u8::try_from(kept.len()).expect("few marks") + 1;
         kept.push(KeptWorkMark::new(
@@ -1374,13 +1719,35 @@ mod tests {
     fn a_start_closes_the_work_that_was_open_and_one_of_the_open_work_closes_nothing() {
         let scope = WorkScope::Session(session("s1"));
         let marks = mark(&WorkMarks::default(), &scope, start("a"));
-        let second =
-            CheckedMark::of(start("b"), scope.clone(), None, at(2), &marks).expect("accepted");
+        let second = CheckedMark::of(
+            start("b"),
+            scope.clone(),
+            None,
+            at(2),
+            &marks,
+            &WorkDeclarations::default(),
+        )
+        .expect("accepted");
         assert_eq!(second.closed(), Some(&work("a")));
-        let again =
-            CheckedMark::of(start("a"), scope.clone(), None, at(2), &marks).expect("accepted");
+        let again = CheckedMark::of(
+            start("a"),
+            scope.clone(),
+            None,
+            at(2),
+            &marks,
+            &WorkDeclarations::default(),
+        )
+        .expect("accepted");
         assert_eq!(again.closed(), None);
-        let stop = CheckedMark::of(WorkAsked::Stop, scope, None, at(2), &marks).expect("accepted");
+        let stop = CheckedMark::of(
+            WorkAsked::Stop,
+            scope,
+            None,
+            at(2),
+            &marks,
+            &WorkDeclarations::default(),
+        )
+        .expect("accepted");
         assert_eq!(stop.closed(), Some(&work("a")));
     }
 
@@ -1389,7 +1756,15 @@ mod tests {
         let scope = WorkScope::Session(session("s1"));
         let none = WorkMarks::default();
         let refused = |asked, marks: &WorkMarks| {
-            CheckedMark::of(asked, scope.clone(), None, at(1), marks).expect_err("refused")
+            CheckedMark::of(
+                asked,
+                scope.clone(),
+                None,
+                at(1),
+                marks,
+                &WorkDeclarations::default(),
+            )
+            .expect_err("refused")
         };
         assert_eq!(refused(WorkAsked::Stop, &none), WorkRefused::NothingOpen);
         assert_eq!(
@@ -1423,7 +1798,61 @@ mod tests {
             }
         );
         // The same label, or none, is the same work.
-        assert!(CheckedMark::of(start("a"), scope.clone(), None, at(1), &labelled).is_ok());
+        assert!(
+            CheckedMark::of(
+                start("a"),
+                scope.clone(),
+                None,
+                at(1),
+                &labelled,
+                &WorkDeclarations::default()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_start_with_another_label_than_the_declaration_is_refused_and_a_continue_reads_no_declaration()
+     {
+        use crate::domain::placement::WorkDeclaration;
+
+        let scope = WorkScope::Session(session("s1"));
+        let declared = WorkDeclarations::new([WorkDeclaration::new(
+            work("d"),
+            Some(label("s2")),
+            at(1),
+            None,
+        )]);
+        let none = WorkMarks::default();
+        assert_eq!(
+            CheckedMark::of(
+                WorkAsked::Start {
+                    work: work("d"),
+                    label: Some(label("other")),
+                },
+                scope.clone(),
+                None,
+                at(1),
+                &none,
+                &declared
+            ),
+            Err(WorkRefused::LabelDiffers {
+                work: work("d"),
+                kept: label("s2"),
+                wanted: label("other"),
+            })
+        );
+        assert_eq!(
+            CheckedMark::of(
+                WorkAsked::Continue(Some(work("d"))),
+                scope,
+                None,
+                at(1),
+                &none,
+                &declared
+            ),
+            Err(WorkRefused::UnknownWork(work("d")))
+        );
     }
 
     #[test]
@@ -1452,7 +1881,15 @@ mod tests {
     fn a_mark_found_under_the_name_is_the_same_only_when_it_says_the_same() {
         let scope = WorkScope::Session(session("s1"));
         let none = WorkMarks::default();
-        let wanted = CheckedMark::of(start("a"), scope.clone(), None, at(1), &none).expect("ok");
+        let wanted = CheckedMark::of(
+            start("a"),
+            scope.clone(),
+            None,
+            at(1),
+            &none,
+            &WorkDeclarations::default(),
+        )
+        .expect("ok");
         let same = KeptWorkMark::new(
             WorkMarkKey::from_sha256(&[1; 32]),
             WorkMark::new(
@@ -1626,7 +2063,7 @@ mod tests {
         let submissions = Submissions::new([PromptSubmission::new(named("s1", "p5"))]);
         let facts = stamp_facts(submissions, stamps);
 
-        let places = WorkPlaces::of(&calls, &facts, &marks);
+        let places = places_of(&calls, &facts, &marks);
 
         let groups: Vec<&WorkGroup> = places.groups().collect();
         assert_eq!(groups.len(), 1);
@@ -1658,7 +2095,7 @@ mod tests {
 
         // The parts add up to the whole.
         let split = places.split(&Pricing::NoTable).expect("summed");
-        let in_group = split.part(WorkSlot::In(group.work())).totals().calls();
+        let in_group = split.part(stamped_in(group.work())).totals().calls();
         let outside = split.part(WorkSlot::Outside).totals().calls();
         let unknown = split.part(WorkSlot::NoPrompt).totals().calls();
         assert_eq!((in_group, outside, unknown), (3, 5, 1));
@@ -1679,7 +2116,7 @@ mod tests {
         assert_eq!(
             recounted,
             BTreeMap::from([
-                (WorkSlot::In(group.work()), 3),
+                (stamped_in(group.work()), 3),
                 (WorkSlot::Outside, 5),
                 (WorkSlot::NoPrompt, 1),
             ])
@@ -1717,7 +2154,7 @@ mod tests {
         );
     }
 
-    /// R1 and R9: with subagents' calls, the parts add up to the whole, each
+    /// With subagents' calls, the parts add up to the whole, each
     /// part is the calls whose own place says it, and the calls outside are
     /// those of the prompt reasons and of the run reasons together.
     #[test]
@@ -1795,10 +2232,11 @@ mod tests {
                 ],
                 [],
             )),
+            Placements::default(),
             Damaged::default(),
         );
 
-        let places = WorkPlaces::of(&calls, &facts, &WorkMarks::default());
+        let places = places_of(&calls, &facts, &WorkMarks::default());
         let split = places.split(&Pricing::NoTable).expect("summed");
 
         let groups: Vec<(&WorkId, usize)> = places
@@ -1808,8 +2246,8 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert!(groups.contains(&(&work("A"), 1)));
         assert!(groups.contains(&(&work("B"), 1)));
-        assert_eq!(split.part(WorkSlot::In(&work("A"))).totals().calls(), 3);
-        assert_eq!(split.part(WorkSlot::In(&work("B"))).totals().calls(), 1);
+        assert_eq!(split.part(stamped_in(&work("A"))).totals().calls(), 3);
+        assert_eq!(split.part(stamped_in(&work("B"))).totals().calls(), 1);
         assert_eq!(places.no_prompt(), 1);
         assert_eq!(split.part(WorkSlot::NoPrompt).totals().calls(), 1);
 
@@ -1863,12 +2301,243 @@ mod tests {
             start("a"),
         );
         let facts = stamp_facts(Submissions::new([]), Stamps::default());
-        let places = WorkPlaces::of(&calls, &facts, &marks);
+        let places = places_of(&calls, &facts, &marks);
         assert_eq!(places.groups().len(), 0);
         assert_eq!(places.work_without_calls(), &[work("a")]);
         assert_eq!(
             places.outside_calls().get(&OutsideWork::SubmissionNotSeen),
             Some(&1)
         );
+    }
+
+    /// The placements of the subjects given, in order (each follows the last
+    /// one of its subject before it), with the subjects of `unread` broken.
+    fn placements(
+        given: &[(PlacementSubject, PlacementSays, Basis)],
+        unread: BTreeSet<PlacementSubject>,
+    ) -> Placements {
+        let mut kept: Vec<KeptPlacement> = Vec::new();
+        for (subject, says, basis) in given {
+            let after = kept
+                .iter()
+                .rfind(|one| one.placement().subject() == subject)
+                .map(|one| *one.key());
+            let number = u8::try_from(kept.len() + 1).expect("few placements");
+            kept.push(KeptPlacement::new(
+                PlacementKey::from_sha256(&[number; 32]),
+                Placement::new(
+                    PlacementContent::new(
+                        subject.clone(),
+                        says.clone(),
+                        // An estimate names its method; the other bases none.
+                        crate::domain::placement::Grounds::of(
+                            *basis,
+                            (*basis == Basis::Estimate).then(|| {
+                                crate::domain::ids::MethodId::try_from("window/1").expect("valid")
+                            }),
+                        )
+                        .expect("an estimate names its method"),
+                        WriterName::try_from("reader").expect("valid"),
+                    ),
+                    after,
+                    None,
+                    None,
+                    at(i64::from(number)),
+                    None,
+                ),
+            ));
+        }
+        Placements::new(kept, unread)
+    }
+
+    fn on_call(request: &str) -> PlacementSubject {
+        PlacementSubject::Call(RequestId::try_from(request).expect("valid"))
+    }
+
+    /// ADR-110: a group sums the calls each placement put in it apart, by what
+    /// put them there; the calls a placement put outside are counted per basis
+    /// and per kind of subject, by the prompt their route reached or else by
+    /// their run; the prompts of the parts are not added up, and the calls and
+    /// figures of the parts add up to the whole.
+    #[test]
+    fn the_calls_placements_move_are_summed_by_what_placed_them() {
+        let in_run = |id: &str| RunRef::Agent {
+            id: AgentId::try_from(id).expect("valid"),
+            parent: Parent::Main,
+        };
+        let calls = calls_of(&[
+            // p1 is stamped with A.
+            FactSpec::event("r1").prompt("p1"),
+            FactSpec::event("r2").prompt("p1"),
+            FactSpec::event("r3").prompt("p1"),
+            FactSpec::event("r4").prompt("p1"),
+            // A run with no record: its route reaches no prompt.
+            FactSpec::event("r5").prompt("p1").run(in_run("c")),
+            FactSpec::event("r6").prompt("p1").run(in_run("c")),
+            FactSpec::event("r7").prompt("p2"),
+            FactSpec::event("r8").no_prompt(),
+            FactSpec::event("r9").prompt("p3"),
+        ]);
+        let stamps = Stamps::new([PromptStamp::new(
+            named("s1", "p1"),
+            stamped_with("A", &[StampSource::Variable]),
+        )]);
+        let into = |id: &str| PlacementSays::Work(work(id));
+        let facts = PlaceFacts::new(
+            Submissions::new([]),
+            stamps,
+            ToolCallRecords::default(),
+            RunStarts::default(),
+            CallInstructions::default(),
+            placements(
+                &[
+                    (on_call("r2"), into("A"), Basis::Estimate),
+                    (on_call("r3"), into("B"), Basis::Stated),
+                    (on_call("r4"), PlacementSays::NoWork, Basis::Test),
+                    (on_call("r5"), PlacementSays::NoWork, Basis::Estimate),
+                    (on_call("r6"), into("A"), Basis::Test),
+                ],
+                // The chains of p2 and of r8 cannot be read.
+                BTreeSet::from([PlacementSubject::Prompt(named("s1", "p2")), on_call("r8")]),
+            ),
+            Damaged::default(),
+        );
+
+        let places = places_of(&calls, &facts, &WorkMarks::default());
+        let split = places.split(&Pricing::NoTable).expect("summed");
+
+        let groups: Vec<(&WorkId, usize)> = places
+            .groups()
+            .map(|group| (group.work(), group.prompts().len()))
+            .collect();
+        // p1 is among the prompts of both groups; r6 adds no prompt to A.
+        assert_eq!(groups.len(), 2);
+        assert!(groups.contains(&(&work("A"), 1)));
+        assert!(groups.contains(&(&work("B"), 1)));
+        let calls_in = |id: &str, by: PlacedBy| {
+            split
+                .part(WorkSlot::In {
+                    work: &work(id),
+                    by,
+                })
+                .totals()
+                .calls()
+        };
+        assert_eq!(calls_in("A", PlacedBy::Stamp), 1);
+        assert_eq!(calls_in("A", PlacedBy::Placement(Basis::Estimate)), 1);
+        assert_eq!(calls_in("A", PlacedBy::Placement(Basis::Test)), 1);
+        assert_eq!(calls_in("A", PlacedBy::Placement(Basis::Stated)), 0);
+        assert_eq!(calls_in("B", PlacedBy::Placement(Basis::Stated)), 1);
+        assert_eq!(PlacedBy::Stamp.tie(), Tie::Record);
+        assert_eq!(PlacedBy::Placement(Basis::Stated).tie(), Tie::Record);
+        assert_eq!(PlacedBy::Placement(Basis::Test).tie(), Tie::Record);
+        assert_eq!(PlacedBy::Placement(Basis::Estimate).tie(), Tie::Estimate);
+
+        assert_eq!(
+            places.placed_none_calls(),
+            &BTreeMap::from([(Basis::Estimate, 1), (Basis::Stated, 0), (Basis::Test, 1)])
+        );
+        // r4's route reached p1; r5's reached no prompt, so its run is counted.
+        assert_eq!(
+            places.placed_none_prompts(),
+            &BTreeMap::from([(Basis::Estimate, 0), (Basis::Stated, 0), (Basis::Test, 1)])
+        );
+        assert_eq!(
+            places.placed_none_runs(),
+            &BTreeMap::from([(Basis::Estimate, 1), (Basis::Stated, 0), (Basis::Test, 0)])
+        );
+        assert_eq!(
+            places.placement_broken_calls(),
+            &BTreeMap::from([(SubjectKind::Prompt, 1), (SubjectKind::Call, 1)])
+        );
+        assert_eq!(
+            places.placement_broken_prompts(),
+            &BTreeMap::from([(SubjectKind::Prompt, 1), (SubjectKind::Call, 0)])
+        );
+        assert_eq!(
+            places.placement_broken_runs(),
+            &BTreeMap::from([(SubjectKind::Prompt, 0), (SubjectKind::Call, 1)])
+        );
+        // r8 carries no prompt id, and its placements put it outside by name.
+        assert_eq!(places.no_prompt(), 0);
+
+        let outside = split.part(WorkSlot::Outside).totals().calls();
+        assert_eq!(outside, 5);
+        assert_eq!(
+            places.outside_calls().values().sum::<u64>()
+                + places.run_stopped_calls().values().sum::<u64>()
+                + places.placed_none_calls().values().sum::<u64>()
+                + places.placement_broken_calls().values().sum::<u64>(),
+            outside
+        );
+        assert_eq!(split.all().totals().calls(), 9);
+
+        let mut recounted: BTreeMap<WorkSlot<'_>, u64> = BTreeMap::new();
+        for call in calls.iter() {
+            let count = recounted
+                .entry(facts.place_of(call).work().slot())
+                .or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        for (slot, count) in &recounted {
+            assert_eq!(split.part(*slot).totals().calls(), *count);
+        }
+    }
+
+    /// ADR-110: a work declaration gives its work a label and names it among
+    /// the work without calls, as a start does.
+    #[test]
+    fn a_declared_work_has_its_label_and_is_named_without_calls() {
+        let calls = calls_of(&[
+            FactSpec::event("r1").prompt("p1"),
+            FactSpec::event("r2").prompt("p2"),
+        ]);
+        let marks = mark(
+            &WorkMarks::default(),
+            &WorkScope::Session(session("s1")),
+            WorkAsked::Start {
+                work: work("a"),
+                label: Some(label("fix")),
+            },
+        );
+        let declarations = WorkDeclarations::new([
+            WorkDeclaration::new(work("b"), Some(label("s2")), at(1), None),
+            WorkDeclaration::new(work("c"), Some(label("later")), at(1), None),
+        ]);
+        let stamps = Stamps::new([PromptStamp::new(
+            named("s1", "p1"),
+            stamped_with("a", &[StampSource::SessionScope]),
+        )]);
+        let facts = PlaceFacts::new(
+            Submissions::new([]),
+            stamps,
+            ToolCallRecords::default(),
+            RunStarts::default(),
+            CallInstructions::default(),
+            placements(
+                &[(
+                    PlacementSubject::Prompt(named("s1", "p2")),
+                    PlacementSays::Work(work("b")),
+                    Basis::Stated,
+                )],
+                BTreeSet::new(),
+            ),
+            Damaged::default(),
+        );
+
+        let places = WorkPlaces::of(
+            &calls,
+            &facts,
+            &DeclaredWork::of(&marks, &declarations),
+            &marks,
+        );
+
+        let labels: BTreeMap<&WorkId, Option<&WorkLabel>> = places
+            .groups()
+            .map(|group| (group.work(), group.label()))
+            .collect();
+        let (a, b, fix, s2) = (work("a"), work("b"), label("fix"), label("s2"));
+        assert_eq!(labels, BTreeMap::from([(&a, Some(&fix)), (&b, Some(&s2))]));
+        assert_eq!(places.work_without_calls(), &[work("c")]);
     }
 }

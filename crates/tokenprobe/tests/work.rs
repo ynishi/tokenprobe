@@ -242,6 +242,34 @@ impl Case {
         self.submit_in(&self.root, prompt, &[]);
     }
 
+    /// `work place --stdin --writer <writer>` with the JSON lines `lines` on
+    /// standard input: the exit code, the lines of standard output as values,
+    /// and standard error.
+    fn place_stdin(&self, writer: &str, lines: &[Value]) -> (Option<i32>, Vec<Value>, String) {
+        let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let run = self.run(
+            &["work", "place", "--stdin", "--writer", writer],
+            &[],
+            input.as_bytes(),
+        );
+        let values = run
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+            .collect();
+        (run.code, values, run.stderr)
+    }
+
+    /// Every file of the kind `kind` the ledger holds; none when it has none.
+    fn files_of(&self, kind: &str) -> Vec<PathBuf> {
+        let dir = self.ledger.join(kind);
+        if dir.exists() {
+            files_under(&dir)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// `report --by work --json`.
     fn by_work(&self) -> Value {
         self.json(&["report", "--by", "work"])
@@ -354,8 +382,8 @@ fn written_member(stdout: &str, name: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The members of a line's `placed`, in the order written (ADR-109).
-const PLACED_MEMBERS: [&str; 7] = [
+/// The members of a line's `placed`, in the order written (ADR-109, ADR-110).
+const PLACED_MEMBERS: [&str; 8] = [
     "steps",
     "end",
     "prompt",
@@ -363,21 +391,53 @@ const PLACED_MEMBERS: [&str; 7] = [
     "prompt_from",
     "instructed_by",
     "stopped_at",
+    "late",
 ];
 
-/// Checks that the `placed` of `line` has every member and no other, and that
-/// its end is the one the line's `work` names: a prompt reached for `groups`
-/// and for the reasons of a prompt in no work, a stop for the reasons of a
-/// run's path, and `no_prompt` for `no_prompt`. `run_reason` says whether the
-/// line's reason is one of the reasons of a run's path. The order the members
-/// are written in is checked on the bytes, by `written_member_names`.
+/// The place of the call of `line` without work placements: `placed.late.base`
+/// when a placement holds over it, else the line's `work` (ADR-110).
+fn base_work(line: &Value) -> &Value {
+    let late = &line["placed"]["late"];
+    if late.is_null() {
+        &line["work"]
+    } else {
+        &late["base"]
+    }
+}
+
+/// Checks that the `placed` of `line` has every member and no other, that its
+/// `late` has the members of a placement that holds or of a broken chain, and
+/// that its end is the one the place without placements names: a prompt
+/// reached for `groups` and for the reasons of a prompt in no work, a stop for
+/// the reasons of a run's path, and `no_prompt` for `no_prompt`. `run_reason`
+/// says whether the reason of that place is one of the reasons of a run's
+/// path. The order the members are written in is checked on the bytes, by
+/// `written_member_names`.
 fn assert_placed(line: &Value, run_reason: bool) {
     let placed = &line["placed"];
     let mut members = PLACED_MEMBERS.to_vec();
     members.sort_unstable();
     assert_eq!(member_names(placed), members, "{line}");
+    let late = &placed["late"];
+    if !late.is_null() {
+        let names = member_names(late);
+        assert!(
+            names
+                == [
+                    "base",
+                    "batch",
+                    "key",
+                    "method",
+                    "placed_at",
+                    "subject",
+                    "writer"
+                ]
+                || names == ["base", "broken", "subject"],
+            "{line}"
+        );
+    }
     let end = placed["end"].as_str().expect("an end");
-    match line["work"]["part"].as_str() {
+    match base_work(line)["part"].as_str() {
         Some("groups" | "outside") if !run_reason => {
             assert!(
                 ["own_prompt", "tool_call", "instruction"].contains(&end),
@@ -551,12 +611,28 @@ fn assert_reasons(mut counted: BTreeMap<String, u64>, reasons: &Value) {
 /// with the runs of each in `runs`) add up to the calls outside, the work of a
 /// line is its part and its id or reason only, every line says the path it was
 /// placed through, and `classes --sorted` writes the same bytes of `work` and
-/// `placed` for the same call. Gives the lines of the export.
+/// `placed` for the same call. The export stops at nothing, and its standard
+/// error holds no notice but the one of the files a place is decided from, when
+/// any could not be read. Gives the lines of the export.
 fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
     let report = case.by_work();
     let by_prompt = case.json(&["report", "--by", "prompt"]);
     let export = case.export(&[]);
-    assert_eq!(export.stderr, "");
+    match export.end["place_damaged_files"]["count"]
+        .as_u64()
+        .expect("a count")
+    {
+        0 => assert_eq!(export.stderr, ""),
+        number => {
+            let files = if number == 1 { "file" } else { "files" };
+            let notice = format!(
+                "tokenprobe: notice: {number} {files} of the ledger a place is decided from \
+                 could not be read: "
+            );
+            assert_eq!(export.stderr.lines().count(), 1, "{}", export.stderr);
+            assert!(export.stderr.starts_with(&notice), "{}", export.stderr);
+        }
+    }
     assert_eq!(export.end["calls"], report["calls"]);
     let run_words = report["work"]["outside"]["run_reasons"]
         .as_object()
@@ -568,31 +644,78 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
         member_names(&report["work"]["outside"]["run_reasons"])
     );
 
-    let mut groups: BTreeMap<String, Figures> = BTreeMap::new();
+    // A group's calls are compared tie by tie, and the parts of its record by
+    // what put them there: the two ties are never one figure (ADR-110).
+    let mut groups: BTreeMap<(String, String), Figures> = BTreeMap::new();
+    let mut record_by: BTreeMap<(String, String), Figures> = BTreeMap::new();
     let mut outside = Figures::default();
     let mut no_prompt = Figures::default();
     let mut outside_reasons: BTreeMap<String, u64> = BTreeMap::new();
     let mut run_reasons: BTreeMap<String, u64> = BTreeMap::new();
     let mut runs: BTreeMap<String, std::collections::BTreeSet<(String, String)>> = BTreeMap::new();
+    let mut placed_none: BTreeMap<String, u64> = BTreeMap::new();
+    let mut placement_broken: BTreeMap<String, u64> = BTreeMap::new();
     let mut no_prompt_reasons: BTreeMap<String, u64> = BTreeMap::new();
     for line in &export.calls {
         let work = &line["work"];
         let reason = || work["reason"].as_str().expect("a reason").to_owned();
-        let mut run_reason = false;
+        let base = base_work(line);
+        let run_reason = base["part"] == "outside"
+            && base["reason"]
+                .as_str()
+                .is_some_and(|word| run_words.contains_key(word));
         match work["part"].as_str() {
             Some("groups") => {
-                assert_eq!(member_names(work), ["part", "work"], "{line}");
                 let id = work["work"].as_str().expect("a work id").to_owned();
-                groups.entry(id).or_default().add(line);
+                let tie = work["tie"].as_str().expect("a tie").to_owned();
+                let by = match work["by"].as_str() {
+                    Some("stamp") => {
+                        assert_eq!(member_names(work), ["by", "part", "tie", "work"], "{line}");
+                        assert_eq!(tie, "record", "{line}");
+                        assert!(line["placed"]["late"].is_null(), "{line}");
+                        "stamp".to_owned()
+                    }
+                    Some("placement") => {
+                        assert_eq!(
+                            member_names(work),
+                            ["basis", "by", "part", "tie", "work"],
+                            "{line}"
+                        );
+                        let basis = work["basis"].as_str().expect("a basis").to_owned();
+                        // Only a placement of basis estimate is summed in
+                        // the estimate.
+                        assert_eq!(tie == "estimate", basis == "estimate", "{line}");
+                        assert!(line["placed"]["late"]["writer"].is_string(), "{line}");
+                        basis
+                    }
+                    other => panic!("{other:?} is not what puts a call in work: {line}"),
+                };
+                if tie == "record" {
+                    record_by.entry((id.clone(), by)).or_default().add(line);
+                }
+                groups.entry((id, tie)).or_default().add(line);
+            }
+            Some("outside") if reason() == "placed_none" => {
+                assert_eq!(member_names(work), ["basis", "part", "reason"], "{line}");
+                outside.add(line);
+                let basis = work["basis"].as_str().expect("a basis").to_owned();
+                *placed_none.entry(basis).or_insert(0) += 1;
+            }
+            Some("outside") if reason() == "placement_broken" => {
+                assert_eq!(member_names(work), ["part", "reason", "subject"], "{line}");
+                assert!(line["placed"]["late"]["broken"].is_string(), "{line}");
+                outside.add(line);
+                let subject = work["subject"].as_str().expect("a subject").to_owned();
+                *placement_broken.entry(subject).or_insert(0) += 1;
             }
             Some("outside") => {
                 assert_eq!(member_names(work), ["part", "reason"], "{line}");
+                assert!(line["placed"]["late"].is_null(), "{line}");
                 outside.add(line);
                 let word = reason();
                 if run_words.contains_key(&word) {
                     // Only a call of a subagent's run has a route that can stop.
                     assert_eq!(line["run"]["kind"], "agent", "{line}");
-                    run_reason = true;
                     let run = (
                         line["session"].as_str().expect("a session").to_owned(),
                         line["run"]["id"].as_str().expect("an agent id").to_owned(),
@@ -619,11 +742,23 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
         assert_placed(line, run_reason);
     }
     let counted = |of: &BTreeMap<String, u64>| of.values().sum::<u64>();
+    // The four parts of the calls outside add up to them (ADR-110).
     assert_eq!(
-        counted(&outside_reasons) + counted(&run_reasons),
+        counted(&outside_reasons)
+            + counted(&run_reasons)
+            + counted(&placed_none)
+            + counted(&placement_broken),
         report["work"]["outside"]["calls"]
             .as_u64()
             .expect("a count")
+    );
+    assert_reasons(
+        placed_none,
+        &report["work"]["outside"]["placed_none"]["calls"],
+    );
+    assert_reasons(
+        placement_broken,
+        &report["work"]["outside"]["placement_broken"]["calls"],
     );
     let run_counts: BTreeMap<String, u64> = runs
         .into_iter()
@@ -632,16 +767,38 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
     assert_reasons(run_reasons, &report["work"]["outside"]["run_reasons"]);
     assert_reasons(run_counts, &report["work"]["outside"]["runs"]);
 
-    let reported: BTreeMap<String, Figures> = report["work"]["groups"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|group| {
-            let id = group["work"].as_str().expect("a work id").to_owned();
-            (id, Figures::of_block(group))
-        })
-        .collect();
+    // Each tie of a group, and each part of its record, is the sum of its
+    // lines; a tie or part with no call is written with 0 and has no line.
+    let mut reported: BTreeMap<(String, String), Figures> = BTreeMap::new();
+    let mut reported_by: BTreeMap<(String, String), Figures> = BTreeMap::new();
+    for group in report["work"]["groups"].as_array().expect("a list") {
+        let id = group["work"].as_str().expect("a work id").to_owned();
+        // No figure of a group adds the record and the estimate (REQ-4).
+        assert_eq!(group.get("calls"), None, "{group}");
+        assert_eq!(group.get("tokens"), None, "{group}");
+        let mut by_calls = 0;
+        for (by, block) in group["record"]["by"].as_object().expect("the parts") {
+            let figures = Figures::of_block(block);
+            by_calls += figures.calls;
+            if figures.calls > 0 {
+                reported_by.insert((id.clone(), by.clone()), figures);
+            }
+        }
+        assert_eq!(
+            member_names(&group["record"]["by"]),
+            ["stamp", "stated", "test"],
+            "{group}"
+        );
+        assert_eq!(Value::from(by_calls), group["record"]["calls"], "{group}");
+        for tie in ["record", "estimate"] {
+            let figures = Figures::of_block(&group[tie]);
+            if figures.calls > 0 {
+                reported.insert((id.clone(), tie.to_owned()), figures);
+            }
+        }
+    }
     assert_eq!(groups, reported);
+    assert_eq!(record_by, reported_by);
     assert_eq!(outside, Figures::of_block(&report["work"]["outside"]));
     assert_eq!(no_prompt, Figures::of_block(&report["work"]["no_prompt"]));
     assert_reasons(outside_reasons, &report["work"]["outside"]["reasons"]);
@@ -651,9 +808,10 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
         &by_prompt["prompts"]["outside"]["reasons"],
     );
 
-    // The sorted entries write the same bytes for the same call.
+    // The sorted entries write the same bytes for the same call, and the same
+    // notice as the export, or none when the export has none.
     let sorted = case.sorted();
-    assert_eq!(sorted.stderr, "");
+    assert_eq!(sorted.stderr, export.stderr);
     for name in ["work", "placed"] {
         let exported = written_member(&export.stdout, name);
         assert_eq!(exported.len(), export.calls.len(), "{name}");
@@ -679,14 +837,15 @@ fn nanos(amount: Option<&str>) -> u64 {
 }
 
 /// The calls of the three parts of a document of `report --by work`: in the
-/// groups, outside every piece of work, and without a prompt id.
+/// groups (their record and their estimate), outside every piece of work, and
+/// without a prompt id.
 fn parts(report: &Value) -> (u64, u64, u64) {
     let count = |value: &Value| value.as_u64().expect("a count");
     let in_groups = report["work"]["groups"]
         .as_array()
         .expect("a list")
         .iter()
-        .map(|group| count(&group["calls"]))
+        .map(|group| count(&group["record"]["calls"]) + count(&group["estimate"]["calls"]))
         .sum();
     (
         in_groups,
@@ -740,7 +899,7 @@ fn the_calls_of_a_prompt_are_in_the_work_open_when_it_was_submitted() {
     assert_eq!(case.calls_of_prompt(FIRST_PROMPT), first + 1);
     let second = case.calls_of_prompt(SECOND_PROMPT);
     assert_eq!(case.main_calls_of_prompt(SECOND_PROMPT), second);
-    assert_eq!(group["calls"], first);
+    assert_eq!(group["record"]["calls"], first);
     // The prompt submitted after the stop is in no work, and says why; the
     // call of the subagent is outside too, by where its path stopped.
     let outside = &report["work"]["outside"];
@@ -759,10 +918,20 @@ fn the_calls_of_a_prompt_are_in_the_work_open_when_it_was_submitted() {
     assert_eq!(in_groups + outside_calls + unknown, 7);
     assert_eq!(report["calls"], 7);
     // Not the calls alone: every kind of token and the reported cost of the three
-    // parts add up to the totals, which are the fixture's own figures.
-    let blocks = [group, outside, &report["work"]["no_prompt"]];
+    // parts add up to the totals, which are the fixture's own figures. A group
+    // has no figure of its own: its two ties are (ADR-110).
+    let blocks = [
+        &group["record"],
+        &group["estimate"],
+        outside,
+        &report["work"]["no_prompt"],
+    ];
     for kind in ["input", "output", "cache_read", "cache_write", "total"] {
-        let of = |block: &Value| block["tokens"]["value"][kind].as_u64().unwrap_or(0);
+        // A block with no `tokens` member is a wrong shape, never a 0.
+        let of = |block: &Value| {
+            let tokens = block.get("tokens").unwrap_or_else(|| panic!("{block}"));
+            tokens["value"][kind].as_u64().unwrap_or(0)
+        };
         let sum: u64 = blocks.iter().map(|block| of(block)).sum();
         assert_eq!(sum, of(&report["totals"]), "{kind}");
     }
@@ -835,7 +1004,10 @@ fn the_variable_names_work_and_a_scope_that_names_another_disagrees() {
     assert_eq!(groups.len(), 1, "{report}");
     assert_eq!(groups[0]["work"], "task-9");
     assert_eq!(groups[0]["label"], Value::Null);
-    assert_eq!(groups[0]["calls"], case.main_calls_of_prompt(FIRST_PROMPT));
+    assert_eq!(
+        groups[0]["record"]["calls"],
+        case.main_calls_of_prompt(FIRST_PROMPT)
+    );
     // The second prompt was named two pieces of work: it is in neither.
     assert_eq!(
         report["work"]["outside"]["reasons"]["sources_disagree"],
@@ -980,7 +1152,10 @@ fn work_started_in_a_worktree_takes_the_prompts_of_every_session_submitted_there
     assert_eq!(groups.len(), 1, "{report}");
     assert_eq!(groups[0]["work"], "t1");
     assert_eq!(groups[0]["open"], true);
-    assert_eq!(groups[0]["calls"], case.main_calls_of_prompt(FIRST_PROMPT));
+    assert_eq!(
+        groups[0]["record"]["calls"],
+        case.main_calls_of_prompt(FIRST_PROMPT)
+    );
     assert_eq!(
         report["work"]["outside"]["reasons"]["stamped_none"],
         case.calls_of_prompt(SECOND_PROMPT)
@@ -1016,7 +1191,10 @@ fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up
     case.json(&["work", "stop", "--session", SESSION]);
     let export = assert_the_lines_add_up_to_report_by_work(&case);
     for line in export.of_main_prompt(FIRST_PROMPT) {
-        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+        assert_eq!(
+            line["work"],
+            json!({"part": "groups", "tie": "record", "by": "stamp", "work":"issue-12"})
+        );
     }
     // The call of the subagent carries the first prompt's id and is not placed
     // by it: its record does not name the tool call that started its run.
@@ -1043,7 +1221,10 @@ fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up
     case.submit_in(&case.root, SECOND_PROMPT, &[("TOKENPROBE_WORK", "task-9")]);
     let export = assert_the_lines_add_up_to_report_by_work(&case);
     for line in export.of_prompt(SECOND_PROMPT) {
-        assert_eq!(line["work"], json!({"part": "groups", "work": "task-9"}));
+        assert_eq!(
+            line["work"],
+            json!({"part": "groups", "tie": "record", "by": "stamp", "work":"task-9"})
+        );
     }
     // The calls with no prompt id, one by each path, each with its path.
     let mut paths: BTreeMap<&str, u64> = BTreeMap::new();
@@ -1191,7 +1372,7 @@ fn a_stamp_file_that_cannot_be_read_is_named_apart_and_its_calls_are_on_the_line
     assert_eq!(stamps.len(), 1, "{stamps:?}");
     fs::write(&stamps[0], "{").expect("the stamp file is damaged");
 
-    let notice = "1 prompt or stamp file of the ledger could not be read";
+    let notice = "1 file of the ledger a place is decided from could not be read";
     // Of the whole ledger, whatever the session asked for.
     for further in [
         &[][..],
@@ -1266,7 +1447,7 @@ fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_
 
     // The file is named apart, and the stamp still places the calls of its
     // prompt: the stamp is read before the submission.
-    let notice = "1 prompt or stamp file of the ledger could not be read";
+    let notice = "1 file of the ledger a place is decided from could not be read";
     let export = case.export(&[]);
     assert_eq!(
         export.end["damaged_files"],
@@ -1281,7 +1462,10 @@ fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_
     let first = export.of_main_prompt(FIRST_PROMPT);
     assert!(!first.is_empty());
     for line in &first {
-        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+        assert_eq!(
+            line["work"],
+            json!({"part": "groups", "tie": "record", "by": "stamp", "work":"issue-12"})
+        );
     }
     let sorted = case.sorted();
     assert_eq!(
@@ -1301,7 +1485,10 @@ fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_
         .iter()
         .find(|group| group["work"] == "issue-12")
         .expect("the group of the work");
-    assert_eq!(group["calls"], u64::try_from(first.len()).expect("a count"));
+    assert_eq!(
+        group["record"]["calls"],
+        u64::try_from(first.len()).expect("a count")
+    );
 
     // With no readable stamp, the prompt that cannot be read is not seen: its
     // calls are under `submission_not_seen`, and not `stamp_missing`.
@@ -1346,7 +1533,10 @@ fn marks_that_are_not_one_chain_stop_report_by_work_and_not_the_lines() {
     let first = export.of_main_prompt(FIRST_PROMPT);
     assert!(!first.is_empty());
     for line in first {
-        assert_eq!(line["work"], json!({"part": "groups", "work": "issue-12"}));
+        assert_eq!(
+            line["work"],
+            json!({"part": "groups", "tie": "record", "by": "stamp", "work":"issue-12"})
+        );
     }
     let sorted = case.sorted();
     assert_eq!(sorted.stderr, "");
@@ -1576,7 +1766,7 @@ fn assert_the_text_of_the_outside_parts(case: &Case, stopped: Option<&str>, no_p
 /// [`STARTED_BY`] in the first prompt, named by `from`.
 fn placed_by_start(from: &str) -> String {
     format!(
-        r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"tool_call","prompt":"{FIRST_PROMPT}","reached_through":"{STARTED_BY}","prompt_from":"{from}","instructed_by":null,"stopped_at":null}}"#
+        r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"tool_call","prompt":"{FIRST_PROMPT}","reached_through":"{STARTED_BY}","prompt_from":"{from}","instructed_by":null,"stopped_at":null,"late":null}}"#
     )
 }
 
@@ -1588,7 +1778,7 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
 
     let export = assert_the_lines_add_up_to_report_by_work(&case);
     let work = |request: &str| export.of_request(request)["work"].clone();
-    let groups = |id: &str| json!({"part": "groups", "work": id});
+    let groups = |id: &str| json!({"part": "groups", "tie": "record", "by": "stamp", "work":id});
     // The main run's calls, by their own prompt ids.
     assert_eq!(work(MAIN_FIRST), groups("w-first"));
     assert_eq!(work(MAIN_SECOND), groups("w-second"));
@@ -1617,19 +1807,19 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
     assert_eq!(
         placed[LATER],
         format!(
-            r#"{{"steps":[],"end":"instruction","prompt":"{SECOND_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":["{SENT_BY}"],"stopped_at":null}}"#
+            r#"{{"steps":[],"end":"instruction","prompt":"{SECOND_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":["{SENT_BY}"],"stopped_at":null,"late":null}}"#
         )
     );
     assert_eq!(
         placed[FROM_OTHER_RUN],
         format!(
-            r#"{{"steps":[],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"instruction","id":"{OTHER_AGENT}"}}}}"#
+            r#"{{"steps":[],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"instruction","id":"{OTHER_AGENT}"}},"late":null}}"#
         )
     );
     assert_eq!(
         placed[MAIN_FIRST],
         format!(
-            r#"{{"steps":[],"end":"own_prompt","prompt":"{FIRST_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null}}"#
+            r#"{{"steps":[],"end":"own_prompt","prompt":"{FIRST_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null}}"#
         )
     );
 
@@ -1644,9 +1834,9 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
             .unwrap_or_else(|| panic!("no group {id}: {report}"))
             .clone()
     };
-    assert_eq!(group("w-first")["calls"], 3);
+    assert_eq!(group("w-first")["record"]["calls"], 3);
     assert_eq!(group("w-first")["prompts"], 1);
-    assert_eq!(group("w-second")["calls"], 2);
+    assert_eq!(group("w-second")["record"]["calls"], 2);
     assert_eq!(group("w-second")["prompts"], 1);
     let outside = &report["work"]["outside"];
     assert_eq!(outside["calls"], 1);
@@ -1695,7 +1885,7 @@ fn a_later_instruction_no_tool_call_of_the_main_run_sent_is_not_placed() {
     assert_eq!(later["placed"]["prompt"], Value::Null);
     assert_eq!(
         export.of_request(OPENING)["work"],
-        json!({"part": "groups", "work": "w-first"})
+        json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-first"})
     );
 }
 
@@ -1775,13 +1965,13 @@ fn a_copied_response_of_the_main_run_with_no_prompt_id_is_in_no_prompt() {
     assert_eq!(
         placed[COPIED],
         format!(
-            r#"{{"steps":[{{"step":"copied","run":"{AGENT}","starter":{{"kind":"main"}}}}],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null}}"#
+            r#"{{"steps":[{{"step":"copied","run":"{AGENT}","starter":{{"kind":"main"}}}}],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null}}"#
         )
     );
     // The run's own call answers its opening instruction.
     assert_eq!(
         export.of_request(OPENING)["work"],
-        json!({"part": "groups", "work": "w-first"})
+        json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-first"})
     );
     assert_eq!(case.by_work()["work"]["no_prompt"]["calls"], 1);
     assert_the_text_of_the_outside_parts(&case, None, 1);
@@ -1810,7 +2000,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
     assert_eq!(placed[OPENING], placed_by_start("both"));
     assert_eq!(
         export.of_request(OPENING)["work"],
-        json!({"part": "groups", "work": "w-first"})
+        json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-first"})
     );
 
     // The hook's record names another prompt than the transcript's: neither is
@@ -1834,7 +2024,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
         assert_eq!(
             placed[request],
             format!(
-                r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"tool_call","id":"{STARTED_BY}"}}}}"#
+                r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"tool_call","id":"{STARTED_BY}"}},"late":null}}"#
             )
         );
     }
@@ -1842,7 +2032,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
     // work of the prompt that sent it.
     assert_eq!(
         export.of_request(LATER)["work"],
-        json!({"part": "groups", "work": "w-second"})
+        json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-second"})
     );
     let report = case.by_work();
     assert_eq!(
@@ -1853,4 +2043,865 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
         report["work"]["outside"]["runs"]["tool_call_prompts_disagree"],
         1
     );
+}
+
+// ---- work placements and declarations (ADR-110) --------------------------------
+
+/// The method an estimate of the tests names.
+const METHOD: &str = "window-1";
+
+/// The result and the reason of each line of the output of `work place
+/// --stdin`, between its first line and its last; each line names its number.
+fn line_results(output: &[Value]) -> Vec<(String, Value)> {
+    assert!(output.len() >= 2, "{output:?}");
+    output[1..output.len() - 1]
+        .iter()
+        .enumerate()
+        .map(|(at, line)| {
+            assert_eq!(line["line"], at + 1, "{line}");
+            (
+                line["result"].as_str().expect("a result").to_owned(),
+                line["reason"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The last line of the output of `work place --stdin`.
+fn place_end(output: &[Value]) -> &Value {
+    output.last().expect("a last line")
+}
+
+/// The files of `after` that are not among `before`.
+fn new_files(before: &[PathBuf], after: Vec<PathBuf>) -> Vec<PathBuf> {
+    after
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect()
+}
+
+/// The group of the work `id` of a document of `report --by work`.
+fn group_of<'r>(report: &'r Value, id: &str) -> &'r Value {
+    report["work"]["groups"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|group| group["work"] == id)
+        .unwrap_or_else(|| panic!("no group {id}: {report}"))
+}
+
+/// The `work` of a line whose call a placement of `basis` put in `id`.
+fn placed_in(id: &str, basis: &str) -> Value {
+    let tie = if basis == "estimate" {
+        "estimate"
+    } else {
+        "record"
+    };
+    json!({"part": "groups", "work": id, "tie": tie, "by": "placement", "basis": basis})
+}
+
+/// The `work` of a line whose call the stamp put in `id`.
+fn stamped_in(id: &str) -> Value {
+    json!({"part": "groups", "work": id, "tie": "record", "by": "stamp"})
+}
+
+#[test]
+fn a_call_placed_by_an_estimate_is_in_the_estimate_of_its_group_and_never_in_its_record() {
+    let Some(case) = Case::new("late_estimate") else {
+        return;
+    };
+    case.json(&[
+        "work",
+        "start",
+        "issue-12",
+        "--label",
+        "fix",
+        "--session",
+        SESSION,
+    ]);
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "stop", "--session", SESSION]);
+
+    // An estimate names the method that made it, and the work must be one a
+    // start or a declaration made known: refused, and nothing is written.
+    let no_method = case.refused(&[
+        "work",
+        "place",
+        "--writer",
+        "reader",
+        "--session",
+        SESSION,
+        "--call",
+        TWO_PROMPTS_AGENT_CALL,
+        "--work",
+        "issue-12",
+        "--basis",
+        "estimate",
+    ]);
+    assert!(no_method.contains("names the method"), "{no_method}");
+    let undeclared = case.refused(&[
+        "work",
+        "place",
+        "--writer",
+        "reader",
+        "--session",
+        SESSION,
+        "--call",
+        TWO_PROMPTS_AGENT_CALL,
+        "--work",
+        "nope",
+        "--basis",
+        "stated",
+    ]);
+    assert!(
+        undeclared.contains("no start or declaration made the work nope known"),
+        "{undeclared}"
+    );
+    assert!(case.files_of("work_placements").is_empty());
+
+    // The call of the subagent, whose route stops at the start of its run, is
+    // put in the work by an estimate.
+    let send = [
+        "work",
+        "place",
+        "--writer",
+        "reader",
+        "--batch",
+        "b-1",
+        "--key",
+        "k-1",
+        "--session",
+        SESSION,
+        "--call",
+        TWO_PROMPTS_AGENT_CALL,
+        "--work",
+        "issue-12",
+        "--basis",
+        "estimate",
+        "--method",
+        METHOD,
+    ];
+    let placed = case.json(&send);
+    assert_eq!(placed["result"], "kept");
+    assert_eq!(placed["subject"], "call");
+    assert_eq!(placed["work"], "issue-12");
+
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let line = export.of_request(TWO_PROMPTS_AGENT_CALL);
+    assert_eq!(line["work"], placed_in("issue-12", "estimate"));
+    let late = &line["placed"]["late"];
+    assert_eq!(late["subject"], "call");
+    assert_eq!(late["method"], METHOD);
+    assert_eq!(late["writer"], "reader");
+    assert_eq!(late["key"], "k-1");
+    assert_eq!(late["batch"], "b-1");
+    assert!(late["placed_at"].is_string(), "{late}");
+    // The place without placements stays on the line.
+    assert_eq!(
+        late["base"],
+        json!({"part": "outside", "reason": "run_start_not_carried"})
+    );
+    // The stamp is not changed: the calls of the prompt are where it put them.
+    let first = export.of_main_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in first {
+        assert_eq!(line["work"], stamped_in("issue-12"));
+    }
+
+    // The group says the record and the estimate apart, and never adds them
+    // into one figure (REQ-4, REQ-11).
+    let report = case.by_work();
+    let group = group_of(&report, "issue-12");
+    let stamped = case.main_calls_of_prompt(FIRST_PROMPT);
+    assert_eq!(group["label"], "fix");
+    assert_eq!(group["record"]["calls"], stamped);
+    assert_eq!(group["record"]["by"]["stamp"]["calls"], stamped);
+    assert_eq!(group["record"]["by"]["stated"]["calls"], 0);
+    assert_eq!(group["record"]["by"]["test"]["calls"], 0);
+    assert_eq!(group["estimate"]["calls"], 1);
+    assert_eq!(group.get("calls"), None, "{group}");
+    assert_eq!(
+        report["work"]["outside"]["run_reasons"]["run_start_not_carried"],
+        0
+    );
+    let (in_groups, outside, unknown) = parts(&report);
+    assert_eq!(in_groups + outside + unknown, 7);
+
+    // The same send again is already kept, and writes nothing.
+    let placements = case.files_of("work_placements");
+    let keys = case.files_of("work_placement_keys");
+    assert_eq!(placements.len(), 1);
+    assert_eq!(keys.len(), 1);
+    let again = case.json(&send);
+    assert_eq!(again["result"], "already");
+    assert_eq!(case.files_of("work_placements"), placements);
+    assert_eq!(case.files_of("work_placement_keys"), keys);
+}
+
+#[test]
+fn a_placement_of_basis_test_is_read_apart_in_the_record_and_a_line_that_is_not_one_writes_nothing()
+{
+    let Some(case) = Case::new("late_test_basis") else {
+        return;
+    };
+    case.json(&["work", "declare", "check-1", "--label", "probe"]);
+
+    // A line of standard input that is not a placement is refused before the
+    // ledger is opened: exit 2, and nothing is written.
+    let valid = json!({
+        "call": {"session": SESSION, "request": TWO_PROMPTS_AGENT_CALL},
+        "says": {"work": "check-1"},
+        "basis": "test",
+    });
+    let input = format!("{valid}\nnot a placement\n");
+    let run = case.run(
+        &["work", "place", "--stdin", "--writer", "checker"],
+        &[],
+        input.as_bytes(),
+    );
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("line 2"), "{}", run.stderr);
+    assert!(case.files_of("work_placements").is_empty());
+    assert!(case.files_of("work_placement_keys").is_empty());
+
+    // A placement of basis `test` is summed in the record, and read apart in
+    // `record.by.test`; it is never in the estimate.
+    let (code, output, stderr) = case.place_stdin("checker", &[valid]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(place_end(&output)["written"], "all");
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    assert_eq!(
+        export.of_request(TWO_PROMPTS_AGENT_CALL)["work"],
+        placed_in("check-1", "test")
+    );
+    let report = case.by_work();
+    let group = group_of(&report, "check-1");
+    assert_eq!(group["label"], "probe");
+    assert_eq!(group["record"]["calls"], 1);
+    assert_eq!(group["record"]["by"]["test"]["calls"], 1);
+    assert_eq!(group["record"]["by"]["stamp"]["calls"], 0);
+    assert_eq!(group["record"]["by"]["stated"]["calls"], 0);
+    assert_eq!(group["estimate"]["calls"], 0);
+
+    // The text says the two ties of the group under their own headings.
+    let run = case.run(&["report", "--by", "work"], &[], b"");
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(
+        lines.contains(&"  by record (stamp, stated, test): calls: 1"),
+        "{}",
+        run.stdout
+    );
+    assert!(lines.contains(&"    test: calls: 1"), "{}", run.stdout);
+    assert!(
+        lines.contains(&"  by estimate, never added to the record: calls: 0"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_reader_sending_its_placements_again_never_writes_over_what_a_person_stated() {
+    let Some(case) = Case::new("late_key") else {
+        return;
+    };
+    case.json(&["work", "declare", "w-reader"]);
+    case.json(&["work", "declare", "w-person"]);
+    case.submit(FIRST_PROMPT);
+
+    let reader = [json!({
+        "prompt": {"session": SESSION, "prompt": FIRST_PROMPT},
+        "says": {"work": "w-reader"}, "basis": "estimate", "method": METHOD, "key": "k-first"
+    })];
+    let (code, output, stderr) = case.place_stdin("reader", &reader);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(line_results(&output), [("kept".to_owned(), Value::Null)]);
+    assert_eq!(place_end(&output)["written"], "all");
+
+    // A person states another place, with no key.
+    case.json(&[
+        "work",
+        "place",
+        "--writer",
+        "person",
+        "--session",
+        SESSION,
+        "--prompt",
+        FIRST_PROMPT,
+        "--work",
+        "w-person",
+        "--basis",
+        "stated",
+    ]);
+    // The reader sends the same input again: already kept, and the person's
+    // place holds.
+    let (code, output, stderr) = case.place_stdin("reader", &reader);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(line_results(&output), [("already".to_owned(), Value::Null)]);
+    assert_eq!(place_end(&output)["written"], "all");
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let first = export.of_main_prompt(FIRST_PROMPT);
+    assert!(!first.is_empty());
+    for line in first {
+        assert_eq!(line["work"], placed_in("w-person", "stated"), "{line}");
+        assert_eq!(line["placed"]["late"]["writer"], "person");
+        assert_eq!(line["placed"]["late"]["key"], Value::Null);
+        assert_eq!(
+            line["placed"]["late"]["base"],
+            json!({"part": "outside", "reason": "stamped_none"})
+        );
+    }
+
+    // Something else under the same key is refused, and so is the same send
+    // by another writer: nothing is written.
+    let placements = case.files_of("work_placements");
+    let other = [json!({
+        "prompt": {"session": SESSION, "prompt": FIRST_PROMPT},
+        "says": {"work": "w-person"}, "basis": "estimate", "method": METHOD, "key": "k-first"
+    })];
+    for (writer, lines) in [("reader", &other), ("other-reader", &reader)] {
+        let (code, output, _) = case.place_stdin(writer, lines);
+        assert_eq!(code, Some(1), "{writer}");
+        assert_eq!(
+            line_results(&output),
+            [("refused".to_owned(), json!("key_differs"))],
+            "{writer}"
+        );
+        assert_eq!(place_end(&output)["written"], "none");
+    }
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    // A send that stopped after the file of its key was written and before
+    // its placement: sent again, the placement is written, since the subject
+    // has not moved since.
+    let second = [json!({
+        "prompt": {"session": SESSION, "prompt": SECOND_PROMPT},
+        "says": {"work": "w-reader"}, "basis": "estimate", "method": METHOD, "key": "k-second"
+    })];
+    let before = case.files_of("work_placements");
+    let (code, _, stderr) = case.place_stdin("reader", &second);
+    assert_eq!(code, Some(0), "{stderr}");
+    let written = new_files(&before, case.files_of("work_placements"));
+    assert_eq!(written.len(), 1, "{written:?}");
+    fs::remove_file(&written[0]).expect("the placement is moved out");
+    let (code, output, stderr) = case.place_stdin("reader", &second);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(line_results(&output), [("kept".to_owned(), Value::Null)]);
+    for line in case.export(&[]).of_main_prompt(SECOND_PROMPT) {
+        assert_eq!(line["work"], placed_in("w-reader", "estimate"), "{line}");
+    }
+
+    // The same stop, and a person placed the subject in between: sent again,
+    // it is refused, and the person's place holds.
+    let third = [json!({
+        "prompt": {"session": SESSION, "prompt": SECOND_PROMPT},
+        "says": "none", "basis": "estimate", "method": METHOD, "key": "k-third"
+    })];
+    let before = case.files_of("work_placements");
+    let (code, _, stderr) = case.place_stdin("reader", &third);
+    assert_eq!(code, Some(0), "{stderr}");
+    let written = new_files(&before, case.files_of("work_placements"));
+    assert_eq!(written.len(), 1, "{written:?}");
+    fs::remove_file(&written[0]).expect("the placement is moved out");
+    case.json(&[
+        "work",
+        "place",
+        "--writer",
+        "person",
+        "--session",
+        SESSION,
+        "--prompt",
+        SECOND_PROMPT,
+        "--work",
+        "w-person",
+        "--basis",
+        "stated",
+    ]);
+    let placements = case.files_of("work_placements");
+    let keys = case.files_of("work_placement_keys");
+    let (code, output, _) = case.place_stdin("reader", &third);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        line_results(&output),
+        [("refused".to_owned(), json!("key_chain_moved"))]
+    );
+    assert_eq!(place_end(&output)["written"], "none");
+    assert_eq!(case.files_of("work_placements"), placements);
+    assert_eq!(case.files_of("work_placement_keys"), keys);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let second = export.of_main_prompt(SECOND_PROMPT);
+    assert!(!second.is_empty());
+    for line in second {
+        assert_eq!(line["work"], placed_in("w-person", "stated"), "{line}");
+    }
+}
+
+#[test]
+fn a_batch_says_what_each_line_came_to_and_how_much_of_it_was_written() {
+    let Some(case) = Case::new("late_batch") else {
+        return;
+    };
+    case.json(&["work", "declare", "w-1"]);
+    let prompt = |id: &str| json!({"session": SESSION, "prompt": id});
+
+    // One line refused: nothing is written, and each line says why.
+    let refused = [
+        json!({"prompt": prompt(FIRST_PROMPT), "says": {"work": "w-1"}, "basis": "stated"}),
+        json!({"prompt": prompt(SECOND_PROMPT), "says": {"work": "nope"}, "basis": "stated"}),
+        // It rests on the line refused before it: not checked.
+        json!({"prompt": prompt(SECOND_PROMPT), "says": "none", "basis": "stated"}),
+    ];
+    let (code, output, _) = case.place_stdin("reader", &refused);
+    assert_eq!(code, Some(1));
+    assert_eq!(output[0]["writer"], "reader");
+    assert_eq!(output[0]["batch"], Value::Null);
+    assert_eq!(
+        line_results(&output),
+        [
+            ("not_written".to_owned(), Value::Null),
+            ("refused".to_owned(), json!("undeclared")),
+            ("not_checked".to_owned(), Value::Null),
+        ]
+    );
+    assert_eq!(
+        *place_end(&output),
+        json!({"kept": 0, "already": 0, "refused": 1, "not_checked": 1, "not_written": 1,
+               "written": "none"})
+    );
+    assert!(case.files_of("work_placements").is_empty());
+
+    // Two lines of one subject: the second follows the first.
+    let keyed = [
+        json!({"prompt": prompt(FIRST_PROMPT), "says": {"work": "w-1"}, "basis": "stated",
+               "key": "b-1"}),
+        json!({"prompt": prompt(FIRST_PROMPT), "says": "none", "basis": "stated", "key": "b-2"}),
+    ];
+    let (code, output, stderr) = case.place_stdin("reader", &keyed);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        line_results(&output),
+        [
+            ("kept".to_owned(), Value::Null),
+            ("kept".to_owned(), Value::Null)
+        ]
+    );
+    assert_eq!(place_end(&output)["written"], "all");
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    for line in export.of_main_prompt(FIRST_PROMPT) {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "placed_none", "basis": "stated"})
+        );
+    }
+    // Sent again: every line already kept, and nothing written.
+    let placements = case.files_of("work_placements");
+    let (code, output, stderr) = case.place_stdin("reader", &keyed);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        line_results(&output),
+        [
+            ("already".to_owned(), Value::Null),
+            ("already".to_owned(), Value::Null)
+        ]
+    );
+    assert_eq!(place_end(&output)["written"], "all");
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    // One key with two sayings in one batch: the second is refused, and
+    // nothing is written.
+    let twice = [
+        json!({"prompt": prompt(SECOND_PROMPT), "says": {"work": "w-1"}, "basis": "stated",
+               "key": "b-3"}),
+        json!({"prompt": prompt(SECOND_PROMPT), "says": "none", "basis": "stated", "key": "b-3"}),
+    ];
+    let (code, output, _) = case.place_stdin("reader", &twice);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        line_results(&output),
+        [
+            ("not_written".to_owned(), Value::Null),
+            ("refused".to_owned(), json!("key_differs"))
+        ]
+    );
+    assert_eq!(place_end(&output)["written"], "none");
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    // The store stops the writing part-way: the lines written are said, the
+    // rest are not written, and the code is not 0.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        case.json(&[
+            "work",
+            "place",
+            "--writer",
+            "person",
+            "--session",
+            SESSION,
+            "--prompt",
+            SECOND_PROMPT,
+            "--work",
+            "w-1",
+            "--basis",
+            "stated",
+        ]);
+        let written = new_files(&placements, case.files_of("work_placements"));
+        assert_eq!(written.len(), 1, "{written:?}");
+        let subject_dir = written[0].parent().expect("the subject's directory");
+        fs::set_permissions(subject_dir, fs::Permissions::from_mode(0o555))
+            .expect("the directory is made read-only");
+        let probe = subject_dir.join("probe");
+        if fs::write(&probe, "").is_ok() {
+            // Run with the right to write anyway (as root): the store cannot be
+            // stopped this way.
+            fs::remove_file(&probe).expect("the probe is removed");
+            fs::set_permissions(subject_dir, fs::Permissions::from_mode(0o755))
+                .expect("the directory is made writable");
+            return;
+        }
+        let stopped = [
+            json!({"prompt": prompt(FIRST_PROMPT), "says": "withdraw", "basis": "stated"}),
+            json!({"prompt": prompt(SECOND_PROMPT), "says": "none", "basis": "stated"}),
+            json!({"call": {"session": SESSION, "request": TWO_PROMPTS_AGENT_CALL},
+                   "says": {"work": "w-1"}, "basis": "stated"}),
+        ];
+        let (code, output, stderr) = case.place_stdin("reader", &stopped);
+        fs::set_permissions(subject_dir, fs::Permissions::from_mode(0o755))
+            .expect("the directory is made writable");
+        assert_eq!(code, Some(1));
+        assert_eq!(
+            line_results(&output),
+            [
+                ("kept".to_owned(), Value::Null),
+                ("not_written".to_owned(), Value::Null),
+                ("not_written".to_owned(), Value::Null),
+            ]
+        );
+        assert_eq!(place_end(&output)["written"], "part");
+        assert!(!stderr.is_empty());
+        let export = assert_the_lines_add_up_to_report_by_work(&case);
+        // The withdraw was written: the prompt is back at its place without
+        // placements.
+        for line in export.of_main_prompt(FIRST_PROMPT) {
+            assert_eq!(
+                line["work"],
+                json!({"part": "outside", "reason": "submission_not_seen"})
+            );
+            assert_eq!(line["placed"]["late"], Value::Null);
+        }
+        for line in export.of_main_prompt(SECOND_PROMPT) {
+            assert_eq!(line["work"], placed_in("w-1", "stated"), "{line}");
+        }
+        assert_eq!(
+            export.of_request(TWO_PROMPTS_AGENT_CALL)["work"],
+            json!({"part": "outside", "reason": "run_start_not_carried"})
+        );
+    }
+}
+
+#[test]
+fn placements_that_are_not_one_chain_put_their_subject_outside_by_name_and_stop_nothing() {
+    let Some(case) = Case::new("late_broken") else {
+        return;
+    };
+    case.json(&["work", "declare", "w-1"]);
+    case.json(&["work", "declare", "w-2"]);
+    let place = |subject: &[&str], work: &str| {
+        let mut arguments = vec!["work", "place", "--writer", "person", "--session", SESSION];
+        arguments.extend_from_slice(subject);
+        arguments.extend_from_slice(&["--work", work, "--basis", "stated"]);
+        case.json(&arguments)
+    };
+
+    // Two placements of the prompt, the first moved out: the second follows a
+    // placement that is not there.
+    let before = case.files_of("work_placements");
+    place(&["--prompt", FIRST_PROMPT], "w-1");
+    let first = new_files(&before, case.files_of("work_placements"));
+    assert_eq!(first.len(), 1, "{first:?}");
+    place(&["--prompt", FIRST_PROMPT], "w-2");
+    fs::remove_file(&first[0]).expect("the first placement is moved out");
+    // A placement of the call whose file cannot be read.
+    let before = case.files_of("work_placements");
+    place(&["--call", TWO_PROMPTS_AGENT_CALL], "w-1");
+    let of_call = new_files(&before, case.files_of("work_placements"));
+    assert_eq!(of_call.len(), 1, "{of_call:?}");
+    fs::write(&of_call[0], "{").expect("the placement file is damaged");
+
+    // Neither the lines nor the report stop; each subject is outside, named.
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let main_first = export.of_main_prompt(FIRST_PROMPT);
+    assert!(!main_first.is_empty());
+    for line in &main_first {
+        assert_eq!(
+            line["work"],
+            json!({"part": "outside", "reason": "placement_broken", "subject": "prompt"})
+        );
+        assert_eq!(
+            line["placed"]["late"],
+            json!({"subject": "prompt", "broken": "unreached",
+                   "base": {"part": "outside", "reason": "submission_not_seen"}})
+        );
+    }
+    let of_agent = export.of_request(TWO_PROMPTS_AGENT_CALL);
+    assert_eq!(
+        of_agent["work"],
+        json!({"part": "outside", "reason": "placement_broken", "subject": "call"})
+    );
+    assert_eq!(
+        of_agent["placed"]["late"],
+        json!({"subject": "call", "broken": "unread",
+               "base": {"part": "outside", "reason": "run_start_not_carried"}})
+    );
+    // The file that cannot be read decides a place: it is named with the place
+    // facts' files.
+    assert_eq!(export.end["place_damaged_files"]["count"], 1);
+    let path = export.end["place_damaged_files"]["files"][0]["path"]
+        .as_str()
+        .expect("a path");
+    assert!(path.starts_with("work_placements/"), "{path}");
+
+    let report = case.by_work();
+    assert_eq!(report["work"]["damaged_files"]["count"], 1);
+    let broken = &report["work"]["outside"]["placement_broken"];
+    let main_calls = u64::try_from(main_first.len()).expect("a count");
+    assert_eq!(broken["calls"], json!({"call": 1, "prompt": main_calls}));
+    // The call whose route reaches no prompt is counted by its run.
+    assert_eq!(broken["prompts"], json!({"call": 0, "prompt": 1}));
+    assert_eq!(broken["runs"], json!({"call": 1, "prompt": 0}));
+
+    // Nothing is put after a chain that is broken.
+    let refused = case.refused(&[
+        "work",
+        "place",
+        "--writer",
+        "person",
+        "--session",
+        SESSION,
+        "--prompt",
+        FIRST_PROMPT,
+        "--work",
+        "w-1",
+        "--basis",
+        "stated",
+    ]);
+    assert!(refused.contains("not one chain"), "{refused}");
+}
+
+#[test]
+fn a_placement_of_a_prompt_reaches_every_call_its_route_reaches_and_one_of_a_call_comes_first() {
+    let Some(case) = subagent_case("late_route", AGENT, &IN_ORDER) else {
+        return;
+    };
+    case.json(&["work", "declare", "w-third", "--label", "later"]);
+    case.json(&["work", "declare", "w-call"]);
+    let place = |subject: &[&str], says: &[&str], basis: &[&str]| {
+        let mut arguments = vec!["work", "place", "--writer", "person", "--session", SESSION];
+        arguments.extend_from_slice(subject);
+        arguments.extend_from_slice(says);
+        arguments.extend_from_slice(basis);
+        case.json(&arguments)
+    };
+    let stated = ["--basis", "stated"];
+
+    // The placement of the first prompt reaches the main run's call and the
+    // calls of the subagent's run its tool call started.
+    place(&["--prompt", FIRST_PROMPT], &["--work", "w-third"], &stated);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    for request in [MAIN_FIRST, OPENING, AFTER_RESULT] {
+        let line = export.of_request(request);
+        assert_eq!(line["work"], placed_in("w-third", "stated"), "{request}");
+        assert_eq!(line["placed"]["late"]["subject"], "prompt", "{request}");
+        assert_eq!(
+            line["placed"]["late"]["base"],
+            stamped_in("w-first"),
+            "{request}"
+        );
+    }
+    assert_eq!(export.of_request(LATER)["work"], stamped_in("w-second"));
+
+    // A placement of a call comes before the one of its prompt.
+    place(
+        &["--call", OPENING],
+        &["--work", "w-call"],
+        &["--basis", "estimate", "--method", METHOD],
+    );
+    // A call whose route reaches no prompt is put in no work.
+    place(&["--call", FROM_OTHER_RUN], &["--none"], &stated);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let opening = export.of_request(OPENING);
+    assert_eq!(opening["work"], placed_in("w-call", "estimate"));
+    assert_eq!(opening["placed"]["late"]["subject"], "call");
+    assert_eq!(opening["placed"]["late"]["base"], stamped_in("w-first"));
+    assert_eq!(
+        export.of_request(AFTER_RESULT)["work"],
+        placed_in("w-third", "stated")
+    );
+    assert_eq!(
+        export.of_request(FROM_OTHER_RUN)["work"],
+        json!({"part": "outside", "reason": "placed_none", "basis": "stated"})
+    );
+
+    let report = case.by_work();
+    let third = group_of(&report, "w-third");
+    assert_eq!(third["label"], "later");
+    assert_eq!(third["record"]["by"]["stated"]["calls"], 2);
+    assert_eq!(third["prompts"], 1);
+    let of_call = group_of(&report, "w-call");
+    assert_eq!(of_call["record"]["calls"], 0);
+    assert_eq!(of_call["estimate"]["calls"], 1);
+    // The prompt is in both groups: the prompts of groups are not added.
+    assert_eq!(of_call["prompts"], 1);
+    // Every call of the work the stamp named is placed elsewhere.
+    assert_eq!(
+        report["work"]["findings"]["work_without_calls"],
+        json!(["w-first"])
+    );
+    let none = &report["work"]["outside"]["placed_none"];
+    assert_eq!(none["calls"]["stated"], 1);
+    assert_eq!(none["prompts"]["stated"], 0);
+    assert_eq!(none["runs"]["stated"], 1);
+    assert_eq!(
+        report["work"]["outside"]["run_reasons"]["instruction_from_run"],
+        0
+    );
+
+    // Withdrawn, the call's placement no longer holds: the prompt's does.
+    place(&["--call", OPENING], &["--withdraw"], &stated);
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    assert_eq!(
+        export.of_request(OPENING)["work"],
+        placed_in("w-third", "stated")
+    );
+}
+
+#[test]
+fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
+    let Some(case) = Case::new("declared") else {
+        return;
+    };
+    case.json(&[
+        "work",
+        "start",
+        "issue-12",
+        "--label",
+        "fix",
+        "--session",
+        SESSION,
+    ]);
+
+    let declared = case.json(&["work", "declare", "w-decl", "--label", "s2"]);
+    assert_eq!(declared["kept"], "new");
+    assert_eq!(declared["work"], "w-decl");
+    assert_eq!(declared["label"], "s2");
+    // Declared once: the same label again is already kept, another refused.
+    assert_eq!(
+        case.json(&["work", "declare", "w-decl", "--label", "s2"])["kept"],
+        "already"
+    );
+    case.refused(&["work", "declare", "w-decl", "--label", "docs"]);
+    // A declaration of started work with another label is refused too.
+    case.refused(&["work", "declare", "issue-12", "--label", "docs"]);
+    assert_eq!(case.files_of("work_declarations").len(), 1);
+
+    // The declaration opens and closes nothing, and a continue does not read it.
+    let status = case.json(&["work", "status", "--session", SESSION]);
+    assert_eq!(status["open"], json!({"work": "issue-12", "label": "fix"}));
+    assert_eq!(status["marks"], 1);
+    let continued = case.refused(&["work", "continue", "w-decl", "--session", SESSION]);
+    assert!(
+        continued.contains("no start declared the work w-decl"),
+        "{continued}"
+    );
+    // A start with another label than the declaration's is refused.
+    let differs = case.refused(&[
+        "work",
+        "start",
+        "w-decl",
+        "--label",
+        "docs",
+        "--session",
+        SESSION,
+    ]);
+    assert!(differs.contains("has the label s2, not docs"), "{differs}");
+
+    // A declared work with no call is named among the work without calls.
+    let report = case.by_work();
+    assert_eq!(
+        report["work"]["findings"]["work_without_calls"],
+        json!(["issue-12", "w-decl"])
+    );
+
+    // A start with no label of a declared work: the work is shown with the
+    // declaration's label, by `work status` and among the open work.
+    case.json(&["work", "start", "w-decl", "--session", OTHER_SESSION]);
+    let status = case.json(&["work", "status", "--session", OTHER_SESSION]);
+    assert_eq!(status["open"], json!({"work": "w-decl", "label": "s2"}));
+    let text = case.run(&["work", "status", "--session", OTHER_SESSION], &[], b"");
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert!(
+        text.stdout.contains("open: w-decl \"s2\""),
+        "{}",
+        text.stdout
+    );
+    let report = case.by_work();
+    let open_work = report["work"]["findings"]["open_work"]
+        .as_array()
+        .expect("a list");
+    let decl = open_work
+        .iter()
+        .find(|open| open["work"] == "w-decl")
+        .unwrap_or_else(|| panic!("w-decl is not open: {report}"));
+    assert_eq!(decl["label"], "s2");
+    assert_eq!(
+        decl["scope"],
+        json!({"kind": "session", "id": OTHER_SESSION})
+    );
+
+    // Put in the declared work, the calls are its group, with its label.
+    case.json(&[
+        "work",
+        "place",
+        "--writer",
+        "person",
+        "--session",
+        SESSION,
+        "--prompt",
+        FIRST_PROMPT,
+        "--work",
+        "w-decl",
+        "--basis",
+        "stated",
+    ]);
+    let report = case.by_work();
+    let group = group_of(&report, "w-decl");
+    assert_eq!(group["label"], "s2");
+    assert_eq!(
+        group["record"]["by"]["stated"]["calls"],
+        case.main_calls_of_prompt(FIRST_PROMPT)
+    );
+
+    // A declaration file that cannot be read decides no place: it is counted
+    // with the mark files, not with the place facts' files, and the work is
+    // read as not declared, so its label is gone.
+    let declarations = case.files_of("work_declarations");
+    assert_eq!(declarations.len(), 1, "{declarations:?}");
+    fs::write(&declarations[0], "{").expect("the declaration file is damaged");
+    let report = case.by_work();
+    assert_eq!(report["work"]["damaged_files"]["count"], 1);
+    assert_eq!(group_of(&report, "w-decl")["label"], Value::Null);
+    let export = case.export(&[]);
+    assert_eq!(
+        export.end["place_damaged_files"],
+        json!({"count": 0, "files": []})
+    );
+    for line in export.of_main_prompt(FIRST_PROMPT) {
+        assert_eq!(line["work"], placed_in("w-decl", "stated"));
+    }
+    let status = case.json(&["work", "status", "--session", OTHER_SESSION]);
+    assert_eq!(status["open"], json!({"work": "w-decl", "label": null}));
+    // `work status` counts the damaged declaration file with the mark files.
+    assert_eq!(status["damaged_files"]["count"], 1);
 }

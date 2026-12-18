@@ -32,6 +32,7 @@ use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use crate::domain::instruction::Answers;
 use crate::domain::link::sighting::CallKey;
 use crate::domain::observation::{Parent, SeenPlace};
+use crate::domain::prompt::PromptRef;
 
 /// What a record of a tool call says of the prompt the call was made in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -365,6 +366,23 @@ impl ToolCallRecords {
             main_uses: Kept::new(main, main_disputed),
             agent_uses: Kept::new(agent, agent_disputed),
         }
+    }
+
+    /// Every prompt a record with no dispute carries, of the hook's ties and of
+    /// the tool uses of the main run's file, each with the session of its tool
+    /// call: the prompts a route can reach through a tool call. A prompt may
+    /// come more than once.
+    pub fn prompts(&self) -> impl Iterator<Item = PromptRef> + '_ {
+        let tied = self
+            .ties
+            .undisputed()
+            .filter_map(|(key, tie)| Some((key, tie.prompt().prompt()?)));
+        let used = self
+            .main_uses
+            .undisputed()
+            .filter_map(|(key, used)| Some((key, used.prompt.prompt()?)));
+        tied.chain(used)
+            .map(|(key, prompt)| PromptRef::new(key.session().clone(), prompt.clone()))
     }
 
     /// The hook's tie of the tool call `key`.

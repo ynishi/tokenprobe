@@ -155,6 +155,11 @@ impl Submissions {
     pub fn holds(&self, prompt: &PromptRef) -> bool {
         self.0.contains(prompt)
     }
+
+    /// The prompts of the readable submissions, in the order of their names.
+    pub fn prompts(&self) -> impl Iterator<Item = &PromptRef> {
+        self.0.iter()
+    }
 }
 
 /// Whether the submission of a prompt with calls was seen. Not seen is not

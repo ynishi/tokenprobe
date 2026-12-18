@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn a_response_copied_into_another_session_is_one_call_and_adds_up_once() {
-        // R14: a copy is one call, in the session of its event, so its figures
+        // A copy is one call, in the session of its event, so its figures
         // are counted once and the runs are those of the call alone.
         let stored = [
             FactSpec::event("r1").session("sa").tokens(4, 3, 2, 1),

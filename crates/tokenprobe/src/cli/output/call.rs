@@ -37,11 +37,12 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::domain::call::Call;
 use tokenprobe::domain::observation::Parent;
-use tokenprobe::domain::place::{CallPlace, End, InstructionStop, RunStop, Step, Stop};
+use tokenprobe::domain::place::{CallPlace, End, InstructionStop, LateOf, RunStop, Step, Stop};
+use tokenprobe::domain::placement::{Basis, ChainBreakage, SubjectKind};
 use tokenprobe::domain::price::CallCost;
 use tokenprobe::domain::prompt::OutsidePrompt;
 use tokenprobe::domain::totals::TotalsError;
-use tokenprobe::domain::work::{CallWork, OutsideWork, WorkId};
+use tokenprobe::domain::work::{CallWork, OutsideWork, PlacedBy, WorkId};
 use tokenprobe::infra::wire_names;
 
 use super::{
@@ -192,7 +193,12 @@ impl CallPrompt {
 /// `<parent>` is written as the `parent` of a line's `run`. `stopped_at.id` is
 /// the agent id of the run, or the tool call's id, the route stopped at; for
 /// `instruction_from_run`, the agent id of the run that sent the message. The
-/// reason the route stopped is the line's `work.reason`.
+/// reason the route stopped is the line's `work.reason` when no work placement
+/// holds, and `late.base.reason` when one does.
+///
+/// `late` is the work placements that hold over the place ([`LateOutput`]),
+/// null when none does: the line's `work` is then the place the route and the
+/// stamp give.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct PlacedOutput {
     steps: Vec<StepOutput>,
@@ -202,6 +208,7 @@ pub(super) struct PlacedOutput {
     prompt_from: Option<&'static str>,
     instructed_by: Option<Vec<String>>,
     stopped_at: Option<StoppedAtOutput>,
+    late: Option<LateOutput>,
 }
 
 impl PlacedOutput {
@@ -216,6 +223,7 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            late: LateOutput::of(place),
         };
         match end {
             End::OwnPrompt { .. } | End::NoPrompt(_) => {}
@@ -245,6 +253,7 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            late: None,
         }
     }
 
@@ -258,6 +267,7 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            late: None,
         }
     }
 }
@@ -368,9 +378,12 @@ impl StoppedAtOutput {
 /// prompt.
 ///
 /// ```text
-/// {"part":"groups","work":"<work id>"}
+/// {"part":"groups","work":"<work id>","tie":"record","by":"stamp"}
+/// {"part":"groups","work":"<work id>","tie":"record"|"estimate","by":"placement","basis":"<basis>"}
 /// {"part":"outside","reason":"<wire_names::outside_work>"}
 /// {"part":"outside","reason":"<wire_names::run_stop>"}
+/// {"part":"outside","reason":"placed_none","basis":"<basis>"}
+/// {"part":"outside","reason":"placement_broken","subject":"call"|"prompt"}
 /// {"part":"no_prompt","reason":"<wire_names::outside_prompt>"}
 /// ```
 ///
@@ -379,8 +392,13 @@ impl StoppedAtOutput {
 /// written, as `OutcomePlace` of the sorted entries is.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WorkPlaceOutput {
-    /// The prompt the call's place reached is stamped with this piece of work.
-    Groups(WorkId),
+    /// The call is in this piece of work, put there by `by`.
+    Groups {
+        /// The work.
+        work: WorkId,
+        /// What put the call there.
+        by: PlacedBy,
+    },
     /// The prompt the call's place reached is in no piece of work, for this
     /// reason.
     Outside(OutsideWork),
@@ -390,45 +408,178 @@ pub(super) enum WorkPlaceOutput {
     /// A call placed as a call of the main run that carries no prompt id, by
     /// this path of observation.
     NoPrompt(OutsidePrompt),
+    /// A work placement of this basis put the call in no piece of work.
+    PlacedNone(Basis),
+    /// The work placements of a subject of this kind that would decide the
+    /// place are not one chain.
+    PlacementBroken(SubjectKind),
 }
 
 impl WorkPlaceOutput {
     /// The place `work` says.
     pub(super) fn of(work: CallWork<'_>) -> Self {
         match work {
-            CallWork::In(id) => Self::Groups(id.clone()),
+            CallWork::In { work, by } => Self::Groups {
+                work: work.clone(),
+                by,
+            },
             CallWork::Outside(reason) => Self::Outside(reason),
             CallWork::RunStopped(reason) => Self::RunStopped(reason),
             CallWork::NoPrompt(path) => Self::NoPrompt(path),
+            CallWork::PlacedNone(basis) => Self::PlacedNone(basis),
+            CallWork::PlacementBroken(kind) => Self::PlacementBroken(kind),
         }
     }
 
     /// The place held, as the core says it.
     fn place(&self) -> CallWork<'_> {
         match self {
-            Self::Groups(id) => CallWork::In(id),
+            Self::Groups { work, by } => CallWork::In { work, by: *by },
             Self::Outside(reason) => CallWork::Outside(*reason),
             Self::RunStopped(reason) => CallWork::RunStopped(*reason),
             Self::NoPrompt(path) => CallWork::NoPrompt(*path),
+            Self::PlacedNone(basis) => CallWork::PlacedNone(*basis),
+            Self::PlacementBroken(kind) => CallWork::PlacementBroken(*kind),
         }
     }
 }
 
 impl Serialize for WorkPlaceOutput {
     /// `part` is `wire_names::work_part` of the slot the place is summed in, so
-    /// a line and `report --by work` name a part alike; it and the member after
-    /// it are both read from the one place held.
+    /// a line and `report --by work` name a part alike; it and the members
+    /// after it are all read from the one place held. A call in a piece of
+    /// work writes the tie of the group it is summed in (`PlacedBy::tie`), what
+    /// put it there, and for a placement its basis; a call a placement put in
+    /// no work writes the basis, and one whose placements are not one chain the
+    /// kind of their subject (ADR-110).
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let place = self.place();
-        let (key, value) = match place {
-            CallWork::In(id) => ("work", id.as_str()),
-            CallWork::Outside(reason) => ("reason", wire_names::outside_work(reason)),
-            CallWork::RunStopped(reason) => ("reason", wire_names::run_stop(reason)),
-            CallWork::NoPrompt(path) => ("reason", wire_names::outside_prompt(path)),
-        };
-        let mut map = serializer.serialize_map(Some(2))?;
+        let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("part", wire_names::work_part(&place.slot()))?;
-        map.serialize_entry(key, value)?;
+        match place {
+            CallWork::In { work, by } => {
+                map.serialize_entry("work", work.as_str())?;
+                map.serialize_entry("tie", wire_names::tie(by.tie()))?;
+                map.serialize_entry("by", wire_names::placed_by(&by))?;
+                match by {
+                    PlacedBy::Stamp => {}
+                    PlacedBy::Placement(basis) => {
+                        map.serialize_entry("basis", wire_names::placement_basis(basis))?;
+                    }
+                }
+            }
+            CallWork::Outside(reason) => {
+                map.serialize_entry("reason", wire_names::outside_work(reason))?;
+            }
+            CallWork::RunStopped(reason) => {
+                map.serialize_entry("reason", wire_names::run_stop(reason))?;
+            }
+            CallWork::NoPrompt(path) => {
+                map.serialize_entry("reason", wire_names::outside_prompt(path))?;
+            }
+            CallWork::PlacedNone(basis) => {
+                map.serialize_entry("reason", wire_names::PLACED_NONE)?;
+                map.serialize_entry("basis", wire_names::placement_basis(basis))?;
+            }
+            CallWork::PlacementBroken(kind) => {
+                map.serialize_entry("reason", wire_names::PLACEMENT_BROKEN)?;
+                map.serialize_entry("subject", wire_names::placement_subject(kind))?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// The work placements that hold over a call's place, as `placed.late`
+/// writes them (ADR-110): null when none holds; the placement that holds,
+/// with the kind of its subject, its method, writer, batch, key and the time
+/// it was received, and `base`, the place without placements, written as
+/// `work` is; or the placements that are not one chain, with the kind of
+/// their subject, how they fail (`branch`, `unreached`, `unread`) and `base`.
+///
+/// ```text
+/// {"subject":"call"|"prompt","method":"<id>"|null,"writer":"<name>","batch":"<id>"|null,
+///  "key":"<key>"|null,"placed_at":"<time>","base":<work>}
+/// {"subject":"call"|"prompt","broken":"branch"|"unreached"|"unread","base":<work>}
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+enum LateOutput {
+    /// A placement holds.
+    Placed {
+        subject: SubjectKind,
+        method: Option<String>,
+        writer: String,
+        batch: Option<String>,
+        key: Option<String>,
+        placed_at: Moment,
+        base: WorkPlaceOutput,
+    },
+    /// The placements that would decide the place are not one chain.
+    Broken {
+        subject: SubjectKind,
+        broken: ChainBreakage,
+        base: WorkPlaceOutput,
+    },
+}
+
+impl LateOutput {
+    /// What `place` says of its placements; none when none holds.
+    fn of(place: &CallPlace<'_>) -> Option<Self> {
+        let base = || WorkPlaceOutput::of(place.base());
+        match place.late() {
+            LateOf::Nothing => None,
+            LateOf::Call(late) | LateOf::Prompt(late) => {
+                let placement = late.placement();
+                Some(Self::Placed {
+                    subject: placement.subject().kind(),
+                    method: placement.method().map(|method| method.as_str().to_owned()),
+                    writer: placement.writer().as_str().to_owned(),
+                    batch: placement.batch().map(|batch| batch.as_str().to_owned()),
+                    key: placement.key().map(|key| key.as_str().to_owned()),
+                    placed_at: Moment::of(placement.placed_at()),
+                    base: base(),
+                })
+            }
+            LateOf::Broken(broken) => Some(Self::Broken {
+                subject: broken.subject().kind(),
+                broken: broken.breakage(),
+                base: base(),
+            }),
+        }
+    }
+}
+
+impl Serialize for LateOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::Placed {
+                subject,
+                method,
+                writer,
+                batch,
+                key,
+                placed_at,
+                base,
+            } => {
+                map.serialize_entry("subject", wire_names::placement_subject(*subject))?;
+                map.serialize_entry("method", method)?;
+                map.serialize_entry("writer", writer)?;
+                map.serialize_entry("batch", batch)?;
+                map.serialize_entry("key", key)?;
+                map.serialize_entry("placed_at", placed_at)?;
+                map.serialize_entry("base", base)?;
+            }
+            Self::Broken {
+                subject,
+                broken,
+                base,
+            } => {
+                map.serialize_entry("subject", wire_names::placement_subject(*subject))?;
+                map.serialize_entry("broken", wire_names::chain_breakage(*broken))?;
+                map.serialize_entry("base", base)?;
+            }
+        }
         map.end()
     }
 }

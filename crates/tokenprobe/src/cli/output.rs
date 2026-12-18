@@ -186,7 +186,9 @@ pub(crate) use links::LinksOutput;
 pub(crate) use measure::MeasureOutput;
 pub(crate) use outcomes::OutcomesOutput;
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
-pub(crate) use work::{WorkOutput, WorkSection, WorkStatusOutput};
+pub(crate) use work::{
+    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSection, WorkStatusOutput, place_lines_text,
+};
 
 /// The version of every document that has not a version of its own: `classes`
 /// and `outcomes` are version 2, `links` is version 3, `correct` version 2 (each
@@ -1298,11 +1300,17 @@ impl GroupOutput {
 /// The findings of a block of the prompts section, under it and indented as the
 /// findings of a run are: nothing when none is not zero.
 fn findings_lines(lines: &mut Vec<String>, findings: &FindingsOutput) {
+    findings_lines_at(lines, findings, "  ");
+}
+
+/// The findings of a block, with the heading at `indent` and each kind two
+/// spaces further in: nothing when none is not zero.
+fn findings_lines_at(lines: &mut Vec<String>, findings: &FindingsOutput, indent: &str) {
     let findings = findings.nonzero();
     if !findings.is_empty() {
-        lines.push("  findings:".to_owned());
+        lines.push(format!("{indent}findings:"));
         for (label, number) in findings {
-            lines.push(format!("    {label}: {number}"));
+            lines.push(format!("{indent}  {label}: {number}"));
         }
     }
 }
@@ -1937,11 +1945,11 @@ impl TimeConvention {
 
 /// What the `work` of every call's line says: its part is the part of
 /// `report --by work` the call is summed in.
-const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the prompt the call's route reached was stamped with; `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique); or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work";
+const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else the stamp of that prompt), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work";
 
 /// What the `placed` of every call's line says: the route the call was placed
 /// through (ADR-109). The sentence holds no "path": the headers write no path.
-const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; a member that does not apply is null";
+const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null";
 
 /// What the tokens, the time and the work of every call mean: the conventions
 /// an export's header states, and the sorted entries' header states as well
@@ -2441,7 +2449,7 @@ mod tests {
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
     use tokenprobe::domain::uncounted::DamagedFile;
-    use tokenprobe::domain::work::{CallWork, WorkId};
+    use tokenprobe::domain::work::{CallWork, PlacedBy, WorkId};
     use tokenprobe::infra::claude_code::hook_settings;
 
     use super::call::{PlacedOutput, WorkPlaceOutput};
@@ -3646,9 +3654,10 @@ open connections: cut short";
             ),
             prompt: CallPrompt::new(
                 present("p1".to_owned()),
-                WorkPlaceOutput::of(CallWork::In(
-                    &WorkId::try_from("issue-151").expect("valid work id"),
-                )),
+                WorkPlaceOutput::of(CallWork::In {
+                    work: &WorkId::try_from("issue-151").expect("valid work id"),
+                    by: PlacedBy::Stamp,
+                }),
                 PlacedOutput::own_prompt("p1"),
             ),
             presence: CallPresence::new(PresenceName(ObservedBy::Both)),
@@ -3700,8 +3709,8 @@ open connections: cut short";
         let conventions = concat!(
             r#""conventions":{"input":"excludes cache reads and cache writes","#,
             r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the prompt the call's route reached was stamped with; `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique); or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work","#,
-            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; a member that does not apply is null"},"#,
+            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else the stamp of that prompt), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work","#,
+            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"},"#,
         );
         let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
         assert_eq!(
@@ -3738,8 +3747,8 @@ open connections: cut short";
             r#""model":"example-model-small","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
             r#""prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
             r#""presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
@@ -3763,7 +3772,7 @@ open connections: cut short";
             r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
             r#""prompt":{"value":null,"absent_reason":"not_carried"},"#,
             r#""work":{"part":"no_prompt","reason":"transcript_carried_none"},"#,
-            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
             r#""presence":"transcript_only","#,
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
@@ -3831,6 +3840,7 @@ open connections: cut short";
     fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
         use tokenprobe::domain::instruction::CallInstructions;
         use tokenprobe::domain::place::PlaceFacts;
+        use tokenprobe::domain::placement::Placements;
         use tokenprobe::domain::prompt::Submissions;
         use tokenprobe::domain::tie::{RunStarts, ToolCallRecords};
         use tokenprobe::domain::uncounted::Damaged;
@@ -3841,6 +3851,7 @@ open connections: cut short";
             ToolCallRecords::default(),
             RunStarts::default(),
             CallInstructions::default(),
+            Placements::default(),
             Damaged::default(),
         );
         let line = |nanos| {

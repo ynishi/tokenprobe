@@ -125,7 +125,7 @@ impl Reconciliation {
     }
 
     /// The calls both paths can be asked about: those in a standing with
-    /// [`Standing::is_comparable`] (R13).
+    /// [`Standing::is_comparable`].
     pub fn comparable(&self) -> u64 {
         Standing::ALL
             .iter()
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn the_totals_do_not_change_when_a_response_is_copied() {
-        // R14: a copy is one call, so the number of calls and of every figure is
+        // A copy is one call, so the number of calls and of every figure is
         // the same with the copy as without it.
         let stored = [
             FactSpec::event("r1").session("sa"),
