@@ -108,17 +108,26 @@ fn hook_command() -> String {
     }
 }
 
-/// The three events of a Bash call, each with the one entry that runs the command.
+/// The removal sentence names the four events, in the order the settings list them.
+const EVENTS: &str = "PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit";
+
+/// The four events: the three of a Bash call, each with the matcher `Bash` and the
+/// one entry that runs the command, and `UserPromptSubmit`, which is of no tool and
+/// has the same entry without a matcher.
 fn expected_settings() -> Value {
     let entry = json!([{
         "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
+    }]);
+    let prompt_entry = json!([{
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     json!({
         "hooks": {
             "PreToolUse": entry,
             "PostToolUse": entry,
-            "PostToolUseFailure": entry
+            "PostToolUseFailure": entry,
+            "UserPromptSubmit": prompt_entry
         }
     })
 }
@@ -136,7 +145,8 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         .iter()
         .position(|line| {
             line.starts_with(&format!(
-                "# To let `{command}` see the commits of Bash calls"
+                "# To let `{command}` see the commits of Bash calls and keep the ids of each \
+                 prompt submitted, merge this into"
             ))
         })
         .expect("the explanation of the settings");
@@ -153,9 +163,15 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         lines[end],
         format!(
             "# To remove them, delete from each of the lists of the events \
-             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             ({EVENTS}) under \"hooks\" the entry whose \
              command is `{command}`, and keep the others."
         )
+    );
+    // The event of a prompt is of no tool, so its entry has no matcher.
+    assert!(
+        settings["hooks"]["UserPromptSubmit"][0]
+            .get("matcher")
+            .is_none()
     );
     // The ledger is given after `hook`, and an absolute path.
     assert!(
@@ -250,7 +266,7 @@ fn the_json_is_one_document_with_the_same_content() {
         document["remove_hooks"],
         format!(
             "To remove them, delete from each of the lists of the events \
-             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             ({EVENTS}) under \"hooks\" the entry whose \
              command is `{}`, and keep the others.",
             hook_command()
         )

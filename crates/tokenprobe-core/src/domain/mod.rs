@@ -63,6 +63,17 @@
 //! ids
 //!  `-- uncounted                   what could not be counted: the unreadable
 //!                                  records by session, and the damaged files
+//! ids time compare call
+//!  `-- prompt                      a prompt named by its session and its prompt
+//!                                  id, the submission the hook keeps of it, and
+//!                                  the place of each call of a range on the axis
+//!                                  of prompts, beside the prompts submitted that
+//!                                  no call answered
+//! ids time compare call prompt label
+//!  `-- work                        a piece of work, the marks that start,
+//!                                  continue and stop one in a scope, the stamp a
+//!                                  prompt takes when it is submitted, and the
+//!                                  place of each call on the axis of work
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -122,9 +133,18 @@
 //! kinds is a kind ([`classify::KindSlot::place`], [`classify::RunKind::place`],
 //! [`classed::UnitKind::place`]), which names a kind cannot have
 //! ([`classify::ClassRules::new`], [`classify::NotAKind`]), what a settled commit
-//! comes to and what made its link ([`link::correction::Settled::settles`]), and
-//! which kind of evidence a row asks after ([`outcome::Condition::kind`]). The
-//! totals and the
+//! comes to and what made its link ([`link::correction::Settled::settles`]),
+//! whether two submissions of one prompt are the same
+//! ([`prompt::PromptSubmission::compare`]), why a call is outside every prompt
+//! ([`prompt::OutsidePrompt::of`]), the place of each call of a range on the axis
+//! of prompts and which submissions are in the range ([`prompt::Prompts::of`]),
+//! the sums of those calls put in parts by prompt, the one way to split by
+//! prompt ([`prompt::Prompts::split`]), whether a work mark is accepted
+//! ([`work::CheckedMark::of`]), which work a scope has open
+//! ([`work::WorkMarks::open`]), what a prompt is stamped with
+//! ([`work::Stamped::decide`]), the place of each call on the axis of work
+//! ([`work::WorkPlaces::of`]), and which kind of evidence a row asks
+//! after ([`outcome::Condition::kind`]). The totals and the
 //! reconciliation only count what a call carries; they never compare tokens, and
 //! the totals add what the table made of each call without pricing it again.
 //!
@@ -151,9 +171,11 @@ pub mod nonempty;
 pub mod observation;
 pub mod outcome;
 pub mod price;
+pub mod prompt;
 pub mod reconcile;
 pub mod sorted;
 pub mod time;
 pub mod tokens;
 pub mod totals;
 pub mod uncounted;
+pub mod work;

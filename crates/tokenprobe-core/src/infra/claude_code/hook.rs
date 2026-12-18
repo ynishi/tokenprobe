@@ -1,5 +1,5 @@
 //! The reader of what Claude Code passes to a hook, and the settings that make
-//! it pass them (ADR-64, ADR-76, REQ-31, REQ-37).
+//! it pass them (ADR-64, ADR-76, ADR-101, REQ-31, REQ-37, REQ-40).
 //!
 //! This is the only place that knows the words of a hook's input and of the
 //! settings that name a hook. What it hands to [`crate::app`] is a
@@ -9,6 +9,10 @@
 //! bytes ──read_hook──> HookRead
 //!   not UTF-8, not JSON, not an object, a member read twice ─> Unreadable
 //!   event unknown ───────────────────────────────────────────> NotTaken
+//!   UserPromptSubmit   session_id and prompt_id, both ids ───> Submitted
+//!                      either missing, or not an id ─────────> Unreadable
+//!                      cwd, when it is a text that is not empty: the directory
+//!                      (no tool and no text of the prompt is read)
 //!   tool not Bash ───────────────────────────────────────────> NotTaken
 //!   a member that is needed missing or of another type ──────> Unreadable
 //!   PreToolUse ──────────────────────────────────────────────> Before
@@ -30,13 +34,19 @@
 //!
 //! Invariants:
 //!
-//! - The input is read through one private structure that names only the members
+//! - The input is read through private structures that name only the members
 //!   used, each as a [`Member`], so a member of another type is refused with its
 //!   name and is not taken for one that is not there. A member that is not named
 //!   is never read into a value, and one the reader does not know is not refused:
-//!   the provider adds members between versions.
+//!   the provider adds members between versions. One structure serves every
+//!   event; a prompt submitted is read again through a structure of its own
+//!   that holds its two ids, so `prompt_id` is read for that event only and an
+//!   input of any other event is read as it was before that event was taken.
 //! - The names of the events and of the tool are written once, in `HookEvent` and
-//!   `TOOL`; the reader and the settings both take them from there.
+//!   `TOOL`; the reader and the settings both take them from there, and the
+//!   settings take from there which event has a matcher.
+//! - The text of a prompt is never read: the structure has no member for `prompt`,
+//!   and a prompt submitted is read for its two ids only (ADR-101).
 //! - The name of a member is written once, as the field of its structure
 //!   (`members!`): serde reads by it and a reason names the member by the constant
 //!   made from it, so the two cannot be changed apart.
@@ -57,14 +67,16 @@ use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+use serde::de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::shape::{Digesting, Member, opens_an_object, unreadable_of};
-use crate::app::ports::hook::{AfterEnd, AfterInput, BeforeInput, HookRead, WorkingDir};
+use crate::app::ports::hook::{
+    AfterEnd, AfterInput, BeforeInput, HookRead, SubmissionInput, WorkingDir,
+};
 use crate::app::ports::{AdapterId, AdapterIdError};
-use crate::domain::ids::{AgentId, IdError, SessionId, ToolCallId};
+use crate::domain::ids::{AgentId, IdError, PromptId, SessionId, ToolCallId};
 use crate::infra::git::summary::short_hashes;
 use crate::infra::object::Obj;
 
@@ -86,8 +98,9 @@ const MAX_HOOK_INPUT: usize = 16 * 1024 * 1024;
 
 // ---- the events and the tool ------------------------------------------------
 
-/// The hooks of a Bash call that are taken, with the names the provider gives
-/// them: the one place those names are written.
+/// The hooks that are taken, with the names the provider gives them: the one
+/// place those names are written. Three are of a Bash call; one is of a prompt
+/// submitted, which is of no tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookEvent {
     /// Before the call.
@@ -96,11 +109,18 @@ enum HookEvent {
     After,
     /// After a call that failed.
     AfterFailure,
+    /// A prompt was submitted (ADR-101).
+    PromptSubmitted,
 }
 
 impl HookEvent {
     /// Every event that is taken, in the order the settings list them.
-    const ALL: [HookEvent; 3] = [Self::Before, Self::After, Self::AfterFailure];
+    const ALL: [HookEvent; 4] = [
+        Self::Before,
+        Self::After,
+        Self::AfterFailure,
+        Self::PromptSubmitted,
+    ];
 
     /// The name the provider gives the event.
     fn name(self) -> &'static str {
@@ -108,6 +128,16 @@ impl HookEvent {
             Self::Before => "PreToolUse",
             Self::After => "PostToolUse",
             Self::AfterFailure => "PostToolUseFailure",
+            Self::PromptSubmitted => "UserPromptSubmit",
+        }
+    }
+
+    /// The matcher of the event's entry in the settings: the tool of the events of
+    /// a call, and none for the event of a prompt, which is of no tool.
+    fn matcher(self) -> Option<&'static str> {
+        match self {
+            Self::Before | Self::After | Self::AfterFailure => Some(TOOL),
+            Self::PromptSubmitted => None,
         }
     }
 
@@ -158,6 +188,18 @@ members! {
         tool_use_id: Member<String> => TOOL_USE_ID,
         agent_id: Member<String> => AGENT_ID,
         tool_response: Member<Response> => TOOL_RESPONSE,
+    }
+}
+
+members! {
+    /// The members of the input of a prompt submitted that are read, and no
+    /// other: not the text of the prompt. It is read for that event only, so
+    /// `prompt_id` is read nowhere else.
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Submission {
+        session_id: Member<String> => SESSION_ID,
+        prompt_id: Member<String> => PROMPT_ID,
     }
 }
 
@@ -271,8 +313,8 @@ where
 
 // ---- reading ----------------------------------------------------------------
 
-/// The structure of `bytes`, or why they are not that of an input.
-fn parse(bytes: &[u8]) -> Result<Input, String> {
+/// The structure `T` of `bytes`, or why they are not that of an input.
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     // The JSON reader does not check the text of a member it skips, so the whole
     // input is checked first: what is not read is no less an input that is wrong.
     if let Err(error) = std::str::from_utf8(bytes) {
@@ -287,7 +329,7 @@ fn parse(bytes: &[u8]) -> Result<Input, String> {
             Err(error) => not_json(&error),
         });
     }
-    match serde_json::from_slice::<Obj<Input>>(bytes) {
+    match serde_json::from_slice::<Obj<T>>(bytes) {
         Ok(Obj(input)) => Ok(input),
         // A member that is read, twice: the only way a member that is of any
         // type fails to be read.
@@ -333,6 +375,25 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
     let Some(event) = HookEvent::of(&name) else {
         return Ok(HookRead::NotTaken);
     };
+    // A prompt submitted is of no tool: its two ids are what is needed, read by a
+    // structure of its own, so that `prompt_id` is read for this event only and an
+    // input of any other event is read as it always was. The directory, read with
+    // the members of every input, finds the worktree the prompt was submitted in
+    // and is not needed: one that is missing, empty or not a text is none, which
+    // the stamp says it could not read.
+    if event == HookEvent::PromptSubmitted {
+        let Submission {
+            session_id,
+            prompt_id,
+        } = parse(bytes)?;
+        let session = needed_id::<SessionId>(session_id, Submission::SESSION_ID)?;
+        let prompt = needed_id::<PromptId>(prompt_id, Submission::PROMPT_ID)?;
+        let input = SubmissionInput::new(session, prompt);
+        return Ok(HookRead::Submitted(match cwd {
+            Member::Is(dir) if !dir.is_empty() => input.in_dir(WorkingDir::new(PathBuf::from(dir))),
+            Member::Is(_) | Member::Missing | Member::Wrong => input,
+        }));
+    }
     if needed_text(tool_name, Input::TOOL_NAME)? != TOOL {
         return Ok(HookRead::NotTaken);
     }
@@ -343,26 +404,20 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
     }
     let dir = WorkingDir::new(PathBuf::from(dir));
     let call = optional_id::<ToolCallId>(tool_use_id, Input::TOOL_USE_ID)?;
-    match event {
-        HookEvent::Before => Ok(HookRead::Before(BeforeInput::new(session, call, dir))),
-        HookEvent::After => {
-            let agent = optional_id::<AgentId>(agent_id, Input::AGENT_ID)?;
-            let end = ended(tool_response)?;
-            Ok(HookRead::After(AfterInput::new(
-                session, agent, call, dir, end,
-            )))
-        }
-        HookEvent::AfterFailure => {
-            let agent = optional_id::<AgentId>(agent_id, Input::AGENT_ID)?;
-            Ok(HookRead::After(AfterInput::new(
-                session,
-                agent,
-                call,
-                dir,
-                AfterEnd::Failed,
-            )))
-        }
+    if event == HookEvent::Before {
+        return Ok(HookRead::Before(BeforeInput::new(session, call, dir)));
     }
+    let agent = optional_id::<AgentId>(agent_id, Input::AGENT_ID)?;
+    // A PostToolUse ends the call as its response says; the other event after a
+    // call, PostToolUseFailure, ends it as failed and its response is not read.
+    let end = if event == HookEvent::After {
+        ended(tool_response)?
+    } else {
+        AfterEnd::Failed
+    };
+    Ok(HookRead::After(AfterInput::new(
+        session, agent, call, dir, end,
+    )))
 }
 
 /// Reads one hook input that is held whole.
@@ -391,7 +446,7 @@ fn session_of(bytes: &[u8]) -> Option<SessionId> {
     let Input {
         session_id: Member::Is(text),
         ..
-    } = parse(bytes).ok()?
+    } = parse::<Input>(bytes).ok()?
     else {
         return None;
     };
@@ -444,8 +499,9 @@ pub fn read_hook_from(input: &mut dyn Read) -> HookRead {
 
 // ---- the settings -----------------------------------------------------------
 
-/// The part of a Claude Code settings file that makes the hooks of a Bash call
-/// run a command: the whole `{"hooks": {…}}`, to be merged into the file.
+/// The part of a Claude Code settings file that makes the hooks of a Bash call and
+/// the hook of a prompt submitted run a command: the whole `{"hooks": {…}}`, to be
+/// merged into the file.
 ///
 /// It is made by [`hook_settings`] and written with serde.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -466,10 +522,12 @@ impl HookSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Events(Vec<(HookEvent, Vec<Matcher>)>);
 
-/// An entry of an event's list: the tool it is for, and what it runs.
+/// An entry of an event's list: the tool it is for, when the event is of a tool
+/// (the member is left out otherwise), and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Matcher {
-    matcher: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matcher: Option<&'static str>,
     hooks: Vec<Handler>,
 }
 
@@ -492,8 +550,9 @@ impl Serialize for Events {
     }
 }
 
-/// The settings that make the three hooks of a Bash call run `command`, each
-/// ending after `timeout_seconds` at most.
+/// The settings that make the three hooks of a Bash call, each with the matcher of
+/// the tool, and the hook of a prompt submitted, with no matcher, run `command`,
+/// each ending after `timeout_seconds` at most.
 pub fn hook_settings(command: &str, timeout_seconds: u32) -> HookSettings {
     let events = HookEvent::ALL
         .into_iter()
@@ -504,7 +563,7 @@ pub fn hook_settings(command: &str, timeout_seconds: u32) -> HookSettings {
                 timeout: timeout_seconds,
             };
             let matcher = Matcher {
-                matcher: TOOL,
+                matcher: event.matcher(),
                 hooks: vec![handler],
             };
             (event, vec![matcher])
@@ -769,11 +828,149 @@ mod tests {
         unreadable(read_value(&value));
     }
 
+    // ---- a prompt submitted ----
+
+    /// An input of `UserPromptSubmit` with its two ids, and members that are not
+    /// read, one of them the text of the prompt, which holds the marker.
+    fn prompt_input() -> Value {
+        json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s-1",
+            "prompt_id": "p-1",
+            "prompt": format!("do {MARKER}"),
+            "cwd": "/work",
+            "transcript_path": format!("/srv/{MARKER}/transcript.jsonl"),
+            "permission_mode": "default"
+        })
+    }
+
+    /// The submission with no directory.
+    fn submitted_nowhere() -> SubmissionInput {
+        SubmissionInput::new(session(), PromptId::try_from("p-1").expect("an id"))
+    }
+
+    fn submitted() -> HookRead {
+        HookRead::Submitted(submitted_nowhere().in_dir(WorkingDir::new(PathBuf::from("/work"))))
+    }
+
+    #[test]
+    fn a_prompt_submission_needs_neither_a_tool_nor_a_directory() {
+        assert_eq!(read_value(&prompt_input()), submitted());
+        let nowhere = HookRead::Submitted(submitted_nowhere());
+        let mut value = prompt_input();
+        let object = value.as_object_mut().expect("an object");
+        object.remove("cwd");
+        assert_eq!(read_value(&value), nowhere);
+        // A directory that is not a text, or is empty, is none; the tool is not
+        // looked at, whatever it holds.
+        value["cwd"] = json!(7);
+        value["tool_name"] = json!(["Edit"]);
+        assert_eq!(read_value(&value), nowhere);
+        value["tool_name"] = json!("Edit");
+        value["cwd"] = json!("");
+        assert_eq!(read_value(&value), nowhere);
+    }
+
+    #[test]
+    fn a_prompt_submission_without_a_prompt_id_is_unreadable_because_the_prompt_id_is_missing() {
+        for absent in [None, Some(Value::Null)] {
+            let mut value = prompt_input();
+            let object = value.as_object_mut().expect("an object");
+            match absent {
+                None => {
+                    object.remove("prompt_id");
+                }
+                Some(null) => {
+                    object.insert("prompt_id".to_owned(), null);
+                }
+            }
+            let bytes = value.to_string();
+            let input = unreadable(read_hook(bytes.as_bytes()));
+            assert_eq!(input.reason(), "`prompt_id` is missing");
+            // It is kept as every unreadable input is: by its digest and size, in
+            // the session its bytes still name.
+            assert_eq!(input.size(), bytes.len() as u64);
+            assert_eq!(input.session(), Some(&session()));
+        }
+    }
+
+    #[test]
+    fn a_prompt_submission_with_a_prompt_id_that_is_not_an_id_is_unreadable() {
+        let cases = [
+            (json!(7), "`prompt_id` is not a text".to_owned()),
+            (json!(["p-1"]), "`prompt_id` is not a text".to_owned()),
+            (
+                json!(""),
+                "`prompt_id` is not an id: an id cannot be empty".to_owned(),
+            ),
+            (
+                json!(format!("{MARKER}\n")),
+                "`prompt_id` is not an id: an id cannot contain a control character".to_owned(),
+            ),
+        ];
+        for (value, expected) in cases {
+            let mut input = prompt_input();
+            input["prompt_id"] = value;
+            let reason = unreadable(read_value(&input)).reason().to_owned();
+            assert_eq!(reason, expected);
+            assert!(!reason.contains(MARKER), "{reason}");
+        }
+        // The session the id belongs to is needed as well.
+        for (value, expected) in [
+            (Value::Null, "`session_id` is missing"),
+            (json!(7), "`session_id` is not a text"),
+            (
+                json!(""),
+                "`session_id` is not an id: an id cannot be empty",
+            ),
+        ] {
+            let mut input = prompt_input();
+            input["session_id"] = value;
+            assert_eq!(unreadable(read_value(&input)).reason(), expected);
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_prompt_is_never_kept() {
+        // What the reader hands over is the two ids, whatever the text is, whether
+        // it is a text at all, and whether it is there.
+        let plain = read_value(&prompt_input());
+        assert_eq!(plain, submitted());
+        assert!(!format!("{plain:?}").contains(MARKER));
+        for prompt in [
+            json!(MARKER),
+            json!(7),
+            json!({ "text": MARKER }),
+            json!([MARKER]),
+        ] {
+            let mut value = prompt_input();
+            value["prompt"] = prompt;
+            assert_eq!(read_value(&value), plain);
+        }
+        let mut value = prompt_input();
+        value.as_object_mut().expect("an object").remove("prompt");
+        assert_eq!(read_value(&value), plain);
+        // An input that cannot be read does not quote it either.
+        let mut value = prompt_input();
+        value["prompt_id"] = json!("");
+        let input = unreadable(read_value(&value));
+        assert!(!input.reason().contains(MARKER), "{}", input.reason());
+        let mut value = prompt_input();
+        let object = value.as_object_mut().expect("an object");
+        object.remove("prompt_id");
+        let input = unreadable(read_value(&value));
+        assert!(!input.reason().contains(MARKER), "{}", input.reason());
+    }
+
     // ---- what is not taken ----
 
     #[test]
     fn a_tool_that_is_not_bash_is_not_taken() {
-        for event in HookEvent::ALL {
+        // The events of a tool; the event of a prompt names none.
+        for event in HookEvent::ALL
+            .into_iter()
+            .filter(|event| event.matcher().is_some())
+        {
             let mut value = input(event.name());
             value["tool_name"] = json!("Edit");
             assert_eq!(read_value(&value), HookRead::NotTaken, "{event:?}");
@@ -782,7 +979,7 @@ mod tests {
 
     #[test]
     fn an_event_that_is_not_taken_is_not_taken_whatever_else_it_lacks() {
-        for event in ["SessionStart", "UserPromptSubmit", "Stop", "pretooluse", ""] {
+        for event in ["SessionStart", "Stop", "pretooluse", "userpromptsubmit", ""] {
             let value = json!({ "hook_event_name": event });
             assert_eq!(read_value(&value), HookRead::NotTaken, "{event:?}");
         }
@@ -791,7 +988,12 @@ mod tests {
     #[test]
     fn every_event_that_is_taken_is_read_as_one() {
         for event in HookEvent::ALL {
-            assert_ne!(read_value(&input(event.name())), HookRead::NotTaken);
+            let value = if event == HookEvent::PromptSubmitted {
+                prompt_input()
+            } else {
+                input(event.name())
+            };
+            assert_ne!(read_value(&value), HookRead::NotTaken);
             assert_eq!(HookEvent::of(event.name()), Some(event));
         }
     }
@@ -862,7 +1064,12 @@ mod tests {
     fn the_events_of_the_settings_are_named_in_the_order_they_are_listed() {
         assert_eq!(
             hook_settings("c", 1).events(),
-            ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+            [
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "UserPromptSubmit"
+            ]
         );
     }
 
@@ -876,6 +1083,47 @@ mod tests {
         );
         let bytes = br#"{"hook_event_name":"PreToolUse","session_id":"a","session_id":"b"}"#;
         unreadable(read_hook(bytes));
+    }
+
+    #[test]
+    fn a_prompt_submitted_with_its_prompt_id_twice_is_unreadable_in_its_session() {
+        let bytes = br#"{"hook_event_name":"UserPromptSubmit","session_id":"s-1","prompt_id":"a","prompt_id":"b"}"#;
+        let input = unreadable(read_hook(bytes));
+        assert!(
+            input.reason().starts_with(
+                "a member that is read appears more than once (it is found at column "
+            ),
+            "{}",
+            input.reason()
+        );
+        assert_eq!(input.session().map(SessionId::as_str), Some("s-1"));
+    }
+
+    #[test]
+    fn a_prompt_id_that_is_there_twice_changes_nothing_on_an_input_that_is_not_a_prompt_submitted()
+    {
+        let mut edit = input("PreToolUse");
+        edit["tool_name"] = json!("Edit");
+        let cases = [
+            (
+                input("PreToolUse"),
+                HookRead::Before(BeforeInput::new(session(), call(), dir())),
+            ),
+            (
+                input("PostToolUse"),
+                after(None, AfterEnd::Succeeded(Vec::new())),
+            ),
+            (input("PostToolUseFailure"), after(None, AfterEnd::Failed)),
+            (edit, HookRead::NotTaken),
+            (input("SessionStart"), HookRead::NotTaken),
+        ];
+        for (value, expected) in cases {
+            // The member is put in front, twice, which `Value` cannot hold.
+            let text = value.to_string();
+            let rest = text.strip_prefix('{').expect("an object");
+            let twice = format!(r#"{{"prompt_id":"a","prompt_id":"b",{rest}"#);
+            assert_eq!(read_hook(twice.as_bytes()), expected, "{value}");
+        }
     }
 
     #[test]
@@ -1063,6 +1311,8 @@ mod tests {
         value["tool_input"] = json!([1, 2, 3]);
         value["error"] = json!({ "any": "thing" });
         value["is_interrupt"] = json!("yes");
+        // On the events of a Bash call the id of the prompt is not read.
+        value["prompt_id"] = json!(7);
         value["a_member_of_a_later_version"] = json!({ "x": 1 });
         assert_eq!(read_value(&value), plain);
         assert_eq!(
@@ -1165,11 +1415,16 @@ mod tests {
             "matcher": "Bash",
             "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
         }]);
+        // The event of a prompt is of no tool: its entry has no matcher.
+        let prompt_entry = json!([{
+            "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
+        }]);
         let expected = json!({
             "hooks": {
                 "PreToolUse": entry,
                 "PostToolUse": entry,
-                "PostToolUseFailure": entry
+                "PostToolUseFailure": entry,
+                "UserPromptSubmit": prompt_entry
             }
         });
         let settings = hook_settings("tokenprobe hook", 10);

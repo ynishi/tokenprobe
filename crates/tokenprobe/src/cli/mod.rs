@@ -8,6 +8,8 @@
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
 //!                             ├─ report: Ledger::read_calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> files::read ─┘ (without it: no table)
+//!                             │            --by prompt: Ledger::read_submissions ─> Prompts::of
+//!                             │              ─> Prompts::split ─> ReportOutput::by_prompt
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ links: --estimates ─> EvidencePolicy ─┐
 //!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
@@ -26,6 +28,8 @@
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ label: --session ID LABEL ─> Ledger::label ─> LabelOutput
+//!                             ├─ work: start ID | continue [ID] | stop ─> Ledger::work_mark ─> WorkOutput
+//!                             │        status ─> Ledger::work_marks ─> WorkStatusOutput
 //!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
 //!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
 //!                             │             Ledger::classes ─> ClassesOutput <────────────┘
@@ -52,7 +56,8 @@
 //! nothing, and refuse a directory that is not a ledger (one with no
 //! `ledger.json`, or that does not exist) with
 //! one line that names it, leaving it as it was, and a ledger of a later version
-//! of the format. `correct` and `label` write to a ledger that is there: they
+//! of the format. `work status` reads as they do. `correct`, `label` and the
+//! marks of `work` write to a ledger that is there: they
 //! open the directory to read first, so that one that is not a ledger is refused
 //! and nothing is made in it, and then to write. What the user wrote
 //! (`--prices`, `--definition`, `--rules` and the templates) is read by
@@ -108,6 +113,7 @@ mod output;
 mod reconcile;
 mod setup;
 mod sorted;
+mod work;
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -117,6 +123,7 @@ use tokenprobe::app::ports::{Scope, StoreError};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::price::Pricing;
+use tokenprobe::domain::prompt::Prompts;
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::ledger::{Ledger, OpenError, open, open_reading};
@@ -126,10 +133,11 @@ pub(crate) use error::{CliError, EXIT_COULD_NOT};
 pub(crate) use hook::{drain, usage_notice};
 pub(crate) use location::{Environment, Platform};
 
-use args::{Command, ExportFormat};
+use args::{Command, ExportFormat, ReportBy};
 use files::Wanted;
 use location::{Location, resolve};
-use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable};
+use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable, WorkSection};
+use tokenprobe::domain::work::WorkPlaces;
 
 /// The exit code of a command that did what it was asked, and whose answer is
 /// "yes" where it asks a question.
@@ -212,7 +220,11 @@ pub(crate) fn run(
             let output = import(&ledger, location, path)?;
             render(args.json, &output, ImportOutput::text).map(Finished::done)
         }
-        Command::Report { session, prices } => {
+        Command::Report {
+            session,
+            prices,
+            by,
+        } => {
             let session = parse_session(session.as_deref())?;
             // What the user wrote is read before the ledger is opened, so that a
             // table that is wrong is refused before the ledger is touched.
@@ -221,7 +233,7 @@ pub(crate) fn run(
                 ..Wanted::default()
             })?;
             let (location, ledger) = open_existing(args, environment, platform)?;
-            let output = report(&ledger, location, session.as_ref(), &given.pricing())?;
+            let output = report(&ledger, location, session.as_ref(), &given.pricing(), *by)?;
             render(args.json, &output, ReportOutput::text).map(Finished::done)
         }
         Command::Reconcile { session } => {
@@ -302,6 +314,20 @@ pub(crate) fn run(
             let (session, text) = label::words_of(session, label)?;
             let (location, ledger) = open_existing_to_write(args, environment, platform)?;
             label::run(args.json, &ledger, location, session, text)
+        }
+        Command::Work { action } => {
+            // The words are checked before the ledger is opened, so that an id
+            // that is wrong touches no ledger.
+            match work::asked_of(action, environment)? {
+                work::Asked::Mark(asked, scope) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::mark(args.json, &ledger, location, asked, scope, environment)
+                }
+                work::Asked::Status(scope) => {
+                    let (location, ledger) = open_existing(args, environment, platform)?;
+                    work::status(args.json, &ledger, location, scope)
+                }
+            }
         }
         Command::Classes {
             rules,
@@ -450,13 +476,60 @@ fn report(
     location: Location,
     session: Option<&SessionId>,
     pricing: &Pricing<'_>,
+    by: ReportBy,
 ) -> Result<ReportOutput, CliError> {
     let read = ledger
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     let totals = Totals::of(read.calls(), pricing)?;
     let unreadable = unreadable(ledger, read.damaged())?;
-    Ok(ReportOutput::new(location, session, &totals, unreadable)?)
+    match by {
+        ReportBy::Run => Ok(ReportOutput::new(location, session, &totals, unreadable)?),
+        ReportBy::Prompt => {
+            // The submissions of the whole ledger; `Prompts::of` narrows them to
+            // the session of the range, and holds the calls its split sums.
+            let (submissions, damaged_prompt_files) =
+                ledger.read_submissions().map_err(CliError::Submissions)?;
+            let prompts = Prompts::of(
+                session,
+                read.calls(),
+                &submissions,
+                damaged_prompt_files.count(),
+            );
+            let split = prompts.split(pricing)?;
+            Ok(ReportOutput::by_prompt(
+                location,
+                session,
+                &totals,
+                unreadable,
+                &prompts,
+                &split,
+                &damaged_prompt_files,
+            )?)
+        }
+        ReportBy::Work => {
+            // The stamps, the submissions and the marks of the whole ledger: a
+            // call finds its stamp by its own session and prompt id, and
+            // `WorkPlaces` holds the calls its split sums.
+            let (submissions, damaged_prompts) =
+                ledger.read_submissions().map_err(CliError::Submissions)?;
+            let (stamps, damaged_stamps) = ledger.stamps().map_err(CliError::Stamps)?;
+            let (marks, damaged_marks) = ledger.work_marks().map_err(CliError::WorkMarks)?;
+            // A prompt whose file cannot be read is counted outside as not seen
+            // or without a stamp, so every file that could not be read is shown
+            // beside those counts.
+            let mut damaged = damaged_prompts;
+            for file in damaged_stamps.files().iter().chain(damaged_marks.files()) {
+                damaged.push(file.clone());
+            }
+            let places = WorkPlaces::of(read.calls(), &stamps, &submissions, &marks);
+            let split = places.split(pricing)?;
+            let section = WorkSection::of(&places, &split, &marks, &damaged)?;
+            Ok(ReportOutput::by_work(
+                location, session, &totals, unreadable, section,
+            )?)
+        }
+    }
 }
 
 /// Whether estimates count in this run: made once from `--estimates`, and the

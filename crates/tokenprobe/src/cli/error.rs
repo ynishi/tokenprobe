@@ -31,11 +31,12 @@
 //!   figures (ADR-85).
 //! - `Import`: the path is not a transcript file or a directory, cannot be
 //!   read, or what was read cannot be stored. The source says which.
-//! - `Calls` and `Unreadable`: a step of the read failed (the operating system
-//!   refused a file, or an entry of the layout is one it does not allow). The
-//!   source names it. A file of a fact that cannot be read back is not this: it
-//!   is a damaged file, counted and listed beside the figures, and the read goes
-//!   on (ADR-85).
+//! - `Calls`, `Unreadable` and `Submissions`: a step of the read failed (the
+//!   operating system refused a file, or an entry of the layout is one it does
+//!   not allow). The source names it. A file of a fact that cannot be read back
+//!   is not this: it is a damaged file, counted and listed beside the figures,
+//!   and the read goes on (ADR-85). `Submissions` is of `report --by prompt`,
+//!   which reads the prompt submissions beside the calls.
 //! - `Links`: the same of what `links` reads, which is the calls, the commit
 //!   sightings (two that are of one identity) and the corrections (corrections
 //!   that are not one chain), or a sum of the calls that does not fit. The
@@ -91,6 +92,26 @@
 //!   again to show it; as `Recorded` is for a correction. The message says to
 //!   look at the labels `classes` writes (under any rules) before running the
 //!   command again.
+//! - `WorkId` and `WorkLabel`: the id or the label given to `work` is not an id
+//!   (empty, too long, or with a control character). Found before the ledger is
+//!   opened.
+//! - `NoSession`: `work --session` was given no id, and the environment names no
+//!   session (`CLAUDE_CODE_SESSION_ID` is not set to an id). Give the id, or run
+//!   the command where the agent runs it.
+//! - `NoWorkingDir`: the directory the command runs in cannot be told, so the
+//!   worktree cannot be named. Name a session with `--session`.
+//! - `Work`: the work mark is not recorded. The source says why: the scope has
+//!   nothing open to stop or nothing stopped to continue, no start declared the
+//!   work, the work has another label, the directory is in no worktree, another
+//!   command marked the scope at the same time and the command is to be run
+//!   again, the marks of a scope are not one chain (the message names what to
+//!   move out of the ledger), or a store, the repository or the clock failed.
+//!   Nothing is written when the ledger does not accept the mark.
+//! - `WorkRecorded`: the mark was written, and the marks could not be read again
+//!   to show it; as `LabelRecorded` is for a label. `work status` shows what the
+//!   scope has open.
+//! - `WorkMarks` and `Stamps`: the work marks, or the prompt stamps, cannot be
+//!   read (`work status`, `report --by work`).
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
@@ -147,6 +168,7 @@ use tokenprobe::app::measure::ReadMeasureError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
+use tokenprobe::app::work::{ReadMarksError, WorkError};
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
@@ -258,6 +280,40 @@ pub(crate) enum CliError {
          label once more"
     )]
     LabelRecorded(#[source] LabelError),
+    /// The id given to `work` is not one the ledger accepts.
+    #[error("the work id given is not valid")]
+    WorkId(#[source] IdError),
+    /// The label given to `work start` is not one the ledger accepts.
+    #[error("the label given is not valid")]
+    WorkLabel(#[source] IdError),
+    /// `--session` was given no id and the environment names no session.
+    #[error(
+        "no session is named: give its id to `--session`, or run the command where \
+         CLAUDE_CODE_SESSION_ID is set"
+    )]
+    NoSession,
+    /// The directory the command runs in cannot be told.
+    #[error(
+        "the directory the command runs in cannot be told, so its worktree cannot be named; \
+         name a session with `--session`"
+    )]
+    NoWorkingDir,
+    /// The work mark is not recorded: the ledger does not accept it, or it
+    /// cannot be read or written before the mark is.
+    #[error("the work mark is not recorded")]
+    Work(#[source] WorkError),
+    /// The work mark is recorded, and the marks cannot be read again to show it.
+    #[error(
+        "the work mark is recorded, but what was recorded cannot be read back; look at what \
+         `tokenprobe work status` says before running the command again"
+    )]
+    WorkRecorded(#[source] WorkError),
+    /// The work marks cannot be read from the ledger.
+    #[error("the ledger's work marks cannot be read")]
+    WorkMarks(#[source] ReadMarksError),
+    /// The prompt stamps cannot be read from the ledger (`report --by work`).
+    #[error("the ledger's prompt stamps cannot be read")]
+    Stamps(#[source] StoreError),
     /// The calls of the ledger cannot be classified.
     #[error("the ledger's classes cannot be worked out")]
     Classes(#[source] ReadClassesError),
@@ -275,6 +331,10 @@ pub(crate) enum CliError {
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
+    /// The prompt submissions cannot be read from the ledger (`report --by
+    /// prompt`).
+    #[error("the ledger's prompt submissions cannot be read")]
+    Submissions(#[source] StoreError),
     /// The price table cannot be read or is not valid. The error says it whole.
     #[error(transparent)]
     PriceTable(#[from] PriceFileError),

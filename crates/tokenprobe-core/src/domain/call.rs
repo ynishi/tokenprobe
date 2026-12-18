@@ -23,7 +23,8 @@
 //!                                    all equal -> that value
 //!                                    any differ -> Absent(AmbiguousTranscript)
 //!   session, run, model, time,  event observation if there is one,
-//!   prompt                      else the first transcript observation (ADR-51)
+//!   prompt                      else the first transcript observation (ADR-51 for the
+//!                               model and the time, ADR-101 records the rest)
 //!   kind                        the kind its event comes with, as
 //!                               CallKind::Event; CallKind::NoEvent without an
 //!                               event

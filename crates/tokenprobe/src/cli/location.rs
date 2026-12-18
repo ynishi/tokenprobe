@@ -58,6 +58,15 @@ pub(crate) struct Environment {
     pub(crate) home: Option<OsString>,
     /// `APPDATA`.
     pub(crate) appdata: Option<OsString>,
+    /// `TOKENPROBE_WORK`: the work the agent's prompts are in, which the hook
+    /// reads when a prompt is submitted. [`resolve`] does not read it.
+    pub(crate) tokenprobe_work: Option<OsString>,
+    /// `CLAUDE_CODE_SESSION_ID`: the session the agent names for the commands it
+    /// runs, which `work` reads. [`resolve`] does not read it.
+    pub(crate) session_id: Option<OsString>,
+    /// The directory the command runs in, which `work` reads to find the
+    /// worktree; `None` when it could not be told. [`resolve`] does not read it.
+    pub(crate) working_dir: Option<PathBuf>,
     /// The absolute path of the running executable, canonicalized, which the
     /// hook command of `setup --print` is written with; `None` when it could
     /// not be told. [`resolve`] does not read it.
@@ -231,7 +240,7 @@ mod tests {
             xdg_data_home: absolute_text("xdg"),
             home: absolute_text("home"),
             appdata: absolute_text("appdata"),
-            executable: None,
+            ..Environment::default()
         }
     }
 
@@ -426,7 +435,7 @@ mod tests {
             xdg_data_home: text("relative/data"),
             home: text("relative/home"),
             appdata: absolute_text("ignored"),
-            executable: None,
+            ..Environment::default()
         };
         for environment in [environment, Environment::default()] {
             assert_eq!(

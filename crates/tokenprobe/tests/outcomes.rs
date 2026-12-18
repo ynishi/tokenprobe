@@ -2690,6 +2690,7 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
             repository,
         ],
     );
+    let by_prompt_run = in_ledger(&ledger, true, &["report", "--by", "prompt"]);
     let fixture_again = fixture("two_sessions");
     let mut walked = vec![
         printed_one(
@@ -2698,12 +2699,32 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
             &[0],
         ),
         printed_one("report", &in_ledger(&ledger, true, &["report"]), &[0]),
+        printed_one("report --by prompt", &by_prompt_run, &[0]),
         printed_one(
             "reconcile",
             &in_ledger(&ledger, true, &["reconcile"]),
             &[0, 1],
         ),
         printed_one("label", &label_run, &[0]),
+        printed_one(
+            "work start",
+            &in_ledger(
+                &ledger,
+                true,
+                &["work", "start", "issue-12", "--session", SESSION_B],
+            ),
+            &[0],
+        ),
+        printed_one(
+            "work status",
+            &in_ledger(&ledger, true, &["work", "status", "--session", SESSION_B]),
+            &[0],
+        ),
+        printed_one(
+            "report --by work",
+            &in_ledger(&ledger, true, &["report", "--by", "work"]),
+            &[0],
+        ),
         printed_one(
             "classes",
             &in_ledger(&ledger, true, &["classes", "--template", "conventional"]),
@@ -2764,7 +2785,14 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
 
     // Not vacuous: these write moments, which also shows that no time changed
     // its form.
-    for name in ["label", "measure", "outcomes", "export"] {
+    for name in [
+        "label",
+        "measure",
+        "outcomes",
+        "export",
+        "report --by prompt",
+        "work start",
+    ] {
         assert!(
             walked_one(&walked, name).moments() > 0,
             "{name} writes no moment"
@@ -2775,6 +2803,13 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
     assert_eq!(walked_one(&walked, "label").values[0]["v"], 1);
     assert_eq!(walked_one(&walked, "measure").values[0]["v"], 1);
     assert_eq!(walked_one(&walked, "outcomes").values[0]["v"], 2);
+    assert_eq!(walked_one(&walked, "report --by prompt").values[0]["v"], 1);
+    // `report` without the option states nothing of the form: it writes no moment.
+    assert!(
+        walked_one(&walked, "report").values[0]
+            .get("conventions")
+            .is_none()
+    );
 
     // Where the member stands, in the text. The members searched for are found
     // by their first `"name":` after the one before, so each must not occur
@@ -2785,6 +2820,7 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
     members::assert_members_in_order(&label_run.stdout, &["kept", "conventions", "label"]);
     members::assert_members_in_order(&measure_run.stdout, &["github", "conventions", "bounds"]);
     members::assert_members_in_order(&outcomes_run.stdout, &["github", "conventions", "states"]);
+    members::assert_members_in_order(&by_prompt_run.stdout, &["runs", "prompts", "conventions"]);
 
     // No command is missed: each is walked above, or has its reason here.
     let not_walked = [

@@ -37,6 +37,8 @@
 //! kept               Kept            kind_place         KindPlace
 //! kind_slot          KindSlot        run_kind_of        RunKind
 //! unit_kind          UnitKind        made_by            MadeBy
+//! submitted          Submitted       outside_prompt     OutsidePrompt
+//! seen_without_calls SeenWithoutCalls
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -82,7 +84,9 @@ use crate::domain::outcome::{
     RunOutcome, UnknownReason,
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
+use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
 use crate::domain::totals::ScopeCost;
+use crate::domain::work::{OutsideWork, StampSource, WorkSays, WorkScope};
 
 /// The name of a kind of finding.
 pub const fn finding(kind: FindingKind) -> &'static str {
@@ -671,6 +675,75 @@ pub const fn pricing_state(pricing: &Pricing<'_>) -> &'static str {
         Pricing::Table(_) => CostState::Computed,
     }
     .name()
+}
+
+/// The name of whether the submission of a prompt that has calls was seen. Not
+/// seen is not "did not happen" (TERM-28).
+pub const fn submitted(submitted: Submitted) -> &'static str {
+    match submitted {
+        Submitted::Seen => "seen",
+        Submitted::NotSeen => "not_seen",
+    }
+}
+
+/// The name of the reason a call is outside every prompt: the path that could
+/// have named its prompt carried no prompt id.
+pub const fn outside_prompt(reason: OutsidePrompt) -> &'static str {
+    match reason {
+        OutsidePrompt::EventCarriedNone => "event_carried_none",
+        OutsidePrompt::TranscriptCarriedNone => "transcript_carried_none",
+        OutsidePrompt::EventCarriedNoneTranscriptNotRead => {
+            "event_carried_none_transcript_not_read"
+        }
+    }
+}
+
+/// The name of the state of the prompts submitted with no call: `observed`
+/// when the range holds a readable submission, whether or not any prompt has no
+/// call, and `not_observed` when it holds none.
+pub const fn seen_without_calls(seen: &SeenWithoutCalls) -> &'static str {
+    match seen {
+        SeenWithoutCalls::NotObserved { .. } => "not_observed",
+        SeenWithoutCalls::Observed { .. } => "observed",
+    }
+}
+
+/// The name of the reason a call that carries a prompt id is in no piece of
+/// work (ADR-106).
+pub const fn outside_work(reason: OutsideWork) -> &'static str {
+    match reason {
+        OutsideWork::StampedNone => "stamped_none",
+        OutsideWork::SourcesDisagree => "sources_disagree",
+        OutsideWork::StampUndecided => "stamp_undecided",
+        OutsideWork::StampMissing => "stamp_missing",
+        OutsideWork::SubmissionNotSeen => "submission_not_seen",
+    }
+}
+
+/// The name of a source a stamp read the work of a prompt from.
+pub const fn stamp_source(source: StampSource) -> &'static str {
+    match source {
+        StampSource::Variable => "variable",
+        StampSource::SessionScope => "session_scope",
+        StampSource::WorktreeScope => "worktree_scope",
+    }
+}
+
+/// The name of the kind of a scope of work marks.
+pub const fn work_scope(scope: &WorkScope) -> &'static str {
+    match scope {
+        WorkScope::Session(_) => "session",
+        WorkScope::Worktree(_) => "worktree",
+    }
+}
+
+/// The name of what a work mark says of its scope.
+pub const fn work_says(says: &WorkSays) -> &'static str {
+    match says {
+        WorkSays::Start { .. } => "start",
+        WorkSays::Continue { .. } => "continue",
+        WorkSays::Stop => "stop",
+    }
 }
 
 #[cfg(test)]
@@ -1510,5 +1583,53 @@ mod tests {
             seen_place(&SeenPlace::Main),
             seen_place(&seen_agent),
         ]));
+    }
+
+    #[test]
+    fn every_word_of_the_prompt_axis_is_distinct_and_snake_case() {
+        let submissions = [submitted(Submitted::Seen), submitted(Submitted::NotSeen)];
+        assert_eq!(submissions, ["seen", "not_seen"]);
+
+        let reasons = [
+            outside_prompt(OutsidePrompt::EventCarriedNone),
+            outside_prompt(OutsidePrompt::TranscriptCarriedNone),
+            outside_prompt(OutsidePrompt::EventCarriedNoneTranscriptNotRead),
+        ];
+        assert_eq!(
+            reasons,
+            [
+                "event_carried_none",
+                "transcript_carried_none",
+                "event_carried_none_transcript_not_read",
+            ]
+        );
+
+        let states = [
+            seen_without_calls(&SeenWithoutCalls::Observed {
+                prompts: Vec::new(),
+                damaged_files: 0,
+            }),
+            seen_without_calls(&SeenWithoutCalls::NotObserved { damaged_files: 0 }),
+        ];
+        assert_eq!(states, ["observed", "not_observed"]);
+
+        // The state does not depend on the count of damaged files it carries.
+        assert_eq!(
+            seen_without_calls(&SeenWithoutCalls::NotObserved { damaged_files: 3 }),
+            states[1]
+        );
+
+        let all: Vec<&str> = submissions
+            .into_iter()
+            .chain(reasons)
+            .chain(states)
+            .collect();
+        assert!(all_distinct(&all), "{all:?}");
+        for entry in all {
+            let in_words = entry
+                .split('_')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
+            assert!(in_words, "{entry} is not snake case");
+        }
     }
 }

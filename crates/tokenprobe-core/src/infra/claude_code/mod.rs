@@ -18,7 +18,8 @@
 //!
 //! read_hook_from(input) ──> HookRead                            (see `hook`)
 //!                                      │
-//!        bytes ──> a mark's input | a sighting's input | not taken | unreadable input
+//!        bytes ──> a mark's input | a sighting's input | a submission's input
+//!                  | not taken | unreadable input
 //!
 //! hook_settings(command, timeout) ──> HookSettings              (see `hook`)
 //! ```
@@ -29,8 +30,9 @@
 //!   [`crate::app::ports::TranscriptSource`].
 //! - [`decode`]: one request body of the log export in the OTLP JSON encoding,
 //!   as an [`crate::app::ports::EventBatch`].
-//! - [`read_hook`] and [`read_hook_from`]: one input of a hook of a Bash call, as a
-//!   [`crate::app::ports::hook::HookRead`] (see "What a hook reads and keeps").
+//! - [`read_hook`] and [`read_hook_from`]: one input of a hook of a Bash call or of
+//!   a prompt submitted, as a [`crate::app::ports::hook::HookRead`] (see "What a
+//!   hook reads and keeps").
 //! - [`hook_settings`]: the settings that make Claude Code run a command at the
 //!   hooks the reader takes, as a [`HookSettings`].
 //! - `adapter_id`, `events_adapter_id` and `hook_adapter_id`: the names and
@@ -160,26 +162,42 @@
 //! | member | read as | needed |
 //! |--------|---------|--------|
 //! | `hook_event_name` | which hook it is | always |
-//! | `tool_name` | whether the tool is Bash | always |
-//! | `session_id` | the session | always |
-//! | `cwd` | the working directory, found to be in a repository and never kept | always, not empty |
+//! | `tool_name` | whether the tool is Bash | the hooks of a Bash call |
+//! | `session_id` | the session | always (after the event is one that is taken) |
+//! | `cwd` | the working directory, found to be in a repository and never kept | the hooks of a Bash call, not empty |
 //! | `tool_use_id` | the id of the tool call | when it is there |
 //! | `agent_id` | the agent that made the call | after a call, when it is there |
 //! | `tool_response` | an object, or a text | PostToolUse |
 //! | `tool_response.stdout`, `tool_response.stderr` | the short hashes of git's summary lines in them, and nothing else | when it is an object |
+//! | `prompt_id` | the prompt, named by it together with the session | UserPromptSubmit |
 //!
 //! Not read, whatever they hold: `transcript_path`, `scratchpad_dir`,
-//! `tool_input` (the command included), `error`, `is_interrupt`, `prompt_id`,
-//! `permission_mode`, `effort`, `agent_type`, `duration_ms`, and in a `tool_response`
-//! `interrupted`, `isImage` and `bashEditDiff`. The output of a call never leaves
-//! the reader: what does is the short hashes of the summary lines in it, in the
-//! order printed, the standard output first (ADR-60, ADR-64). Nothing is kept of a
-//! command, an output, a branch name, a subject, an author or a path.
+//! `tool_input` (the command included), `error`, `is_interrupt`, `prompt` (the
+//! text of a prompt), `permission_mode`, `effort`, `agent_type`, `duration_ms`, and
+//! in a `tool_response` `interrupted`, `isImage` and `bashEditDiff`; and, of the
+//! hook of a prompt submitted, `tool_name` as well, and `prompt_id` of
+//! the hooks of a Bash call. The output of a call never leaves the reader: what
+//! does is the short hashes of the summary lines in it, in the order printed, the
+//! standard output first (ADR-60, ADR-64). Nothing is kept of a command, an
+//! output, a branch name, a subject, an author or a path, or of the text of a
+//! prompt.
 //!
 //! A Bash call is taken at PreToolUse, PostToolUse and PostToolUseFailure. Any
 //! other event and any other tool is [`crate::app::ports::hook::HookRead::NotTaken`],
 //! and nothing else of such an input is looked at, so a matcher wider than Bash
 //! leaves nothing in the ledger.
+//!
+//! A prompt submitted is taken at UserPromptSubmit (ADR-101), which is of no tool:
+//! the reader reads `session_id` and `prompt_id`, and each is needed and an
+//! id; and `cwd`, which is not needed: a `cwd` that is a text and not empty is
+//! handed over as the directory the prompt was submitted in, to find its
+//! worktree (ADR-106), and one that is missing, empty or not a text as none. An input without `prompt_id`, or with one that is not a text or not an id,
+//! or without a session, is an unreadable input (REQ-31), kept and counted as every
+//! unreadable input of a hook is (ADR-42); the reason for a missing prompt id is
+//! ``"`prompt_id` is missing"``. The text of the prompt (`prompt`) has no member
+//! in the structure the input is read through, so it is skipped and never held.
+//! What is kept of a prompt submitted is its session and its prompt id, and, in
+//! its stamp, the work it is in; the directory is not kept.
 //!
 //! - A PostToolUseFailure ends the call as failed, and its output is not read
 //!   (ADR-61).
@@ -206,7 +224,9 @@
 //!   ``"`<member>` is not an id: …"`` and ``"`cwd` is empty"``: the member is named
 //!   (`tool_response.stdout` for one inside `tool_response`) and what is wrong with
 //!   it. If the reasons of every input say that one member is missing, the
-//!   provider's name for it is not the one the reader uses.
+//!   provider's name for it is not the one the reader uses. ``"`prompt_id` is
+//!   missing"`` is the reason of a UserPromptSubmit that carried none: the hook ran
+//!   and had no id, which is told from no hook by this record.
 //! - ``"`tool_response` is neither an object nor a text"``: it is a number, a list,
 //!   or an object that has a member twice.
 //! - "the input is not valid UTF-8 (it stops being so at byte N)": the place where
@@ -227,8 +247,9 @@
 //! not read to its end or not JSON is of no session (ADR-84).
 //!
 //! [`hook_settings`] gives the fragment of a settings file that makes the hooks
-//! above run a command for the Bash tool, `{"hooks": {…}}`, with the names of the
-//! events and of the tool the reader reads by.
+//! above run a command, `{"hooks": {…}}`: the three of a Bash call, each with the
+//! matcher `Bash`, and UserPromptSubmit, which is of no tool and has no matcher,
+//! with the names of the events and of the tool the reader reads by.
 //!
 //! # The kind of a call
 //!

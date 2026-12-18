@@ -1,11 +1,13 @@
-//! Hook: take in the hook before a tool call and the hook after it, record an
-//! input that cannot be read, and read the sightings back as the links take them
-//! (ADR-42, ADR-60, ADR-61, ADR-64, ADR-68, ADR-71, ADR-75; REQ-31).
+//! Hook: take in the hook before a tool call and the hook after it, the hook of a
+//! prompt submitted, record an input that cannot be read, and read the sightings
+//! back as the links take them (ADR-42, ADR-60, ADR-61, ADR-64, ADR-68, ADR-71,
+//! ADR-75, ADR-101; REQ-31, REQ-40).
 //!
 //! The hook before a call keeps the mark of every journal of HEAD; the hook after
-//! it keeps a commit sighting when it is worth keeping. Every judgement is the
-//! domain's: this module asks the ports and puts what they return into the value
-//! the domain judges.
+//! it keeps a commit sighting when it is worth keeping; the hook of a prompt
+//! submitted keeps the name of the prompt. Every judgement is the domain's: this
+//! module asks the ports and puts what they return into the value the domain
+//! judges.
 //!
 //! ```text
 //! before:
@@ -36,6 +38,18 @@
 //!                                     Exists(first) ─ compare ─> Found(Same)
 //!                                                     | set_sighting_apart, Found(Differs(f))
 //!
+//! submitted:
+//!   PromptSubmission::new(PromptRef::new(session, prompt))
+//!   put_submission ─ receive_once:
+//!                    Created ──────────────────────────> Receipt::Stored
+//!                    Exists(first) ─ first.compare ────> Found(Same)
+//!                    (no field can differ: nothing is set apart)
+//!   Err (the store, or the lock of a raise refused) ───> Err(HookError::Store),
+//!                    nothing else is written
+//!   then app::work::stamp(prompt, dir): the work marks, the worktree of dir and
+//!   the variable are read, and the stamp is kept once under the same name;
+//!   what could not be read is the stamp's own value, not an error
+//!
 //! unreadable input ─ clock.now() once ─> Envelope ─> unreadable.record ─> Unreadable
 //! read_sightings:   store.sightings() ─> KeptSighting::new each ─> KeptSightings::new
 //! ```
@@ -51,7 +65,12 @@
 //!   [`HeadMarks::since`](crate::domain::journal::HeadMarks::since), whether a
 //!   sighting is kept is [`SightingContent::keeping`], and whether two marks or
 //!   two sightings are the same is [`HeadMark::compare`] and
-//!   [`SightingContent::compare`]. The store never compares (ADR-38).
+//!   [`SightingContent::compare`], and whether a submission received again is the
+//!   same is [`PromptSubmission::compare`]. The store never compares (ADR-38).
+//! - A prompt submitted takes no clock: its submission holds the two ids and no
+//!   time, and its stamp the work its sources name. The repository is asked one
+//!   thing, the worktree of the directory, through [`Worktrees`]; it is not
+//!   opened as the hooks of a tool call open it.
 //! - A mark was found for the call and the repository could not be read at the
 //!   hook after it: that is one value of the sighting,
 //!   [`CallSpan::RepositoryUnread`], made in one place; no journal outcome is
@@ -78,11 +97,13 @@
 
 use crate::app::ports::hook::{
     AfterEnd, AfterInput, BeforeInput, HookRead, MarkStore, Opened, Repositories, Repository,
-    RepositoryError, SightingStore,
+    RepositoryError, SightingStore, SubmissionInput,
 };
+use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
-    AdapterId, Clock, ClockError, Envelope, PutOutcome, StoreError, UnreadableLog,
+    AdapterId, Clock, ClockError, Envelope, PutOutcome, StoreError, SubmissionStore, UnreadableLog,
 };
+use crate::app::work::{StampPorts, stamp};
 use crate::domain::commit::{HashLookup, HashLookupError, ShortHash};
 use crate::domain::compare::Comparison;
 use crate::domain::ids::{SessionId, ToolCallId};
@@ -96,7 +117,9 @@ use crate::domain::link::sighting::{
 };
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{SeenPlace, SeenRun};
+use crate::domain::prompt::{PromptRef, PromptSubmission, SubmissionField};
 use crate::domain::uncounted::Damaged;
+use crate::domain::work::StampField;
 
 /// The ports a hook is taken in through, and the adapter it is taken in as.
 pub struct HookPorts<'a> {
@@ -106,6 +129,14 @@ pub struct HookPorts<'a> {
     pub marks: &'a dyn MarkStore,
     /// Keeps the sightings made after it.
     pub sightings: &'a dyn SightingStore,
+    /// Keeps the submissions of prompts.
+    pub submissions: &'a dyn SubmissionStore,
+    /// Keeps the stamps of prompts, and holds the work marks a stamp reads.
+    pub work: &'a dyn WorkStore,
+    /// Tells the worktree a prompt was submitted in.
+    pub worktrees: &'a dyn Worktrees,
+    /// The variable of the agent's environment that names work.
+    pub process: &'a dyn ProcessWork,
     /// Keeps an input that cannot be read.
     pub unreadable: &'a dyn UnreadableLog,
     /// The time a sighting is seen at, and an unreadable input is received at.
@@ -126,6 +157,14 @@ pub enum HookOutcome {
         sighting: SightingOutcome,
         /// What could not be asked of the repository, in the order it was asked.
         problems: Vec<AfterProblem>,
+    },
+    /// The hook of a prompt submitted: the submission and the stamp of the
+    /// prompt were each received under the name of its session and its prompt id.
+    Submitted {
+        /// What came of the submission.
+        submission: Receipt<SubmissionField>,
+        /// What came of the stamp: the work the prompt is in (ADR-106).
+        stamp: Receipt<StampField>,
     },
     /// An input read, and not one the intake takes: nothing was done.
     NotTaken,
@@ -246,12 +285,16 @@ pub enum ReadSightingsError {
 }
 
 /// Takes one hook input in: keeps the mark before a call, keeps the sighting
-/// after it when it is worth keeping, records an input that could not be read,
-/// and does nothing for an input that is not taken.
+/// after it when it is worth keeping, keeps the submission of a prompt, records an
+/// input that could not be read, and does nothing for an input that is not taken.
 pub fn take_hook(read: HookRead, ports: &HookPorts<'_>) -> Result<HookOutcome, HookError> {
     match read {
         HookRead::Before(input) => Ok(HookOutcome::Before(before(&input, ports)?)),
         HookRead::After(input) => after(&input, ports),
+        HookRead::Submitted(input) => {
+            let (submission, stamp) = submitted(&input, ports)?;
+            Ok(HookOutcome::Submitted { submission, stamp })
+        }
         HookRead::NotTaken => Ok(HookOutcome::NotTaken),
         HookRead::Unreadable(input) => {
             let envelope = Envelope::new(ports.clock.now()?, ports.adapter.clone());
@@ -329,6 +372,41 @@ fn after(input: &AfterInput, ports: &HookPorts<'_>) -> Result<HookOutcome, HookE
     let content = SightingContent::new(SeenRun::new(input.session().clone(), place), call);
     let sighting = keep(content, ports)?;
     Ok(HookOutcome::After { sighting, problems })
+}
+
+/// The hook of a prompt submitted: the submission, kept under the name of its
+/// session and its prompt id, once, and then the stamp of the prompt
+/// ([`crate::app::work::stamp`]), kept under the same name, once.
+fn submitted(
+    input: &SubmissionInput,
+    ports: &HookPorts<'_>,
+) -> Result<(Receipt<SubmissionField>, Receipt<StampField>), StoreError> {
+    let prompt = PromptRef::new(input.session().clone(), input.prompt().clone());
+    let submission = PromptSubmission::new(prompt.clone());
+    let put = ports
+        .submissions
+        .put_submission(&submission, ports.adapter)?;
+    let received = receive_once(
+        put,
+        |first| first.compare(&submission),
+        // `SubmissionField` has no value: a submission received again is the same,
+        // so no difference is ever set apart.
+        |fields: &NonEmpty<SubmissionField>| match *fields.first() {},
+    )?;
+    // The submission is written first: a stamp that cannot be written leaves a
+    // prompt whose submission was seen and whose stamp is missing, which is told
+    // apart from a prompt no hook ran for.
+    let (_, stamp) = stamp(
+        &prompt,
+        input.dir(),
+        &StampPorts {
+            store: ports.work,
+            worktrees: ports.worktrees,
+            process: ports.process,
+            adapter: ports.adapter,
+        },
+    )?;
+    Ok((received, stamp))
 }
 
 /// What the hook after a call reports when it kept nothing and asked nothing.
@@ -450,7 +528,7 @@ fn keep(content: SightingContent, ports: &HookPorts<'_>) -> Result<SightingOutco
 
 /// Receives one value once: the one `match` on the store's answer for marks and
 /// sightings (ADR-97). `compare` is the domain's; `set_apart` is the store's.
-fn receive_once<T, F>(
+pub(crate) fn receive_once<T, F>(
     put: PutOutcome<T>,
     compare: impl FnOnce(&T) -> Comparison<F>,
     set_apart: impl FnOnce(&NonEmpty<F>) -> Result<(), StoreError>,
@@ -474,14 +552,15 @@ mod tests {
 
     use super::*;
     use crate::app::fakes::{
-        Asked, FakeMarkStore, FakeRepositories, FakeRepository, FakeSightingStore, FakeUnreadable,
-        FixedClock,
+        Asked, FakeMarkStore, FakeProcessWork, FakeRepositories, FakeRepository, FakeSightingStore,
+        FakeSubmissionStore, FakeUnreadable, FakeWorkStore, FakeWorktrees, FixedClock,
     };
     use crate::app::ports::hook::{RepositoryNow, RepositoryStep, SightingRecord, WorkingDir};
     use crate::app::ports::{InputDigest, UnreadableInput};
     use crate::domain::commit::Candidate;
     use crate::domain::commit::fixtures::{commit, made, object, short_of};
     use crate::domain::compare::Differences;
+    use crate::domain::ids::PromptId;
     use crate::domain::journal::fixtures::placed;
     use crate::domain::journal::{
         HeadMarks, JournalMark, JournalReading, JournalsNow, Lost, NoPositionAtMark, NotRead,
@@ -495,6 +574,7 @@ mod tests {
     use crate::domain::link::sighting::SightingName;
     use crate::domain::observation::fixtures::agent;
     use crate::domain::time::Timestamp;
+    use crate::domain::work::{PromptStamp, Stamped, VariableSeen};
 
     fn adapter() -> AdapterId {
         AdapterId::new("hook-adapter", "1").expect("valid")
@@ -552,6 +632,10 @@ mod tests {
         repositories: FakeRepositories,
         marks: FakeMarkStore,
         sightings: FakeSightingStore,
+        submissions: FakeSubmissionStore,
+        work: FakeWorkStore,
+        worktrees: FakeWorktrees,
+        process: FakeProcessWork,
         unreadable: FakeUnreadable,
         clock: FixedClock,
         adapter: AdapterId,
@@ -563,6 +647,10 @@ mod tests {
                 repositories,
                 marks: FakeMarkStore::default(),
                 sightings: FakeSightingStore::default(),
+                submissions: FakeSubmissionStore::default(),
+                work: FakeWorkStore::default(),
+                worktrees: FakeWorktrees::outside(),
+                process: FakeProcessWork(VariableSeen::NotSet),
                 unreadable: FakeUnreadable::default(),
                 clock: FixedClock(Ok(at(100))),
                 adapter: adapter(),
@@ -583,11 +671,20 @@ mod tests {
             self
         }
 
+        fn with_submissions(mut self, submissions: FakeSubmissionStore) -> Self {
+            self.submissions = submissions;
+            self
+        }
+
         fn ports(&self) -> HookPorts<'_> {
             HookPorts {
                 repositories: &self.repositories,
                 marks: &self.marks,
                 sightings: &self.sightings,
+                submissions: &self.submissions,
+                work: &self.work,
+                worktrees: &self.worktrees,
+                process: &self.process,
                 unreadable: &self.unreadable,
                 clock: &self.clock,
                 adapter: &self.adapter,
@@ -1297,6 +1394,66 @@ mod tests {
         assert!(rig.unreadable.records().is_empty());
         assert!(rig.repositories.opened().is_empty());
         assert_eq!(rig.marks.calls() + rig.sightings.calls(), 0);
+    }
+
+    #[test]
+    fn a_submission_the_store_cannot_keep_is_a_notice_and_nothing_else() {
+        let rig =
+            Rig::in_repository(&repository()).with_submissions(FakeSubmissionStore::failing_put());
+        let prompt = PromptId::try_from("p1").expect("an id");
+        let result = rig.take(HookRead::Submitted(SubmissionInput::new(
+            session("s1"),
+            prompt,
+        )));
+        assert!(matches!(result, Err(HookError::Store(_))), "{result:?}");
+        // The store was asked once, as the hook's adapter, and kept nothing.
+        assert_eq!(rig.submissions.puts(), 1);
+        assert_eq!(rig.submissions.adapters(), vec![adapter()]);
+        assert!(rig.submissions.kept().is_empty());
+        // Nothing else was written or asked: no record of an unreadable input, no
+        // repository, no mark, no sighting, no stamp.
+        assert!(rig.unreadable.records().is_empty());
+        assert!(rig.repositories.opened().is_empty());
+        assert_eq!(rig.marks.calls() + rig.sightings.calls(), 0);
+        assert!(rig.work.stamps_kept().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_submitted_is_stamped_after_its_submission_is_kept() {
+        let rig = Rig::in_repository(&repository());
+        let prompt = PromptId::try_from("p1").expect("an id");
+        let input = SubmissionInput::new(session("s1"), prompt).in_dir(dir());
+        let outcome = rig.take(HookRead::Submitted(input.clone())).expect("taken");
+        assert!(
+            matches!(
+                outcome,
+                HookOutcome::Submitted {
+                    submission: Receipt::Stored,
+                    stamp: Receipt::Stored,
+                }
+            ),
+            "{outcome:?}"
+        );
+        // No work is open and the directory is in no worktree: stamped with none.
+        let stamps = rig.work.stamps_kept();
+        assert_eq!(stamps.len(), 1);
+        assert_eq!(
+            stamps.first().map(PromptStamp::stamped),
+            Some(&Stamped::NoWork)
+        );
+        // Received again, both are found the same and nothing more is kept.
+        let again = rig.take(HookRead::Submitted(input)).expect("taken");
+        assert!(
+            matches!(
+                again,
+                HookOutcome::Submitted {
+                    submission: Receipt::Found(Comparison::Same),
+                    stamp: Receipt::Found(Comparison::Same),
+                }
+            ),
+            "{again:?}"
+        );
+        assert_eq!(rig.work.stamps_kept().len(), 1);
     }
 
     // ---- read_sightings --------------------------------------------------------------

@@ -9,6 +9,7 @@
 //!
 //! ```text
 //!   hook's reader ──> HookRead  Before(BeforeInput) | After(AfterInput)
+//!                               | Submitted(SubmissionInput)
 //!                               | NotTaken | Unreadable(UnreadableInput)
 //!
 //!   before ──open────────> Repositories   the repository of the directory, or none
@@ -23,6 +24,9 @@
 //!     └    ──put_sighting> SightingStore  keeps the sighting, once per identity
 //!
 //!   read_sightings ──sightings──> SightingStore   each first, with the later ones
+//!
+//!   submitted ──put_submission──> SubmissionStore  keeps the prompt's name, once
+//!                                                  (declared in `app::ports`)
 //! ```
 //!
 //! Invariants:
@@ -65,7 +69,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::ports::{AdapterId, Found, PutOutcome, StoreError, UnreadableInput};
 use crate::domain::commit::{Candidate, ShortHash};
-use crate::domain::ids::{AgentId, SessionId, ToolCallId};
+use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use crate::domain::journal::{HeadMarks, JournalId, JournalsNow, Tail, TailQuestion};
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
@@ -96,10 +100,59 @@ pub enum HookRead {
     Before(BeforeInput),
     /// The hook after it (PostToolUse or PostToolUseFailure of Bash).
     After(AfterInput),
+    /// The hook of a prompt submitted (UserPromptSubmit): the two ids that name
+    /// the prompt (ADR-101).
+    Submitted(SubmissionInput),
     /// Read, and not an input the intake takes: another event or another tool.
     NotTaken,
     /// Could not be read (ADR-42): digest, size and reason, never the bytes.
     Unreadable(UnreadableInput),
+}
+
+/// What the hook of a prompt submitted was given: the session and the id of the
+/// prompt, which name it together (TERM-2), and the directory it was submitted
+/// in, which is read to find its worktree and never kept (ADR-106). It has no
+/// field for the text of the prompt or any other member of the input (ADR-101).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionInput {
+    session: SessionId,
+    prompt: PromptId,
+    dir: Option<WorkingDir>,
+}
+
+impl SubmissionInput {
+    /// The input of the hook of the prompt `prompt` submitted in `session`, with
+    /// no directory.
+    pub fn new(session: SessionId, prompt: PromptId) -> Self {
+        Self {
+            session,
+            prompt,
+            dir: None,
+        }
+    }
+
+    /// The same input, submitted in `dir`.
+    #[must_use]
+    pub fn in_dir(mut self, dir: WorkingDir) -> Self {
+        self.dir = Some(dir);
+        self
+    }
+
+    /// The directory the prompt was submitted in, when the input carried one. It
+    /// is read to find the worktree and never kept (ADR-106).
+    pub fn dir(&self) -> Option<&WorkingDir> {
+        self.dir.as_ref()
+    }
+
+    /// The session the prompt was submitted in.
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// The id of the prompt.
+    pub fn prompt(&self) -> &PromptId {
+        &self.prompt
+    }
 }
 
 /// What the hook before a tool call was given: the session, the id of the tool

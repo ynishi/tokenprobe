@@ -109,6 +109,14 @@
 //!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
 //!   parts, so the two documents write the same bytes for the same call. A line
 //!   lists no member of a call again.
+//! - `report --by prompt` writes what the core's [`tokenprobe::domain::prompt::Prompts`]
+//!   decided and the figures of the one `Prompts::split`: which prompt a call is
+//!   in, why a call is outside every prompt, and which prompts were submitted
+//!   with no call are the core's, and the output decides none of them. The words of the prompt axis (`seen`,
+//!   `not_seen`, the three reasons, `observed`, `not_observed`) are
+//!   `wire_names::{submitted, outside_prompt, seen_without_calls}`, written in
+//!   the JSON and in the text alike. The members `prompts` and `conventions` are
+//!   there only under `--by prompt`, so the output without it is as it was.
 //! - A time is written by one value, `Moment`, in every document: RFC 3339 in
 //!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
 //!   writes a `Moment` states the form with `TimeConvention`: a document of one
@@ -127,6 +135,7 @@ mod links;
 mod measure;
 mod outcomes;
 mod sorted;
+mod work;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -143,11 +152,14 @@ use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
+use tokenprobe::domain::prompt::{
+    OutsidePrompt, PromptGroup, PromptRef, PromptSlot, Prompts, SeenWithoutCalls, Submitted,
+};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
-    ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
+    CallSplit, ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
 use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::claude_code::HookSettings;
@@ -167,6 +179,7 @@ pub(crate) use links::LinksOutput;
 pub(crate) use measure::MeasureOutput;
 pub(crate) use outcomes::OutcomesOutput;
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
+pub(crate) use work::{WorkOutput, WorkSection, WorkStatusOutput};
 
 /// The version of every document that has not a version of its own: `classes`
 /// and `outcomes` are version 2, `links` is version 3, `correct` version 2 (each
@@ -349,11 +362,23 @@ pub(crate) struct ReportOutput {
     calls: u64,
     totals: Figures,
     runs: Vec<RunOutput>,
+    /// The calls bundled by prompt: only under `--by prompt`, where the text
+    /// writes it in place of the run blocks and the JSON writes it after `runs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompts: Option<PromptsOutput>,
+    /// The calls bundled by piece of work: only under `--by work`, where the
+    /// text writes it in place of the run blocks and the JSON after `runs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<WorkSection>,
     findings: FindingsOutput,
     without_prompt: u64,
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
     cost: CostOutput,
+    /// The form of the times the document writes: with `prompts`, which writes
+    /// the time of the first call of each prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conventions: Option<TimeConvention>,
 }
 
 /// The figures of a scope: the whole report, or one run. The three figures are
@@ -832,6 +857,8 @@ impl ReportOutput {
             calls: all_totals.calls(),
             totals: Figures::of(all)?,
             runs,
+            prompts: None,
+            work: None,
             findings: FindingsOutput::of(all_totals.tokens().findings()),
             without_prompt: all_totals.without_prompt(),
             unreadable_records: unreadable.records,
@@ -840,7 +867,44 @@ impl ReportOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
+            conventions: None,
         })
+    }
+
+    /// The output of `report --by prompt`: what [`ReportOutput::new`] gives for
+    /// the same calls, and the calls bundled by prompt. `split` is the totals of
+    /// the same calls put in the place `prompts` gives each (`Prompts::split`), and
+    /// `damaged_prompt_files` are the prompt files that could not be read, which
+    /// `unreadable` does not count.
+    pub(crate) fn by_prompt<'a>(
+        location: Location,
+        session: Option<&SessionId>,
+        totals: &Totals,
+        unreadable: Unreadable<'_>,
+        prompts: &'a Prompts<'_>,
+        split: &CallSplit<PromptSlot<'a>>,
+        damaged_prompt_files: &Damaged,
+    ) -> Result<Self, TotalsError> {
+        let mut output = Self::new(location, session, totals, unreadable)?;
+        output.prompts = Some(PromptsOutput::of(prompts, split, damaged_prompt_files)?);
+        output.conventions = Some(TimeConvention::new());
+        Ok(output)
+    }
+
+    /// The output of `report --by work`: what [`ReportOutput::new`] gives for
+    /// the same calls, and the calls bundled by piece of work, which `section`
+    /// holds.
+    pub(crate) fn by_work(
+        location: Location,
+        session: Option<&SessionId>,
+        totals: &Totals,
+        unreadable: Unreadable<'_>,
+        section: WorkSection,
+    ) -> Result<Self, TotalsError> {
+        let mut output = Self::new(location, session, totals, unreadable)?;
+        output.work = Some(section);
+        output.conventions = Some(TimeConvention::new());
+        Ok(output)
     }
 
     /// The output as plain text, one labelled line each, without a final line
@@ -877,15 +941,23 @@ impl ReportOutput {
         ));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
         self.damaged_files.lines(&mut lines);
-        for run in &self.runs {
-            lines.push(format!("run: {} (session {})", run.run.text(), run.session));
-            lines.push(format!("  calls: {}", run.calls));
-            figure_lines(&mut lines, &run.figures, "  ");
-            let findings = run.findings.nonzero();
-            if !findings.is_empty() {
-                lines.push("  findings:".to_owned());
-                for (label, number) in findings {
-                    lines.push(format!("    {label}: {number}"));
+        match (&self.prompts, &self.work) {
+            // The prompts, or the work, take the place of the run blocks; the
+            // JSON keeps both.
+            (Some(prompts), _) => prompts.lines(&mut lines),
+            (None, Some(work)) => work.lines(&mut lines),
+            (None, None) => {
+                for run in &self.runs {
+                    lines.push(format!("run: {} (session {})", run.run.text(), run.session));
+                    lines.push(format!("  calls: {}", run.calls));
+                    figure_lines(&mut lines, &run.figures, "  ");
+                    let findings = run.findings.nonzero();
+                    if !findings.is_empty() {
+                        lines.push("  findings:".to_owned());
+                        for (label, number) in findings {
+                            lines.push(format!("    {label}: {number}"));
+                        }
+                    }
                 }
             }
         }
@@ -951,6 +1023,272 @@ fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
     });
     if let Some(computed) = &figures.computed_cost {
         lines.push(computed.line(indent));
+    }
+}
+
+// ---- report --by prompt -------------------------------------------------------
+
+/// The calls of `report --by prompt` bundled by the prompt they answered: what
+/// the core's [`Prompts`] decided of each call, and the figures of the one
+/// [`Prompts::split`]. Nothing here places a call or counts one: the output writes
+/// what the core gave, with the words of `wire_names`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PromptsOutput {
+    submissions: SubmissionsOutput,
+    damaged_files: DamagedFilesOutput,
+    groups: Vec<GroupOutput>,
+    outside: OutsideOutput,
+    seen_without_calls: SeenWithoutCallsOutput,
+}
+
+/// How many readable prompt submissions the ledger holds for the range.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SubmissionsOutput {
+    in_range: u64,
+}
+
+/// A prompt that has a call in range: its name, whether its submission was seen,
+/// the time of its first call (to order and to show: it places no call), its
+/// calls and their figures.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct GroupOutput {
+    session: String,
+    prompt: String,
+    submission: SubmissionName,
+    first_call_at: Option<Moment>,
+    calls: u64,
+    #[serde(flatten)]
+    figures: Figures,
+    findings: FindingsOutput,
+}
+
+/// Whether the submission of a prompt was seen, written as the name
+/// `wire_names::submitted` gives it.
+#[derive(Debug, PartialEq, Eq)]
+struct SubmissionName(Submitted);
+
+impl Serialize for SubmissionName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::submitted(self.0))
+    }
+}
+
+/// The calls that carry no prompt id: how many for each reason, and one set of
+/// figures for all of them.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct OutsideOutput {
+    reasons: ReasonsOutput,
+    calls: u64,
+    #[serde(flatten)]
+    figures: Figures,
+    findings: FindingsOutput,
+}
+
+/// How many calls are outside every prompt for each reason: one member for each
+/// reason the core counted, 0 included, named by `wire_names::outside_prompt`.
+#[derive(Debug, PartialEq, Eq)]
+struct ReasonsOutput(Vec<(OutsidePrompt, u64)>);
+
+impl Serialize for ReasonsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (reason, number) in &self.0 {
+            map.serialize_entry(wire_names::outside_prompt(*reason), number)?;
+        }
+        map.end()
+    }
+}
+
+impl ReasonsOutput {
+    /// The reasons with their counts, as the text says them: `reason count`,
+    /// joined by a comma.
+    fn words(&self) -> String {
+        let mut counts = Vec::new();
+        for (reason, number) in &self.0 {
+            let name = wire_names::outside_prompt(*reason);
+            counts.push(format!("{name} {number}"));
+        }
+        counts.join(", ")
+    }
+}
+
+/// A prompt as a pair of ids: the name of one that was submitted and has no call.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PromptName {
+    session: String,
+    prompt: String,
+}
+
+impl PromptName {
+    fn of(prompt: &PromptRef) -> Self {
+        Self {
+            session: prompt.session().as_str().to_owned(),
+            prompt: prompt.prompt().as_str().to_owned(),
+        }
+    }
+}
+
+/// The prompts submitted with no call in the ledger, or that this is not
+/// observed: the core's value, written as `{state, damaged_files, prompts}`, with
+/// `prompts` null when the state is not observed.
+#[derive(Debug, PartialEq, Eq)]
+struct SeenWithoutCallsOutput(SeenWithoutCalls);
+
+impl Serialize for SeenWithoutCallsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("state", wire_names::seen_without_calls(&self.0))?;
+        match &self.0 {
+            SeenWithoutCalls::NotObserved { damaged_files } => {
+                map.serialize_entry("damaged_files", damaged_files)?;
+                map.serialize_entry("prompts", &())?;
+            }
+            SeenWithoutCalls::Observed {
+                prompts,
+                damaged_files,
+            } => {
+                map.serialize_entry("damaged_files", damaged_files)?;
+                let named: Vec<PromptName> = prompts.iter().map(PromptName::of).collect();
+                map.serialize_entry("prompts", &named)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// `1 prompt`, `2 prompts`.
+fn prompts_phrase(number: usize) -> String {
+    if number == 1 {
+        "1 prompt".to_owned()
+    } else {
+        format!("{number} prompts")
+    }
+}
+
+impl PromptsOutput {
+    /// What `prompts` and `split` say, with the prompt files that could not be
+    /// read. `split` must be of the calls `prompts` was made from.
+    fn of<'a>(
+        prompts: &'a Prompts<'_>,
+        split: &CallSplit<PromptSlot<'a>>,
+        damaged_prompt_files: &Damaged,
+    ) -> Result<Self, TotalsError> {
+        let mut groups = Vec::new();
+        for group in prompts.groups() {
+            let view = split.part(PromptSlot::In(group.prompt()));
+            groups.push(GroupOutput::of(group, view)?);
+        }
+        let outside = split.part(PromptSlot::Outside);
+        let outside_totals = outside.totals();
+        let reasons = prompts
+            .outside()
+            .iter()
+            .map(|(reason, number)| (*reason, *number))
+            .collect();
+        Ok(Self {
+            submissions: SubmissionsOutput {
+                in_range: prompts.submissions_in_range(),
+            },
+            damaged_files: DamagedFilesOutput::of(damaged_prompt_files),
+            groups,
+            outside: OutsideOutput {
+                reasons: ReasonsOutput(reasons),
+                calls: outside_totals.calls(),
+                figures: Figures::of(outside)?,
+                findings: FindingsOutput::of(outside_totals.tokens().findings()),
+            },
+            seen_without_calls: SeenWithoutCallsOutput(prompts.seen_without_calls().clone()),
+        })
+    }
+
+    /// The lines of the prompts section of the text, after the heading's lines:
+    /// the submissions, each prompt with a call, the calls outside and the
+    /// prompts submitted with no call.
+    fn lines(&self, lines: &mut Vec<String>) {
+        lines.push(format!(
+            "prompt submissions: {} in range; damaged prompt files: {}, of the whole ledger",
+            self.submissions.in_range, self.damaged_files.count
+        ));
+        for file in &self.damaged_files.files {
+            lines.push(format!("  {}: {}", file.path, file.reason));
+        }
+        lines.push(format!(
+            "by prompt: {} with calls",
+            prompts_phrase(self.groups.len())
+        ));
+        for group in &self.groups {
+            let first = match group.first_call_at {
+                Some(at) => at.to_string(),
+                None => "no call carries a time".to_owned(),
+            };
+            lines.push(format!(
+                "prompt {} (session {})  submission: {}  first call: {first}",
+                group.prompt,
+                group.session,
+                wire_names::submitted(group.submission.0)
+            ));
+            lines.push(format!("  calls: {}", group.calls));
+            figure_lines(lines, &group.figures, "  ");
+            findings_lines(lines, &group.findings);
+        }
+        lines.push(format!(
+            "outside any prompt: {}",
+            self.outside.reasons.words()
+        ));
+        lines.push(format!("  calls: {}", self.outside.calls));
+        figure_lines(lines, &self.outside.figures, "  ");
+        findings_lines(lines, &self.outside.findings);
+        let state = wire_names::seen_without_calls(&self.seen_without_calls.0);
+        match &self.seen_without_calls.0 {
+            SeenWithoutCalls::NotObserved { damaged_files } => {
+                lines.push(format!(
+                    "submitted with no call in the ledger: {state}, no prompt submission in range \
+                     (damaged prompt files: {damaged_files})"
+                ));
+            }
+            SeenWithoutCalls::Observed {
+                prompts,
+                damaged_files,
+            } => {
+                let seen = prompts.len();
+                lines.push(format!(
+                    "submitted with no call in the ledger: {state}, {seen} of the submissions seen \
+                     (damaged prompt files: {damaged_files})"
+                ));
+                for named in prompts {
+                    let PromptName { session, prompt } = PromptName::of(named);
+                    lines.push(format!("  prompt {prompt} (session {session})"));
+                }
+            }
+        }
+    }
+}
+
+impl GroupOutput {
+    /// The prompt `group` with the figures `view` holds of its calls.
+    fn of(group: &PromptGroup, view: ScopeView<'_>) -> Result<Self, TotalsError> {
+        let totals = view.totals();
+        Ok(Self {
+            session: group.prompt().session().as_str().to_owned(),
+            prompt: group.prompt().prompt().as_str().to_owned(),
+            submission: SubmissionName(group.submitted()),
+            first_call_at: group.first_call_at().map(Moment::of),
+            calls: totals.calls(),
+            figures: Figures::of(view)?,
+            findings: FindingsOutput::of(totals.tokens().findings()),
+        })
+    }
+}
+
+/// The findings of a block of the prompts section, under it and indented as the
+/// findings of a run are: nothing when none is not zero.
+fn findings_lines(lines: &mut Vec<String>, findings: &FindingsOutput) {
+    let findings = findings.nonzero();
+    if !findings.is_empty() {
+        lines.push("  findings:".to_owned());
+        for (label, number) in findings {
+            lines.push(format!("    {label}: {number}"));
+        }
     }
 }
 
@@ -2035,9 +2373,9 @@ impl SetupOutput {
         lines.push("# To undo it, run these in the same shell:".to_owned());
         lines.extend(self.unset.iter().cloned());
         lines.push(format!(
-            "# To let `{command}` see the commits of Bash calls, merge this into a Claude Code \
-settings file: under \"hooks\", add each event's entry to the list of that event, beside the \
-entries already there."
+            "# To let `{command}` see the commits of Bash calls and keep the ids of each prompt \
+submitted, merge this into a Claude Code settings file: under \"hooks\", add each event's entry \
+to the list of that event, beside the entries already there."
         ));
         lines.push(self.settings_text.clone());
         lines.push(format!("# {}", self.remove_hooks));
@@ -2183,11 +2521,14 @@ mod tests {
                     findings: findings(0, 1),
                 },
             ],
+            prompts: None,
+            work: None,
             findings: findings(1, 1),
             without_prompt: 1,
             unreadable_records: 0,
             damaged_files: no_damage(),
             cost: computed(),
+            conventions: None,
         }
     }
 
@@ -2221,11 +2562,14 @@ mod tests {
                 computed_cost: None,
             },
             runs: Vec::new(),
+            prompts: None,
+            work: None,
             findings: findings(0, 0),
             without_prompt: 0,
             unreadable_records: 0,
             damaged_files: no_damage(),
             cost: computed(),
+            conventions: None,
         }
     }
 
@@ -3526,6 +3870,18 @@ open connections: cut short";
         ]
       }
     ]"#;
+        // The event of a prompt is of no tool: its entry has no matcher.
+        let prompt_entry = r#"[
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tokenprobe hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]"#;
         let expected = format!(
             "\
 # This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.
@@ -3535,19 +3891,22 @@ export B=x/y
 # To undo it, run these in the same shell:
 unset A
 unset B
-# To let `tokenprobe hook` see the commits of Bash calls, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
+# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
 {{
   \"hooks\": {{
     \"PreToolUse\": {entry},
     \"PostToolUse\": {entry},
-    \"PostToolUseFailure\": {entry}
+    \"PostToolUseFailure\": {entry},
+    \"UserPromptSubmit\": {prompt_entry}
   }}
 }}
-# To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
+# To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
 # For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts."
         );
         assert_eq!(output.text(), expected);
         let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
+        let prompt_compact =
+            r#"[{"hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         assert_eq!(
             serde_json::to_string(&output).expect("serializes"),
             format!(
@@ -3555,10 +3914,11 @@ unset B
                     r#"{{"v":1,"variables":[{{"name":"A","value":"1"}},{{"name":"B","value":"x/y"}}],"#,
                     r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
                     r#""notice":"This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.","#,
-                    r#""hook_settings":{{"hooks":{{"PreToolUse":{compact},"PostToolUse":{compact},"PostToolUseFailure":{compact}}}}},"#,
-                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
+                    r#""hook_settings":{{"hooks":{{"PreToolUse":{compact},"PostToolUse":{compact},"PostToolUseFailure":{compact},"UserPromptSubmit":{prompt_compact}}}}},"#,
+                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
                 ),
-                compact = compact
+                compact = compact,
+                prompt_compact = prompt_compact
             )
         );
     }

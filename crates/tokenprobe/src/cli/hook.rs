@@ -52,8 +52,10 @@
 //!   opened: nothing could be kept. Fix the location (`--ledger`, or
 //!   `TOKENPROBE_LEDGER`), which must be absolute where the hook is configured.
 //! - `the hook input could not be taken in`: a store or the clock failed, or the
-//!   repository could not be asked before the call, so no mark was kept. What was
-//!   written before the failure stays.
+//!   repository could not be asked before the call, so no mark was kept, or the
+//!   ledger of an earlier format could not be raised for the submission of a
+//!   prompt (the lock was refused), so nothing was written. What was written
+//!   before the failure stays.
 //! - A problem after a call (the repository could not be opened or listed, or a
 //!   short hash could not be looked up): the sighting was kept as what could not
 //!   be told, and the first problem and how many more there were is the line.
@@ -121,7 +123,14 @@ fn take_in(
     input: &mut dyn Read,
 ) -> Result<Vec<String>, CliError> {
     let location = resolve(ledger, environment, platform)?;
-    let ledger = open_ledger(&location)?;
+    // The variable that names work is read by the hook of a prompt submitted. A
+    // value that is not text is handed over as a text that is not an id, so that
+    // the stamp says the variable could not be read.
+    let work = environment
+        .tokenprobe_work
+        .as_deref()
+        .map(|value| value.to_str().unwrap_or("\n"));
+    let ledger = open_ledger(&location)?.with_work_variable(work);
     let outcome = ledger.hook(input).map_err(CliError::Hook)?;
     Ok(notices_of(&outcome))
 }
@@ -143,7 +152,9 @@ pub(crate) fn drain(input: &mut dyn Read) {
 /// What the outcome of a hook leaves to say: none, or one line.
 fn notices_of(outcome: &HookOutcome) -> Vec<String> {
     match outcome {
-        HookOutcome::Before(_) | HookOutcome::NotTaken => Vec::new(),
+        HookOutcome::Before(_) | HookOutcome::Submitted { .. } | HookOutcome::NotTaken => {
+            Vec::new()
+        }
         HookOutcome::After { problems, .. } => match problems.split_first() {
             None => Vec::new(),
             Some((first, rest)) => vec![problem_notice(first, rest.len())],
@@ -221,6 +232,10 @@ mod tests {
         for outcome in [
             HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored)),
             HookOutcome::Before(MarkOutcome::NoCallId),
+            HookOutcome::Submitted {
+                submission: Receipt::Stored,
+                stamp: Receipt::Stored,
+            },
             HookOutcome::NotTaken,
             after(Vec::new()),
         ] {

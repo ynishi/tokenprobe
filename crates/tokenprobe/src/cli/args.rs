@@ -53,7 +53,11 @@ pub(crate) enum Command {
     },
     /// Report what the ledger holds: the calls, their tokens and reported cost,
     /// and what each figure rests on. With a price table, also the cost computed
-    /// from it. The ledger must exist; import creates it.
+    /// from it. With --by prompt, also the figures of each prompt, of the calls
+    /// that carry no prompt id, and the prompts submitted with no call. With
+    /// --by work, the figures of each piece of work named with `work`, of the
+    /// calls of prompts in no work with the reason, and of the calls with no
+    /// prompt id. The ledger must exist; import creates it.
     Report {
         /// Report one session only, by its id. Without it every session is
         /// reported.
@@ -65,6 +69,12 @@ pub(crate) enum Command {
         /// prices. Without it no cost is computed.
         #[arg(long, value_name = "FILE")]
         prices: Option<PathBuf>,
+
+        /// How the calls are bundled: by run, as without this option, by the
+        /// prompt each call answered, or by the piece of work each prompt was
+        /// in.
+        #[arg(long, value_enum, default_value_t = ReportBy::Run)]
+        by: ReportBy,
     },
     /// Match the calls received as events with the calls counted from the
     /// session records, and list the calls that do not agree, each with its
@@ -232,6 +242,19 @@ pub(crate) enum Command {
         #[arg(value_name = "LABEL")]
         label: String,
     },
+    /// Name a piece of work, so that the calls made for it are bundled into
+    /// one and reported together by `report --by work`. A mark starts, continues
+    /// or stops work in a scope: a worktree (every session there) or one
+    /// session. It needs the hook of `setup --print`: the hook stamps each
+    /// prompt, when it is submitted, with the work open in its scopes, and a
+    /// call is in the work its prompt was stamped with. A mark reaches the
+    /// prompts submitted after it; a prompt already submitted keeps its stamp.
+    /// The variable TOKENPROBE_WORK in the agent's environment names work as
+    /// well. The ledger must exist; import creates it.
+    Work {
+        #[command(subcommand)]
+        action: WorkAction,
+    },
     /// Put each call in a kind of work and in direct or indirect, under rules
     /// of classification, and report the tokens and cost of each kind and of
     /// each, with what no rule covers apart as unclassified, so that the parts
@@ -321,7 +344,8 @@ pub(crate) enum Command {
     /// Take in one input of a hook of Claude Code, read from standard input
     /// only, since that is how Claude Code passes it and its only caller has no
     /// file to give: keep a mark before a Bash call, and what the call made
-    /// after it. It
+    /// after it; and the session id and prompt id of a prompt submitted (never
+    /// its text). It
     /// writes nothing on standard output, and exits with 0 whatever happens, so
     /// that it never stops the agent; a failure is one line on standard error.
     /// The global --json changes nothing here. `setup --print` shows the
@@ -405,6 +429,87 @@ where
         .is_ok_and(|matches| matches.subcommand_name() == Some(HOOK))
 }
 
+/// How `report` bundles the calls. The names are the values of `--by`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ReportBy {
+    /// By run: the whole and each run, which is what `report` writes without
+    /// `--by`.
+    Run,
+    /// By prompt: the whole, each prompt with a call, the calls outside every
+    /// prompt, and the prompts submitted with no call.
+    Prompt,
+    /// By piece of work: the whole, each piece of work with a call, the calls
+    /// of prompts in no work with the reason, and the calls with no prompt id.
+    Work,
+}
+
+/// What `work` does.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub(crate) enum WorkAction {
+    /// Start a piece of work: the prompts of the scope submitted from now on
+    /// are in it, until it is stopped or another is started. The id is yours: an
+    /// issue key, a task name. Starting the work that is already open changes
+    /// nothing.
+    Start {
+        /// The id of the work, with the rules of an id: not empty, at most 256
+        /// bytes, no control character.
+        #[arg(value_name = "ID")]
+        id: String,
+
+        /// A word to show the work with. A work has one label: a start of the
+        /// same id with another label is refused.
+        #[arg(long, value_name = "WORD")]
+        label: Option<String>,
+
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Open a piece of work again: the one named, which a start declared in any
+    /// scope, or without an id the one the last stop of the scope closed.
+    Continue {
+        /// The id of the work to continue.
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Stop the work the scope has open: the prompts submitted from now on are
+    /// in no work.
+    Stop {
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Show the work the scope has open, the work a continue would reopen, and
+    /// every scope of the ledger that has work open.
+    Status {
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+}
+
+/// The scope a `work` command applies to. Without either option it is the
+/// worktree of the directory the command runs in.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub(crate) struct ScopeArgs {
+    /// Apply to the prompts of one session instead of a worktree: the session
+    /// given, or without a value the session the agent names in
+    /// `CLAUDE_CODE_SESSION_ID`.
+    #[arg(
+        long,
+        value_name = "ID",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "worktree"
+    )]
+    pub(crate) session: Option<String>,
+
+    /// Apply to the prompts submitted in the worktree of this directory, of any
+    /// session. This is what is done without either option.
+    #[arg(long)]
+    pub(crate) worktree: bool,
+}
+
 /// The forms `export` writes. The names are the values of `--format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum ExportFormat {
@@ -436,7 +541,8 @@ mod tests {
             args.command,
             Command::Report {
                 session: None,
-                prices: None
+                prices: None,
+                by: ReportBy::Run
             }
         ));
     }
@@ -446,9 +552,14 @@ mod tests {
         let args = Args::try_parse_from(["tokenprobe", "report", "--prices", "table.json"])
             .expect("parsed");
         match args.command {
-            Command::Report { session, prices } => {
+            Command::Report {
+                session,
+                prices,
+                by,
+            } => {
                 assert_eq!(session, None);
                 assert_eq!(prices, Some(PathBuf::from("table.json")));
+                assert_eq!(by, ReportBy::Run);
             }
             other => panic!("expected report, got {other:?}"),
         }
@@ -464,9 +575,14 @@ mod tests {
         .expect("parsed");
         assert!(args.json);
         match args.command {
-            Command::Report { session, prices } => {
+            Command::Report {
+                session,
+                prices,
+                by,
+            } => {
                 assert_eq!(session.as_deref(), Some("s1"));
                 assert_eq!(prices, Some(PathBuf::from("t.json")));
+                assert_eq!(by, ReportBy::Run);
             }
             other => panic!("expected report, got {other:?}"),
         }

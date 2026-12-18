@@ -97,6 +97,9 @@ fn read_environment() -> Environment {
         xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
         home: std::env::var_os("HOME"),
         appdata: std::env::var_os("APPDATA"),
+        tokenprobe_work: std::env::var_os(tokenprobe::infra::ledger::WORK_VARIABLE),
+        session_id: std::env::var_os(tokenprobe::infra::ledger::SESSION_VARIABLE),
+        working_dir: std::env::current_dir().ok(),
         // A path that cannot be told, or made absolute, is none: `setup` says
         // so and writes the bare name.
         executable: std::env::current_exe()

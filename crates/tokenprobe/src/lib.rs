@@ -98,11 +98,16 @@
 //! a relative path given to it is relative to that one: give `hook` an absolute
 //! path.
 //!
-//! A ledger is a directory with the marker `ledger.json` in it, `{"v":1}`,
-//! which a command that writes (`import`, `listen`, `hook`, `correct`, `label`)
-//! writes when it makes the ledger. `import`, `listen` and `hook` create the
-//! directory when it does not exist, and `correct` and `label` need a ledger
-//! that is already there. A command that only reads (`report`, `reconcile`,
+//! A ledger is a directory with the marker `ledger.json` in it, `{"v":1}`, or
+//! `{"v":2}` once a fact of format 2 has been kept (a prompt submission, a prompt
+//! stamp or a work mark: ADR-101, ADR-106), which a command
+//! that writes (`import`, `listen`, `hook`, `correct`, `label`) writes when it
+//! makes the ledger. The marker is raised to 2 by the first write of a fact of a
+//! later format, under a lock, and is never lowered: a ledger that no such fact
+//! was written into stays 1, and every build reads it, while a build that knows
+//! only format 1 refuses a ledger of 2. `import`, `listen` and `hook` create the
+//! directory when it does not exist, and `correct`, `label` and the marks of
+//! `work` need a ledger that is already there. A command that only reads (`report`, `reconcile`,
 //! `links`, `outcomes`, `measure`, `classes`, `export`) lays nothing out and
 //! makes nothing: it refuses a directory that is not a ledger, one line that
 //! names the directory and says it is not a ledger, with exit code 2, and the
@@ -195,7 +200,7 @@
 //! | `facts_without_prompt` | facts read by this import, repeats of stored ones included, whose prompt id could not be found; not the same number as the `without_prompt` of the report, which counts calls |
 //! | `lines_not_about_a_call` | lines that yielded no call: `other_kinds` (a user line, say), `without_call_key` (a response with no request id or no usage), `error_responses` (a response line the source states answers a request that failed and used no tokens) and `repeated` (a response line that repeats an earlier one) |
 //!
-//! ## `report [--session <ID>] [--prices <FILE>]`
+//! ## `report [--session <ID>] [--prices <FILE>] [--by run|prompt|work]`
 //!
 //! Reports what the ledger holds, for every session or for the one given. The
 //! report puts every figure beside what it rests on: how many calls were
@@ -215,6 +220,9 @@
 //! [`domain::ids::SessionId`]) is an error. With `--prices` the report also
 //! computes a cost from a price table you wrote (see "With a price table"
 //! below); without it the output is as described here and no cost is computed.
+//! `--by run` is the default and is the report described here; `--by prompt`
+//! adds the figures of each prompt (see "By prompt" below), and `--by work`
+//! those of each piece of work (see "By work").
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger report
@@ -375,6 +383,137 @@
 //! only when some call has it. A table that cannot be used (it cannot be read,
 //! or is not valid) is an error, exit code 2, and nothing is computed from part
 //! of it.
+//!
+//! ### By prompt
+//!
+//! `--by prompt` bundles the calls of the range by the prompt they answered
+//! (REQ-40, ADR-101): a prompt is named by its session and its prompt id
+//! together (TERM-2). The heading of the report is the same as without the
+//! option, line for line, and so is `totals`; what the option adds is the
+//! prompt section. The calls are put into prompts by the core and not by this
+//! command: a call is in the prompt its session and its prompt id name, and a
+//! call that has no prompt id is outside every prompt, whatever its time, its
+//! run or the calls beside it. A sub-agent's call is in the prompt of the
+//! session whose prompt it carries, as the call of the main run is.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger report --by prompt
+//! ledger: ledger (from argument)
+//! session: all
+//! calls: 7
+//! …
+//! damaged files: 0
+//! prompt submissions: 2 in range; damaged prompt files: 0, of the whole ledger
+//! by prompt: 2 prompts with calls
+//! prompt c7000000-0000-4000-8000-0000000000b1 (session c7000000-0000-4000-8000-000000000000)  submission: seen  first call: 2026-12-02T04:00:01Z
+//!   calls: 2
+//!   tokens input: 11
+//!   …
+//! prompt c7000000-0000-4000-8000-0000000000b2 (session c7000000-0000-4000-8000-000000000000)  submission: seen  first call: 2026-12-02T04:01:01Z
+//!   calls: 2
+//!   …
+//! outside any prompt: event_carried_none 1, transcript_carried_none 1, event_carried_none_transcript_not_read 1
+//!   calls: 3
+//!   …
+//! submitted with no call in the ledger: observed, 0 of the submissions seen (damaged prompt files: 0)
+//! ```
+//!
+//! With `--by prompt` the JSON keeps the member `runs`, while the text replaces
+//! the run blocks by the prompt section. The JSON adds the member `prompts`
+//! after `runs`, and the member `conventions` last, and its `v` stays 1 (see
+//! Compatibility); a report without the option writes neither. `<figures>`
+//! and `<findings>` are those of the table above (with `--prices`, the
+//! `computed_cost` too, before the `findings`):
+//!
+//! ```text
+//! "prompts":{"submissions":{"in_range":2},
+//!            "damaged_files":{"count":0,"files":[]},
+//!            "groups":[{"session":"c7000000-0000-4000-8000-000000000000","prompt":"c7000000-0000-4000-8000-0000000000b1",
+//!                       "submission":"seen","first_call_at":"2026-12-02T04:00:01Z",
+//!                       "calls":2,<figures>,"findings":{<findings>}}, …],
+//!            "outside":{"reasons":{"event_carried_none":1,"transcript_carried_none":1,
+//!                                  "event_carried_none_transcript_not_read":1},
+//!                       "calls":3,<figures>,"findings":{<findings>}},
+//!            "seen_without_calls":{"state":"observed","damaged_files":0,"prompts":[]}},
+//! "conventions":{"time":"…"}
+//! ```
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `prompts.submissions.in_range` | the readable prompt submissions the ledger holds for the range: those of the session asked for, or all of them |
+//! | `prompts.damaged_files` | the prompt files of the whole ledger that could not be read, `count` and `files` of `path` and `reason`, whatever the session; they are not added to the `damaged_files` of the heading (the member `damaged_files` of the document), which counts the other files of the ledger as before, and a prompt in such a file is neither seen nor listed |
+//! | `prompts.groups` | each prompt that has a call in the range, ordered by `session`, as text, then by `first_call_at` (a prompt with no call that carries a time last), then by `prompt`, as text; the time orders and places no call. An entry has the `session` and `prompt` that name it, `submission` (`seen`, or `not_seen` when the ledger holds no submission of it: not seen is not saying that it did not happen), `first_call_at` (the time of its earliest call, RFC 3339 in UTC, `null` when no call of it carries a time), `calls`, its figures and its `findings` |
+//! | `prompts.outside` | the calls that carry no prompt id, with one set of figures for all of them. `reasons` has a member for each reason, `0` included, and they add up to `calls`: `event_carried_none` (the call was seen by the event only, and the event carried no prompt id), `transcript_carried_none` (seen by the record only, and the record carried none) and `event_carried_none_transcript_not_read` (seen by both, the event carried none, and the record's is not read, so it is outside even when the record has one) |
+//! | `prompts.seen_without_calls` | the prompts submitted that no call of the range answered. `state` is `observed` when the ledger holds a readable submission for the range, and then `prompts` lists them (`session` and `prompt`) and `damaged_files` is the count of prompt files that could not be read, so the list may lack a prompt that was in one; `state` is `not_observed` when it holds none, and then `prompts` is `null`: no list is not an empty list, and the report does not say that no prompt lacked a call. A ledger no prompt submission was written into (a format 1 ledger) is that case |
+//! | `conventions.time` | the form of every moment of the document (`first_call_at`), the sentence the `conventions` of `export` and `outcomes` write |
+//!
+//! The groups and the calls outside add up to the report in every figure,
+//! `computed_cost` included: the `calls` of the groups and of `outside` add up
+//! to `calls`, and each figure of them to that of `totals` (an absent value and
+//! a call not priced counted with it). A call is in one prompt only: a response
+//! copied into several sessions is one call, in the range of the session its
+//! event names, and so in one prompt. With `--session` only the submissions of
+//! that session are read.
+//!
+//! A prompt submission is told by the hook only for an input of `UserPromptSubmit`
+//! that carries its session id and a prompt id; one that carries no prompt id is
+//! a record of unreadable input, counted in `unreadable_records` as every other
+//! one, and its prompt is not seen. The ids of the hook and of the record were
+//! found to name the same prompt only in the conditions they were measured in
+//! (see Limitations).
+//!
+//! ### By work
+//!
+//! `--by work` bundles the calls of the range by the piece of work their prompt
+//! was in (REQ-40, ADR-106): the work you name with `work` (see below), or with
+//! the variable `TOKENPROBE_WORK`. The heading is the same as without the
+//! option, and what the option adds is the work section. A call reaches its
+//! work by ids alone: its session and its prompt id name the stamp the hook
+//! wrote when the prompt was submitted, and the stamp names the work. No time is
+//! compared, so a call is never put in a piece of work because of when it
+//! happened, and a mark never reaches a prompt submitted before it.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger report --by work
+//! ledger: ledger (from argument)
+//! session: all
+//! calls: 7
+//! …
+//! damaged files: 0
+//! damaged prompt, stamp and work mark files: 0, of the whole ledger
+//! by work: 1 piece of work with calls
+//! work issue-12 "fix"  prompts: 1  sessions: 1  first call: 2026-12-02T04:00:01Z
+//!   calls: 2
+//!   tokens input: 11
+//!   …
+//! outside any work: calls by reason: stamped_none 2, sources_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
+//!   prompts by reason: stamped_none 1, sources_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
+//!   calls: 2
+//!   …
+//! no prompt id: the work of these calls is not observed
+//!   calls: 3
+//!   …
+//! prompts whose sources disagree: 0
+//! work open now, of the whole ledger: 0
+//! work started with no call in range: 0
+//! ```
+//!
+//! The JSON keeps `runs` and adds the member `work` after it, and `conventions`
+//! last; its `v` stays 1.
+//!
+//! | member | meaning |
+//! |--------|---------|
+//! | `work.groups` | each piece of work that has a call in the range, ordered by `first_call_at` (one with no time last), then by `work`. An entry has `work` (the id), `label` (`null` when no start gave one), `open` (whether a scope has it open now), `prompts` (how many prompts stamped with it have a call in the range), `sessions` (their session ids: a piece of work may span sessions), `first_call_at`, `calls`, its figures and its `findings` |
+//! | `work.outside` | the calls of prompts that are in no piece of work, with one set of figures for all of them. `reasons` counts the calls and `prompts` the prompts, each with a member for every reason, `0` included: `stamped_none` (the stamp found no work open and no variable), `sources_disagree` (the sources named different work: the prompt is in none, and no source is ranked above another), `stamp_undecided` (the hook took the prompt and could not read the work marks, the worktree or the variable), `stamp_missing` (the submission was kept and no readable stamp names the prompt) and `submission_not_seen` (no hook ran for the prompt, or what it wrote cannot be read: not seen is not saying that it had no work) |
+//! | `work.no_prompt` | the calls that carry no prompt id (those `prompts.outside` counts under `--by prompt`): their prompt is not known, so their work is not observed. They are never put in a piece of work by their time or their session |
+//! | `work.findings.disagreements` | the prompts with a call in the range whose sources named different work: `session`, `prompt`, and `named`, each piece of work with the sources that named it (`variable`, `session_scope`, `worktree_scope`) |
+//! | `work.findings.open_work` | every scope of the whole ledger that has work open now: `scope` (`kind` `session` or `worktree`, and `id`: the session id, or the 64 characters that name the worktree), `work` and `label` |
+//! | `work.findings.work_without_calls` | the work a start of the whole ledger declared that has no call in the range. It is never a group: work with no call is not work of cost 0 |
+//! | `work.damaged_files` | the prompt files, the stamp files and the work mark files of the whole ledger that could not be read, `count` and `files` of `path` and `reason`. A prompt whose submission or stamp is in one is counted under `submission_not_seen` or `stamp_missing`: when this count is not 0, those two reasons may be a file to restore and not a hook to install. A work mark file that cannot be read leaves every later stamp `stamp_undecided`, and `work` adds no mark, until it is restored or moved out |
+//!
+//! The groups, the calls outside and the calls with no prompt id add up to the
+//! report in every figure, `computed_cost` included. A piece of work is one
+//! unit whatever the sessions and the days its prompts were submitted in.
 //!
 //! ## The price table file
 //!
@@ -1081,6 +1220,68 @@
 //! `null` for the first, and `made_at` the time the label was made, RFC 3339 in
 //! UTC, as `conventions.time` says.
 //!
+//! ## `work start <ID> [--label <WORD>] | continue [<ID>] | stop | status`
+//!
+//! ```text
+//! tokenprobe work start <ID> [--label <WORD>] [--session [<ID>] | --worktree]
+//! tokenprobe work continue [<ID>]            [--session [<ID>] | --worktree]
+//! tokenprobe work stop                       [--session [<ID>] | --worktree]
+//! tokenprobe work status                     [--session [<ID>] | --worktree]
+//! ```
+//!
+//! Names a piece of work, so that the calls made for it are bundled into one
+//! unit and reported together by `report --by work` (REQ-40, ADR-106). The id
+//! is yours: an issue key, a task name. A piece of work is not a session and
+//! not a run: it holds the prompts submitted while it was open in their scope,
+//! over as many sessions and days as that takes, and a session may hold several.
+//!
+//! - A mark applies to a **scope**: a worktree (the prompts of every session
+//!   submitted in it), which is the scope of the directory the command runs in
+//!   when no option is given, or one session, with `--session <ID>`. `--session`
+//!   without an id takes the session the variable `CLAUDE_CODE_SESSION_ID` names
+//!   and is refused where it is not set (the variable was seen in the environment
+//!   of the agent's hooks; whether a command the agent runs through its shell
+//!   sees it was not observed). A scope has one piece of work
+//!   open: `start` closes the one that was open, `stop` closes it, and `continue`
+//!   opens the one named again, or without an id the one the last `stop` closed.
+//!   The marks of a scope are one chain, kept as labels are.
+//! - **A mark reaches the prompts submitted after it.** The hook of
+//!   `setup --print` stamps each prompt, when it is submitted, with the work
+//!   open in the scope of its session and in the scope of its worktree, and with
+//!   the work the variable `TOKENPROBE_WORK` of the agent's environment names.
+//!   A prompt already submitted keeps its stamp: a mark made while a prompt runs
+//!   starts with the next one. Without the hook no prompt is stamped, and every
+//!   call is outside any work, as `submission_not_seen`.
+//! - When the sources name different work for one prompt (the worktree has one
+//!   open and the session another, say), the prompt is in neither, and
+//!   `report --by work` lists it. No source is ranked above another.
+//! - A work has one label: a `start` of a known id with another label is
+//!   refused. A `stop` with nothing open, a `continue` of an id no `start`
+//!   declared, and a `continue` without an id when the scope's last mark is not
+//!   a `stop`, are refused. A refused mark writes nothing and exits with 2.
+//!
+//! ```text
+//! $ tokenprobe --ledger ledger work start issue-12 --label fix
+//! ledger: ledger (from argument)
+//! work mark kept: the work issue-12 is started in worktree 3f2a9c0b1d4e
+//! label: fix
+//! made at: 2026-12-17T10:00:00Z
+//! reaches: the prompts of the scope submitted after this mark; a prompt already submitted keeps its stamp
+//! ```
+//!
+//! With `--json` the output of `start`, `continue` and `stop` is one document,
+//! `WorkOutput` in `src/cli/output/work.rs`: `{"v":1,"ledger":…,"kept":"new" |
+//! "already","conventions":{"time":…},"mark":{"key","scope":{"kind","id"},
+//! "says":"start" | "continue" | "stop","work","label","made_at","made_in"},
+//! "closed","reaches":"prompts_submitted_after"}`. `work` is `null` for a stop,
+//! `label` when the start gave none, `made_in` when the environment named no
+//! session, and `closed` when the mark closed no work. A worktree is written as
+//! the 64 characters of the SHA-256 of the path of its top directory; the path
+//! is not kept. `status` writes `WorkStatusOutput`: `{"v":1,"ledger":…,"scope",
+//! "open","last_stopped","marks","open_scopes":[{"scope","work","label"}],
+//! "damaged_files"}`, `open` and `last_stopped` being `{"work","label"}` or
+//! `null`.
+//!
 //! ## `classes --rules <FILE> | --template <NAME> [--print] [--session <ID>] [--prices <FILE>] [--sorted]`
 //!
 //! Puts each call of the range in a kind of work and in `direct` or `indirect`,
@@ -1653,9 +1854,37 @@
 //! called by the hooks that `setup --print` shows, and is not a command for a
 //! person. Before a Bash call it keeps a mark of where the journals of `HEAD` are;
 //! after it, it keeps a commit sighting when the call named a short hash, added an
-//! entry to a journal, or left something that could hide a commit (ADR-75); and an
-//! input it cannot read is recorded as unreadable, without its bytes (ADR-42). A
-//! call of another tool, and another event, leave nothing.
+//! entry to a journal, or left something that could hide a commit (ADR-75); when a
+//! prompt is submitted (`UserPromptSubmit`) it keeps that prompt's session id and
+//! prompt id (ADR-101), and then the stamp of the prompt: the piece of work it is
+//! in, read from the work marks, from the worktree of the working directory and
+//! from the variable `TOKENPROBE_WORK` (ADR-106). The working directory is read
+//! to ask git, once, for the top of its worktree, and is not kept; the text of
+//! the prompt and the transcript path are not read; and an input it cannot read is recorded as
+//! unreadable, without its bytes (ADR-42). A call of another tool, and another
+//! event, leave nothing.
+//!
+//! A `UserPromptSubmit` input without `prompt_id` (or with one that is not a text
+//! or not an id, or without `session_id`) is an input that cannot be read, kept as
+//! every such input is: an unreadable record whose reason names the member
+//! (``"`prompt_id` is missing"``), counted by `report` as `unreadable records`,
+//! with the one line on standard error that says so. So a hook that ran and found
+//! no id is told apart from a hook that was not installed, which adds none. A
+//! prompt submitted again is the one kept: one file, and nothing said.
+//!
+//! What the hook cannot read does not stop the stamp: work marks that cannot be
+//! read, a worktree that cannot be told (git is missing or refuses, or the input
+//! has no `cwd`) and a variable that is not an id each make the stamp
+//! `undecided`, which is written, so that a hook that ran and could not decide
+//! is told apart from no hook. A prompt submitted again keeps its first stamp.
+//!
+//! A submission kept in a ledger of format 1 raises the ledger's format to 2
+//! (ADR-101), under a lock that is taken for the raise alone, before the file is
+//! written; a ledger a work mark was written into is at 2 already. A lock that is refused (by the file system, say) writes nothing,
+//! neither the format nor the submission: one line on standard error says that the
+//! input could not be taken in, and the prompt stays not seen. A build that knows
+//! only format 1 refuses a ledger of format 2, and its hook says so on standard
+//! error and exits with 0.
 //!
 //! The input is read from standard input only, and `hook` has no file argument:
 //! that is how Claude Code passes it, and the only caller has no file to give.
@@ -1673,7 +1902,8 @@
 //!   <sentence>`, and a call that went well says nothing. A line says that the
 //!   input was recorded as unreadable (and that `report` counts it), that the ledger
 //!   could not be found or opened, that the input could not be taken in (a store, the
-//!   clock, or the repository before the call), that the repository could not be asked
+//!   clock, the repository before the call, or the raise of the ledger's format for a
+//!   prompt submitted), that the repository could not be asked
 //!   after the call (the first problem, and how many more there were), that a
 //!   defect stopped it, or that the arguments of `hook` are not understood and the
 //!   input was not taken in. A line may hold what git said, which can hold a path;
@@ -1709,11 +1939,13 @@
 //! `listen` (4318 when not given, the same default) and is part of the endpoint; it
 //! does not change the settings of the hooks.
 //!
-//! The settings name the three hooks of a Bash call, each with the matcher `Bash`
-//! and the command `<path> hook`, and a timeout of 10 seconds, so that a hook
-//! that stops does not hold the agent for the 10 minutes that is Claude Code's
-//! default. They are made by the adapter of Claude Code, which alone knows their
-//! words, and are the whole `{"hooks": …}` of what is to be added.
+//! The settings name four events: the three hooks of a Bash call (`PreToolUse`,
+//! `PostToolUse` and `PostToolUseFailure`), each with the matcher `Bash`, and the
+//! hook of a prompt submitted (`UserPromptSubmit`), which is of no tool and has no
+//! matcher. Each has the command `<path> hook` and a timeout of 10 seconds, so that
+//! a hook that stops does not hold the agent for the 10 minutes that is Claude
+//! Code's default. They are made by the adapter of Claude Code, which alone knows
+//! their words, and are the whole `{"hooks": …}` of what is to be added.
 //!
 //! The `<path>` is the absolute path of the program that ran `setup` (the path
 //! the operating system gives for the running executable, with links resolved),
@@ -1737,7 +1969,7 @@
 //! unset OTEL_LOGS_EXPORTER
 //! unset OTEL_EXPORTER_OTLP_PROTOCOL
 //! unset OTEL_EXPORTER_OTLP_ENDPOINT
-//! # To let `/usr/local/bin/tokenprobe hook` see the commits of Bash calls, merge this into a Claude Code settings file: under "hooks", add each event's entry to the list of that event, beside the entries already there.
+//! # To let `/usr/local/bin/tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted, merge this into a Claude Code settings file: under "hooks", add each event's entry to the list of that event, beside the entries already there.
 //! {
 //!   "hooks": {
 //!     "PreToolUse": [
@@ -1753,10 +1985,21 @@
 //!       }
 //!     ],
 //!     "PostToolUse": [ … the same entry … ],
-//!     "PostToolUseFailure": [ … the same entry … ]
+//!     "PostToolUseFailure": [ … the same entry … ],
+//!     "UserPromptSubmit": [
+//!       {
+//!         "hooks": [
+//!           {
+//!             "type": "command",
+//!             "command": "/usr/local/bin/tokenprobe hook",
+//!             "timeout": 10
+//!           }
+//!         ]
+//!       }
+//!     ]
 //!   }
 //! }
-//! # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under "hooks" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others.
+//! # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under "hooks" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others.
 //! # For another ledger than the default, make the command `/usr/local/bin/tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
 //! ```
 //!
@@ -1769,7 +2012,7 @@
 //!  "unset":["unset CLAUDE_CODE_ENABLE_TELEMETRY",…],
 //!  "notice":"This command changes nothing: …restore its earlier value instead of using unset.",
 //!  "hook_settings":{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/usr/local/bin/tokenprobe hook","timeout":10}]}],…}},
-//!  "remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others."}
+//!  "remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others."}
 //! ```
 //!
 //! `variables` are the settings in order, each with its `name` and `value`;
@@ -1825,7 +2068,7 @@
 //! |------|---------|
 //! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked, or a run with no link, is no answer of no), so is an `outcomes` whatever it finds (it asks no question either: a commit judged `loss`, or `unknown` because its evidence could not be read, is no answer of no), so is a `measure` whose figures can be trusted and that gives the measure, so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and neither a call that could not be priced nor a call left out of `--format otel-genai` for having no time changes its code; so is a `classes` whatever it finds (a call left unclassified or not observed is no answer of no), and so are `classes --sorted` and `outcomes --sorted` that wrote their end line, and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no; or `measure` found that the figures cannot be trusted, and gives the reasons and no measure. It is an answer, not a failure: the whole output is on standard output and standard error is empty |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `outcomes`, `measure` or `classes` given neither or both of its two ways to name a definition or rules, `--sorted` given with `--print`, `outcomes --sorted` given no rules, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, the rules given to `classes --rules` or `outcomes --rules` cannot be read or are not valid, labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices`, `classes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `outcomes`, `measure` or `classes` given neither or both of its two ways to name a definition or rules, `--sorted` given with `--print`, `outcomes --sorted` given no rules, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `outcomes`, `measure`, `correct`, `label`, `classes` or `export` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, a mark of `work` is refused (the scope has nothing open to stop or nothing stopped to continue, no start declared the work, the work has another label, the directory is in no worktree, no session is named, a work mark file cannot be read, or another command marked the scope at the same time: nothing is written) or was written and could not be read back, the id or the label given to `work` is not valid, the rules given to `classes --rules` or `outcomes --rules` cannot be read or are not valid, labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, the price table given to `report --prices`, `links --prices`, `outcomes --prices`, `classes --prices` or `export --prices` cannot be read or is not valid, the definition given to `outcomes --definition` or `measure --definition` cannot be read or is not valid, the text given to `outcomes --github` or `measure --github` is not `OWNER/NAME`, the outcomes or the measure cannot be worked out (what `links` reads cannot be read, the clock that gives the time of the judgement fails, the unreadable records cannot be counted, or, for `measure`, a sum of the measure does not fit; evidence that cannot be read is not this: the commit is `unknown`, and for `outcomes` the code is 0, where for `measure` the cost of its run counts toward the cost not settled, and the code is 1 when that is above the bounds), `listen` cannot listen on the port or fails to serve, a total, a computed cost or the input converted for `--format otel-genai` does not fit (a price or a count of a size no real table has), a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1918,10 +2161,21 @@
 //! each reason means that the ones before it did not hold, so a value is not
 //! added to it as one is to `made_by`: a new reason raises `v`.
 //!
+//! `report --by prompt` adds `prompts` after `runs` and `conventions` last, and
+//! only under that option: without it the document has neither. Its `v` stays 1,
+//! since the members state what the ledger held, and a reader that ignores them
+//! stays correct (ADR-93, ADR-101). `report --by work` adds `work` after `runs`
+//! and `conventions` last in the same way (ADR-106).
+//!
 //! The ledger is marked with the version of its format: `ledger.json` holds
-//! `{"v":1}`. A program refuses a ledger whose marker names a later version
-//! than it reads, and a reading command refuses a directory without the
-//! marker (ADR-85).
+//! `{"v":1}`, or `{"v":2}` from the first fact of format 2 kept in it (a prompt
+//! submission, a prompt stamp or a work mark, the last of which `work` writes), which
+//! only a first write of a fact of format 2 raises, under a lock, and nothing
+//! lowers (ADR-101). A program refuses a ledger whose marker names a later
+//! version than it reads, and a reading command refuses a directory without the
+//! marker (ADR-85). A build from before the prompt submissions reads only format
+//! 1, so it refuses a ledger of 2 as one of a later version, and a ledger
+//! that nothing of format 2 was written into is read by both.
 //!
 //! `export --format otel-genai` has no `v`: its lines are not a document of
 //! tokenprobe's, but the form of the OpenTelemetry file exporter for OTLP's JSON,
@@ -1966,9 +2220,15 @@
 //! `hook` reads the JSON that Claude Code writes on its standard input, and of it
 //! only the members that `infra::claude_code` lists as read: the event, the tool,
 //! the session, the working directory, the ids of the tool call and of the agent,
+//! the id of a prompt submitted (`prompt_id`, of a `UserPromptSubmit` input only),
 //! and the short hashes of git's summary lines in the output of a Bash call, which
 //! are found and the output dropped. It does not read `transcript_path`,
-//! `scratchpad_dir`, `tool_input` (the command included) or `error`. It starts the
+//! `scratchpad_dir`, `tool_input` (the command included), `error` or `prompt` (the
+//! text of a prompt), and a `UserPromptSubmit` input is read for its session, its
+//! prompt id and its working directory alone, so the tool is not read from it.
+//! For a prompt submitted it also reads the variable `TOKENPROBE_WORK`, which
+//! names the work the prompt is in, and starts `git` once in the working
+//! directory to ask for the top of its worktree (ADR-106). It starts the
 //! `git` found on the `PATH`, in the working directory the input names, with the
 //! environment it was started with, to read the repository the call ran in (the
 //! variables that would send git to another repository, or change what it prints,
@@ -1976,9 +2236,14 @@
 //! the command itself reads, and git's process inherits the rest. What it keeps is what ADR-64 lists: the session id, the
 //! agent id, the tool call's id, the short hashes, what the repository answered for
 //! them, the digest and position of each journal of `HEAD`, the entries a call
-//! added (their values and whether an entry amended another), and the times. It
-//! keeps no command, no output, no branch name, no subject, no author and no path,
-//! the working directory included. A line on standard error may hold what git said,
+//! added (their values and whether an entry amended another), and the times; and,
+//! of a prompt submitted, its session id and its prompt id (ADR-101) and, in its
+//! stamp, the id of the work it is in and which sources named it (ADR-106). A
+//! work mark, which `work` writes, holds the id and the label you gave, its
+//! scope (a session id, or the SHA-256 of the path of the top of a worktree),
+//! the time, and the session the command ran in. It
+//! keeps no command, no output, no branch name, no subject, no author, no text of a
+//! prompt and no path, the working directory included. A line on standard error may hold what git said,
 //! which can hold a path: it is shown and not kept.
 //!
 //! Inside the machine the listener is open to any process, and a page of a
@@ -2036,6 +2301,36 @@
 //!
 //! # Limitations
 //!
+//! - Only `report --by prompt` and `report --by work` bundle the calls by prompt
+//!   and by piece of work. `outcomes`, `measure`, `links`, `classes` and the
+//!   sorted entries still bundle by run, so what came of a piece of work (its
+//!   commits, whether it is done) is not told yet.
+//! - A work mark reaches only the prompts submitted after it, and only where the
+//!   hook runs: a mark made while a prompt runs, by a person or by the agent
+//!   through its shell, starts with the next prompt, and nothing places a prompt
+//!   that was submitted before. A work has an id and a label and nothing more:
+//!   no attributes, no parent, and no time stated for a mark. The agent has no
+//!   tool of its own to mark work. These are open in ADR-107.
+//! - A worktree is named by the path git gives for its top directory, so a
+//!   worktree that is moved is another scope: work open in it stays open under
+//!   the old name, which `report --by work` lists as open, and reaches no prompt
+//!   submitted in the new place. The hook asks git with `--path-format=absolute`,
+//!   which git has from version 2.31; with an older git the worktree cannot be
+//!   told, every stamp is `stamp_undecided`, and `work` without `--session` is
+//!   refused.
+//! - The calls of a piece of work are summed by `report --by work`; the rows of
+//!   `export` and of the sorted entries do not yet say the prompt's work, so
+//!   another tool cannot be handed the calls of a piece of work one by one.
+//!   This is the first part of ADR-107.
+//! - A prompt submission is told only for an input of `UserPromptSubmit` that
+//!   carries a prompt id, so a prompt of which the hook was not run, or whose
+//!   input carried none, is `not_seen`, which is not saying it did not happen.
+//!   The prompt ids of the hook and of the record were found to name the same
+//!   prompt only in the conditions they were measured in: one version of the
+//!   provider's tool, run non-interactively. Interactive use, slash commands,
+//!   a cleared, compacted or forked session, other versions of the tool, and
+//!   what opens a turn after a sub-agent that ran in the background were not
+//!   measured, and the report does not say a prompt there is the same.
 //! - The type of an agent is read from the meta file of its record
 //!   (`agentType`) and kept with each of its calls. A record imported by an
 //!   earlier build has it not, so importing it again sets its agents' calls
@@ -2192,11 +2487,12 @@
 //!   a call of any session (ADR-84, ADR-85).
 //! - A correction keeps the name and version of the command that made it and no
 //!   name of a person, and no sentence of why (ADR-64, ADR-78).
-//! - 0.1.0 reads one provider, Claude Code: its session records, its OTLP log
-//!   events over HTTP with JSON at `/v1/logs` (no gRPC, no protobuf, no
+//! - This build reads one provider, Claude Code: its session records, its OTLP
+//!   log events over HTTP with JSON at `/v1/logs` (no gRPC, no protobuf, no
 //!   compression; its metrics are not read), and the input of its hooks of Bash
-//!   calls. No other coding agent is read, and neither is a direct use of a
-//!   model's API outside Claude Code. Which adapters come next is open (ADR-32).
+//!   calls and of a prompt submitted. No other coding agent is read, and neither
+//!   is a direct use of a model's API outside Claude Code. Which adapters come
+//!   next is open (ADR-32).
 //! - CI builds and tests on Linux only (`.github/workflows/check.yml`); macOS and
 //!   Windows are not checked. SIGTERM stops `listen` on Unix only, where Windows
 //!   has Ctrl-C alone. The ledger syncs the directory a file was written in on

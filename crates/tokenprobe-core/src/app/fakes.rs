@@ -11,10 +11,12 @@ use crate::app::ports::hook::{
     MarkStore, Opened, Repositories, Repository, RepositoryError, RepositoryNow, RepositoryStep,
     SightingRecord, SightingStore, WorkingDir,
 };
+use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
     AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, Found,
     IdSource, KindReader, KindSource, LabelStore, PutOutcome, RecordOutcome, SourceError,
-    StoreError, TraitReader, TranscriptBatch, TranscriptSource, UnreadableInput, UnreadableLog,
+    StoreError, SubmissionStore, TraitReader, TranscriptBatch, TranscriptSource, UnreadableInput,
+    UnreadableLog,
 };
 use crate::domain::classify::AgentName;
 use crate::domain::commit::{Candidate, ShortHash};
@@ -26,8 +28,12 @@ use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCor
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
+use crate::domain::prompt::PromptSubmission;
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
+use crate::domain::work::{
+    CheckedMark, KeptWorkMark, PromptStamp, VariableSeen, WorkMarkKey, WorktreeRef,
+};
 
 /// Locks `mutex`. A double that panicked in another test thread left the data
 /// consistent, so the guard is taken from a poisoned lock too.
@@ -1024,6 +1030,70 @@ impl LabelStore for FakeLabelStore {
     }
 }
 
+/// A store of prompt submissions over a list, one per name (a session and a
+/// prompt id), which counts the puts and keeps the adapters it was given. It can
+/// be told to fail every put and keep nothing.
+#[derive(Default)]
+pub(crate) struct FakeSubmissionStore {
+    kept: Mutex<Vec<PromptSubmission>>,
+    adapters: Mutex<Vec<AdapterId>>,
+    puts: AtomicU64,
+    /// Every put fails, and keeps nothing.
+    failing_put: bool,
+}
+
+impl FakeSubmissionStore {
+    /// A store whose every put fails and keeps nothing.
+    pub(crate) fn failing_put() -> Self {
+        Self {
+            failing_put: true,
+            ..Self::default()
+        }
+    }
+
+    /// The submissions kept, in the order they were first kept.
+    pub(crate) fn kept(&self) -> Vec<PromptSubmission> {
+        locked(&self.kept).clone()
+    }
+
+    /// The adapter of each put, in order.
+    pub(crate) fn adapters(&self) -> Vec<AdapterId> {
+        locked(&self.adapters).clone()
+    }
+
+    /// How many times a submission was put.
+    pub(crate) fn puts(&self) -> u64 {
+        self.puts.load(Ordering::SeqCst)
+    }
+}
+
+impl SubmissionStore for FakeSubmissionStore {
+    fn put_submission(
+        &self,
+        submission: &PromptSubmission,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<PromptSubmission>, StoreError> {
+        self.puts.fetch_add(1, Ordering::SeqCst);
+        locked(&self.adapters).push(adapter.clone());
+        if self.failing_put {
+            return Err(failure());
+        }
+        let wanted = submission.prompt();
+        let mut kept = locked(&self.kept);
+        match kept.iter().find(|held| held.prompt() == wanted) {
+            Some(held) => Ok(PutOutcome::Exists(held.clone())),
+            None => {
+                kept.push(submission.clone());
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn submissions(&self) -> Result<Found<PromptSubmission>, StoreError> {
+        Ok(Found::intact(locked(&self.kept).clone()))
+    }
+}
+
 /// A reader of agents' names that says the name it was told for each fact, and
 /// none for any other.
 ///
@@ -1104,5 +1174,148 @@ impl CorrectionStore for FakeCorrectionStore {
 
     fn correction_location(&self, key: &CorrectionKey) -> String {
         format!("corrections/{}.json", key.to_hex())
+    }
+}
+
+/// A store of work marks and prompt stamps over two lists. It can be told to
+/// fail every read of the marks.
+#[derive(Default)]
+pub(crate) struct FakeWorkStore {
+    marks: Mutex<Vec<KeptWorkMark>>,
+    stamps: Mutex<Vec<PromptStamp>>,
+    /// Every read of the marks fails.
+    failing_marks: bool,
+    /// The marks every read finds in a file it cannot read.
+    unread: Vec<KeptWorkMark>,
+}
+
+impl FakeWorkStore {
+    /// A store that holds `kept`, and whose every read finds each of `unread`,
+    /// which are among them, in a file it cannot read.
+    pub(crate) fn holding_unread(kept: Vec<KeptWorkMark>, unread: Vec<KeptWorkMark>) -> Self {
+        Self {
+            marks: Mutex::new(kept),
+            unread,
+            ..Self::default()
+        }
+    }
+
+    /// A store whose every read of the marks fails.
+    pub(crate) fn failing_marks() -> Self {
+        Self {
+            failing_marks: true,
+            ..Self::default()
+        }
+    }
+
+    /// The marks kept, in the order they were first kept.
+    pub(crate) fn marks_kept(&self) -> Vec<KeptWorkMark> {
+        locked(&self.marks).clone()
+    }
+
+    /// The stamps kept, in the order they were first kept.
+    pub(crate) fn stamps_kept(&self) -> Vec<PromptStamp> {
+        locked(&self.stamps).clone()
+    }
+}
+
+impl WorkStore for FakeWorkStore {
+    fn put_mark(
+        &self,
+        mark: &CheckedMark,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<KeptWorkMark>, StoreError> {
+        let wanted = mark.mark();
+        let mut kept = locked(&self.marks);
+        let found = kept.iter().find(|held| {
+            held.mark().scope() == wanted.scope() && held.mark().after() == wanted.after()
+        });
+        if let Some(held) = found {
+            return Ok(PutOutcome::Exists(held.clone()));
+        }
+        // A double holds a few marks; past 255 the keys would repeat.
+        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
+        kept.push(KeptWorkMark::new(
+            WorkMarkKey::from_sha256(&[number; 32]),
+            wanted.clone(),
+        ));
+        Ok(PutOutcome::Created)
+    }
+
+    fn marks(&self) -> Result<Found<KeptWorkMark>, StoreError> {
+        if self.failing_marks {
+            return Err(failure());
+        }
+        let mut seen = locked(&self.marks).clone();
+        seen.retain(|held| !self.unread.contains(held));
+        let mut damaged = Damaged::default();
+        for held in &self.unread {
+            damaged.push(DamagedFile::new(
+                self.mark_location(held.key()),
+                "cut short".to_owned(),
+            ));
+        }
+        Ok(Found::new(seen, damaged))
+    }
+
+    fn mark_location(&self, key: &WorkMarkKey) -> String {
+        format!("work_marks/{}.json", key.to_hex())
+    }
+
+    fn put_stamp(
+        &self,
+        stamp: &PromptStamp,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<PromptStamp>, StoreError> {
+        let mut kept = locked(&self.stamps);
+        match kept.iter().find(|held| held.prompt() == stamp.prompt()) {
+            Some(held) => Ok(PutOutcome::Exists(held.clone())),
+            None => {
+                kept.push(stamp.clone());
+                Ok(PutOutcome::Created)
+            }
+        }
+    }
+
+    fn stamps(&self) -> Result<Found<PromptStamp>, StoreError> {
+        Ok(Found::intact(locked(&self.stamps).clone()))
+    }
+}
+
+/// A teller of worktrees that says one thing of every directory.
+pub(crate) struct FakeWorktrees(Option<Option<WorktreeRef>>);
+
+impl FakeWorktrees {
+    /// Every directory is in `worktree`.
+    pub(crate) fn in_worktree(worktree: WorktreeRef) -> Self {
+        Self(Some(Some(worktree)))
+    }
+
+    /// Every directory is in no worktree.
+    pub(crate) fn outside() -> Self {
+        Self(Some(None))
+    }
+
+    /// The repository cannot be asked.
+    pub(crate) fn failing() -> Self {
+        Self(None)
+    }
+}
+
+impl Worktrees for FakeWorktrees {
+    fn worktree_of(&self, _dir: &WorkingDir) -> Result<Option<WorktreeRef>, RepositoryError> {
+        self.0.ok_or_else(|| RepositoryError::Refused {
+            step: RepositoryStep::Open,
+            reason: "told to fail".to_owned(),
+        })
+    }
+}
+
+/// The variable of the agent's environment, saying what it was told.
+pub(crate) struct FakeProcessWork(pub(crate) VariableSeen);
+
+impl ProcessWork for FakeProcessWork {
+    fn work(&self) -> VariableSeen {
+        self.0.clone()
     }
 }

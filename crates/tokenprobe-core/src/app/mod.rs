@@ -84,6 +84,7 @@ pub mod measure;
 pub mod outcomes;
 pub mod ports;
 pub mod receive;
+pub mod work;
 
 #[cfg(test)]
 mod fakes;

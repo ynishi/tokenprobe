@@ -35,6 +35,8 @@
 //!
 //!   label   ──put_label───────> LabelStore        keeps a label, once per session and
 //!           ──labels──────────>                   the label it follows; reads them all
+//!   prompts ──put_submission──> SubmissionStore   keeps a prompt submission, once per
+//!           ──submissions─────>                   session and prompt id; reads them all
 //!   classes ──agent_name──────> TraitReader       the agent's name a fact says
 //! ```
 //!
@@ -113,6 +115,7 @@
 
 pub mod hook;
 pub mod outcome;
+pub mod work;
 
 use crate::domain::classify::AgentName;
 use crate::domain::ids::{IdError, ObservationId, SessionId};
@@ -121,6 +124,7 @@ use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
+use crate::domain::prompt::PromptSubmission;
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
 
@@ -540,6 +544,28 @@ pub trait LabelStore {
     /// Where the label named `key` is kept, as a damaged file of
     /// [`LabelStore::labels`] names it, whether or not it is there.
     fn label_location(&self, key: &LabelKey) -> String;
+}
+
+/// The keeper of prompt submissions: one per session and prompt id, written once
+/// and never changed (ADR-38, ADR-101).
+///
+/// It never compares: the use case does, with [`PromptSubmission::compare`].
+pub trait SubmissionStore {
+    /// Keeps `submission` under the name of its session and its prompt id; when
+    /// the name is taken, returns the one kept there and leaves it as it is.
+    ///
+    /// It compares nothing (ADR-38). The first submission a ledger keeps raises
+    /// the ledger's format before the file is made; when that cannot be done
+    /// nothing is written, and the error says so.
+    fn put_submission(
+        &self,
+        submission: &PromptSubmission,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<PromptSubmission>, StoreError>;
+
+    /// Every submission kept, each checked to be under the name its session and
+    /// prompt id give, and the files that could not be read.
+    fn submissions(&self) -> Result<Found<PromptSubmission>, StoreError>;
 }
 
 /// The reader of what a fact says of the agent that made it: an adapter, the one
