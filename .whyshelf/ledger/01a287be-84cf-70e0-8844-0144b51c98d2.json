@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797573739644,
+  "expires": null,
+  "frame": [],
+  "id": "01a287be-84cf-70e0-8844-0144b51c98d2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: what is still open of the routes is added as part 7, with when each item comes. The other parts are unchanged.",
+  "revision": "80e89bdc3dd6946d2dae997a3a8864263ddc8817",
+  "seen": "sha256:58bd9f900ccdce693a30a1d6bfad500c91acfa816440a1156a51c4ce3c0c0000",
+  "seen_address": "47ee68b485a5560fa3f184cc4f2d2a56bd5e1692",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}
