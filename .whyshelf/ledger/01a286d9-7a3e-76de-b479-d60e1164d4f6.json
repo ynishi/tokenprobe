@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797558729191,
+  "expires": null,
+  "frame": [],
+  "id": "01a286d9-7a3e-76de-b479-d60e1164d4f6",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: the rows are decided by ADR-108 and are taken out of what it lists. The other parts and what each needs are unchanged.",
+  "revision": "d99b32b7effb4ce603feeedeb5d0a1e30e0efdb0",
+  "seen": "sha256:a71c141a76a865f969bcc3e8d774f63aadf29d09cf22633a822d023dabaf136e",
+  "seen_address": "fafba9ae17bfb70b488fcb0546fdf286c09e2879",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}
