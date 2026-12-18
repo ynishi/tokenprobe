@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797597881196,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8d0bd501fb67a1d41a445ea13ce35f50dc72918c",
+      "hash": "sha256:55b6166e8ca40273c3cf0504a92e98b98d2c7188a85bb2dea6222147524a5a44",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4764835fda"
+    },
+    {
+      "address": "93e04f20bc78ee0743da04dbc122d4079bbcc703",
+      "hash": "sha256:7eb27936c5f0933b11153ae626d311b41dd892af512e7fc0777ae5c6cc4a9b7b",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "81"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a26e98-7652-7289-976c-6b7a64ff4359"
+    },
+    {
+      "address": "153fd7bcf3487c806b5fa3c48a40fa0a78f1d315",
+      "hash": "sha256:e17e2e19b30fefcaac7740690f0a16947456e9f0fb5a10f6b8f680d82972bd3a",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "111"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28887-9921-7617-b770-40516bf7d218"
+    }
+  ],
+  "id": "01a2892e-e3ba-704f-88f8-815d555aad8a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The meaning is kept; a definition of format 2 declares the unit, run or work, as ADR-111 decides.",
+  "revision": "9d6edd872ca1aa410bc7097c0aed6c76a1d983af",
+  "seen": "sha256:8a946458077e28489f030ccd6966d8f55cbbf5af68099ebf5cb5bf7d9dd7ebaa",
+  "seen_address": "6aabce812ce671cd447d56273325cb3db63c77d4",
+  "subject": "01a2318a-3cbe-74a5-9c0b-46281c789571",
+  "v": 1,
+  "verb": "approve"
+}

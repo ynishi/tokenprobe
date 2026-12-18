@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797597881014,
+  "expires": null,
+  "frame": [],
+  "id": "01a2892e-e302-7317-9bcb-83cd954f0169",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Part 2 is closed by ADR-111; a commit placed by a work placement of the call that holds its tool call is kept open under part 7.",
+  "revision": "9d6edd872ca1aa410bc7097c0aed6c76a1d983af",
+  "seen": "sha256:ccbb16d6db2cca19429d41d7529634e27dd9d2262fbc211fe279c7c524f250d3",
+  "seen_address": "9f0d742af25faf304618517ddb5631527966e34d",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}

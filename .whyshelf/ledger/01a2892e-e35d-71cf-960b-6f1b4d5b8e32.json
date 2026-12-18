@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797597881104,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bebfadb8227edbadf6ca947afa3504207587ce9c",
+      "hash": "sha256:1676e0a494077d9bbf2ccee7fdd205827124ab00b1831df1f17c5f4e23948640",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec409b911da4"
+    },
+    {
+      "address": "fac308614d53eac28659d2418ef03c5225c7fe13",
+      "hash": "sha256:86f28c6423b0069739e9a2ae107fa567877614ce105f4f35aed0c20d9e9a6cb7",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec4dd12556b5"
+    },
+    {
+      "address": "93e04f20bc78ee0743da04dbc122d4079bbcc703",
+      "hash": "sha256:7eb27936c5f0933b11153ae626d311b41dd892af512e7fc0777ae5c6cc4a9b7b",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "81"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a26e98-7652-7289-976c-6b7a64ff4359"
+    },
+    {
+      "address": "153fd7bcf3487c806b5fa3c48a40fa0a78f1d315",
+      "hash": "sha256:e17e2e19b30fefcaac7740690f0a16947456e9f0fb5a10f6b8f680d82972bd3a",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "111"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28887-9921-7617-b770-40516bf7d218"
+    }
+  ],
+  "id": "01a2892e-e35d-71cf-960b-6f1b4d5b8e32",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The meaning is kept; a definition declares its unit from format 2 on, as ADR-111 decides.",
+  "revision": "9d6edd872ca1aa410bc7097c0aed6c76a1d983af",
+  "seen": "sha256:a19464df0f479edc76f359b4aab9174f8a063e27a7af1567c3982e9748bea668",
+  "seen_address": "bc2237c59b1c697a2fee5e9bfc3204f4c4c4a05b",
+  "subject": "01a2318a-3cbe-74a5-9c0b-46277a4086b5",
+  "v": 1,
+  "verb": "approve"
+}
