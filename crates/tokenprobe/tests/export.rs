@@ -202,7 +202,12 @@ struct Export {
 
 /// The end line of an export of `calls` calls with no damaged file.
 fn end_of(calls: usize) -> Value {
-    json!({"kind": "end", "calls": calls, "damaged_files": {"count": 0, "files": []}})
+    json!({
+        "kind": "end",
+        "calls": calls,
+        "damaged_files": {"count": 0, "files": []},
+        "place_damaged_files": {"count": 0, "files": []}
+    })
 }
 
 /// An export that was written whole: exit 0, nothing on standard error, a
@@ -373,7 +378,10 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
     }
     assert_eq!(
         export.lines[5],
-        r#"{"kind":"end","calls":4,"damaged_files":{"count":0,"files":[]}}"#
+        concat!(
+            r#"{"kind":"end","calls":4,"damaged_files":{"count":0,"files":[]},"#,
+            r#""place_damaged_files":{"count":0,"files":[]}}"#
+        )
     );
     // Every line is a line: one JSON value, and no line break inside it.
     assert_eq!(run.stdout.matches('\n').count(), 6);
@@ -410,7 +418,9 @@ fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_no_cost_wa
             "session": null,
             "conventions": {
                 "input": "excludes cache reads and cache writes",
-                "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"
+                "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one",
+                "work": "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work",
+                "placed": "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"
             },
             "cost": {
                 "computed": {"state": "not_computed", "reason": "no price table"},
@@ -904,7 +914,10 @@ fn an_empty_ledger_is_a_header_and_an_end_of_no_calls() {
     assert!(export.calls.is_empty());
     assert_eq!(
         export.lines[1],
-        r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
+        concat!(
+            r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]},"#,
+            r#""place_damaged_files":{"count":0,"files":[]}}"#
+        )
     );
 
     // With a table, the header says a cost is computed, though there is no call.
@@ -1884,8 +1897,10 @@ fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
 
 // ---- a large ledger ---------------------------------------------------------------
 
-/// How many calls the large ledger holds.
-const MANY: usize = 10_000;
+/// How many calls the large ledger holds: enough that the lines are far more
+/// than a pipe holds, and no more, because each call is a file written and
+/// synced to the disk.
+const MANY: usize = 1_000;
 
 /// A ledger of one session of `MANY` calls of the model the example table
 /// prices, made once for the tests that need it.

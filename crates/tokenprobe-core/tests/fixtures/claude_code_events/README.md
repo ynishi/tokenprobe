@@ -16,6 +16,7 @@ line each.
 |------|---------------|
 | `calls.json` | Records of kinds that are not a call (startup, a prompt, a tool's decision and result, the end of a subagent), a call of the main run, a call of a subagent with its name, and a call of a subagent that a subagent started. Every record carries identifying attributes with marker values. The calls carry both `cost_usd` and `cost_usd_micros`, with the same amount; one writes `cost_usd` as an `intValue`, as the provider does for a whole number. |
 | `nested_events.json` | Four calls with the request ids, the session, the prompt, the runs, the models and the counts of the transcript case `nested` of `../claude_code/`, so that the two paths can be received into one ledger and joined. |
+| `two_prompts_events.json` | Five calls of the transcript case `two_prompts` of `../claude_code/`, with its request ids, session, runs, models and counts: two under the first prompt (one of them a subagent's), one under the second, and two that carry no `prompt.id`, one of which the records hold too, with a prompt id the event does not carry. The third and the sixth call of the case have no event. Each event carries `cost_usd_micros`. |
 
 The tests build the other bodies they need (a record that lacks a member, a
 value of another encoding, a key twice) from these, by changing one record, so

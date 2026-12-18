@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162780,
+  "expires": null,
+  "frame": [],
+  "id": "01a28675-4830-7749-8d4e-9a3adf8630f2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: what is not yet told of a piece of work, as numbered parts in the order they come next, with what each needs. Nothing of REQ-40 is left without a document that names it.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:7e2a4ee47e9c96c88226c0532c2334eb9e1e76ad77d6a9b0108ebe864c32ebca",
+  "seen_address": "ab43141da3466203f13c2172ab81d6aa3c58e8fe",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}

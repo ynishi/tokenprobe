@@ -5,9 +5,9 @@
 //! [`Ledger::ingest`], [`Ledger::import_transcripts`],
 //! [`Ledger::receive_events`], [`Ledger::hook`], [`Ledger::calls`],
 //! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::classed_outcomes`],
-//! [`Ledger::measure`], [`Ledger::correct`], [`Ledger::label`] and
-//! [`Ledger::classes`]; it never builds the parts or passes ports itself, so the
-//! wiring is written in one place.
+//! [`Ledger::measure`], [`Ledger::correct`], [`Ledger::label`],
+//! [`Ledger::classes`] and [`Ledger::read_submissions`]; it never builds the
+//! parts or passes ports itself, so the wiring is written in one place.
 //!
 //! ```text
 //! open(dir)          ──> Ledger { FileLedger::open (lays out, writes ledger.json), ... }
@@ -19,14 +19,15 @@
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
 //!              Ledger::import_transcripts(path)
 //!                ──> app::import::import(TranscriptFiles(path), files, files, files,
-//!                                        ids, clock, the adapter's id)
+//!                                        RecordStores(files ×3), ids, clock,
+//!                                        the adapter's id)
 //!              Ledger::receive_events(body)
 //!                ──> claude_code::decode(body) ──> EventBatch
 //!                ──> app::receive::receive(batch, files, files, files,
 //!                                          ids, clock, the events adapter's id)
 //!              Ledger::hook(input)
 //!                ──> claude_code::read_hook_from(input) ──> HookRead
-//!                ──> app::hook::take_hook(read, git, files, files, files,
+//!                ──> app::hook::take_hook(read, git, files, files, files, files,
 //!                                         clock, the hook adapter's id)
 //! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
@@ -49,6 +50,8 @@
 //!                ──> app::label::label(session, text, files, files, kinds, files,
 //!                                      clock, the label adapter's id)
 //!              Ledger::labels  ──> app::label::read_labels(files)
+//! prompts      Ledger::read_submissions ──> files.submissions(): the submissions of every
+//!                                           session, and the prompt files not read
 //! classes      Ledger::classes ──> app::classes::classes(files, files, kinds, traits,
 //!                                                        files, scope, rules, pricing)
 //! ```
@@ -69,7 +72,8 @@
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
 //! a [`ReceiveError`], [`Ledger::hook`] a [`HookError`], [`Ledger::calls`] a
 //! [`ReadError`], [`Ledger::links`] a [`ReadLinksError`], [`Ledger::correct`] a
-//! [`CorrectError`] and [`Ledger::unreadable_count`] a [`StoreError`]; the module
+//! [`CorrectError`], and [`Ledger::unreadable_count`] and
+//! [`Ledger::read_submissions`] a [`StoreError`]; the module
 //! docs of [`crate::app::ingest`], [`crate::app::import`],
 //! [`crate::app::receive`], [`crate::app::hook`], [`crate::app::calls`],
 //! [`crate::app::links`], [`crate::app::correction`], [`crate::app::ports`] and
@@ -88,7 +92,7 @@ use crate::app::classed_outcomes::{
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
-use crate::app::import::{ImportError, ImportReport, import};
+use crate::app::import::{ImportError, ImportReport, RecordStores, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::kept::KeepOutcome;
 use crate::app::label::{LabelError, LabelPorts, ReadLabelsError, label, read_labels};
@@ -96,18 +100,35 @@ use crate::app::links::{ReadLinks, ReadLinksError, links};
 use crate::app::measure::{MeasurePorts, ReadMeasure, ReadMeasureError, measure};
 use crate::app::outcomes::{OutcomePorts, ReadOutcomes, ReadOutcomesError, outcomes};
 use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
-use crate::app::ports::{AdapterId, AdapterIdError, Scope, StoreError, UnreadableLog};
+use crate::app::ports::work::ProcessWork;
+use crate::app::ports::{
+    AdapterId, AdapterIdError, Scope, StoreError, SubmissionStore, UnreadableLog,
+};
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
+use crate::app::work::{
+    DeclareError, DeclarePorts, Marked, MarkedByTool, PlaceAsked, PlaceError, PlaceOutcome,
+    PlacePorts, ReadMarksError, ReadWorkError, SaidByTool, SayError, SayPorts, ScopeAsked,
+    ToolMarkPorts, ToolSayPorts, ToolScope, WorkError, WorkFacts, WorkPorts, declare, mark,
+    mark_by_tool, place, read_declarations, read_marks, read_place_facts, read_statements,
+    read_work_facts, say, say_by_tool, scope_of,
+};
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
-use crate::domain::ids::SessionId;
+use crate::domain::ids::{SessionId, ToolCallId};
 use crate::domain::label::{KeptLabel, LabelText, Labels};
 use crate::domain::link::correction::{KeptCorrection, Proposal};
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::Definition;
+use crate::domain::place::PlaceFacts;
+use crate::domain::placement::{DeclaredWork, WorkDeclaration, WorkDeclarations};
 use crate::domain::price::Pricing;
+use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
+use crate::domain::work::{
+    KeptWorkStatement, VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope,
+    WorkStated, WorkStatements,
+};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -128,10 +149,31 @@ pub struct Ledger {
     hook_adapter: AdapterId,
     correction_adapter: AdapterId,
     label_adapter: AdapterId,
+    work_adapter: AdapterId,
     kinds: ClaudeCodeKinds,
     traits: ClaudeCodeTraits,
     git: GitRepositories,
+    work_variable: GivenWork,
 }
+
+/// The variable of the agent's environment that names work, as the caller read
+/// it: the core reads no environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GivenWork(VariableSeen);
+
+impl ProcessWork for GivenWork {
+    fn work(&self) -> VariableSeen {
+        self.0.clone()
+    }
+}
+
+/// The name of the variable of the agent's environment that names the work its
+/// prompts are in (ADR-106). The caller reads it; see [`Ledger::with_work_variable`].
+pub const WORK_VARIABLE: &str = "TOKENPROBE_WORK";
+
+/// The name of the variable in which the agent names its session for the
+/// commands it runs. The caller reads it.
+pub const SESSION_VARIABLE: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// Why a ledger could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -178,9 +220,11 @@ fn with(files: FileLedger) -> Result<Ledger, OpenError> {
         hook_adapter: hook_adapter_id()?,
         correction_adapter: correction_adapter_id()?,
         label_adapter: label_adapter_id()?,
+        work_adapter: work_adapter_id()?,
         kinds: kind_reader()?,
         traits: ClaudeCodeTraits,
         git: GitRepositories::new(),
+        work_variable: GivenWork(VariableSeen::NotSet),
     })
 }
 
@@ -191,6 +235,21 @@ impl Ledger {
     #[must_use]
     pub fn with_git(mut self, git: GitRepositories) -> Ledger {
         self.git = git;
+        self
+    }
+
+    /// The same ledger, with what the variable [`WORK_VARIABLE`] of the caller's
+    /// environment holds: `None` when it is not set. An empty text is not set; a
+    /// text that is not an id leaves the stamps of the hook undecided.
+    #[must_use]
+    pub fn with_work_variable(mut self, value: Option<&str>) -> Ledger {
+        self.work_variable = GivenWork(match value {
+            None | Some("") => VariableSeen::NotSet,
+            Some(text) => match WorkId::try_from(text) {
+                Ok(work) => VariableSeen::Work(work),
+                Err(_) => VariableSeen::NotAnId,
+            },
+        });
         self
     }
 
@@ -220,6 +279,11 @@ impl Ledger {
             &self.files,
             &self.files,
             &self.files,
+            &RecordStores {
+                tool_calls: &self.files,
+                starts: &self.files,
+                instructions: &self.files,
+            },
             &self.ids,
             &self.clock,
             &self.transcript_adapter,
@@ -243,17 +307,22 @@ impl Ledger {
 
     /// Reads one input of a hook (see [`crate::infra::claude_code::read_hook_from`])
     /// from `input`, to its end, and takes it in: keeps the mark before a call,
-    /// keeps the sighting after it when it is worth keeping, and records an input
-    /// that cannot be read. The repository the hook ran in is read with
-    /// [`GitRepositories`], and the outcome says what was done and what could not
-    /// be asked of the repository.
+    /// keeps the sighting after it when it is worth keeping, keeps the submission
+    /// of a prompt, and records an input that cannot be read. The repository the
+    /// hook ran in is read with [`GitRepositories`], and the outcome says what was
+    /// done and what could not be asked of the repository.
     pub fn hook(&self, input: &mut dyn Read) -> Result<HookOutcome, HookError> {
         take_hook(
             read_hook_from(input),
             &HookPorts {
                 repositories: &self.git,
                 marks: &self.files,
+                tool_calls: &self.files,
                 sightings: &self.files,
+                submissions: &self.files,
+                work: &self.files,
+                worktrees: &self.git,
+                process: &self.work_variable,
                 unreadable: &self.files,
                 clock: &self.clock,
                 adapter: &self.hook_adapter,
@@ -438,6 +507,237 @@ impl Ledger {
         read_labels(&self.files)
     }
 
+    /// Every prompt submission the ledger holds, of every session, with the
+    /// prompt files that could not be read (ADR-85). It reads the whole ledger: a
+    /// file's name is a digest, so the session of a file that cannot be read
+    /// cannot be told, and the range of a command narrows the submissions where
+    /// the calls are ([`crate::domain::prompt::Prompts::of`]). A ledger of format 1
+    /// holds none.
+    pub fn read_submissions(&self) -> Result<(Submissions, Damaged), StoreError> {
+        let (kept, damaged) = self.files.submissions()?.into_parts();
+        Ok((Submissions::new(kept), damaged))
+    }
+
+    /// Keeps the work mark `asked` makes in `scope`, after the scope's last
+    /// mark, or says why it is not accepted (ADR-106). `made_in` is the session
+    /// the variable [`SESSION_VARIABLE`] of the caller's environment names, if
+    /// any.
+    pub fn work_mark(
+        &self,
+        asked: WorkAsked,
+        scope: ScopeAsked,
+        made_in: Option<SessionId>,
+    ) -> Result<Marked, WorkError> {
+        mark(
+            asked,
+            scope,
+            made_in,
+            &WorkPorts {
+                store: &self.files,
+                declarations: &self.files,
+                worktrees: &self.git,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Keeps the work mark `asked` makes for one of tokenprobe's tools, tied to
+    /// the tool call `call` (ADR-112): the session, the run and the worktree
+    /// are those the hook kept for the call, never the caller's environment or
+    /// directory.
+    pub fn work_mark_by_tool(
+        &self,
+        asked: WorkAsked,
+        scope: ToolScope,
+        call: ToolCallId,
+    ) -> Result<MarkedByTool, WorkError> {
+        mark_by_tool(
+            asked,
+            scope,
+            call,
+            &ToolMarkPorts {
+                work: WorkPorts {
+                    store: &self.files,
+                    declarations: &self.files,
+                    worktrees: &self.git,
+                    clock: &self.clock,
+                    adapter: &self.work_adapter,
+                },
+                tool_calls: &self.files,
+            },
+        )
+    }
+
+    /// Keeps the statement that `work` is `says` for tokenprobe's tool, tied
+    /// to the tool call `call` (ADR-112), after the work's last statement,
+    /// once.
+    pub fn work_say_by_tool(
+        &self,
+        work: WorkId,
+        says: WorkStated,
+        call: ToolCallId,
+    ) -> Result<SaidByTool, SayError> {
+        say_by_tool(
+            work,
+            says,
+            call,
+            &ToolSayPorts {
+                say: SayPorts {
+                    statements: &self.files,
+                    placements: &self.files,
+                    work: &self.files,
+                    clock: &self.clock,
+                    adapter: &self.work_adapter,
+                },
+                tool_calls: &self.files,
+            },
+        )
+    }
+
+    /// Receives the work placements `asked` makes (ADR-110): one, or the
+    /// lines of a batch, checked as a whole on the calls, the prompts (those
+    /// a route reaches through the records of runs included) and the
+    /// placements of the whole ledger, and written in order. A batch with a
+    /// line refused writes nothing; the outcome says what each line came to.
+    pub fn work_place(&self, asked: PlaceAsked) -> Result<PlaceOutcome, PlaceError> {
+        let calls = self.calls(&Scope::All).map_err(PlaceError::Calls)?;
+        place(
+            asked,
+            &calls,
+            &PlacePorts {
+                placements: &self.files,
+                work: &self.files,
+                submissions: &self.files,
+                records: &self.files,
+                instructions: &self.files,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Keeps the declaration of `work` with `label`, once (ADR-110). `made_in`
+    /// is the session the variable [`SESSION_VARIABLE`] of the caller's
+    /// environment names, if any.
+    pub fn work_declare(
+        &self,
+        work: WorkId,
+        label: Option<WorkLabel>,
+        made_in: Option<SessionId>,
+    ) -> Result<KeepOutcome<WorkDeclaration>, DeclareError> {
+        declare(
+            work,
+            label,
+            made_in,
+            &DeclarePorts {
+                placements: &self.files,
+                work: &self.files,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Keeps the statement that `work` is `says`, after the work's last
+    /// statement, once (ADR-111). `made_in` is the session the variable
+    /// [`SESSION_VARIABLE`] of the caller's environment names, if any.
+    pub fn work_say(
+        &self,
+        work: WorkId,
+        says: WorkStated,
+        made_in: Option<SessionId>,
+    ) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
+        say(
+            work,
+            says,
+            made_in,
+            &SayPorts {
+                statements: &self.files,
+                placements: &self.files,
+                work: &self.files,
+                clock: &self.clock,
+                adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// The scope `asked` names: a session as it is, a directory as its worktree.
+    pub fn work_scope(&self, asked: ScopeAsked) -> Result<WorkScope, WorkError> {
+        scope_of(asked, &self.git)
+    }
+
+    /// Every work mark the ledger holds, one chain for each scope, with the mark
+    /// files that could not be read (ADR-85). A ledger of format 1 holds none.
+    pub fn work_marks(&self) -> Result<(WorkMarks, Damaged), ReadMarksError> {
+        read_marks(&self.files)
+    }
+
+    /// Every work declaration the ledger holds, with the declaration files that
+    /// could not be read (ADR-85). A declaration that cannot be read is a work
+    /// not declared (ADR-110). A ledger of format 1 holds none.
+    pub fn work_declarations(&self) -> Result<(WorkDeclarations, Damaged), StoreError> {
+        read_declarations(&self.files)
+    }
+
+    /// Every work statement the ledger holds, one chain for each piece of work,
+    /// with the statement files that could not be read (ADR-85, ADR-111). A file
+    /// under the name of work a start or a declaration made known breaks that
+    /// work's chain. A ledger of format 1, or one with no statement, holds none.
+    pub fn work_statements(&self) -> Result<(WorkStatements, Damaged), ReadWorkError> {
+        let (marks, _) = read_marks(&self.files)?;
+        let (declarations, _) = read_declarations(&self.files)?;
+        let works: Vec<WorkId> = DeclaredWork::of(&marks, &declarations)
+            .declared_work()
+            .into_iter()
+            .cloned()
+            .collect();
+        Ok(read_statements(&self.files, works)?)
+    }
+
+    /// What each call's place on the axis of work is decided from: the prompt
+    /// submissions, the prompt stamps, the records of tool calls, the starts of
+    /// subagents' runs, the instructions their calls answer and the work
+    /// placements, of every session, with the files of those kinds that could
+    /// not be read (ADR-85). The work marks and the work declarations are not
+    /// read. The calls of the whole ledger are read here, whatever range the
+    /// caller places, so that a placement file that cannot be read breaks the
+    /// chain of the call or the prompt it is filed under for every command
+    /// alike, a prompt reached only through a route included
+    /// ([`read_place_facts`]). A ledger of format 1 holds none of them: every
+    /// call of a main run with a prompt id is then outside any work, its
+    /// submission not seen, and every call of a subagent's run is outside, its
+    /// run's start not seen.
+    pub fn place_facts(&self) -> Result<PlaceFacts, ReadError> {
+        let calls = self.calls(&Scope::All)?;
+        Ok(read_place_facts(
+            &calls,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+        )?)
+    }
+
+    /// What the ledger holds about work, read once: [`Ledger::place_facts`],
+    /// the work marks of every session and the work declarations, with the
+    /// files that could not be read (ADR-85). A ledger of format 1 holds none
+    /// of them.
+    pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
+        let calls = self.calls(&Scope::All).map_err(ReadWorkError::Calls)?;
+        read_work_facts(
+            &calls,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+        )
+    }
+
     /// The calls of `scope` classified under `rules`, priced as `pricing` says,
     /// the account holding the calls it was made from, and what their kinds were
     /// read with (REQ-27). Nothing is written.
@@ -478,6 +778,15 @@ const LABEL_ADAPTER_NAME: &str = "tokenprobe-label";
 /// The adapter a label is kept as, from the package.
 fn label_adapter_id() -> Result<AdapterId, AdapterIdError> {
     AdapterId::new(LABEL_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+}
+
+/// The name of the adapter a work mark is kept as: `tokenprobe work`, which
+/// keeps it. Its version is the core's.
+const WORK_ADAPTER_NAME: &str = "tokenprobe-work";
+
+/// The adapter a work mark is kept as, from the package.
+fn work_adapter_id() -> Result<AdapterId, AdapterIdError> {
+    AdapterId::new(WORK_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]

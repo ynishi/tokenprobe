@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797573739540,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c51bb95f52081f3354e1d8e071eb4c33e977de2d",
+      "hash": "sha256:6751b38c20e0a66b2b2d1961556579153a2893e70b45fe22c00f267d6572e797",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a287be-846a-7779-9208-750c7ea5d9c8",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides where a call of a subagent's run is placed, as the maintainer asked on 2026-12-18: work is above sessions and runs, and a call reaches it by ids through the instruction it answers. It amends ADR-106, ADR-108 and ADR-64 in its grounds and leaves their text as it is. Reviewed against the code in two rounds; just check passes.",
+  "revision": "80e89bdc3dd6946d2dae997a3a8864263ddc8817",
+  "seen": "sha256:7ad64eaf4a2a9615b6d5fb8c82c94d4d41abfe1d63cefff6e2c3f0b55974394c",
+  "seen_address": "a44971df22d3fc023d4f627fcd06e6d73748ddfe",
+  "subject": "01a28767-cc93-764b-954b-3f759332f369",
+  "v": 1,
+  "verb": "approve"
+}

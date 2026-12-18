@@ -847,7 +847,7 @@ mod tests {
     use crate::domain::observation::{RunRef, SeenRun};
     use crate::domain::outcome::{
         Answer, Condition, Definition, DefinitionDigest, DefinitionId, DefinitionVersion, Presence,
-        PullRequestState, RefName, Rule,
+        PullRequestState, RefName, Rule, Unit,
     };
     use crate::domain::price::{Pricing, TableDate};
     use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
@@ -1149,6 +1149,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[7; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![
                 Rule::new(

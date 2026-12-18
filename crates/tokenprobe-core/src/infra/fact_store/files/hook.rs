@@ -287,8 +287,9 @@ fn apart_slot(root: &Path, owner: &str, own: &str) -> Slot {
 
 /// Whether a document is under the name of `path`: `false` when nothing is, and
 /// an error when what is there is not a file of the ledger. The one look at a
-/// name, shared by `mark` and by the check before a document is set apart.
-fn is_present(path: &Path) -> Result<bool, StoreError> {
+/// name, shared by `mark`, by the check before a document is set apart and by
+/// the look for the file of a sender's key.
+pub(super) fn is_present(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(not_of_the_ledger(path)),

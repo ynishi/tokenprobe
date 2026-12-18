@@ -51,8 +51,155 @@ use crate::domain::observation::{Fact, FactField, Observation, ObservationKey, P
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::{CacheWriteSplit, TokenCounts};
 
-/// The version of the format this module writes and reads.
+/// The version of the file of every kind, the `v` of each file, which [`parse`]
+/// checks. It is not the format of the ledger, which is the marker's number (see
+/// [`Kind::format`]).
 pub(super) const VERSION: u64 = 1;
+
+/// The format of a ledger that holds no kind of a later format: what a writing
+/// open puts in a ledger it makes.
+pub(super) const FIRST_FORMAT: u64 = 1;
+
+/// The kinds of fact a ledger keeps, one directory of the layout each.
+///
+/// A kind is made once and never changed; a kind of a later format is a
+/// directory and a file shape of its own (ADR-101).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// `facts/v1`.
+    Facts,
+    /// `differing/v1`.
+    Differing,
+    /// `unreadable/v1`.
+    Unreadable,
+    /// `marks/v1`.
+    Marks,
+    /// `sightings/v1`.
+    Sightings,
+    /// `corrections/v1`.
+    Corrections,
+    /// `labels/v1`.
+    Labels,
+    /// `prompts/v1`.
+    Prompts,
+    /// `stamps/v1`.
+    Stamps,
+    /// `work_marks/v1`.
+    WorkMarks,
+    /// `tool_call_ties/v1`.
+    ToolCallTies,
+    /// `tie_disputes/v1`.
+    TieDisputes,
+    /// `transcript_tool_uses/v1`.
+    TranscriptToolUses,
+    /// `tool_use_disputes/v1`.
+    ToolUseDisputes,
+    /// `run_starts/v1`.
+    RunStarts,
+    /// `run_start_disputes/v1`.
+    RunStartDisputes,
+    /// `call_instructions/v1`.
+    CallInstructions,
+    /// `call_instruction_disputes/v1`.
+    CallInstructionDisputes,
+    /// `work_placements/v1`.
+    WorkPlacements,
+    /// `work_placement_keys/v1`.
+    WorkPlacementKeys,
+    /// `work_declarations/v1`.
+    WorkDeclarations,
+    /// `work_statements/v1`.
+    WorkStatements,
+    /// `work_tool_calls/v1` (ADR-112).
+    WorkToolCalls,
+    /// `work_tool_call_disputes/v1` (ADR-112).
+    WorkToolCallDisputes,
+}
+
+impl Kind {
+    /// Every kind.
+    pub(super) const ALL: [Kind; 24] = [
+        Kind::Facts,
+        Kind::Differing,
+        Kind::Unreadable,
+        Kind::Marks,
+        Kind::Sightings,
+        Kind::Corrections,
+        Kind::Labels,
+        Kind::Prompts,
+        Kind::Stamps,
+        Kind::WorkMarks,
+        Kind::ToolCallTies,
+        Kind::TieDisputes,
+        Kind::TranscriptToolUses,
+        Kind::ToolUseDisputes,
+        Kind::RunStarts,
+        Kind::RunStartDisputes,
+        Kind::CallInstructions,
+        Kind::CallInstructionDisputes,
+        Kind::WorkPlacements,
+        Kind::WorkPlacementKeys,
+        Kind::WorkDeclarations,
+        Kind::WorkStatements,
+        Kind::WorkToolCalls,
+        Kind::WorkToolCallDisputes,
+    ];
+
+    /// The format a ledger is at once a fact of this kind is in it: the number the
+    /// marker `ledger.json` holds then, or a higher one.
+    pub(super) const fn format(self) -> u64 {
+        match self {
+            Kind::Facts
+            | Kind::Differing
+            | Kind::Unreadable
+            | Kind::Marks
+            | Kind::Sightings
+            | Kind::Corrections
+            | Kind::Labels => FIRST_FORMAT,
+            // The kinds of format 2 came in one release: a ledger that holds any
+            // of them is refused by a build that reads format 1 alone. No release
+            // wrote format 2 before the records of tool calls, run starts and
+            // instructions, and the work placements, their keys, the work
+            // declarations, the work statements and the work tool calls with
+            // their disputes (ADR-112), were added to it.
+            Kind::Prompts
+            | Kind::Stamps
+            | Kind::WorkMarks
+            | Kind::ToolCallTies
+            | Kind::TieDisputes
+            | Kind::TranscriptToolUses
+            | Kind::ToolUseDisputes
+            | Kind::RunStarts
+            | Kind::RunStartDisputes
+            | Kind::CallInstructions
+            | Kind::CallInstructionDisputes
+            | Kind::WorkPlacements
+            | Kind::WorkPlacementKeys
+            | Kind::WorkDeclarations
+            | Kind::WorkStatements
+            | Kind::WorkToolCalls
+            | Kind::WorkToolCallDisputes => 2,
+        }
+    }
+}
+
+/// The highest format of any kind: the highest marker this build reads. It is
+/// worked out from [`Kind::format`] and written nowhere else.
+pub(super) const KNOWN: u64 = highest_format();
+
+/// The highest [`Kind::format`] over [`Kind::ALL`].
+const fn highest_format() -> u64 {
+    let mut highest = FIRST_FORMAT;
+    let mut index = 0;
+    while index < Kind::ALL.len() {
+        let format = Kind::ALL[index].format();
+        if format > highest {
+            highest = format;
+        }
+        index += 1;
+    }
+    highest
+}
 
 /// A differing record read back. The rest of the record (envelope, stored id,
 /// fields) is checked on the way in and is not needed by a reader.
@@ -105,7 +252,7 @@ struct UnreadableFileDto {
     session_id: Option<String>,
 }
 
-/// The marker file at the root of a ledger: only the version of the layout.
+/// The marker file at the root of a ledger: only the format of the ledger.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MarkerDto {
@@ -384,28 +531,41 @@ pub(super) fn decode_unreadable(
     Ok(UnreadableRecord { digest, session })
 }
 
-/// The bytes of the marker file of a ledger: `{"v":1}`.
-pub(super) fn encode_marker() -> Result<Vec<u8>, StoreError> {
-    serialize(&MarkerDto { v: VERSION }, "serializing the ledger marker")
+/// The bytes of the marker file of a ledger of `format`: `{"v":1}` for the first
+/// format.
+pub(super) fn encode_marker(format: u64) -> Result<Vec<u8>, StoreError> {
+    serialize(&MarkerDto { v: format }, "serializing the ledger marker")
 }
 
-/// What the marker file `bytes`, read from `location`, says of the ledger.
+/// The format the marker file `bytes`, read from `location`, says the ledger is
+/// at: a number from [`FIRST_FORMAT`] to [`KNOWN`].
 ///
-/// A marker of a later version is [`StoreError::NewerLedger`], whatever else it
-/// holds: this build cannot know what a later version added. One that is not a
-/// marker, or of an earlier version, or of this one with a member this build does
-/// not list, is [`StoreError::Unreadable`].
-pub(super) fn decode_marker(bytes: &[u8], location: &str) -> Result<(), StoreError> {
+/// A marker of a later format is [`StoreError::NewerLedger`], whatever else it
+/// holds: this build cannot know what a later format added. One that is not a
+/// marker, or names no format (0), or holds a member this build does not list, is
+/// [`StoreError::Unreadable`].
+pub(super) fn decode_marker(bytes: &[u8], location: &str) -> Result<u64, StoreError> {
     let probe: VersionProbe = serde_json::from_slice(bytes)
         .map_err(|error| unreadable(location, format!("not a ledger marker: {error}")))?;
-    if probe.v > VERSION {
+    if probe.v > KNOWN {
         return Err(StoreError::NewerLedger {
             location: location.to_owned(),
             found: probe.v,
-            known: VERSION,
+            known: KNOWN,
         });
     }
-    parse::<MarkerDto>(bytes, location).map(|_| ())
+    let marker: MarkerDto =
+        serde_json::from_slice(bytes).map_err(|error| unreadable(location, error.to_string()))?;
+    if marker.v < FIRST_FORMAT {
+        return Err(unreadable(
+            location,
+            format!(
+                "format {} is not known; this build reads formats {FIRST_FORMAT} to {KNOWN}",
+                marker.v
+            ),
+        ));
+    }
+    Ok(marker.v)
 }
 
 // ---- reading and writing bytes ------------------------------------------
@@ -853,21 +1013,26 @@ mod tests {
     #[test]
     fn the_marker_is_the_golden_file_and_reads_back() {
         assert_eq!(
-            String::from_utf8(encode_marker().expect("encoded")).expect("utf-8"),
+            String::from_utf8(encode_marker(FIRST_FORMAT).expect("encoded")).expect("utf-8"),
             MARKER
         );
-        decode_marker(MARKER.as_bytes(), "loc").expect("read");
+        assert_eq!(
+            decode_marker(MARKER.as_bytes(), "loc").expect("read"),
+            FIRST_FORMAT
+        );
     }
 
     #[test]
-    fn a_marker_of_a_later_version_says_the_ledger_is_newer_whatever_else_it_holds() {
-        match decode_marker(br#"{"v":2,"layout":"other"}"#, "loc") {
+    fn a_marker_of_a_later_format_says_the_ledger_is_newer_whatever_else_it_holds() {
+        let later = KNOWN + 1;
+        let marker = format!(r#"{{"v":{later},"layout":"other"}}"#);
+        match decode_marker(marker.as_bytes(), "loc") {
             Err(StoreError::NewerLedger {
                 location,
                 found,
                 known,
             }) => {
-                assert_eq!((location.as_str(), found, known), ("loc", 2, 1));
+                assert_eq!((location.as_str(), found, known), ("loc", later, KNOWN));
             }
             other => panic!("expected NewerLedger, got {other:?}"),
         }

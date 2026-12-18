@@ -28,6 +28,12 @@
 //!                                          and those a correction naming a run of the
 //!                                          session decides, as the whole ledger judged them
 //! ShortCounts::of(links)           --> short hashes that name no commit, by reason
+//!
+//! Makers::of(made link)            --> the tool calls that made a linked commit,
+//!                                      with the run of that link:
+//!                                      claims of the link's strength that rest on
+//!                                      an entry added in the span (ADR-111)
+//!                                      none: NotInSpan ; a correction's: Correction
 //! ```
 //!
 //! The rule is the one in [`crate::domain::link`]; this module holds its values
@@ -82,7 +88,7 @@ use crate::domain::journal::{JournalReading, PlacedEntry, Unread};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Run, RunMatch, SeenRun};
 
-use super::correction::{Corrections, Decision, Settled, settle};
+use super::correction::{Corrections, Decision, MadeLink, Settled, settle};
 use super::evidence::{Evidence, ShortClaim, SightingClaims, Strength};
 use super::sighting::{
     CallKey, CommitSighting, JournalsRead, SightingContent, SightingField, SightingIdentity,
@@ -584,6 +590,103 @@ pub enum LinkedRun {
     Ledger(Run),
     /// No run of the ledger matched: the link is kept and counted as such.
     NoCalls(SeenRun),
+}
+
+impl LinkedRun {
+    /// The run as a hook names it: its session and its place (ADR-65), what a
+    /// tool call of the run is named with ([`Run::seen`] for a run of the
+    /// ledger).
+    pub fn seen(&self) -> SeenRun {
+        match self {
+            LinkedRun::Ledger(run) => run.seen(),
+            LinkedRun::NoCalls(seen) => seen.clone(),
+        }
+    }
+}
+
+/// The tool calls that made a linked commit, as its link knows them (ADR-111).
+///
+/// Made by [`Makers::of`] alone, the one place that says which claims made a
+/// commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Makers<'a> {
+    /// The claims of the link's own strength (ADR-61: one link, the stronger
+    /// evidence) that rest on an entry added in the call's span, with the run
+    /// of the link as a hook names it. Never empty.
+    Calls {
+        /// The run of the link itself ([`MadeLink::run`]): never another
+        /// run. A hook names it as [`LinkedRun::seen`] says.
+        run: &'a LinkedRun,
+        /// The claims read as made by a tool call, in the order of the
+        /// sightings.
+        makers: NonEmpty<Maker<'a>>,
+    },
+    /// Every claim of the link's strength rests on the output alone
+    /// (`maker_not_in_span`): a call that prints a hash did not make the
+    /// commit.
+    NotInSpan,
+    /// A correction made the link: it has no claim (ADR-79,
+    /// `linked_by_correction`).
+    Correction,
+}
+
+/// One claim read as made by a tool call: the claim, and the session and the
+/// id of the call its sighting names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Maker<'a> {
+    claim: &'a Drawn,
+    key: &'a CallKey,
+}
+
+impl<'a> Makers<'a> {
+    /// The tool calls that made the commit `made` links, with the run of that
+    /// same link ([`MadeLink::run`]): no run is taken from anywhere else. The
+    /// one place that says which claims made a commit (ADR-111).
+    ///
+    /// A claim is a maker when its evidence is as strong as the link's and
+    /// rests on an entry added in the call's span
+    /// ([`Evidence::held`] is not empty: `NamedAndAdded`, `AddedOnly`,
+    /// `AddedInFailedCall`). A claim that rests on the output alone
+    /// (`NamedOnly`) made nothing, and a claim weaker than the link is not
+    /// read. A claim that rests on an entry always comes from a sighting with
+    /// the id of its call, which reads the journals (ADR-61); one without it is
+    /// never a maker.
+    pub fn of(made: &MadeLink<'a>) -> Self {
+        let run = made.run();
+        let link = match *made {
+            MadeLink::Sightings(link) => link,
+            MadeLink::Correction { .. } => return Makers::Correction,
+        };
+        let strength = link.evidence().strength();
+        let makers: Vec<Maker<'a>> = link
+            .drawn()
+            .as_slice()
+            .iter()
+            .filter(|claim| {
+                claim.evidence().strength() == strength && !claim.evidence().held().is_empty()
+            })
+            .filter_map(|claim| match claim.from() {
+                SightingName::Identified(key) => Some(Maker { claim, key }),
+                SightingName::Unidentified { .. } => None,
+            })
+            .collect();
+        match NonEmpty::new(makers) {
+            Some(makers) => Makers::Calls { run, makers },
+            None => Makers::NotInSpan,
+        }
+    }
+}
+
+impl<'a> Maker<'a> {
+    /// The claim.
+    pub fn claim(&self) -> &'a Drawn {
+        self.claim
+    }
+
+    /// The session and the id of the tool call that made the commit.
+    pub fn key(&self) -> &'a CallKey {
+        self.key
+    }
 }
 
 /// One claim on a commit, with the sighting it came from (REQ-27).
@@ -2629,5 +2732,27 @@ mod tests {
             resolve(&agent, &several),
             Resolved::Ambiguous { .. }
         ));
+    }
+
+    #[test]
+    fn the_run_of_a_link_is_seen_as_a_hook_names_it() {
+        use crate::domain::ids::{AgentId, SessionId};
+        use crate::domain::observation::{Parent, SeenPlace};
+
+        let session = SessionId::try_from("s1").expect("valid");
+        let id = AgentId::try_from("a1").expect("valid");
+        let ledger = LinkedRun::Ledger(Run::new(
+            session.clone(),
+            RunRef::Agent {
+                id: id.clone(),
+                parent: Parent::Main,
+            },
+        ));
+        assert_eq!(
+            ledger.seen(),
+            SeenRun::new(session.clone(), SeenPlace::Agent(id))
+        );
+        let seen = SeenRun::new(session, SeenPlace::Main);
+        assert_eq!(LinkedRun::NoCalls(seen.clone()).seen(), seen);
     }
 }

@@ -35,7 +35,12 @@
 //!
 //!   label   ──put_label───────> LabelStore        keeps a label, once per session and
 //!           ──labels──────────>                   the label it follows; reads them all
+//!   prompts ──put_submission──> SubmissionStore   keeps a prompt submission, once per
+//!           ──submissions─────>                   session and prompt id; reads them all
 //!   classes ──agent_name──────> TraitReader       the agent's name a fact says
+//!   work say ──put_statement──> StatementStore    keeps a work statement, once per work
+//!            ──statements─────>                   and the statement it follows (module
+//!                                                 statement); reads them all
 //! ```
 //!
 //! Invariants:
@@ -113,16 +118,56 @@
 
 pub mod hook;
 pub mod outcome;
+pub mod placement;
+pub mod statement;
+pub mod tie;
+pub mod work;
 
 use crate::domain::classify::AgentName;
 use crate::domain::ids::{IdError, ObservationId, SessionId};
+use crate::domain::instruction::CallInstruction;
 use crate::domain::kind::EventKind;
 use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
 use crate::domain::link::correction::{AdmittedCorrection, CorrectionKey, KeptCorrection};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation};
+use crate::domain::prompt::PromptSubmission;
+use crate::domain::tie::{RunStart, TranscriptToolUse};
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
+
+/// One value made of every file of a kind of the ledger (the records of the kind
+/// by their key, and the keys disputed), and the files that could not be read.
+///
+/// It is [`Found`] for a kind whose files are read into one value rather than a
+/// list: a damaged file costs the record it held, and is beside the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gathered<T> {
+    value: T,
+    damaged: Damaged,
+}
+
+impl<T> Gathered<T> {
+    /// What was read, and the files that could not be.
+    pub fn new(value: T, damaged: Damaged) -> Self {
+        Self { value, damaged }
+    }
+
+    /// What was read.
+    pub fn value(&self) -> &T {
+        &self.value
+    }
+
+    /// The files that could not be read.
+    pub fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// What was read and the damaged files, apart.
+    pub fn into_parts(self) -> (T, Damaged) {
+        (self.value, self.damaged)
+    }
+}
 
 /// What a read of the ledger found, and the files it could not read.
 ///
@@ -325,8 +370,11 @@ impl Envelope {
 /// observation, and the puts of a mark and of a sighting in [`hook`], and of a
 /// correction ([`CorrectionStore::put_correction`]).
 ///
-/// It is the store's answer and never a comparison: `Exists` says only that the
-/// key is taken. Whether what is there is the same is the domain's
+/// For every store but those of [`tie`] it is the store's answer and never a
+/// comparison: `Exists` says only that the key is taken. The stores of [`tie`]
+/// keep a record no use case compares, so they tell `Exists` (the value there
+/// equals the given one, by the value's own equality) from `Disputed`. For the
+/// others, whether what is there is the same is the domain's
 /// ([`Comparison`](crate::domain::compare::Comparison), or a record's `against`),
 /// and what a use case makes of both is the use case's
 /// ([`Receipt`](crate::app::hook::Receipt),
@@ -339,6 +387,11 @@ pub enum PutOutcome<T = Observation> {
     /// The key was taken; this is the value stored under it, and the given one
     /// was not stored.
     Exists(T),
+    /// The key was taken by a value that is not the given one; this is the value
+    /// stored under it, it stays, and the given one was kept apart as a dispute
+    /// of the key. Only the stores of [`tie`] answer it: a key with a dispute is
+    /// read as disputed ([`Read::Disputed`](crate::domain::tie::Read::Disputed)).
+    Disputed(T),
 }
 
 /// Why a store or a log could not do what it was asked.
@@ -540,6 +593,28 @@ pub trait LabelStore {
     /// Where the label named `key` is kept, as a damaged file of
     /// [`LabelStore::labels`] names it, whether or not it is there.
     fn label_location(&self, key: &LabelKey) -> String;
+}
+
+/// The keeper of prompt submissions: one per session and prompt id, written once
+/// and never changed (ADR-38, ADR-101).
+///
+/// It never compares: the use case does, with [`PromptSubmission::compare`].
+pub trait SubmissionStore {
+    /// Keeps `submission` under the name of its session and its prompt id; when
+    /// the name is taken, returns the one kept there and leaves it as it is.
+    ///
+    /// It compares nothing (ADR-38). The first submission a ledger keeps raises
+    /// the ledger's format before the file is made; when that cannot be done
+    /// nothing is written, and the error says so.
+    fn put_submission(
+        &self,
+        submission: &PromptSubmission,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<PromptSubmission>, StoreError>;
+
+    /// Every submission kept, each checked to be under the name its session and
+    /// prompt id give, and the files that could not be read.
+    fn submissions(&self) -> Result<Found<PromptSubmission>, StoreError>;
 }
 
 /// The reader of what a fact says of the agent that made it: an adapter, the one
@@ -773,6 +848,51 @@ impl IgnoredLines {
     }
 }
 
+/// The records a [`TranscriptSource`] read beside the facts, which place the
+/// calls of a subagent's run (ADR-109): the starts of runs, the lines of tool
+/// calls, and the instructions the calls of a subagent's run answer.
+///
+/// They are not facts of calls: they are kept by their own stores, written
+/// once under their keys, and they count no line of their own (a line that
+/// gives one is counted as the call line or the line of another kind it is).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptRecords {
+    run_starts: Vec<RunStart>,
+    tool_uses: Vec<TranscriptToolUse>,
+    instructions: Vec<CallInstruction>,
+}
+
+impl TranscriptRecords {
+    /// The starts, the tool uses and the instructions read, each in the order
+    /// read.
+    pub fn new(
+        run_starts: Vec<RunStart>,
+        tool_uses: Vec<TranscriptToolUse>,
+        instructions: Vec<CallInstruction>,
+    ) -> Self {
+        Self {
+            run_starts,
+            tool_uses,
+            instructions,
+        }
+    }
+
+    /// The starts of subagents' runs, from their transcripts' metadata.
+    pub fn run_starts(&self) -> &[RunStart] {
+        &self.run_starts
+    }
+
+    /// The lines of tool calls of the tools whose calls are tied.
+    pub fn tool_uses(&self) -> &[TranscriptToolUse] {
+        &self.tool_uses
+    }
+
+    /// The instructions the calls of subagents' runs answer.
+    pub fn instructions(&self) -> &[CallInstruction] {
+        &self.instructions
+    }
+}
+
 /// Everything a [`TranscriptSource`] read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptBatch {
@@ -780,18 +900,37 @@ pub struct TranscriptBatch {
     unreadable: Vec<UnreadableInput>,
     ignored: IgnoredLines,
     skipped: Skipped,
+    records: TranscriptRecords,
 }
 
 impl TranscriptBatch {
     /// A batch of the facts read, the inputs that could not be read and the
-    /// lines that were about no call, with nothing skipped.
+    /// lines that were about no call, with nothing skipped and no records.
     pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredLines) -> Self {
         Self {
             facts,
             unreadable,
             ignored,
             skipped: Skipped::default(),
+            records: TranscriptRecords::default(),
         }
+    }
+
+    /// The same batch, with the records read beside the facts.
+    #[must_use]
+    pub fn with_records(mut self, records: TranscriptRecords) -> Self {
+        self.records = records;
+        self
+    }
+
+    /// The records read beside the facts.
+    pub fn records(&self) -> &TranscriptRecords {
+        &self.records
+    }
+
+    /// Takes the records out of the batch, leaving none in it.
+    pub fn take_records(&mut self) -> TranscriptRecords {
+        std::mem::take(&mut self.records)
     }
 
     /// The same batch, with what the source skipped.

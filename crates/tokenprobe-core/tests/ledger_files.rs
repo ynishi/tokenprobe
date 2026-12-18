@@ -4,27 +4,33 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use tokenprobe_core::app::calls::ReadError;
+use tokenprobe_core::app::ports::hook::{MarkStore, SightingStore};
 use tokenprobe_core::app::ports::{
-    AdapterId, DifferingLog, Envelope, RecordOutcome, Scope, StoreError,
+    AdapterId, CorrectionStore, DifferingLog, Envelope, LabelStore, PutOutcome, RecordOutcome,
+    Scope, StoreError, SubmissionStore,
 };
 use tokenprobe_core::domain::attributes::Attributes;
 use tokenprobe_core::domain::call::{FindingKind, ObservedBy};
 use tokenprobe_core::domain::cost::{Currency, Decimal, ReportedCost};
 use tokenprobe_core::domain::ids::{
-    MessageId, ModelId, ObservationId, PromptId, RequestId, SessionId,
+    MessageId, ModelId, ObservationId, PromptId, RequestId, SessionId, ToolCallId,
 };
+use tokenprobe_core::domain::link::sighting::CallKey;
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
 use tokenprobe_core::domain::nonempty::NonEmpty;
 use tokenprobe_core::domain::observation::{Fact, FactField, Observation, ObservationKey, RunRef};
+use tokenprobe_core::domain::prompt::{PromptRef, PromptSubmission};
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe_core::infra::fact_store::files::FileLedger;
-use tokenprobe_core::infra::ledger::{Ledger, open};
+use tokenprobe_core::infra::ledger::{Ledger, open, open_reading};
 use uuid::Uuid;
 
 /// A fresh, empty directory for the test `name`.
@@ -926,14 +932,16 @@ fn a_writing_open_writes_the_marker_once_and_a_reading_open_reads_the_ledger_it_
 }
 
 #[test]
-fn a_marker_of_a_newer_version_is_refused_by_both_opens_and_nothing_is_made() {
+fn a_marker_of_a_later_format_is_refused() {
+    // The format after the highest this build knows: 2 is the format of the prompt
+    // submissions, which this build reads.
     let dir = fresh_dir("marker_newer");
-    fs::write(dir.join("ledger.json"), br#"{"v":2}"#).expect("written");
+    fs::write(dir.join("ledger.json"), br#"{"v":3}"#).expect("written");
     assert!(matches!(
         FileLedger::open(&dir),
         Err(StoreError::NewerLedger {
-            found: 2,
-            known: 1,
+            found: 3,
+            known: 2,
             ..
         })
     ));
@@ -1084,4 +1092,408 @@ fn an_empty_ledger_has_no_calls() {
     let dir = fresh_dir("empty");
     let ledger = open(&dir).expect("opened");
     assert!(ledger.calls(&Scope::All).expect("calls").is_empty());
+}
+
+// ---- the format of the ledger, and the prompt submissions that raise it ----
+
+/// The marker of a ledger of format 1, and of format 2, as the code writes them.
+const MARKER_V1: &str = include_str!("golden/ledger-v1.json");
+const MARKER_V2: &str = include_str!("golden/ledger-v2.json");
+
+/// The file of the submission of the prompt `prompt_01` of the session `sess_01`,
+/// kept by the hook adapter in its version 1.0.0.
+const SUBMISSION: &str = include_str!("golden/prompt-submission-v1.json");
+
+fn hook_adapter() -> AdapterId {
+    AdapterId::new("claude-code-hook", "1.0.0").expect("valid adapter")
+}
+
+fn submission(session: &str, prompt: &str) -> PromptSubmission {
+    PromptSubmission::new(PromptRef::new(
+        SessionId::try_from(session).expect("valid session id"),
+        PromptId::try_from(prompt).expect("valid prompt id"),
+    ))
+}
+
+/// The marker of the ledger in `dir`, as text.
+fn marker_text(dir: &Path) -> String {
+    fs::read_to_string(dir.join("ledger.json")).expect("the marker")
+}
+
+/// Where the file of the submission of `prompt` of `session` goes: named by the
+/// SHA-256 of the session id, a line break and the prompt id, taken here from the
+/// text and not from the writer.
+fn submission_file(dir: &Path, session: &str, prompt: &str) -> PathBuf {
+    let name = hex_sha256(&format!("{session}\n{prompt}"));
+    dir.join("prompts")
+        .join("v1")
+        .join(&name[..2])
+        .join(format!("{name}.json"))
+}
+
+/// The names directly in `dir`, in order.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The directory of the case `case` among the transcript fixtures.
+fn transcript_fixture(case: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("claude_code")
+        .join(case)
+}
+
+#[test]
+fn the_first_submission_raises_a_ledger_of_format_1_to_2() {
+    let dir = fresh_dir("raise_1_to_2");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    assert_eq!(marker_text(&dir), MARKER_V1);
+
+    let first = ledger
+        .put_submission(&submission("sess_01", "prompt_01"), &hook_adapter())
+        .expect("kept");
+
+    assert_eq!(first, PutOutcome::Created);
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    assert_eq!(
+        fs::read_to_string(submission_file(&dir, "sess_01", "prompt_01")).expect("the file"),
+        SUBMISSION
+    );
+    // The marker is rewritten only to raise it: a later submission leaves it be.
+    let marker_before = fs::metadata(dir.join("ledger.json")).expect("metadata");
+    let second = ledger
+        .put_submission(&submission("sess_01", "prompt_02"), &hook_adapter())
+        .expect("kept");
+    assert_eq!(second, PutOutcome::Created);
+    let marker_after = fs::metadata(dir.join("ledger.json")).expect("metadata");
+    assert_eq!(
+        marker_before.modified().expect("a time"),
+        marker_after.modified().expect("a time")
+    );
+    // At the root there is the marker, the lock the raise made, the layout, and no
+    // temporary file of the raise.
+    assert_eq!(
+        names_in(&dir),
+        [
+            "differing",
+            "facts",
+            "ledger.json",
+            "prompts",
+            "raise.lock",
+            "unreadable",
+        ]
+    );
+    let lock = fs::metadata(dir.join("raise.lock")).expect("metadata");
+    assert_eq!(lock.len(), 0, "the lock file is empty");
+
+    let reading = FileLedger::open_reading(&dir).expect("a ledger of format 2 is read");
+    assert_eq!(reading.submissions().expect("read").items().len(), 2);
+}
+
+#[test]
+fn a_ledger_that_only_import_wrote_stays_at_format_1() {
+    let dir = fresh_dir("import_only");
+    let ledger = open(&dir).expect("opened");
+    for case in ["differing", "unreadable"] {
+        ledger
+            .import_transcripts(&transcript_fixture(case))
+            .expect("imported");
+    }
+
+    assert!(!files_under(&dir.join("facts")).is_empty());
+    assert_eq!(marker_text(&dir), MARKER_V1);
+    assert!(!dir.join("prompts").exists());
+    assert!(
+        !dir.join("raise.lock").exists(),
+        "no raise was needed, so no lock was made"
+    );
+}
+
+#[test]
+fn a_marker_of_format_1_is_read_by_this_build() {
+    let dir = fresh_dir("format_1_read");
+    {
+        let ledger = open(&dir).expect("opened");
+        ledger
+            .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+            .expect("ingested");
+    }
+    assert_eq!(marker_text(&dir), MARKER_V1);
+
+    let reading = open_reading(&dir).expect("a ledger of format 1 is read");
+    assert_eq!(reading.calls(&Scope::All).expect("calls").len(), 1);
+    let log = FileLedger::open_reading(&dir).expect("a ledger of format 1 is read");
+    let found = log.submissions().expect("the read finds none");
+    assert!(found.items().is_empty());
+    assert!(found.damaged().is_empty());
+    assert!(!dir.join("prompts").exists(), "a read lays nothing out");
+    assert_eq!(marker_text(&dir), MARKER_V1);
+}
+
+#[test]
+fn a_raise_never_lowers_the_marker() {
+    let dir = fresh_dir("raise_never_lowers");
+    fs::write(dir.join("ledger.json"), MARKER_V2).expect("written");
+    let marker_before = fs::metadata(dir.join("ledger.json")).expect("metadata");
+
+    // A ledger at format 2 is opened and written to by a kind of format 1 and by
+    // one of format 2, and stays at format 2.
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+        .expect("ingested");
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    log.put_submission(&submission("sess_01", "prompt_01"), &hook_adapter())
+        .expect("kept");
+
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    let marker_after = fs::metadata(dir.join("ledger.json")).expect("metadata");
+    assert_eq!(
+        marker_before.modified().expect("a time"),
+        marker_after.modified().expect("a time")
+    );
+    assert!(
+        !dir.join("raise.lock").exists(),
+        "a marker at the format of the kind needs no raise, so no lock"
+    );
+}
+
+#[test]
+fn two_hooks_raising_at_once_leave_format_2() {
+    const HOOKS: usize = 8;
+    let dir = fresh_dir("raise_at_once");
+    let _ledger = FileLedger::open(&dir).expect("opened");
+    let barrier = Barrier::new(HOOKS);
+    let (dir_ref, barrier) = (&dir, &barrier);
+
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..HOOKS)
+            .map(|number| {
+                scope.spawn(move || {
+                    // Each hook is a process of its own, and opens the ledger while
+                    // it is still at format 1.
+                    let ledger = FileLedger::open(dir_ref).expect("opened");
+                    barrier.wait();
+                    ledger.put_submission(
+                        &submission("sess_01", &format!("prompt_{number}")),
+                        &hook_adapter(),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .expect("the thread did not panic")
+                    .expect("kept")
+            })
+            .collect()
+    });
+
+    let all_created = outcomes.iter().all(|o| *o == PutOutcome::Created);
+    assert!(all_created, "every hook kept its submission");
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    let log = FileLedger::open_reading(&dir).expect("a ledger of format 2 is read");
+    let read = log.submissions().expect("read");
+    assert_eq!(read.items().len(), HOOKS);
+    assert!(read.damaged().is_empty(), "{:?}", read.damaged());
+    let names = names_in(&dir);
+    assert!(!names.iter().any(|name| name.starts_with(".tmp-")));
+}
+
+#[test]
+fn a_raise_waits_for_a_held_lock_and_then_raises() {
+    let dir = fresh_dir("raise_waits");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    let holder = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("raise.lock"))
+        .expect("the lock file is made");
+    holder.lock().expect("the lock is taken");
+    let finished = AtomicBool::new(false);
+    let submitted = submission("sess_01", "prompt_01");
+
+    // What is seen while the lock is held is gathered first and judged after the
+    // lock is released, so that a failure cannot leave the raise waiting for ever.
+    let (waiting, marker_while_held, prompts_while_held, kept) = std::thread::scope(|scope| {
+        let raising = scope.spawn(|| {
+            let kept = ledger.put_submission(&submitted, &hook_adapter());
+            finished.store(true, Ordering::SeqCst);
+            kept
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let waiting = !finished.load(Ordering::SeqCst);
+        let marker_while_held = marker_text(&dir);
+        let prompts_while_held = dir.join("prompts").exists();
+        holder.unlock().expect("the lock is released");
+        let kept = raising
+            .join()
+            .expect("the thread did not panic")
+            .expect("kept");
+        (waiting, marker_while_held, prompts_while_held, kept)
+    });
+
+    // While the lock is held, the marker is of format 1 and no fact is written.
+    assert_eq!(marker_while_held, MARKER_V1);
+    assert!(!prompts_while_held, "no file was made while it waited");
+    // After the lock is released, the marker is of format 2 and the submission is
+    // kept.
+    assert_eq!(kept, PutOutcome::Created);
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    assert!(submission_file(&dir, "sess_01", "prompt_01").is_file());
+    // This one rests on the time slept: a raise that had not reached the lock yet
+    // passes it, so it adds to the claims above and does not stand for them.
+    assert!(
+        waiting,
+        "the raise had not finished while the lock was held"
+    );
+}
+
+#[test]
+fn a_submission_file_is_read_back_as_written() {
+    let dir = fresh_dir("submission_golden");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    let kept = submission("sess_01", "prompt_01");
+    ledger
+        .put_submission(&kept, &hook_adapter())
+        .expect("the submission is kept");
+    let file = submission_file(&dir, "sess_01", "prompt_01");
+    assert_eq!(fs::read_to_string(&file).expect("the file"), SUBMISSION);
+    let read = ledger.submissions().expect("read");
+    assert_eq!(read.items(), std::slice::from_ref(&kept));
+    assert!(read.damaged().is_empty());
+    // Received again, it is the one kept, and the file is not written again.
+    let again = ledger
+        .put_submission(&kept, &hook_adapter())
+        .expect("kept again");
+    assert_eq!(again, PutOutcome::Exists(kept.clone()));
+    assert_eq!(files_under(&dir.join("prompts")), vec![file]);
+
+    // The bytes of the golden file, put under the names the layout gives, are read
+    // back whatever the writer writes today.
+    let other = fresh_dir("submission_golden_placed");
+    let _ledger = FileLedger::open(&other).expect("opened");
+    let target = submission_file(&other, "sess_01", "prompt_01");
+    fs::create_dir_all(target.parent().expect("a directory")).expect("created");
+    fs::write(&target, SUBMISSION).expect("placed");
+    let log = FileLedger::open(&other).expect("opened as a log");
+    let placed = log.submissions().expect("read");
+    assert_eq!(placed.items(), std::slice::from_ref(&kept));
+    assert!(placed.damaged().is_empty(), "{:?}", placed.damaged());
+}
+
+#[test]
+fn a_submission_file_under_another_name_is_a_damaged_file() {
+    let dir = fresh_dir("submission_other_name");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    ledger
+        .put_submission(&submission("sess_02", "prompt_02"), &hook_adapter())
+        .expect("kept");
+    // The golden file holds the submission of `prompt_01`; this is not its name.
+    let other = dir
+        .join("prompts")
+        .join("v1")
+        .join("00")
+        .join(format!("{}.json", "0".repeat(64)));
+    fs::create_dir_all(other.parent().expect("a directory")).expect("created");
+    fs::write(&other, SUBMISSION).expect("placed");
+
+    let read = ledger.submissions().expect("the read goes on");
+    assert_eq!(read.items().len(), 1, "the one under its name is read");
+    assert_eq!(read.damaged().count(), 1);
+    let damaged = &read.damaged().files()[0];
+    assert_eq!(damaged.location(), below(&dir, &other));
+    assert!(!damaged.reason().is_empty());
+}
+
+#[test]
+fn the_highest_known_format_is_the_highest_format_of_a_kind() {
+    // The highest format of a kind is what the marker holds once a fact of that
+    // kind is kept.
+    let written = fresh_dir("known_format_written");
+    let ledger = FileLedger::open(&written).expect("opened");
+    ledger
+        .put_submission(&submission("sess_01", "prompt_01"), &hook_adapter())
+        .expect("kept");
+    let marker = json_of(&written.join("ledger.json"));
+    let highest = marker["v"].as_u64().expect("a number");
+    assert!(highest > 1, "a kind of a later format is kept");
+
+    // This build reads that format, and refuses the next one with it as the one it
+    // knows.
+    let at = fresh_dir("known_format_at");
+    fs::write(at.join("ledger.json"), format!(r#"{{"v":{highest}}}"#)).expect("written");
+    assert!(FileLedger::open_reading(&at).is_ok());
+    assert!(FileLedger::open(&at).is_ok());
+    let past = fresh_dir("known_format_past");
+    fs::write(
+        past.join("ledger.json"),
+        format!(r#"{{"v":{}}}"#, highest + 1),
+    )
+    .expect("written");
+    for opened in [FileLedger::open_reading(&past), FileLedger::open(&past)] {
+        match opened {
+            Err(StoreError::NewerLedger { found, known, .. }) => {
+                assert_eq!((found, known), (highest + 1, highest));
+            }
+            other => panic!("expected NewerLedger, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_read_of_a_ledger_holding_raise_lock_succeeds() {
+    let dir = fresh_dir("raise_lock_at_root");
+    let ledger = open(&dir).expect("opened");
+    ledger
+        .ingest(&adapter(), [fact(event_key("r1"), "s1", 10)])
+        .expect("ingested");
+    let log = FileLedger::open(&dir).expect("opened as a log");
+    log.put_submission(&submission("sess_01", "prompt_01"), &hook_adapter())
+        .expect("kept");
+    assert!(
+        dir.join("raise.lock").is_file(),
+        "the raise made the lock file"
+    );
+
+    let reading = FileLedger::open_reading(&dir).expect("a ledger of format 2 is read");
+    let observations = tokenprobe_core::app::ports::FactStore::all(&reading).expect("facts");
+    assert_eq!(observations.items().len(), 1);
+    assert!(reading.received().expect("differing").items().is_empty());
+    let unreadable = tokenprobe_core::app::ports::UnreadableLog::count(&reading);
+    assert_eq!(unreadable.expect("unreadable").total(), 0);
+    let call = CallKey::new(
+        SessionId::try_from("s1").expect("valid session id"),
+        ToolCallId::try_from("toolu_01").expect("valid tool call id"),
+    );
+    assert!(reading.mark(&call).expect("marks").is_none());
+    assert!(reading.sightings().expect("sightings").items().is_empty());
+    let corrections = reading.corrections().expect("corrections");
+    assert!(corrections.items().is_empty());
+    assert!(reading.labels().expect("labels").items().is_empty());
+    let prompts = reading.submissions().expect("prompts");
+    assert_eq!(prompts.items().len(), 1);
+    assert!(prompts.damaged().is_empty());
+
+    let ledger = open_reading(&dir).expect("opened for reading");
+    assert_eq!(ledger.calls(&Scope::All).expect("calls").len(), 1);
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
 }

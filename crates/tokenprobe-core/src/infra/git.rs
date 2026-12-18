@@ -171,15 +171,19 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use crate::app::ports::hook::{
-    Opened, Repositories, Repository, RepositoryError, RepositoryNow, WorkingDir,
+    Opened, Repositories, Repository, RepositoryError, RepositoryNow, RepositoryStep, WorkingDir,
 };
+use crate::app::ports::work::Worktrees as WorktreeTeller;
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::journal::{
     HeadMarks, HeadMarksError, JournalId, JournalPlace, JournalsNow, JournalsNowError, NowState,
     Tail, TailQuestion,
 };
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::work::WorktreeRef;
 
 pub use self::evidence::GitEvidence;
 use self::journal::KeptJournal;
@@ -278,6 +282,51 @@ impl Repositories for GitRepositories {
             worktrees: OnceCell::new(),
             seen: RefCell::new(BTreeMap::new()),
         })))
+    }
+}
+
+/// What git says, and nothing else, when it is asked for the top directory of a
+/// worktree in a repository that has none (a bare one): the first line of that
+/// message begins so.
+const NO_WORK_TREE: &str = "fatal: this operation must be run in a work tree";
+
+impl WorktreeTeller for GitRepositories {
+    /// One run of git: the top directory of the worktree `dir` is in, as git
+    /// says it. The name is the SHA-256 of that path, and the path is dropped.
+    fn worktree_of(&self, dir: &WorkingDir) -> Result<Option<WorktreeRef>, RepositoryError> {
+        let step = RepositoryStep::Open;
+        let runner = Runner::new(
+            self.program.clone(),
+            self.env.clone(),
+            Instant::now(),
+            self.budget,
+        );
+        let ran = runner.run(
+            step,
+            dir.as_path(),
+            &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        )?;
+        if ran.code == 128 {
+            let no_work_tree = ran
+                .stderr
+                .lines()
+                .next()
+                .is_some_and(|first| first.starts_with(NO_WORK_TREE));
+            if no_work_tree || open::searched_and_not_found(&ran.stderr) {
+                return Ok(None);
+            }
+        }
+        let ran = ran.success(step)?;
+        let text = ran.stdout_text(step)?;
+        let top = text.strip_suffix('\n').unwrap_or(text);
+        if top.is_empty() {
+            return Err(run::unexpected(
+                step,
+                "git did not print the top directory of the worktree",
+            ));
+        }
+        let digest: [u8; 32] = Sha256::digest(top.as_bytes()).into();
+        Ok(Some(WorktreeRef::from_sha256(&digest)))
     }
 }
 

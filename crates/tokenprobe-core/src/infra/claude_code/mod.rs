@@ -18,7 +18,8 @@
 //!
 //! read_hook_from(input) ──> HookRead                            (see `hook`)
 //!                                      │
-//!        bytes ──> a mark's input | a sighting's input | not taken | unreadable input
+//!        bytes ──> a mark's input | a sighting's input | a submission's input
+//!                  | not taken | unreadable input
 //!
 //! hook_settings(command, timeout) ──> HookSettings              (see `hook`)
 //! ```
@@ -29,8 +30,9 @@
 //!   [`crate::app::ports::TranscriptSource`].
 //! - [`decode`]: one request body of the log export in the OTLP JSON encoding,
 //!   as an [`crate::app::ports::EventBatch`].
-//! - [`read_hook`] and [`read_hook_from`]: one input of a hook of a Bash call, as a
-//!   [`crate::app::ports::hook::HookRead`] (see "What a hook reads and keeps").
+//! - [`read_hook`] and [`read_hook_from`]: one input of a hook of a Bash call or of
+//!   a prompt submitted, as a [`crate::app::ports::hook::HookRead`] (see "What a
+//!   hook reads and keeps").
 //! - [`hook_settings`]: the settings that make Claude Code run a command at the
 //!   hooks the reader takes, as a [`HookSettings`].
 //! - `adapter_id`, `events_adapter_id` and `hook_adapter_id`: the names and
@@ -53,7 +55,13 @@
 //! position from an array.
 //!
 //! - Every line: `type`, and `uuid`, `parentUuid` and `promptId` (the chain that
-//!   gives a call its prompt, ADR-44).
+//!   gives a call its prompt, ADR-44); and, for the instruction a call of a
+//!   subagent's run answers (ADR-109), `isMeta`, `isCompactSummary`,
+//!   `origin.kind`, `origin.from`, and of the blocks of `message.content` their
+//!   `type`, the `id` of a `tool_use` and the `tool_use_id` of a `tool_result`.
+//! - A response's `tool_use` blocks whose `name` is a tool of `TIED_TOOLS`
+//!   (`Bash`, `Agent`, `SendMessage`): `id`, `name`, and of `SendMessage`
+//!   `input.to` only.
 //! - A line of `type` `assistant`: `timestamp`, `sessionId`, `agentId`,
 //!   `requestId`, `version`, `requestedModel`, `effort`, `isSidechain`,
 //!   `isApiErrorMessage`, `message.id`, `message.model`, `message.stop_reason`
@@ -63,8 +71,9 @@
 //!   `cache_creation.ephemeral_1h_input_tokens`, `service_tier`, `speed`,
 //!   `inference_geo`, `output_tokens_details.thinking_tokens` and
 //!   `server_tool_use.web_search_requests` and `.web_fetch_requests`.
-//! - The meta file beside a subagent's record: `parentAgentId`, and `agentType`,
-//!   the type the agent was started as (such as `Explore`).
+//! - The meta file beside a subagent's record: `parentAgentId`, `agentType`,
+//!   the type the agent was started as (such as `Explore`), and `toolUseId`, the
+//!   tool call that started the run (REQ-9).
 //!
 //! A line of `type` `assistant` whose `isApiErrorMessage` is true is an error
 //! response (TERM-23), not a call (ADR-58): it yields no fact and is counted
@@ -155,31 +164,67 @@
 //! the members used, and every other member is ignored, because the provider adds
 //! members between versions. A member that is there with a value of another JSON
 //! type is not taken for one that is not there: it is named in the reason of an
-//! unreadable input.
+//! unreadable input, except `agent_id` and `prompt_id` before a tool call (below).
 //!
 //! | member | read as | needed |
 //! |--------|---------|--------|
 //! | `hook_event_name` | which hook it is | always |
-//! | `tool_name` | whether the tool is Bash | always |
-//! | `session_id` | the session | always |
-//! | `cwd` | the working directory, found to be in a repository and never kept | always, not empty |
+//! | `tool_name` | whether the tool is one of `TIED_TOOLS` (before a call) or Bash (after one) | the hooks of a tool call |
+//! | `session_id` | the session | always (after the event is one that is taken) |
+//! | `cwd` | the working directory, found to be in a repository and never kept | the hooks of a Bash call, not empty; before a call of tokenprobe's three marking tools, read when it is a text that is not empty, to find its worktree (ADR-112) |
 //! | `tool_use_id` | the id of the tool call | when it is there |
-//! | `agent_id` | the agent that made the call | after a call, when it is there |
+//! | `agent_id` | the agent that made the call | when it is there (after a call, an id; before one, the run of the tie, and one that is not an id leaves no tie) |
 //! | `tool_response` | an object, or a text | PostToolUse |
 //! | `tool_response.stdout`, `tool_response.stderr` | the short hashes of git's summary lines in them, and nothing else | when it is an object |
+//! | `prompt_id` | the prompt, named by it together with the session | UserPromptSubmit (needed); PreToolUse (kept as carried, not carried, or `unreadable`) |
+//! | `tool_input.to` | the agent a message is addressed to (kept as `prompt_id` is) | PreToolUse of `SendMessage` |
 //!
 //! Not read, whatever they hold: `transcript_path`, `scratchpad_dir`,
-//! `tool_input` (the command included), `error`, `is_interrupt`, `prompt_id`,
-//! `permission_mode`, `effort`, `agent_type`, `duration_ms`, and in a `tool_response`
-//! `interrupted`, `isImage` and `bashEditDiff`. The output of a call never leaves
-//! the reader: what does is the short hashes of the summary lines in it, in the
-//! order printed, the standard output first (ADR-60, ADR-64). Nothing is kept of a
-//! command, an output, a branch name, a subject, an author or a path.
+//! `tool_input` (the command and the prompt of a subagent included; of
+//! `SendMessage`, `to` only is read), `error`, `is_interrupt`, `prompt` (the
+//! text of a prompt), `permission_mode`, `effort`, `agent_type`, `duration_ms`, and
+//! in a `tool_response` `interrupted`, `isImage` and `bashEditDiff`; and, of the
+//! hook of a prompt submitted, `tool_name` as well, and `prompt_id` of the hooks
+//! after a call.
 //!
-//! A Bash call is taken at PreToolUse, PostToolUse and PostToolUseFailure. Any
-//! other event and any other tool is [`crate::app::ports::hook::HookRead::NotTaken`],
-//! and nothing else of such an input is looked at, so a matcher wider than Bash
-//! leaves nothing in the ledger.
+//! Before a call of `Agent` or `SendMessage` no directory is read and no
+//! repository is opened. Before a call of tokenprobe's own tools (ADR-112,
+//! named `mcp__tokenprobe__work_start`, `…work_continue`, `…work_stop` and
+//! `…work_say`; `…work_status` writes nothing and is not taken) no member of
+//! `tool_input` is read and no repository is opened: the hook keeps the tie of
+//! the call (ADR-109) and, under the id of the call alone, the session it was
+//! made in (the work tool call), which the server of the tools reads to find the
+//! tie. Before the three that mark, the worktree of `cwd` is asked once, as for
+//! a prompt submitted, and kept on the tie as the digest a stamp names it by, or
+//! as no worktree, or as unreadable when `cwd` is missing, empty, not a text or
+//! git could not be asked; before `work_say` no git is run. No path is kept. A `prompt_id` before a tool call that is not an id does
+//! not make the input unreadable: the tie of the call is named by the session
+//! and the id of the tool call, and the prompt is kept as `unreadable` on it
+//! (ADR-109). Nor does an `agent_id` before a tool call that is not an id: the
+//! run is not known, so no tie is kept, and the mark of a Bash call, which holds
+//! no run, is taken all the same (ADR-61). The output of a call never leaves the reader: what
+//! does is the short hashes of the summary lines in it, in the order printed, the
+//! standard output first (ADR-60, ADR-64). Nothing is kept of a command, an
+//! output, a branch name, a subject, an author or a path, or of the text of a
+//! prompt.
+//!
+//! A call of a tool of `TIED_TOOLS` is taken at PreToolUse, and a Bash call at
+//! PostToolUse and PostToolUseFailure. Any other event and any other tool is
+//! [`crate::app::ports::hook::HookRead::NotTaken`], and nothing else of such an
+//! input is looked at, so a matcher wider than these leaves nothing in the
+//! ledger.
+//!
+//! A prompt submitted is taken at UserPromptSubmit (ADR-101), which is of no tool:
+//! the reader reads `session_id` and `prompt_id`, and each is needed and an
+//! id; and `cwd`, which is not needed: a `cwd` that is a text and not empty is
+//! handed over as the directory the prompt was submitted in, to find its
+//! worktree (ADR-106), and one that is missing, empty or not a text as none. An input without `prompt_id`, or with one that is not a text or not an id,
+//! or without a session, is an unreadable input (REQ-31), kept and counted as every
+//! unreadable input of a hook is (ADR-42); the reason for a missing prompt id is
+//! ``"`prompt_id` is missing"``. The text of the prompt (`prompt`) has no member
+//! in the structure the input is read through, so it is skipped and never held.
+//! What is kept of a prompt submitted is its session and its prompt id, and, in
+//! its stamp, the work it is in; the directory is not kept.
 //!
 //! - A PostToolUseFailure ends the call as failed, and its output is not read
 //!   (ADR-61).
@@ -206,7 +251,9 @@
 //!   ``"`<member>` is not an id: …"`` and ``"`cwd` is empty"``: the member is named
 //!   (`tool_response.stdout` for one inside `tool_response`) and what is wrong with
 //!   it. If the reasons of every input say that one member is missing, the
-//!   provider's name for it is not the one the reader uses.
+//!   provider's name for it is not the one the reader uses. ``"`prompt_id` is
+//!   missing"`` is the reason of a UserPromptSubmit that carried none: the hook ran
+//!   and had no id, which is told from no hook by this record.
 //! - ``"`tool_response` is neither an object nor a text"``: it is a number, a list,
 //!   or an object that has a member twice.
 //! - "the input is not valid UTF-8 (it stops being so at byte N)": the place where
@@ -227,8 +274,10 @@
 //! not read to its end or not JSON is of no session (ADR-84).
 //!
 //! [`hook_settings`] gives the fragment of a settings file that makes the hooks
-//! above run a command for the Bash tool, `{"hooks": {…}}`, with the names of the
-//! events and of the tool the reader reads by.
+//! above run a command, `{"hooks": {…}}`: PreToolUse with the matcher
+//! `Bash|Agent|SendMessage`, the two after a Bash call with the matcher `Bash`,
+//! and UserPromptSubmit, which is of no tool and has no matcher, with the names
+//! of the events and of the tools the reader reads by.
 //!
 //! # The kind of a call
 //!
@@ -296,6 +345,7 @@ mod events;
 mod hook;
 mod kinds;
 mod shape;
+mod tied;
 mod traits;
 mod transcript;
 

@@ -1,21 +1,32 @@
 //! The ledger as files: one JSON document per observation, mark, sighting,
-//! correction and session label, in one directory.
+//! correction, session label and prompt submission, in one directory.
 //!
-//! [`FileLedger`] implements the seven storage ports of the ledger,
+//! [`FileLedger`] implements the eight storage ports of the ledger,
 //! [`FactStore`], [`DifferingLog`], [`UnreadableLog`],
 //! [`MarkStore`](crate::app::ports::hook::MarkStore),
 //! [`SightingStore`](crate::app::ports::hook::SightingStore),
-//! [`CorrectionStore`](crate::app::ports::CorrectionStore) and
-//! [`LabelStore`](crate::app::ports::LabelStore), over a directory
+//! [`CorrectionStore`](crate::app::ports::CorrectionStore),
+//! [`LabelStore`](crate::app::ports::LabelStore) and
+//! [`SubmissionStore`](crate::app::ports::SubmissionStore), over a directory
 //! that holds nothing else of the ledger's: the observations are the record, and
 //! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
-//! ADR-40). Nothing is sent anywhere (REQ-35).
+//! ADR-40). Nothing is sent anywhere (REQ-35). It implements the ports of work
+//! ([`WorkStore`](crate::app::ports::work::WorkStore)) and of the records of tool
+//! calls, run starts and instructions
+//! ([`ToolCallStore`](crate::app::ports::tie::ToolCallStore),
+//! [`RunStartStore`](crate::app::ports::tie::RunStartStore),
+//! [`InstructionStore`](crate::app::ports::tie::InstructionStore)), and the port
+//! of work placements and declarations
+//! ([`PlacementStore`](crate::app::ports::placement::PlacementStore)) as well.
 //!
 //! # Layout
 //!
 //! ```text
 //! <dir>/
-//!   ledger.json                                   the marker: {"v":1}, written once
+//!   ledger.json                                   the marker: {"v":1}, or {"v":2} once a
+//!                                                 prompt submission is kept; see Format
+//!   raise.lock                                    made by the first raise of the marker;
+//!                                                 empty, and never removed
 //!   facts/v1/<path>/<hh>/<digest>.json            one observation, written once
 //!   differing/v1/<path>/<digest>/<fact digest>.json
 //!                                                 one differing observation
@@ -29,9 +40,32 @@
 //!                                                 a later sighting of the identity
 //!   corrections/v1/<hh>/<key>.json               one correction of a link, written once
 //!   labels/v1/<hh>/<key>.json                    one label of a session, written once
+//!   prompts/v1/<hh>/<name>.json                  one prompt submission, written once
+//!   stamps/v1/<hh>/<name>.json                   one prompt stamp, written once
+//!   work_marks/v1/<hh>/<key>.json                one work mark of a scope, written once
+//!   tool_call_ties/v1/<hh>/<name>.json           the hook's tie of a tool call, written once
+//!   tie_disputes/v1/<hh>/<dispute>.json          a later tie of the key that is not equal
+//!   transcript_tool_uses/v1/<hh>/<name>.json     a transcript's line of a tool call
+//!   tool_use_disputes/v1/<hh>/<dispute>.json     a later one of the key that is not equal
+//!   run_starts/v1/<hh>/<name>.json               the start of a subagent's run
+//!   run_start_disputes/v1/<hh>/<dispute>.json    a later one of the key that is not equal
+//!   call_instructions/v1/<hh>/<name>.json        the instruction a call answers
+//!   call_instruction_disputes/v1/<hh>/<dispute>.json
+//!                                                a later one of the key that is not equal
+//!   work_placements/v1/<subject>/<key>.json      one work placement of a prompt or a call,
+//!                                                written once
+//!   work_placement_keys/v1/<hh>/<name>.json      the key a sender gave a placement, written once
+//!   work_declarations/v1/<hh>/<name>.json        one declaration of a piece of work, written once
+//!   work_statements/v1/<work>/<key>.json         one statement that a piece of work is done
+//!                                                or dropped, written once
+//!   work_tool_calls/v1/<hh>/<name>.json          the session of a call of tokenprobe's tools,
+//!                                                named by the id of the call alone (ADR-112)
+//!   work_tool_call_disputes/v1/<hh>/<dispute>.json
+//!                                                a later one of the id that is not equal
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
+//!   <name>    lowercase hex SHA-256 of the session id, a line break and the prompt id
 //!   <hh>      the first two characters of the digest in the name
 //!   <fact digest>   lowercase hex SHA-256 of the bytes of the `fact` member of the
 //!             record, as it is written (the id, the time and the adapter of the
@@ -41,18 +75,26 @@
 //!
 //! The digests of a mark and of a sighting are defined under
 //! [Marks and sightings](#marks-and-sightings), the key of a correction under
-//! [Corrections](#corrections), and the key of a label under
-//! [Labels](#labels).
+//! [Corrections](#corrections), the key of a label under [Labels](#labels), the
+//! name of a prompt submission under [Prompt submissions](#prompt-submissions),
+//! and the names of the records of tool calls, run starts and instructions and
+//! of their disputes under
+//! [Records of tool calls, run starts and instructions](#records-of-tool-calls-run-starts-and-instructions),
+//! and the names of the work placements, their keys and the work declarations
+//! under
+//! [Work placements, their keys and work declarations](#work-placements-their-keys-and-work-declarations).
 //!
-//! `ledger.json` is the marker of the ledger. It holds the version of the layout
-//! and nothing else (see [Opening](#opening)); a directory is a ledger when it
-//! has the marker.
+//! `ledger.json` is the marker of the ledger. It holds the format of the ledger
+//! and nothing else (see [Format](#format) and [Opening](#opening)); a directory
+//! is a ledger when it has the marker. `raise.lock` sits beside it at the root,
+//! which no walk lists: every walk starts at the root of one kind.
 //!
 //! Inside `facts/v1`, `differing/v1`, `unreadable/v1`, `sightings/v1`,
-//! `corrections/v1` and `labels/v1` nothing
+//! `corrections/v1`, `labels/v1` and `prompts/v1` nothing
 //! is skipped silently. At the two directory levels of the first two every entry
 //! must be a directory (`unreadable/v1` has only the file level, and
-//! `corrections/v1` and `labels/v1` one directory level, `<hh>`); `sightings/v1`
+//! `corrections/v1`, `labels/v1` and `prompts/v1` one directory level, `<hh>`);
+//! `sightings/v1`
 //! has the two directories `first` and `apart` and the two levels below them. At
 //! the file level every entry must be a regular file named `*.json` (a document),
 //! or a regular file named `.tmp-*` (a write in flight, or what a crash left:
@@ -111,7 +153,18 @@
 //! the input was recorded: the same input recorded twice keeps the first record
 //! and is a success (ADR-42).
 //!
-//! The marker `ledger.json` is written the same way, once, by a writing open.
+//! The marker `ledger.json` is written the same way, once, by a writing open. It
+//! is rewritten only to raise it, by the first write of a kind of a later format;
+//! [Format](#format) says how, and the write path of that kind has one step more
+//! before its file:
+//!
+//! ```text
+//! put_submission(submission, adapter)
+//!   marker below the format of the kind? ─ no ─> (nothing more)
+//!                          yes ─> raise the marker under the lock of raise.lock
+//!                                 (a refused lock fails the put: nothing is written)
+//!   write the file as above
+//! ```
 //!
 //! # Read path
 //!
@@ -134,6 +187,21 @@
 //!                               whether they make one chain is not the store's
 //!                               to say
 //! labels()    walk labels/v1 ──> read, map and check EVERY label, in the same way
+//! submissions() walk prompts/v1 ──> read, map and check EVERY submission, in the same
+//!                           way; a ledger of format 1 has none
+//! tool_call_records(), run_starts(), call_instructions()
+//!             walk the records and their disputes ──> read, map and check EVERY
+//!                           file ──> the records by key, the keys disputed, and the
+//!                               damaged files beside; a ledger of format 1 has none
+//! placements() walk work_placements/v1 ──> read, map and check EVERY placement
+//!                           ──> each with its key, and each file that could not be
+//!                               read with the name of its subject's directory
+//! sent_key(key) look at the one name of the key ──> none | not a file | read and check
+//! declarations() walk work_declarations/v1 ──> read, map and check EVERY
+//!                           declaration ──> the declarations, and the damaged files
+//! statements() walk work_statements/v1 ──> read, map and check EVERY statement
+//!                           ──> each with its key, and each file that could not be
+//!                               read with the name of its work's directory
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -141,7 +209,8 @@
 //! directory of its key and the name `<the digest of its fact>.json`, an
 //! unreadable-input record under `<its digest>.json`, and the files of marks and
 //! sightings under the names [Marks and sightings](#marks-and-sightings) gives,
-//! and a correction under the name [Corrections](#corrections) gives.
+//! a correction under the name [Corrections](#corrections) gives, and a prompt
+//! submission under the name [Prompt submissions](#prompt-submissions) gives.
 //!
 //! A file that cannot be read (cut short, not JSON, of an unknown version, a
 //! value the domain refuses, under another name, or one the system refuses to
@@ -160,6 +229,8 @@
 //! - There is one fact file per key. Of several writers of the same key, the
 //!   file system lets exactly one link succeed, so no lock is needed between
 //!   them or between processes (ADR-38). The others get [`PutOutcome::Exists`].
+//!   The one lock of the ledger, `raise.lock`, is taken to raise the marker and
+//!   for nothing else: writing a fact takes none.
 //! - The digest is only a file name, there so that ids of any length and
 //!   characters make a name every file system accepts. It never decides whether
 //!   two facts are the same: [`FactStore`] says where that is decided (REQ-2).
@@ -172,8 +243,12 @@
 //!   refused, when, and the session it belonged to when that could be told, and
 //!   never as its bytes (ADR-42); there is one record per digest, whichever copy
 //!   was recorded first.
-//! - The marker `ledger.json` is written once, by a writing open, and never
-//!   rewritten.
+//! - The marker is written by a writing open and rewritten only to raise it,
+//!   under the lock of `raise.lock`, before the first fact of a kind of the
+//!   raised format. A raise never lowers it, and a writer that finds the marker
+//!   at or above the format of its kind takes no lock.
+//! - The marker is the highest format among the kinds this build reads, and a
+//!   ledger of a later format is refused, never read short (ADR-85, ADR-101).
 //! - A mark and a sighting are written once and never rewritten, in the same way,
 //!   and a later one that differs is kept whole beside the first, never in its
 //!   place (ADR-38, ADR-43, ADR-71). The store never compares two of them: it
@@ -232,9 +307,12 @@
 //! a record without it, and every record written before it existed, is of no
 //! session that could be told, and is read as such.
 //!
-//! The marker file `ledger.json` is `{"v":1}`: the version of the layout of the
-//! directory and nothing else. The file `ledger-v1.json` under the crate's
-//! `tests/golden/` holds it, and a test compares it with what the code writes.
+//! The marker file `ledger.json` is `{"v":1}`, or `{"v":2}` once a prompt
+//! submission is kept: the format of the ledger (see [Format](#format)) and
+//! nothing else. Its `v` is not the `v` of the files of the kinds, which stays 1
+//! for every kind. The files `ledger-v1.json` and `ledger-v2.json` under the
+//! crate's `tests/golden/` hold them, and a test compares each with what the code
+//! writes.
 //!
 //! The members of `fact`, in this order:
 //!
@@ -522,15 +600,271 @@
 //! same value and compares the bytes, and reads the file back, so a change to
 //! these bytes is a change of the format.
 //!
+//! # Prompt submissions
+//!
+//! A prompt submission is what the hook keeps when a prompt is submitted: the
+//! session and the prompt id, and nothing else (TERM-28, ADR-101). It is one
+//! file, and it says which reader kept it and with which version. The rules are
+//! the rules of the facts' files, with the name made as follows.
+//!
+//! - The name is the lowercase hexadecimal SHA-256 of the text of the session id,
+//!   a line break and the prompt id. An id has no control character, so the text
+//!   cannot be read two ways. The adapter is not in it.
+//! - The file is `prompts/v1/<hh>/<name>.json`, `<hh>` being the first two
+//!   characters of the name, accepted only under the name its own session and
+//!   prompt id give. A file under another name, or one that does not parse, is a
+//!   damaged file that costs the one submission it held (ADR-85). The directory is
+//!   walked as `labels/v1` is.
+//! - Nothing can differ between two submissions of one name, so there is no
+//!   `apart/`, and no time is kept, because nothing reads one. The store compares
+//!   nothing: a second writer of the name is returned the submission kept.
+//! - The file has the members `v` (1, as for every kind), `adapter`, `session_id`
+//!   and `prompt_id`, in this order; an object refuses a member it does not list.
+//!   The first submission kept in a ledger raises the marker to format 2 before
+//!   the file is made (see [Format](#format)).
+//!
+//! A submission of the prompt `prompt_01` of the session `sess_01`:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/prompt-submission-v1.json")]
+#![doc = "```"]
+//!
+//! It is a file under the crate's `tests/golden/`, and a test writes the same
+//! value, compares the bytes and reads the file back, as for the other examples.
+//!
+//! # Work marks and prompt stamps
+//!
+//! A work mark says that a piece of work is open, open again or closed in a
+//! scope (a session, or a worktree), and a prompt stamp says which piece of work
+//! a prompt was in when it was submitted (ADR-106). Both are kinds of format 2,
+//! walked as `labels/v1` is, and their rules are the rules of the labels' files,
+//! with the names made as follows.
+//!
+//! - The key of a work mark is the SHA-256 of the text `work mark`, the kind of
+//!   its scope (`session` or `worktree`), the scope (the session id, or the 64
+//!   characters that name the worktree) and the key of the mark it follows (or
+//!   `first`), one to a line. So the marks of a scope are one chain, and under
+//!   one name there is one mark. The file is `work_marks/v1/<hh>/<key>.json`.
+//! - The name of a stamp is the SHA-256 of the text `stamp`, the session id and
+//!   the prompt id, one to a line. The file is `stamps/v1/<hh>/<name>.json`. A
+//!   prompt has one stamp: a second writer of the name is returned the one kept,
+//!   and nothing is set apart.
+//! - A worktree is written as the 64 characters of the SHA-256 of the path of
+//!   its top directory, which the adapter of the repository makes: no path is
+//!   kept. Neither file holds the text of a prompt.
+//! - What may be absent is a form of its own and never `null`: `"first"`,
+//!   `"no_label"`, `"no_session"`, `"no_work"`. The one exception is the member
+//!   `tool_call` of a work mark (ADR-112):
+//!   `{"call":"<tool call id>","run":"main" | {"agent":"<id>"}}` for one of
+//!   tokenprobe's tools, whose `made_in` is then the session of the call (a
+//!   file whose two disagree is damaged). A mark a command made is written
+//!   without the member, byte for byte as before it was added, and a file
+//!   without it is a command's.
+//!
+//! A mark that starts the work `issue-12`, labelled `fix`, in a worktree, and
+//! the stamp of a prompt that two sources put in it:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/work-mark-start-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/prompt-stamp-work-v1.json")]
+#![doc = "```"]
+//!
+//! # Records of tool calls, run starts and instructions
+//!
+//! A tool call tie is what the hook keeps before a tool call: its run, its tool,
+//! the addressee of a message, and what its input said of the prompt. A
+//! transcript tool use is what the transcript import keeps of the line that
+//! holds a tool call's `tool_use`, in the file of one run. A run start is what a
+//! subagent transcript's metadata says of the tool call that started the run
+//! (REQ-9). A call instruction is the instruction a call of a subagent's run
+//! answers, read by parent links in its file. All four are kinds of format 2,
+//! walked as `labels/v1` is, each with a kind of its disputes, and their rules
+//! are the rules of the labels' files, with the names made as follows.
+//!
+//! - The name of a record is the SHA-256 of a text: the word of its kind and the
+//!   ids of its key, one to a line. A tie: `tool call tie`, the session id and the
+//!   tool call id. A tool use: `tool use`, the session id, the tool call id, and
+//!   `main` or `agent` and the agent id of the file's run, so one tool call in
+//!   two runs' files is two records. A run start: `run start`, the session id
+//!   and the agent id. A call instruction: `call instruction`, the session id,
+//!   the agent id and the request id of the call. A work tool call (ADR-112),
+//!   the session of a call of tokenprobe's tools kept under the id of the call
+//!   alone, in `work_tool_calls/v1` with its disputes in
+//!   `work_tool_call_disputes/v1`: `work_tool_call` and the tool call id. An id
+//!   has no line break, so a text cannot be read two ways. The adapter is not in
+//!   it. A tie and a work tool call are also looked for by their name alone
+//!   (the server of tokenprobe's tools reads one of each): the disputes of the
+//!   kind are walked for one of the name, and one that cannot be read makes the
+//!   look damaged.
+//! - A second record of a name that is equal to the one kept (by the value, not
+//!   by its bytes: the adapter is not compared) is the one kept. One that is not
+//!   equal is a dispute: it is kept whole, in the shape of the record, under
+//!   `<disputes>/v1/<hh>/<dispute>.json`, where `<dispute>` is the SHA-256 of
+//!   `dispute`, the name of the record and the lowercase hexadecimal SHA-256 of
+//!   the dispute's bytes, one to a line, so the same dispute received again is
+//!   one file. The record kept is never changed. A key with a dispute is read as
+//!   disputed, and no record of it is chosen (ADR-43). A dispute file is accepted
+//!   only under the name its own key and bytes give; one that cannot be read is
+//!   a damaged file.
+//! - What may be absent is a form of its own: `"not_carried"`, `"unreadable"`.
+//!   The one `null` is the prompt id of a later instruction of the main run whose
+//!   line carried none: `{"main_run":null}`.
+//! - No file holds a time, a path, the text of a prompt or of a line, or a tool's
+//!   input other than the addressee of a message: ids and words only.
+//!
+//! The members, in this order:
+//!
+//! ```text
+//! tie          "v", "adapter", "session_id", "tool_use_id",
+//!              "run"         {"kind":"main"} | {"kind":"agent","id":"…"}
+//!              "tool"        "bash" | "subagent_start"
+//!                            | {"subagent_message":{"to":<addressee>}}
+//!                            | {"work_mark":{"tool":<mark tool>,"worktree":<worktree>}}
+//!                            | "work_say"
+//!              "prompt"      {"carried":"…"} | "not_carried" | "unreadable"
+//!              <addressee>   {"agent":"…"} | "not_carried" | "unreadable"
+//!              <mark tool>   "start" | "continue" | "stop"
+//!              <worktree>    {"in":"<64 hex>"} | "not_in_worktree" | "unreadable"
+//! work tool call  "v", "adapter", "call", "session"
+//! tool use     "v", "adapter", "session_id", "tool_use_id",
+//!              "tool"        as a tie's, but a marking tool's "worktree" is
+//!                            "not_carried" and nothing else
+//!              "run"         {"kind":"main","prompt":<prompt>}
+//!                            | {"kind":"agent","id":"…","answers":<answers>}
+//! run start    "v", "adapter", "session_id", "agent_id",
+//!              "started_by"  {"tool_call":{"id":"…","parent":{"kind":"main"}}}
+//!                            | {"tool_call":{"id":"…","parent":{"kind":"agent","id":"…"}}}
+//!                            | "not_carried"
+//! instruction  "v", "adapter", "session_id", "agent_id", "request_id",
+//!              "answers"     "opening" | "opening_not_unique"
+//!                            | {"main_run":"…"} | {"main_run":null}
+//!                            | {"other_run":"<agent id>"} | "copied"
+//!                            | {"not_reached":"compact_summary" | "unknown_origin"
+//!                                            | "no_parent" | "parent_not_in_file"}
+//! ```
+//!
+//! A tie of a message to `agent_01`, made in the main run; the line of a tool call
+//! that starts a subagent in the main run's file and in a subagent's file; a run
+//! started by a tool call of another subagent; and the instruction of a call that
+//! answers a later instruction of the main run whose line carried no prompt id:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/tool-call-tie-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/transcript-tool-use-main-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/transcript-tool-use-agent-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/run-start-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/call-instruction-v1.json")]
+#![doc = "```"]
+//!
+//! # Work placements, their keys and work declarations
+//!
+//! A work placement says, afterwards, that a prompt or a call is in a piece of
+//! work, or in none, or withdraws what was put, with the basis it rests on
+//! (`estimate`, `stated` or `test`) and the name its writer gives (ADR-110). A
+//! sender may give a placement a key, whose file is kept apart so that the same
+//! send made again is told from a new one. A work declaration names a piece of
+//! work and its label without a scope. All three are kinds of format 2, and
+//! their rules are the rules of the labels' files, with the names and the
+//! directories made as follows.
+//!
+//! - The name of a subject is the SHA-256 of the text `placement subject`, then
+//!   `prompt`, the session id and the prompt id, or `call` and the request id,
+//!   one to a line. The key of a placement is the SHA-256 of the text `work
+//!   placement`, the name of its subject and the key of the placement it follows
+//!   (or `first`), one to a line. So the placements of a subject are one chain,
+//!   and under one name there is one placement. The file is
+//!   `work_placements/v1/<subject>/<key>.json`: in the directory of its subject,
+//!   not of the first two characters of its name, so that a file that cannot be
+//!   read still says whose it is. The walk has one directory level, as
+//!   `labels/v1` has; a file that cannot be read, or is not under the name of
+//!   what it holds, is returned with the name of its directory.
+//! - The name of a key's file is the SHA-256 of the text `placement key` and the
+//!   key, one to a line; the file is `work_placement_keys/v1/<hh>/<name>.json`.
+//!   It is never walked: it is looked for by its name, and one that cannot be
+//!   read fails the look.
+//! - The name of a declaration is the SHA-256 of the text `work declaration` and
+//!   the work id, one to a line; the file is
+//!   `work_declarations/v1/<hh>/<name>.json`, walked as `labels/v1` is. A piece
+//!   of work has one declaration: a second writer of the name is returned the one
+//!   kept.
+//! - A work statement (ADR-111) is named as a placement is: the name of its work
+//!   is the SHA-256 of the text `statement work` and the work id, one to a line,
+//!   and the name of a statement the SHA-256 of the text `work statement`, the
+//!   name of its work and the key of the statement it follows (or `first`), one
+//!   to a line. The file is `work_statements/v1/<work>/<key>.json`, in the
+//!   directory of its work, so that the statements of a piece of work are one
+//!   chain and a file that cannot be read still says whose it is.
+//! - Every member is written, in the order below. One that may be absent is
+//!   `null` when it is, never left out: a file without it is refused. Times are
+//!   data: they are neither names nor compared. No file holds a path or the text
+//!   of a prompt: ids and words only.
+//!
+//! The members, in this order:
+//!
+//! ```text
+//! placement    "v", "adapter",
+//!              "subject"     {"prompt":{"session":"…","prompt":"…"}}
+//!                            | {"call":{"request":"…"}}
+//!              "after"       "<the key it follows>" | null
+//!              "says"        {"work":"…"} | "none" | "withdraw"
+//!              "basis"       "estimate" | "stated" | "test"
+//!              "method"      "…" | null
+//!              "writer"      "…"
+//!              "key"         "…" | null
+//!              "batch"       "…" | null
+//!              "placed_at"   <i64>, when it was received
+//!              "made_in"     "<session id>" | null
+//! key          "v", "adapter", "key", "subject", "says", "basis", "method",
+//!              "writer",     each as in a placement
+//!              "after"       "<the key of the last placement of the subject when the
+//!                            send was checked>" | null
+//! declaration  "v", "adapter", "work",
+//!              "label"       "…" | null
+//!              "declared_at" <i64>
+//!              "made_in"     "<session id>" | null
+//! statement    "v", "adapter", "work",
+//!              "says"        "done" | "dropped"
+//!              "after"       "<the key of the statement it follows>" | null
+//!              "made_at"     <i64>, when it was received
+//!              "made_in"     "<session id>" | null
+//!              "tool_call"   {"call":"<tool call id>","run":"main" | {"agent":"<id>"}}
+//!                            (ADR-112; only in a statement of tokenprobe's tool,
+//!                            whose "made_in" is the session of the call. A
+//!                            command's statement is written without it, and a
+//!                            file without it is a command's)
+//! ```
+//!
+//! A placement of a prompt, received from a reader that estimated it, which
+//! follows another placement of the prompt (here a made-up key):
+//!
+//! ```json
+//! {"v":1,"adapter":{"name":"tokenprobe","version":"0.1.0"},"subject":{"prompt":{"session":"sess_01","prompt":"prompt_01"}},"after":"abab…ab","says":{"work":"issue-12"},"basis":"estimate","method":"window/1","writer":"reader","key":"reader/p1","batch":"b-1","placed_at":1700000000000000000,"made_in":null}
+//! ```
+//!
 //! # Opening
 //!
 //! There are two ways in (ADR-85).
 //!
 //! ```text
-//! open(dir)          marker there?  yes ─> a later version? ─> NewerLedger
+//! open(dir)          marker there?  yes ─> a later format? ─> NewerLedger
 //!                                    no ─> write ledger.json {"v":1}, once, durably
 //!                    then create facts/v1, differing/v1, unreadable/v1 when missing
-//! open_reading(dir)  marker there?  yes ─> a later version? ─> NewerLedger
+//! open_reading(dir)  marker there?  yes ─> a later format? ─> NewerLedger
 //!                                    no ─> NotALedger
 //!                    nothing is made, whatever the directory is
 //! ```
@@ -544,8 +878,9 @@
 //! a command that is given a wrong directory leaves it as it was and says that
 //! it is not a ledger, and a ledger that is only read is never written to. The
 //! directories of marks, of sightings, of
-//! corrections and of labels are made by the first write that needs them, and a
-//! reader that finds one missing finds nothing in it. Opening removes nothing. A hook opens the ledger in
+//! corrections, of labels, of prompts and of every kind of format 2 are made by the first write that needs
+//! them, and a reader that finds one missing finds nothing in it. Opening
+//! removes nothing and never raises the marker. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
 //! file of a write another process is in the middle of, and nothing tells that
 //! file from one a crash left; removing it would fail the other write. A
@@ -555,6 +890,62 @@
 //!
 //! On a system that cannot open a directory to sync it, the directory sync is
 //! skipped and the file is still synced before it gets its name.
+//!
+//! # Format
+//!
+//! The marker `ledger.json` names the format of the ledger, which is not the
+//! version of the files (the `v` of each file is 1 for every kind). Each kind has
+//! its format (one place, `Kind::format` of the `dto` module): a ledger is at
+//! least at the format of every kind it holds a fact of. The kinds of the
+//! first format are the observations, the differing records, the unreadable
+//! inputs, the marks, the sightings, the corrections and the labels; the prompt
+//! submissions, the prompt stamps, the work marks, the tool call ties, the
+//! transcript tool uses, the run starts and the call instructions, and the
+//! disputes of the last four, and the work placements, their keys and the work
+//! declarations, are the second. The highest format among the kinds is the highest
+//! marker this build reads, worked out from them and written nowhere else.
+//!
+//! ```text
+//! marker          meaning
+//!   1             no fact of a later format was written (listen, label, correct
+//!                 and the hook after a tool call write only these; an import
+//!                 does too, of a transcript that holds no subagent's record and
+//!                 no line of a tool call of TIED_TOOLS)
+//!   2             a fact of the second format was written: a prompt submission,
+//!                 a tie by the hook before a tool call (every call that carries
+//!                 the id of the tool call), or a run start, a tool use or a call
+//!                 instruction by an import, or a work placement, its key or a
+//!                 work declaration
+//!   later         refused: NewerLedger, nothing read or written
+//! ```
+//!
+//! A build reads every format up to its own, and a build of an earlier format
+//! refuses a ledger raised past it, so a ledger is never read short (ADR-85,
+//! ADR-101). A ledger at format 1 is read by this build, finds no `prompts/`, and
+//! holds no submission.
+//!
+//! The raise, by the first write of a kind whose format is above the marker's:
+//!
+//! 1. The marker is read. At or above the format of the kind, nothing more is
+//!    done and no lock is taken.
+//! 2. Below it, an exclusive lock is taken on `raise.lock` at the ledger's root
+//!    ([`std::fs::File::lock`]), which waits while another process holds it. The
+//!    holder holds it for one small write, and a holder that never ends is ended
+//!    where the hook is (its timeout), which releases the lock.
+//! 3. The marker is read again, since another writer may have raised it while
+//!    this one waited. If it is still below, the new marker is written to a
+//!    temporary file in the root, synced, renamed over `ledger.json`, and the
+//!    directory is synced. A raise never lowers the marker.
+//! 4. The lock is released (the file is closed), and then the fact is written.
+//!
+//! `raise.lock` is made by the first raise, is empty, and is never removed. It sits
+//! at the root of the ledger, which no walk lists, so its presence stops no read.
+//!
+//! When the lock cannot be taken (the system or the file system refuses it, an
+//! [`std::io::ErrorKind::Unsupported`] included), the raise fails with
+//! [`StoreError::Io`] whose context is "locking the raise of the ledger format":
+//! nothing is written, neither the marker nor the fact, and a ledger with its
+//! marker at format 1 stays as it was.
 //!
 //! # Errors
 //!
@@ -574,6 +965,14 @@
 //!   complete, even when a later step (the directory sync, removing the
 //!   temporary file) returned the error; running the intake again finds it and
 //!   counts it as the same.
+//! - [`StoreError::Io`] with the context "opening raise.lock" or "locking the
+//!   raise of the ledger format": the first
+//!   submission of a ledger could not raise its marker, because the file
+//!   `raise.lock` could not be opened or the system refused to lock it (a file
+//!   system or a system with no file locks refuses it as unsupported). Nothing was
+//!   written, the marker included, and the hook says so and keeps no submission,
+//!   so its prompt is not seen. Fix the cause named, or keep the ledger on a file
+//!   system that locks.
 //! - [`StoreError::Unreadable`]: the file named in `location` is cut short, is
 //!   not JSON, is of an unknown version, holds a value the domain refuses (an
 //!   empty id, a text that is not a decimal, a UUID that is not hyphenated
@@ -585,11 +984,11 @@
 //!   the read of a file a write found taken return it: a file a walk could not
 //!   read is a [`DamagedFile`] beside what was read.
 //! - [`StoreError::NotALedger`]: a reading open was given a directory that has no
-//!   marker. Nothing was made. Name the
-//!   ledger's directory, or make one with a command that writes.
-//! - [`StoreError::NewerLedger`]: the marker names a later version than this build
-//!   reads. Nothing was read or written. Use the build that wrote the ledger, or a
-//!   later one.
+//!   marker, or a raise found the marker gone since the open. Nothing was made.
+//!   Name the ledger's directory, or make one with a command that writes.
+//! - [`StoreError::NewerLedger`]: the marker names a later format than this build
+//!   reads (the highest format of its kinds, see [Format](#format)). Nothing was
+//!   read or written. Use the build that wrote the ledger, or a later one.
 //! - [`StoreError::NoFirst`]: a mark or a sighting was set apart for a key or an
 //!   identity that has no first one, so nothing was written. The caller is wrong,
 //!   not a file; fix the caller.
@@ -601,6 +1000,15 @@ mod hook;
 mod hook_dto;
 mod label;
 mod label_dto;
+mod placement;
+mod placement_dto;
+mod prompt;
+mod prompt_dto;
+mod statement;
+mod tie;
+mod tie_dto;
+mod work;
+mod work_dto;
 
 use std::fs;
 use std::io::{self, Write};
@@ -631,6 +1039,10 @@ const DOCUMENT_SUFFIX: &str = ".json";
 
 /// The name of the marker file at the root of a ledger (ADR-85).
 const MARKER_NAME: &str = "ledger.json";
+
+/// The name of the file at the root of a ledger whose lock a raise of the marker
+/// holds (ADR-101). It is empty, made by the first raise, and never removed.
+const RAISE_LOCK_NAME: &str = "raise.lock";
 
 /// Both paths, in the order their directories are created.
 const PATHS: [SourcePath; 2] = [SourcePath::Event, SourcePath::Transcript];
@@ -680,12 +1092,14 @@ enum Linked {
 
 impl FileLedger {
     /// Opens the ledger in `dir` to write to it: reads the marker of the ledger
-    /// (a ledger of a later version is refused before anything is made), writes
-    /// the marker `ledger.json` when it is not there, and then creates the
-    /// directory tree of the facts, the differing records and the unreadable
-    /// inputs when it is missing. It removes nothing: a temporary file an interrupted write left
-    /// stays, is never read and stops no write. The directories of marks and
-    /// sightings are made by the first write that needs them.
+    /// (a ledger of a later format is refused before anything is made), writes
+    /// the marker `ledger.json` of the first format when it is not there, and then
+    /// creates the directory tree of the facts, the differing records and the
+    /// unreadable inputs when it is missing. It removes nothing: a temporary file
+    /// an interrupted write left stays, is never read and stops no write. It never
+    /// raises the marker: the first write of a kind of a later format does. The
+    /// directories of marks, sightings, corrections, labels and prompts are made by
+    /// the first write that needs them.
     ///
     /// A command that only reads opens with [`FileLedger::open_reading`].
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
@@ -694,7 +1108,7 @@ impl FileLedger {
         };
         // The marker is written before the directories are laid out, so what an
         // interrupted open leaves is a ledger with its marker, or no ledger.
-        if !ledger.read_marker()? {
+        if ledger.read_marker()?.is_none() {
             ledger.write_marker()?;
         }
         for path in PATHS {
@@ -710,15 +1124,16 @@ impl FileLedger {
     /// no marker, no file is made, whatever the directory holds.
     ///
     /// The directory is a ledger when it holds the marker `ledger.json` of a
-    /// version this build reads. A marker of a later version is refused with
-    /// [`StoreError::NewerLedger`], and any other directory, one without a
-    /// marker included, with [`StoreError::NotALedger`]. A reader never fails
-    /// for a directory of the ledger that is missing: there is nothing to read.
+    /// format this build reads, every earlier one included. A marker of a later
+    /// format is refused with [`StoreError::NewerLedger`], and any other
+    /// directory, one without a marker included, with [`StoreError::NotALedger`].
+    /// A reader never fails for a directory of the ledger that is missing: there
+    /// is nothing to read.
     pub fn open_reading(dir: &Path) -> Result<Self, StoreError> {
         let ledger = Self {
             root: dir.to_path_buf(),
         };
-        if !ledger.read_marker()? {
+        if ledger.read_marker()?.is_none() {
             return Err(StoreError::NotALedger {
                 location: dir.display().to_string(),
             });
@@ -730,39 +1145,110 @@ impl FileLedger {
         self.root.join(MARKER_NAME)
     }
 
-    /// Whether the marker is there, after checking what it says. A directory that
-    /// is not there, and a name that is not a directory on the way, have no marker.
-    fn read_marker(&self) -> Result<bool, StoreError> {
+    /// The format the marker names, after checking what it says, or none when the
+    /// marker is not there. A directory that is not there, and a name that is not
+    /// a directory on the way, have no marker.
+    fn read_marker(&self) -> Result<Option<u64>, StoreError> {
         let path = self.marker_path();
         match fs::read(&path) {
-            Ok(bytes) => {
-                dto::decode_marker(&bytes, &path.display().to_string())?;
-                Ok(true)
-            }
+            Ok(bytes) => dto::decode_marker(&bytes, &path.display().to_string()).map(Some),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                Ok(false)
+                Ok(None)
             }
             Err(error) => Err(io_at("reading the ledger marker", &path)(error)),
         }
     }
 
-    /// Writes the marker once, durably. A marker another writer made first is
-    /// read and checked, as it would have been by an open that came after it.
+    /// Writes the marker of the first format once, durably. A marker another
+    /// writer made first is read and checked, as it would have been by an open
+    /// that came after it.
     fn write_marker(&self) -> Result<(), StoreError> {
         let slot = Slot {
             dir: self.root.clone(),
             file: self.marker_path(),
         };
-        let bytes = dto::encode_marker()?;
+        let bytes = dto::encode_marker(dto::FIRST_FORMAT)?;
         match write_once(&slot, "ledger", &bytes, "ledger marker")? {
             Linked::Created => Ok(()),
             Linked::AlreadyThere => self.read_marker().map(|_| ()),
         }
+    }
+
+    /// Raises the marker to `format` before the first fact of a kind of that
+    /// format is written, and never lowers it (ADR-101).
+    ///
+    /// ```text
+    /// marker >= format ──────────────────────────────> done, no lock taken
+    /// marker <  format ──> lock raise.lock (waits for a holder)
+    ///                        read the marker again ──> >= format: done
+    ///                                              └─> <  format: .tmp-… written and
+    ///                                                  synced, renamed over the marker,
+    ///                                                  the directory synced
+    ///                      unlock (the lock is released when the file is closed)
+    /// ```
+    ///
+    /// A reader sees the old marker or the new one, whole: the name is given by
+    /// a rename of a complete, synced file. The lock is taken for the raise alone;
+    /// writing a fact takes none. When the lock cannot be taken (the file system
+    /// or the system refuses it, `ErrorKind::Unsupported` included) the raise
+    /// fails with [`StoreError::Io`] and nothing is written, the marker included.
+    /// `raise.lock` was opened before the lock was asked for, so it stays, empty.
+    fn raise_format(&self, format: u64) -> Result<(), StoreError> {
+        self.raise_with(format, fs::File::lock)
+    }
+
+    /// [`FileLedger::raise_format`] with the way the lock is taken given, so that
+    /// a refusal of it can be tested.
+    fn raise_with(
+        &self,
+        format: u64,
+        lock: impl FnOnce(&fs::File) -> io::Result<()>,
+    ) -> Result<(), StoreError> {
+        if self.format_now()? >= format {
+            return Ok(());
+        }
+        let path = self.root.join(RAISE_LOCK_NAME);
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(io_at("opening raise.lock", &path))?;
+        lock(&held).map_err(io_at("locking the raise of the ledger format", &path))?;
+        // Another writer may have raised it while this one waited for the lock.
+        if self.format_now()? >= format {
+            return Ok(());
+        }
+        let bytes = dto::encode_marker(format)?;
+        let writing = "writing a temporary ledger marker";
+        let (mut file, temp) = create_temporary(&self.root, "ledger", writing)?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| {
+                discard_temporary(&temp);
+                io_at(writing, &temp)(error)
+            })?;
+        drop(file);
+        let marker = self.marker_path();
+        fs::rename(&temp, &marker).map_err(|error| {
+            discard_temporary(&temp);
+            io_at("raising the ledger marker", &marker)(error)
+        })?;
+        sync_directory(&self.root, "syncing the directory of the ledger marker")
+        // `held` is closed here, which releases the lock.
+    }
+
+    /// The format the marker names. A ledger that lost its marker since it was
+    /// opened is [`StoreError::NotALedger`].
+    fn format_now(&self) -> Result<u64, StoreError> {
+        self.read_marker()?.ok_or_else(|| StoreError::NotALedger {
+            location: self.root.display().to_string(),
+        })
     }
 
     /// `path` as the ledger names it: below its directory.
@@ -1246,5 +1732,50 @@ mod tests {
         use crate::domain::ids::RequestId;
         let key = ObservationKey::Event(RequestId::try_from("r1").expect("valid"));
         assert_eq!(key_digest(&key), sha256_hex("event\nr1"));
+    }
+
+    #[test]
+    fn a_refused_lock_is_a_store_error_and_writes_nothing() {
+        let dir = std::env::temp_dir()
+            .join("tokenprobe-ledger-unit")
+            .join(format!("refused-lock-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("the old directory is removed");
+        }
+        let ledger = FileLedger::open(&dir).expect("opened");
+        let marker = fs::read(dir.join(MARKER_NAME)).expect("the marker");
+
+        let refused = ledger.raise_with(dto::Kind::Prompts.format(), |_| {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        });
+
+        match refused {
+            Err(StoreError::Io { context, source }) => {
+                assert!(
+                    context.contains("locking the raise of the ledger format"),
+                    "{context}"
+                );
+                assert_eq!(source.kind(), io::ErrorKind::Unsupported);
+            }
+            other => panic!("expected a store error, got {other:?}"),
+        }
+        let after = fs::read(dir.join(MARKER_NAME)).expect("the marker");
+        assert_eq!(after, marker, "the marker is as it was");
+        assert!(!dir.join("prompts").exists(), "no fact was written");
+        // The file is opened before the lock is asked for, so it is there, empty.
+        let lock_file = dir.join(RAISE_LOCK_NAME);
+        assert!(lock_file.is_file(), "raise.lock stays");
+        assert!(
+            fs::read(&lock_file).expect("raise.lock").is_empty(),
+            "raise.lock is empty"
+        );
+        for entry in fs::read_dir(&dir).expect("listed") {
+            let name = entry.expect("an entry").file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(TEMP_PREFIX),
+                "no temporary marker was made: {name:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162391,
+  "expires": null,
+  "frame": [],
+  "id": "01a28675-46a8-77c2-ae0f-2ccbe3de4a66",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: whether UserPromptSubmit carries a prompt id in interactive mode and on a slash command. It says what it needs and what is done if the answer is no.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:8d4a6e9f81e5c37b62ffc3ba28120b88316d454c7c3d17c735a10f2aa87513a3",
+  "seen_address": "25eb4206ff7478d28bc31ad058d46fc2cb80032d",
+  "subject": "01a2849f-57ba-7320-b489-a156f4f74298",
+  "v": 1,
+  "verb": "approve"
+}

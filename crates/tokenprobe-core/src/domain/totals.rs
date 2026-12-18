@@ -489,23 +489,20 @@ fn accumulate<A: ScopeAccumulator, P: Ord + Copy>(
     })
 }
 
-/// Puts every call in the whole and in the part `part_of` says of it, in one
-/// loop: the only place a call is put in a part of a [`CallSplit`]. No run is
-/// kept. A call is added to the whole first, so a sum that does not fit fails
-/// there, before any part is touched.
-fn accumulate_calls<A: ScopeAccumulator, P: Ord + Copy>(
-    calls: &Calls,
+/// Puts every call given in the whole and in the part given with it, in one
+/// loop: the only place a call is put in a part of a [`CallSplit`]. The whole
+/// and the parts are summed over the same calls, so they add up whatever the
+/// parts are. No run is kept. A call is added to the whole first, so a sum that
+/// does not fit fails there, before any part is touched.
+fn accumulate_calls<'c, A: ScopeAccumulator, P: Ord + Copy>(
+    placed: impl IntoIterator<Item = (&'c Call, P)>,
     make: impl Fn() -> A,
-    part_of: impl Fn(&Call) -> P,
 ) -> Result<Sums<A, P>, TotalsError> {
     let mut all = make();
     let mut by_part: BTreeMap<P, A> = BTreeMap::new();
-    for call in calls.iter() {
+    for (call, part) in placed {
         all.add(call)?;
-        by_part
-            .entry(part_of(call))
-            .or_insert_with(&make)
-            .add(call)?;
+        by_part.entry(part).or_insert_with(&make).add(call)?;
     }
     Ok(Sums {
         all,
@@ -592,18 +589,32 @@ impl Totals {
         pricing: &Pricing<'_>,
         part_of: impl Fn(&Call) -> P,
     ) -> Result<CallSplit<P>, TotalsError> {
+        Self::split_placed(calls.iter().map(|call| (call, part_of(call))), pricing)
+    }
+
+    /// Sums the calls given as [`Totals::split_calls`] does, each in the part
+    /// given with it: for a caller that decided each call's part before, so
+    /// that the part is not looked up again. The whole is summed over the calls
+    /// given, so the parts add up to it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Totals::of`], for the same calls and the same pricing.
+    pub fn split_placed<'c, P: Ord + Copy>(
+        placed: impl IntoIterator<Item = (&'c Call, P)>,
+        pricing: &Pricing<'_>,
+    ) -> Result<CallSplit<P>, TotalsError> {
         Ok(CallSplit(match *pricing {
             Pricing::NoTable => {
-                let sums =
-                    accumulate_calls(calls, PlainAcc::new, part_of)?.finish(PlainAcc::finish);
+                let sums = accumulate_calls(placed, PlainAcc::new)?.finish(PlainAcc::finish);
                 SplitInner::NotComputed(Box::new(Parted {
                     sums,
                     empty: PlainAcc::new().finish(),
                 }))
             }
             Pricing::Table(table) => {
-                let sums = accumulate_calls(calls, || PricedAcc::new(table), part_of)?
-                    .finish(PricedAcc::finish);
+                let sums =
+                    accumulate_calls(placed, || PricedAcc::new(table))?.finish(PricedAcc::finish);
                 SplitInner::Computed {
                     table: table.reference().clone(),
                     parted: Box::new(Parted {
@@ -1016,7 +1027,7 @@ mod tests {
 
     #[test]
     fn a_response_copied_into_another_session_is_one_call_and_adds_up_once() {
-        // R14: a copy is one call, in the session of its event, so its figures
+        // A copy is one call, in the session of its event, so its figures
         // are counted once and the runs are those of the call alone.
         let stored = [
             FactSpec::event("r1").session("sa").tokens(4, 3, 2, 1),

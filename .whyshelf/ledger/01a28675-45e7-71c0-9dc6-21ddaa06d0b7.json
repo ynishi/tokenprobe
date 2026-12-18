@@ -1,0 +1,102 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162198,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2fd7d0854181c4340140efbebc3f40c5a9b9fff1",
+      "hash": "sha256:e9934b4fe0dc6ed9e392b28dd2c7956a7ed5fc74814a27bec2dc677e6cdbb3fa",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa293e0a5b5"
+    },
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28675-45e7-71c0-9dc6-21ddaa06d0b7",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides the first bundle REQ-40 asks for, the prompt, by the ids a call carries, and how the ledger's format is raised by the first fact of a later kind. It amends ADR-64 (the hook also takes UserPromptSubmit) and ADR-85 (the marker is rewritten only to raise it; a later format is still refused). Reviewed against the code and the run with real sessions of the agent; just check passes.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:332b5205749cff03ae5d957b3d320cf3b3c1bfbfb0639da64d183016ae40eed9",
+  "seen_address": "dd15c5e25a849757334f61857f6e0d2b400e782d",
+  "subject": "01a2849f-57b5-7c3e-a9ff-de462d113382",
+  "v": 1,
+  "verb": "approve"
+}

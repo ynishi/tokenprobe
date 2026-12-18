@@ -108,7 +108,22 @@
 //! - The values of a call are made once, by `CallValues::of` (`output/call.rs`),
 //!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
 //!   parts, so the two documents write the same bytes for the same call. A line
-//!   lists no member of a call again.
+//!   lists no member of a call again. Its `work` is the place the core's
+//!   `PlaceFacts::place_of` says, the one `report --by work` sums, named by
+//!   `wire_names::{work_part, outside_work, run_stop, outside_prompt}`.
+//! - The end line of `export` and of the sorted entries keeps `damaged_files`
+//!   for the files whose facts are not among the lines, and writes the files
+//!   of the whole ledger a place is decided from that could not be read apart,
+//!   in `place_damaged_files` (the prompt, stamp, record, placement and work
+//!   mark files): the calls of their prompts are among the lines.
+//! - `report --by prompt` writes what the core's [`tokenprobe::domain::prompt::Prompts`]
+//!   decided and the figures of the one `Prompts::split`: which prompt a call is
+//!   in, why a call is outside every prompt, and which prompts were submitted
+//!   with no call are the core's, and the output decides none of them. The words of the prompt axis (`seen`,
+//!   `not_seen`, the three reasons, `observed`, `not_observed`) are
+//!   `wire_names::{submitted, outside_prompt, seen_without_calls}`, written in
+//!   the JSON and in the text alike. The members `prompts` and `conventions` are
+//!   there only under `--by prompt`, so the output without it is as it was.
 //! - A time is written by one value, `Moment`, in every document: RFC 3339 in
 //!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
 //!   writes a `Moment` states the form with `TimeConvention`: a document of one
@@ -127,6 +142,8 @@ mod links;
 mod measure;
 mod outcomes;
 mod sorted;
+mod work;
+mod works;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -142,14 +159,18 @@ use tokenprobe::domain::kind::{CallKind, EventKind, KindLabel};
 use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
+use tokenprobe::domain::place::CallPlace;
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
+use tokenprobe::domain::prompt::{
+    OutsidePrompt, PromptGroup, PromptRef, PromptSlot, Prompts, SeenWithoutCalls, Submitted,
+};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe::domain::totals::{
-    ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
+    CallSplit, ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
-use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
 use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
@@ -165,8 +186,16 @@ pub(crate) use classes::{ClassesOutput, LabelOutput};
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
 pub(crate) use measure::MeasureOutput;
-pub(crate) use outcomes::OutcomesOutput;
+pub(crate) use outcomes::{ByWork, OutcomesOutput};
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
+pub(crate) use work::{
+    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSayOutput, WorkSection, WorkStatusOutput,
+    place_lines_text, tool_mark_text, tool_say_text, tool_status_text,
+};
+pub(crate) use works::{
+    CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkFacts, WorkLine, WorksDefinition,
+    WorksEnd, WorksHeader,
+};
 
 /// The version of every document that has not a version of its own: `classes`
 /// and `outcomes` are version 2, `links` is version 3, `correct` version 2 (each
@@ -218,16 +247,24 @@ pub(crate) struct DamagedFilesOutput {
 impl DamagedFilesOutput {
     /// What `damaged` holds.
     pub(crate) fn of(damaged: &Damaged) -> Self {
+        Self::of_files(damaged.files())
+    }
+
+    /// The files `files` gives, in its order: for files held in more than one
+    /// value, given as one sequence without being copied into one.
+    pub(crate) fn of_files<'a>(files: impl IntoIterator<Item = &'a DamagedFile>) -> Self {
+        let files: Vec<DamagedFileOutput> = files
+            .into_iter()
+            .map(|file| DamagedFileOutput {
+                path: file.location().to_owned(),
+                reason: file.reason().to_owned(),
+            })
+            .collect();
         Self {
-            count: damaged.count(),
-            files: damaged
-                .files()
-                .iter()
-                .map(|file| DamagedFileOutput {
-                    path: file.location().to_owned(),
-                    reason: file.reason().to_owned(),
-                })
-                .collect(),
+            // A count of files in memory fits a `u64`; the saturation only
+            // keeps the conversion total, as `Damaged::count` does.
+            count: u64::try_from(files.len()).unwrap_or(u64::MAX),
+            files,
         }
     }
 
@@ -349,11 +386,23 @@ pub(crate) struct ReportOutput {
     calls: u64,
     totals: Figures,
     runs: Vec<RunOutput>,
+    /// The calls bundled by prompt: only under `--by prompt`, where the text
+    /// writes it in place of the run blocks and the JSON writes it after `runs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompts: Option<PromptsOutput>,
+    /// The calls bundled by piece of work: only under `--by work`, where the
+    /// text writes it in place of the run blocks and the JSON after `runs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<WorkSection>,
     findings: FindingsOutput,
     without_prompt: u64,
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
     cost: CostOutput,
+    /// The form of the times the document writes: with `prompts`, which writes
+    /// the time of the first call of each prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conventions: Option<TimeConvention>,
 }
 
 /// The figures of a scope: the whole report, or one run. The three figures are
@@ -832,6 +881,8 @@ impl ReportOutput {
             calls: all_totals.calls(),
             totals: Figures::of(all)?,
             runs,
+            prompts: None,
+            work: None,
             findings: FindingsOutput::of(all_totals.tokens().findings()),
             without_prompt: all_totals.without_prompt(),
             unreadable_records: unreadable.records,
@@ -840,7 +891,44 @@ impl ReportOutput {
                 computed: ComputedStatus::of(&all.cost()),
                 notice: NOTICE,
             },
+            conventions: None,
         })
+    }
+
+    /// The output of `report --by prompt`: what [`ReportOutput::new`] gives for
+    /// the same calls, and the calls bundled by prompt. `split` is the totals of
+    /// the same calls put in the place `prompts` gives each (`Prompts::split`), and
+    /// `damaged_prompt_files` are the prompt files that could not be read, which
+    /// `unreadable` does not count.
+    pub(crate) fn by_prompt<'a>(
+        location: Location,
+        session: Option<&SessionId>,
+        totals: &Totals,
+        unreadable: Unreadable<'_>,
+        prompts: &'a Prompts<'_>,
+        split: &CallSplit<PromptSlot<'a>>,
+        damaged_prompt_files: &Damaged,
+    ) -> Result<Self, TotalsError> {
+        let mut output = Self::new(location, session, totals, unreadable)?;
+        output.prompts = Some(PromptsOutput::of(prompts, split, damaged_prompt_files)?);
+        output.conventions = Some(TimeConvention::new());
+        Ok(output)
+    }
+
+    /// The output of `report --by work`: what [`ReportOutput::new`] gives for
+    /// the same calls, and the calls bundled by piece of work, which `section`
+    /// holds.
+    pub(crate) fn by_work(
+        location: Location,
+        session: Option<&SessionId>,
+        totals: &Totals,
+        unreadable: Unreadable<'_>,
+        section: WorkSection,
+    ) -> Result<Self, TotalsError> {
+        let mut output = Self::new(location, session, totals, unreadable)?;
+        output.work = Some(section);
+        output.conventions = Some(TimeConvention::new());
+        Ok(output)
     }
 
     /// The output as plain text, one labelled line each, without a final line
@@ -877,15 +965,23 @@ impl ReportOutput {
         ));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
         self.damaged_files.lines(&mut lines);
-        for run in &self.runs {
-            lines.push(format!("run: {} (session {})", run.run.text(), run.session));
-            lines.push(format!("  calls: {}", run.calls));
-            figure_lines(&mut lines, &run.figures, "  ");
-            let findings = run.findings.nonzero();
-            if !findings.is_empty() {
-                lines.push("  findings:".to_owned());
-                for (label, number) in findings {
-                    lines.push(format!("    {label}: {number}"));
+        match (&self.prompts, &self.work) {
+            // The prompts, or the work, take the place of the run blocks; the
+            // JSON keeps both.
+            (Some(prompts), _) => prompts.lines(&mut lines),
+            (None, Some(work)) => work.lines(&mut lines),
+            (None, None) => {
+                for run in &self.runs {
+                    lines.push(format!("run: {} (session {})", run.run.text(), run.session));
+                    lines.push(format!("  calls: {}", run.calls));
+                    figure_lines(&mut lines, &run.figures, "  ");
+                    let findings = run.findings.nonzero();
+                    if !findings.is_empty() {
+                        lines.push("  findings:".to_owned());
+                        for (label, number) in findings {
+                            lines.push(format!("    {label}: {number}"));
+                        }
+                    }
                 }
             }
         }
@@ -951,6 +1047,278 @@ fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
     });
     if let Some(computed) = &figures.computed_cost {
         lines.push(computed.line(indent));
+    }
+}
+
+// ---- report --by prompt -------------------------------------------------------
+
+/// The calls of `report --by prompt` bundled by the prompt they answered: what
+/// the core's [`Prompts`] decided of each call, and the figures of the one
+/// [`Prompts::split`]. Nothing here places a call or counts one: the output writes
+/// what the core gave, with the words of `wire_names`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PromptsOutput {
+    submissions: SubmissionsOutput,
+    damaged_files: DamagedFilesOutput,
+    groups: Vec<GroupOutput>,
+    outside: OutsideOutput,
+    seen_without_calls: SeenWithoutCallsOutput,
+}
+
+/// How many readable prompt submissions the ledger holds for the range.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SubmissionsOutput {
+    in_range: u64,
+}
+
+/// A prompt that has a call in range: its name, whether its submission was seen,
+/// the time of its first call (to order and to show: it places no call), its
+/// calls and their figures.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct GroupOutput {
+    session: String,
+    prompt: String,
+    submission: SubmissionName,
+    first_call_at: Option<Moment>,
+    calls: u64,
+    #[serde(flatten)]
+    figures: Figures,
+    findings: FindingsOutput,
+}
+
+/// Whether the submission of a prompt was seen, written as the name
+/// `wire_names::submitted` gives it.
+#[derive(Debug, PartialEq, Eq)]
+struct SubmissionName(Submitted);
+
+impl Serialize for SubmissionName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(wire_names::submitted(self.0))
+    }
+}
+
+/// The calls that carry no prompt id: how many for each reason, and one set of
+/// figures for all of them.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct OutsideOutput {
+    reasons: ReasonsOutput,
+    calls: u64,
+    #[serde(flatten)]
+    figures: Figures,
+    findings: FindingsOutput,
+}
+
+/// How many calls are outside every prompt for each reason: one member for each
+/// reason the core counted, 0 included, named by `wire_names::outside_prompt`.
+#[derive(Debug, PartialEq, Eq)]
+struct ReasonsOutput(Vec<(OutsidePrompt, u64)>);
+
+impl Serialize for ReasonsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (reason, number) in &self.0 {
+            map.serialize_entry(wire_names::outside_prompt(*reason), number)?;
+        }
+        map.end()
+    }
+}
+
+impl ReasonsOutput {
+    /// The reasons with their counts, as the text says them: `reason count`,
+    /// joined by a comma.
+    fn words(&self) -> String {
+        let mut counts = Vec::new();
+        for (reason, number) in &self.0 {
+            let name = wire_names::outside_prompt(*reason);
+            counts.push(format!("{name} {number}"));
+        }
+        counts.join(", ")
+    }
+}
+
+/// A prompt as a pair of ids: the name of one that was submitted and has no call.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PromptName {
+    session: String,
+    prompt: String,
+}
+
+impl PromptName {
+    fn of(prompt: &PromptRef) -> Self {
+        Self {
+            session: prompt.session().as_str().to_owned(),
+            prompt: prompt.prompt().as_str().to_owned(),
+        }
+    }
+}
+
+/// The prompts submitted with no call in the ledger, or that this is not
+/// observed: the core's value, written as `{state, damaged_files, prompts}`, with
+/// `prompts` null when the state is not observed.
+#[derive(Debug, PartialEq, Eq)]
+struct SeenWithoutCallsOutput(SeenWithoutCalls);
+
+impl Serialize for SeenWithoutCallsOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("state", wire_names::seen_without_calls(&self.0))?;
+        match &self.0 {
+            SeenWithoutCalls::NotObserved { damaged_files } => {
+                map.serialize_entry("damaged_files", damaged_files)?;
+                map.serialize_entry("prompts", &())?;
+            }
+            SeenWithoutCalls::Observed {
+                prompts,
+                damaged_files,
+            } => {
+                map.serialize_entry("damaged_files", damaged_files)?;
+                let named: Vec<PromptName> = prompts.iter().map(PromptName::of).collect();
+                map.serialize_entry("prompts", &named)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// `1 prompt`, `2 prompts`.
+fn prompts_phrase(number: usize) -> String {
+    if number == 1 {
+        "1 prompt".to_owned()
+    } else {
+        format!("{number} prompts")
+    }
+}
+
+impl PromptsOutput {
+    /// What `prompts` and `split` say, with the prompt files that could not be
+    /// read. `split` must be of the calls `prompts` was made from.
+    fn of<'a>(
+        prompts: &'a Prompts<'_>,
+        split: &CallSplit<PromptSlot<'a>>,
+        damaged_prompt_files: &Damaged,
+    ) -> Result<Self, TotalsError> {
+        let mut groups = Vec::new();
+        for group in prompts.groups() {
+            let view = split.part(PromptSlot::In(group.prompt()));
+            groups.push(GroupOutput::of(group, view)?);
+        }
+        let outside = split.part(PromptSlot::Outside);
+        let outside_totals = outside.totals();
+        let reasons = prompts
+            .outside()
+            .iter()
+            .map(|(reason, number)| (*reason, *number))
+            .collect();
+        Ok(Self {
+            submissions: SubmissionsOutput {
+                in_range: prompts.submissions_in_range(),
+            },
+            damaged_files: DamagedFilesOutput::of(damaged_prompt_files),
+            groups,
+            outside: OutsideOutput {
+                reasons: ReasonsOutput(reasons),
+                calls: outside_totals.calls(),
+                figures: Figures::of(outside)?,
+                findings: FindingsOutput::of(outside_totals.tokens().findings()),
+            },
+            seen_without_calls: SeenWithoutCallsOutput(prompts.seen_without_calls().clone()),
+        })
+    }
+
+    /// The lines of the prompts section of the text, after the heading's lines:
+    /// the submissions, each prompt with a call, the calls outside and the
+    /// prompts submitted with no call.
+    fn lines(&self, lines: &mut Vec<String>) {
+        lines.push(format!(
+            "prompt submissions: {} in range; damaged prompt files: {}, of the whole ledger",
+            self.submissions.in_range, self.damaged_files.count
+        ));
+        for file in &self.damaged_files.files {
+            lines.push(format!("  {}: {}", file.path, file.reason));
+        }
+        lines.push(format!(
+            "by prompt: {} with calls",
+            prompts_phrase(self.groups.len())
+        ));
+        for group in &self.groups {
+            let first = match group.first_call_at {
+                Some(at) => at.to_string(),
+                None => "no call carries a time".to_owned(),
+            };
+            lines.push(format!(
+                "prompt {} (session {})  submission: {}  first call: {first}",
+                group.prompt,
+                group.session,
+                wire_names::submitted(group.submission.0)
+            ));
+            lines.push(format!("  calls: {}", group.calls));
+            figure_lines(lines, &group.figures, "  ");
+            findings_lines(lines, &group.findings);
+        }
+        lines.push(format!(
+            "outside any prompt: {}",
+            self.outside.reasons.words()
+        ));
+        lines.push(format!("  calls: {}", self.outside.calls));
+        figure_lines(lines, &self.outside.figures, "  ");
+        findings_lines(lines, &self.outside.findings);
+        let state = wire_names::seen_without_calls(&self.seen_without_calls.0);
+        match &self.seen_without_calls.0 {
+            SeenWithoutCalls::NotObserved { damaged_files } => {
+                lines.push(format!(
+                    "submitted with no call in the ledger: {state}, no prompt submission in range \
+                     (damaged prompt files: {damaged_files})"
+                ));
+            }
+            SeenWithoutCalls::Observed {
+                prompts,
+                damaged_files,
+            } => {
+                let seen = prompts.len();
+                lines.push(format!(
+                    "submitted with no call in the ledger: {state}, {seen} of the submissions seen \
+                     (damaged prompt files: {damaged_files})"
+                ));
+                for named in prompts {
+                    let PromptName { session, prompt } = PromptName::of(named);
+                    lines.push(format!("  prompt {prompt} (session {session})"));
+                }
+            }
+        }
+    }
+}
+
+impl GroupOutput {
+    /// The prompt `group` with the figures `view` holds of its calls.
+    fn of(group: &PromptGroup, view: ScopeView<'_>) -> Result<Self, TotalsError> {
+        let totals = view.totals();
+        Ok(Self {
+            session: group.prompt().session().as_str().to_owned(),
+            prompt: group.prompt().prompt().as_str().to_owned(),
+            submission: SubmissionName(group.submitted()),
+            first_call_at: group.first_call_at().map(Moment::of),
+            calls: totals.calls(),
+            figures: Figures::of(view)?,
+            findings: FindingsOutput::of(totals.tokens().findings()),
+        })
+    }
+}
+
+/// The findings of a block of the prompts section, under it and indented as the
+/// findings of a run are: nothing when none is not zero.
+fn findings_lines(lines: &mut Vec<String>, findings: &FindingsOutput) {
+    findings_lines_at(lines, findings, "  ");
+}
+
+/// The findings of a block, with the heading at `indent` and each kind two
+/// spaces further in: nothing when none is not zero.
+fn findings_lines_at(lines: &mut Vec<String>, findings: &FindingsOutput, indent: &str) {
+    let findings = findings.nonzero();
+    if !findings.is_empty() {
+        lines.push(format!("{indent}findings:"));
+        for (label, number) in findings {
+            lines.push(format!("{indent}  {label}: {number}"));
+        }
     }
 }
 
@@ -1582,15 +1950,25 @@ impl TimeConvention {
     }
 }
 
-/// What the tokens and the time of every call mean: the conventions an export's
-/// header states, and the sorted entries' header states as well (flattened into
-/// theirs). The name `input` and its sentence are written here; the `time`
-/// member is [`TimeConvention`]'s.
+/// What the `work` of every call's line says: its part is the part of
+/// `report --by work` the call is summed in.
+const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work";
+
+/// What the `placed` of every call's line says: the route the call was placed
+/// through (ADR-109). The sentence holds no "path": the headers write no path.
+const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null";
+
+/// What the tokens, the time and the work of every call mean: the conventions
+/// an export's header states, and the sorted entries' header states as well
+/// (flattened into theirs). The names `input`, `work` and `placed` and their
+/// sentences are written here; the `time` member is [`TimeConvention`]'s.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Conventions {
     input: &'static str,
     #[serde(flatten)]
     times: TimeConvention,
+    work: &'static str,
+    placed: &'static str,
 }
 
 impl Conventions {
@@ -1599,6 +1977,8 @@ impl Conventions {
         Self {
             input: INPUT_CONVENTION,
             times: TimeConvention::new(),
+            work: WORK_CONVENTION,
+            placed: PLACED_CONVENTION,
         }
     }
 }
@@ -1794,9 +2174,15 @@ impl ExportCall {
     /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
     /// written as RFC 3339 in UTC, the form the header's `conventions.time`
     /// states and the text the sorted entries write for the same call
-    /// (`time_observed`); every nanosecond of it is in the fraction.
-    pub(crate) fn of(call: &Call, cost: &CallCost<'_>) -> Result<Self, TotalsError> {
-        Ok(Self::assemble(CallValues::of(call, cost)?))
+    /// (`time_observed`); every nanosecond of it is in the fraction. `place` is
+    /// the call's place on the axis of work and the path to it, which the
+    /// core's `PlaceFacts::place_of` says.
+    pub(crate) fn of(
+        call: &Call,
+        cost: &CallCost<'_>,
+        place: &CallPlace<'_>,
+    ) -> Result<Self, TotalsError> {
+        Ok(Self::assemble(CallValues::of(call, cost, place)?))
     }
 
     /// The line of an export holding `values`: the one place the parts go into
@@ -1827,16 +2213,24 @@ pub(crate) struct ExportEnd {
     kind: &'static str,
     calls: u64,
     damaged_files: DamagedFilesOutput,
+    place_damaged_files: DamagedFilesOutput,
 }
 
 impl ExportEnd {
     /// The end of an export of `calls` calls, read with `damaged` files that
-    /// could not be read: their facts are not among the calls.
-    pub(crate) fn new(calls: u64, damaged: &Damaged) -> Self {
+    /// could not be read: their facts are not among the calls. `place_damaged`
+    /// is the files of the whole ledger a place is decided from that could not
+    /// be read (the core's `PlaceFacts::damaged`: the prompt and stamp files,
+    /// the records of tool calls and runs, the work placements and the work
+    /// marks, ADR-112): the calls of their prompts are among the lines. Those of a prompt whose stamp file is one
+    /// are outside any work; a prompt file that is one changes only a prompt
+    /// with no readable stamp, from `stamp_missing` to `submission_not_seen`.
+    pub(crate) fn new(calls: u64, damaged: &Damaged, place_damaged: &Damaged) -> Self {
         Self {
             kind: END_KIND,
             calls,
             damaged_files: DamagedFilesOutput::of(damaged),
+            place_damaged_files: DamagedFilesOutput::of(place_damaged),
         }
     }
 }
@@ -1957,11 +2351,24 @@ struct Variable {
     value: String,
 }
 
+/// How the server of `mcp` is registered with the agent (ADR-112): the
+/// fragment of a file of servers, and the command of the agent that adds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpServerSettings {
+    /// `{"mcpServers":{"tokenprobe":{"command":…,"args":["mcp"]}}}`.
+    pub(crate) settings: serde_json::Value,
+    /// The command of the agent that registers the same server, as shell.
+    pub(crate) add_command: String,
+}
+
 /// The result of `setup --print`.
 ///
 /// `hook_settings` is the fragment of a settings file that names the hooks, and
-/// `remove_hooks` says how to take them out again; what is under `command` and
-/// `settings_text` is how the text says them, and is not part of the document.
+/// `remove_hooks` says how to take them out again; `mcp_servers` is the
+/// fragment that registers the server of `mcp`, and `mcp_add` the command that
+/// does the same. What is under `command`, `settings_text` and
+/// `mcp_servers_text` is how the text says them, and is not part of the
+/// document.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct SetupOutput {
     v: u8,
@@ -1971,10 +2378,14 @@ pub(crate) struct SetupOutput {
     notice: &'static str,
     hook_settings: HookSettings,
     remove_hooks: String,
+    mcp_servers: serde_json::Value,
+    mcp_add: String,
     #[serde(skip)]
     command: String,
     #[serde(skip)]
     settings_text: String,
+    #[serde(skip)]
+    mcp_servers_text: String,
 }
 
 impl SetupOutput {
@@ -1988,7 +2399,10 @@ impl SetupOutput {
         variables: Vec<(&'static str, String)>,
         hook_settings: HookSettings,
         command: String,
+        mcp: McpServerSettings,
     ) -> Result<Self, CliError> {
+        let mcp_servers_text =
+            serde_json::to_string_pretty(&mcp.settings).map_err(CliError::Json)?;
         let export = variables
             .iter()
             .map(|(name, value)| format!("export {name}={value}"))
@@ -2014,8 +2428,11 @@ impl SetupOutput {
             notice: SETUP_NOTICE,
             hook_settings,
             remove_hooks,
+            mcp_servers: mcp.settings,
+            mcp_add: mcp.add_command,
             command,
             settings_text,
+            mcp_servers_text,
         })
     }
 
@@ -2035,17 +2452,32 @@ impl SetupOutput {
         lines.push("# To undo it, run these in the same shell:".to_owned());
         lines.extend(self.unset.iter().cloned());
         lines.push(format!(
-            "# To let `{command}` see the commits of Bash calls, merge this into a Claude Code \
-settings file: under \"hooks\", add each event's entry to the list of that event, beside the \
-entries already there."
+            "# To let `{command}` see the commits of Bash calls and keep the ids of each prompt \
+submitted and of the prompt each call of Bash, Agent, SendMessage and tokenprobe's tools was made \
+in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list \
+of that event, beside the entries already there."
         ));
         lines.push(self.settings_text.clone());
         lines.push(format!("# {}", self.remove_hooks));
+        lines.push(
+            "# To let an agent mark work inside the prompt it is working in, register the server \
+of `tokenprobe mcp` under the name `tokenprobe`, as a server of its own and not inside a plugin, \
+so that its tools have the names the hooks above match: merge this into the `.mcp.json` of a \
+project, beside the servers already there, or run the command after it."
+                .to_owned(),
+        );
+        lines.push(self.mcp_servers_text.clone());
+        lines.push(self.mcp_add.clone());
         lines.push(format!(
             "# For another ledger than the default, make the command `{command} --ledger \
 <absolute path>`, with the option after `{HOOK}`, or set TOKENPROBE_LEDGER where Claude Code \
 starts."
         ));
+        lines.push(
+            "# When you change from an earlier tokenprobe: first replace every tokenprobe that \
+reads the ledger, then these settings, then import the transcripts again."
+                .to_owned(),
+        );
         lines.join("\n")
     }
 }
@@ -2057,7 +2489,10 @@ mod tests {
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
     use tokenprobe::domain::uncounted::DamagedFile;
+    use tokenprobe::domain::work::{CallWork, PlacedBy, WorkId};
     use tokenprobe::infra::claude_code::hook_settings;
+
+    use super::call::{PlacedOutput, WorkPlaceOutput};
 
     use super::*;
 
@@ -2183,11 +2618,14 @@ mod tests {
                     findings: findings(0, 1),
                 },
             ],
+            prompts: None,
+            work: None,
             findings: findings(1, 1),
             without_prompt: 1,
             unreadable_records: 0,
             damaged_files: no_damage(),
             cost: computed(),
+            conventions: None,
         }
     }
 
@@ -2221,11 +2659,14 @@ mod tests {
                 computed_cost: None,
             },
             runs: Vec::new(),
+            prompts: None,
+            work: None,
             findings: findings(0, 0),
             without_prompt: 0,
             unreadable_records: 0,
             damaged_files: no_damage(),
             cost: computed(),
+            conventions: None,
         }
     }
 
@@ -3251,7 +3692,14 @@ open connections: cut short";
                     1_767_225_600_000_000_000,
                 ))),
             ),
-            prompt: CallPrompt::new(present("p1".to_owned())),
+            prompt: CallPrompt::new(
+                present("p1".to_owned()),
+                WorkPlaceOutput::of(CallWork::In {
+                    work: &WorkId::try_from("issue-151").expect("valid work id"),
+                    by: PlacedBy::Stamp,
+                }),
+                PlacedOutput::own_prompt("p1"),
+            ),
             presence: CallPresence::new(PresenceName(ObservedBy::Both)),
             measures: CallMeasures::new(
                 Observed {
@@ -3280,7 +3728,11 @@ open connections: cut short";
                 agent_run("a1", Parent::Agent(agent("a0"))),
             ),
             origin: CallOrigin::new("example-model-large", missing(AbsentReason::NotCarried)),
-            prompt: CallPrompt::new(missing(AbsentReason::NotCarried)),
+            prompt: CallPrompt::new(
+                missing(AbsentReason::NotCarried),
+                WorkPlaceOutput::of(CallWork::NoPrompt(OutsidePrompt::TranscriptCarriedNone)),
+                PlacedOutput::no_prompt(),
+            ),
             presence: CallPresence::new(PresenceName(ObservedBy::TranscriptOnly)),
             measures: CallMeasures::new(
                 missing(AbsentReason::AmbiguousTranscript),
@@ -3294,31 +3746,37 @@ open connections: cut short";
 
     #[test]
     fn the_header_of_an_export_says_the_version_the_form_the_tokens_the_times_and_the_cost() {
+        let conventions = concat!(
+            r#""conventions":{"input":"excludes cache reads and cache writes","#,
+            r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work","#,
+            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"},"#,
+        );
         let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
         assert_eq!(
             serde_json::to_string(&without).expect("serializes"),
-            concat!(
+            [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"argument"},"session":null,"#,
-                r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
+                conventions,
                 r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
-            )
+            ]
+            .concat()
         );
         let table = price_table();
         let session = SessionId::try_from("s1").expect("valid session id");
         let with = ExportHeader::new(Source::Environment, Some(&session), &Pricing::Table(&table));
         assert_eq!(
             serde_json::to_string(&with).expect("serializes"),
-            concat!(
+            [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"environment"},"session":"s1","#,
-                r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"},"#,
+                conventions,
                 r#""cost":{"computed":{"state":"computed"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
-            )
+            ]
+            .concat()
         );
     }
 
@@ -3328,7 +3786,10 @@ open connections: cut short";
             r#"{"kind":"call","request_id":"req_ex01","session":"s1","run":{"kind":"main"},"#,
             r#""model":"example-model-small","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
-            r#""prompt":{"value":"p1","absent_reason":null},"presence":"both","#,
+            r#""prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
+            r#""presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
@@ -3349,7 +3810,10 @@ open connections: cut short";
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"agent","id":"a0"}},"#,
             r#""model":"example-model-large","#,
             r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
-            r#""prompt":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only","#,
+            r#""prompt":{"value":null,"absent_reason":"not_carried"},"#,
+            r#""work":{"part":"no_prompt","reason":"transcript_carried_none"},"#,
+            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
+            r#""presence":"transcript_only","#,
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
@@ -3414,9 +3878,28 @@ open connections: cut short";
 
     #[test]
     fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
+        use tokenprobe::domain::instruction::CallInstructions;
+        use tokenprobe::domain::place::PlaceFacts;
+        use tokenprobe::domain::placement::Placements;
+        use tokenprobe::domain::prompt::Submissions;
+        use tokenprobe::domain::tie::{RunStarts, ToolCallRecords};
+        use tokenprobe::domain::uncounted::Damaged;
+        use tokenprobe::domain::work::Stamps;
+        let facts = PlaceFacts::new(
+            Submissions::new(Vec::new()),
+            Stamps::new(Vec::new()),
+            ToolCallRecords::default(),
+            RunStarts::default(),
+            CallInstructions::default(),
+            Placements::default(),
+            tokenprobe::domain::place::ToolMarks::default(),
+            Damaged::default(),
+        );
         let line = |nanos| {
+            let call = a_call_at(nanos);
             serde_json::to_value(
-                ExportCall::of(&a_call_at(nanos), &CallCost::NotComputed).expect("a line"),
+                ExportCall::of(&call, &CallCost::NotComputed, &facts.place_of(&call))
+                    .expect("a line"),
             )
             .expect("serializes")
         };
@@ -3484,24 +3967,46 @@ open connections: cut short";
 
     #[test]
     fn the_end_of_an_export_counts_its_calls() {
+        let none = Damaged::default();
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(0, &Damaged::default())).expect("serializes"),
-            r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]}}"#
+            serde_json::to_string(&ExportEnd::new(0, &none, &none)).expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":0,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
         );
         assert_eq!(
-            serde_json::to_string(&ExportEnd::new(10_000, &Damaged::default()))
-                .expect("serializes"),
-            r#"{"kind":"end","calls":10000,"damaged_files":{"count":0,"files":[]}}"#
+            serde_json::to_string(&ExportEnd::new(10_000, &none, &none)).expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":10000,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
         );
         assert_eq!(
             serde_json::to_string(&ExportEnd::new(
                 3,
-                &damage(&[("facts/v1/ab/f.json", "cut short")])
+                &damage(&[("facts/v1/ab/f.json", "cut short")]),
+                &none,
             ))
             .expect("serializes"),
             concat!(
                 r#"{"kind":"end","calls":3,"damaged_files":{"count":1,"#,
-                r#""files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]}}"#
+                r#""files":[{"path":"facts/v1/ab/f.json","reason":"cut short"}]},"#,
+                r#""place_damaged_files":{"count":0,"files":[]}}"#
+            )
+        );
+        // A stamp file that cannot be read is apart from the facts' files.
+        assert_eq!(
+            serde_json::to_string(&ExportEnd::new(
+                3,
+                &none,
+                &damage(&[("stamps/v1/ab/s.json", "cut short")]),
+            ))
+            .expect("serializes"),
+            concat!(
+                r#"{"kind":"end","calls":3,"damaged_files":{"count":0,"files":[]},"#,
+                r#""place_damaged_files":{"count":1,"#,
+                r#""files":[{"path":"stamps/v1/ab/s.json","reason":"cut short"}]}}"#
             )
         );
     }
@@ -3512,11 +4017,41 @@ open connections: cut short";
             vec![("A", "1".to_owned()), ("B", "x/y".to_owned())],
             hook_settings("tokenprobe hook", 10),
             "tokenprobe hook".to_owned(),
+            McpServerSettings {
+                settings: serde_json::json!({"mcpServers": {"tokenprobe": {"command": "tokenprobe", "args": ["mcp"]}}}),
+                add_command: "claude mcp add --scope user tokenprobe -- tokenprobe mcp".to_owned(),
+            },
         )
         .expect("made");
+        // Before a tool call the hook also ties the tools that start a subagent
+        // and send it a message (ADR-109); after one, only Bash.
+        let before_entry = r#"[
+      {
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tokenprobe hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]"#;
         let entry = r#"[
       {
         "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tokenprobe hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]"#;
+        // The event of a prompt is of no tool: its entry has no matcher.
+        let prompt_entry = r#"[
+      {
         "hooks": [
           {
             "type": "command",
@@ -3535,19 +4070,36 @@ export B=x/y
 # To undo it, run these in the same shell:
 unset A
 unset B
-# To let `tokenprobe hook` see the commits of Bash calls, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
+# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent, SendMessage and tokenprobe's tools was made in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
 {{
   \"hooks\": {{
-    \"PreToolUse\": {entry},
+    \"PreToolUse\": {before_entry},
     \"PostToolUse\": {entry},
-    \"PostToolUseFailure\": {entry}
+    \"PostToolUseFailure\": {entry},
+    \"UserPromptSubmit\": {prompt_entry}
   }}
 }}
-# To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
-# For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts."
+# To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
+# To let an agent mark work inside the prompt it is working in, register the server of `tokenprobe mcp` under the name `tokenprobe`, as a server of its own and not inside a plugin, so that its tools have the names the hooks above match: merge this into the `.mcp.json` of a project, beside the servers already there, or run the command after it.
+{{
+  \"mcpServers\": {{
+    \"tokenprobe\": {{
+      \"args\": [
+        \"mcp\"
+      ],
+      \"command\": \"tokenprobe\"
+    }}
+  }}
+}}
+claude mcp add --scope user tokenprobe -- tokenprobe mcp
+# For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
+# When you change from an earlier tokenprobe: first replace every tokenprobe that reads the ledger, then these settings, then import the transcripts again."
         );
         assert_eq!(output.text(), expected);
+        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
+        let prompt_compact =
+            r#"[{"hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         assert_eq!(
             serde_json::to_string(&output).expect("serializes"),
             format!(
@@ -3555,10 +4107,14 @@ unset B
                     r#"{{"v":1,"variables":[{{"name":"A","value":"1"}},{{"name":"B","value":"x/y"}}],"#,
                     r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
                     r#""notice":"This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.","#,
-                    r#""hook_settings":{{"hooks":{{"PreToolUse":{compact},"PostToolUse":{compact},"PostToolUseFailure":{compact}}}}},"#,
-                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
+                    r#""hook_settings":{{"hooks":{{"PreToolUse":{before_compact},"PostToolUse":{compact},"PostToolUseFailure":{compact},"UserPromptSubmit":{prompt_compact}}}}},"#,
+                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.","#,
+                    r#""mcp_servers":{{"mcpServers":{{"tokenprobe":{{"args":["mcp"],"command":"tokenprobe"}}}}}},"#,
+                    r#""mcp_add":"claude mcp add --scope user tokenprobe -- tokenprobe mcp"}}"#,
                 ),
-                compact = compact
+                before_compact = before_compact,
+                compact = compact,
+                prompt_compact = prompt_compact
             )
         );
     }

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797586824720,
+  "expires": null,
+  "frame": [],
+  "id": "01a28886-2e63-70b6-835e-55c8d3f06afc",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: what a work placement changes of its open parts is said, and the listing of placements is added as part 8.",
+  "revision": "2854239dfb7fe2902a16a61108342e86fbc22098",
+  "seen": "sha256:19a8a2530f37a4d2beeb2fa680fcef52e201ef75d5b2ea0759295da3b665571f",
+  "seen_address": "e7db03ea3164c0c30b367c499b755d23c745dc9a",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}

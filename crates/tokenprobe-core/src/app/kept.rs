@@ -101,7 +101,9 @@ pub(crate) fn keep_once<T, E>(
 ) -> Result<KeepOutcome<T>, E> {
     match put {
         PutOutcome::Created => read_back().map(|record| KeepOutcome::of(Kept::New, record)),
-        PutOutcome::Exists(found) => {
+        // The stores of chains never answer `Disputed`; were one to, the domain
+        // still judges the record found, as for `Exists`.
+        PutOutcome::Exists(found) | PutOutcome::Disputed(found) => {
             same(&found)?;
             Ok(KeepOutcome::of(Kept::Already, found))
         }

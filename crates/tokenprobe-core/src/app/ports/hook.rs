@@ -9,9 +9,13 @@
 //!
 //! ```text
 //!   hook's reader ──> HookRead  Before(BeforeInput) | After(AfterInput)
+//!                               | Submitted(SubmissionInput)
 //!                               | NotTaken | Unreadable(UnreadableInput)
 //!
-//!   before ──open────────> Repositories   the repository of the directory, or none
+//!   before ──put_tie─────> ToolCallStore  keeps the tie of the tool call, once per key
+//!     │                                   (declared in `app::ports::tie`)
+//!     │    Bash only:
+//!     │    ──open────────> Repositories   the repository of the directory, or none
 //!     │    ──marks───────> Repository     the mark of every journal of HEAD
 //!     └    ──put_mark────> MarkStore      keeps the mark, once per key
 //!
@@ -23,6 +27,9 @@
 //!     └    ──put_sighting> SightingStore  keeps the sighting, once per identity
 //!
 //!   read_sightings ──sightings──> SightingStore   each first, with the later ones
+//!
+//!   submitted ──put_submission──> SubmissionStore  keeps the prompt's name, once
+//!                                                  (declared in `app::ports`)
 //! ```
 //!
 //! Invariants:
@@ -44,8 +51,14 @@
 //!   [`FactStore::put`](super::FactStore::put) does, and the use case compares
 //!   with [`HeadMark::compare`] and
 //!   [`SightingContent::compare`](crate::domain::link::sighting::SightingContent::compare).
-//! - A [`BeforeInput`] holds no agent id: a [`HeadMark`] has no run to keep it
-//!   in, and the run is named by the hook after the call.
+//! - The run and the prompt of a [`BeforeInput`] go to the tie of the tool call
+//!   only: a [`HeadMark`] has no run to keep them in, so a run that could not be
+//!   read ([`BeforeRun::Unreadable`]) costs the tie and not the mark. Only a
+//!   [`BeforeTool::Bash`] holds a directory a repository is opened for, so the
+//!   hook of another tool cannot open a repository. A
+//!   [`BeforeTool::WorkMark`] holds a directory too, which goes to
+//!   [`Worktrees::worktree_of`](crate::app::ports::work::Worktrees::worktree_of)
+//!   only (ADR-112).
 //!
 //! # Errors
 //!
@@ -65,10 +78,12 @@ use std::path::{Path, PathBuf};
 
 use crate::app::ports::{AdapterId, Found, PutOutcome, StoreError, UnreadableInput};
 use crate::domain::commit::{Candidate, ShortHash};
-use crate::domain::ids::{AgentId, SessionId, ToolCallId};
+use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use crate::domain::journal::{HeadMarks, JournalId, JournalsNow, Tail, TailQuestion};
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::observation::SeenPlace;
+use crate::domain::tie::{Addressee, CallWorktree, CarriedPrompt, MarkTool, TiedCall, ToolCallTie};
 
 /// The directory the hook ran in, as the agent gave it.
 ///
@@ -92,32 +107,153 @@ impl WorkingDir {
 /// What a reader made of one hook input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookRead {
-    /// The hook before a tool call (PreToolUse of Bash).
+    /// The hook before a tool call (PreToolUse of a tool whose calls are tied).
     Before(BeforeInput),
     /// The hook after it (PostToolUse or PostToolUseFailure of Bash).
     After(AfterInput),
+    /// The hook of a prompt submitted (UserPromptSubmit): the two ids that name
+    /// the prompt (ADR-101).
+    Submitted(SubmissionInput),
     /// Read, and not an input the intake takes: another event or another tool.
     NotTaken,
     /// Could not be read (ADR-42): digest, size and reason, never the bytes.
     Unreadable(UnreadableInput),
 }
 
+/// What the hook of a prompt submitted was given: the session and the id of the
+/// prompt, which name it together (TERM-2), and the directory it was submitted
+/// in, which is read to find its worktree and never kept (ADR-106). It has no
+/// field for the text of the prompt or any other member of the input (ADR-101).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionInput {
+    session: SessionId,
+    prompt: PromptId,
+    dir: Option<WorkingDir>,
+}
+
+impl SubmissionInput {
+    /// The input of the hook of the prompt `prompt` submitted in `session`, with
+    /// no directory.
+    pub fn new(session: SessionId, prompt: PromptId) -> Self {
+        Self {
+            session,
+            prompt,
+            dir: None,
+        }
+    }
+
+    /// The same input, submitted in `dir`.
+    #[must_use]
+    pub fn in_dir(mut self, dir: WorkingDir) -> Self {
+        self.dir = Some(dir);
+        self
+    }
+
+    /// The directory the prompt was submitted in, when the input carried one. It
+    /// is read to find the worktree and never kept (ADR-106).
+    pub fn dir(&self) -> Option<&WorkingDir> {
+        self.dir.as_ref()
+    }
+
+    /// The session the prompt was submitted in.
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// The id of the prompt.
+    pub fn prompt(&self) -> &PromptId {
+        &self.prompt
+    }
+}
+
 /// What the hook before a tool call was given: the session, the id of the tool
-/// call when the agent passed one, and the directory it ran in.
+/// call when the agent passed one, the run the agent id names, what the input
+/// said of the prompt, and the tool, with what each tool needs.
 ///
-/// It has no agent id: the mark it makes holds a key and the marks of the
-/// journals, and no run (ADR-61).
+/// The run and the prompt go to the tie of the tool call (ADR-109) and never
+/// to the mark: a [`HeadMark`] holds a key and the marks of the journals, and no
+/// run (ADR-61). So a run that could not be read costs the tie only, and the
+/// mark of a Bash call is taken all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeforeInput {
     session: SessionId,
     call: Option<ToolCallId>,
-    dir: WorkingDir,
+    run: BeforeRun,
+    prompt: CarriedPrompt,
+    tool: BeforeTool,
+}
+
+/// The run a hook before a tool call was made in, as the input's agent id tells
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeRun {
+    /// The agent id was an id (that agent's run) or was not there (the main
+    /// run).
+    Seen(SeenPlace),
+    /// The input held an agent id that is not an id: the run is not known. No
+    /// tie is kept, for a tie whose run is not known is not a fact (ADR-109);
+    /// the input is read all the same, as for a prompt id that is not an id.
+    Unreadable,
+}
+
+/// Why no tie is kept for a hook before a tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untied {
+    /// The input had no id of the tool call: the tie is named by it (ADR-61).
+    NoCallId,
+    /// The input's agent id is not an id: the run of the tie is not known.
+    RunUnreadable,
+}
+
+/// The tool of a hook before a tool call, and what the hook needs of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeTool {
+    /// The Bash tool: the hook reads the repositories under `dir` and writes the
+    /// head mark (ADR-61).
+    Bash {
+        /// The directory the hook ran in.
+        dir: WorkingDir,
+    },
+    /// The tool that starts a subagent: no repository is opened, no git is run.
+    SubagentStart,
+    /// The tool that sends a message to a running agent: no repository is
+    /// opened, no git is run.
+    SubagentMessage {
+        /// The agent the input names as the addressee.
+        to: Addressee,
+    },
+    /// One of tokenprobe's tools that mark work (ADR-112): the hook asks the
+    /// worktree of `dir` once, as for a prompt submitted, and keeps it on the
+    /// tie; no repository is opened and no head mark is taken.
+    WorkMark {
+        /// Which marking tool: start, continue or stop.
+        tool: MarkTool,
+        /// The directory the hook ran in, when the input carried one. It is read
+        /// to find the worktree and never kept.
+        dir: Option<WorkingDir>,
+    },
+    /// tokenprobe's tool that states work done or dropped (ADR-112): no
+    /// repository is opened, no git is run.
+    WorkSay,
 }
 
 impl BeforeInput {
-    /// The input of the hook before the call `call` of `session`, run in `dir`.
-    pub fn new(session: SessionId, call: Option<ToolCallId>, dir: WorkingDir) -> Self {
-        Self { session, call, dir }
+    /// The input of the hook before the call `call` of `session`, made in `run`,
+    /// with what the input said of the prompt, of `tool`.
+    pub fn new(
+        session: SessionId,
+        call: Option<ToolCallId>,
+        run: BeforeRun,
+        prompt: CarriedPrompt,
+        tool: BeforeTool,
+    ) -> Self {
+        Self {
+            session,
+            call,
+            run,
+            prompt,
+            tool,
+        }
     }
 
     /// The session of the call.
@@ -130,9 +266,70 @@ impl BeforeInput {
         self.call.as_ref()
     }
 
-    /// The directory the hook ran in.
-    pub fn dir(&self) -> &WorkingDir {
-        &self.dir
+    /// The run the call was made in, as the input's agent id tells it.
+    pub fn run(&self) -> &BeforeRun {
+        &self.run
+    }
+
+    /// What the input said of the prompt the call was made in.
+    pub fn prompt(&self) -> &CarriedPrompt {
+        &self.prompt
+    }
+
+    /// The tool, and what the hook needs of it.
+    pub fn tool(&self) -> &BeforeTool {
+        &self.tool
+    }
+
+    /// Why no record of the call would be kept, if none would: every record
+    /// before a call is named by the id of the tool call (ADR-61), and a tie
+    /// holds the run, so with a run that is not known none is kept either.
+    ///
+    /// # Errors
+    ///
+    /// [`Untied`]: the input had no id of the call, or its agent id is not an id.
+    pub fn untied(&self) -> Result<(), Untied> {
+        self.keyed().map(|_| ())
+    }
+
+    /// The key and the run of the tie, or why there is none.
+    fn keyed(&self) -> Result<(CallKey, &SeenPlace), Untied> {
+        let call = self.call.as_ref().ok_or(Untied::NoCallId)?;
+        let BeforeRun::Seen(run) = &self.run else {
+            return Err(Untied::RunUnreadable);
+        };
+        Ok((CallKey::new(self.session.clone(), call.clone()), run))
+    }
+
+    /// The tie of the call, or why there is none ([`BeforeInput::untied`]).
+    /// The input's tool is the tie's tool; for a marking tool of tokenprobe's,
+    /// `worktree_of` is asked the worktree of the input's directory, once, and
+    /// for no other tool and not when no tie is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Untied`]: the input had no id of the call, or its agent id is not an id.
+    pub fn tie(
+        &self,
+        worktree_of: impl FnOnce(Option<&WorkingDir>) -> CallWorktree,
+    ) -> Result<ToolCallTie, Untied> {
+        let (key, run) = self.keyed()?;
+        let tool = match &self.tool {
+            BeforeTool::Bash { .. } => TiedCall::Bash,
+            BeforeTool::SubagentStart => TiedCall::SubagentStart,
+            BeforeTool::SubagentMessage { to } => TiedCall::SubagentMessage { to: to.clone() },
+            BeforeTool::WorkMark { tool, dir } => TiedCall::WorkMark {
+                tool: *tool,
+                worktree: worktree_of(dir.as_ref()),
+            },
+            BeforeTool::WorkSay => TiedCall::WorkSay,
+        };
+        Ok(ToolCallTie::new(
+            key,
+            run.clone(),
+            tool,
+            self.prompt.clone(),
+        ))
     }
 }
 

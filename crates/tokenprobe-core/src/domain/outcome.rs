@@ -92,9 +92,9 @@ use std::collections::BTreeMap;
 use crate::domain::call::{Call, Calls};
 use crate::domain::commit::CommitHash;
 use crate::domain::ids::{SessionId, id_newtype};
-use crate::domain::link::correction::Corrections;
+use crate::domain::link::correction::{Corrections, KeptCorrection, MadeLink, Settles};
 use crate::domain::link::evidence::Strength;
-use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, LinkedRun};
+use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, Link, LinkedRun};
 use crate::domain::link::replacement::{Followed, Stop};
 use crate::domain::link_account::{LinkAccount, Linkage, UnlinkedRun};
 use crate::domain::nonempty::NonEmpty;
@@ -433,11 +433,31 @@ pub struct Shadowed {
     pub by: usize,
 }
 
+/// The unit a definition counts outcomes over (TERM-8; ADR-8, ADR-81,
+/// ADR-111): declared by a definition of format 2, and `run` for a definition
+/// of format 1. The rows are the same under both; only what the states of the
+/// commits are gathered into differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unit {
+    /// Each commit linked to a run, followed through its replacements, its
+    /// cost carried by its run.
+    Run,
+    /// Each piece of work, with the commits placed in it by the tool calls
+    /// that made them.
+    Work,
+}
+
+impl Unit {
+    /// Every unit, in the order of the type.
+    pub const ALL: [Unit; 2] = [Unit::Run, Unit::Work];
+}
+
 /// An outcome definition: what counts as which state, row by row (TERM-7,
 /// ADR-81).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     reference: DefinitionRef,
+    unit: Unit,
     estimates: EvidencePolicy,
     rules: NonEmpty<Rule>,
     otherwise: OutcomeState,
@@ -468,13 +488,15 @@ pub enum Answer {
 }
 
 impl Definition {
-    /// The definition of `rules` read in order, `otherwise` when none holds.
+    /// The definition of `rules` read in order, `otherwise` when none holds,
+    /// counted over `unit`.
     ///
     /// # Errors
     ///
     /// [`DefinitionError::NoRule`]: `rules` is empty.
     pub fn new(
         reference: DefinitionRef,
+        unit: Unit,
         estimates: EvidencePolicy,
         rules: Vec<Rule>,
         otherwise: OutcomeState,
@@ -482,6 +504,7 @@ impl Definition {
         let rules = NonEmpty::new(rules).ok_or(DefinitionError::NoRule)?;
         Ok(Self {
             reference,
+            unit,
             estimates,
             rules,
             otherwise,
@@ -491,6 +514,12 @@ impl Definition {
     /// What names it.
     pub fn reference(&self) -> &DefinitionRef {
         &self.reference
+    }
+
+    /// The unit it counts over: what a definition of format 2 declares, and
+    /// [`Unit::Run`] for one of format 1.
+    pub fn unit(&self) -> Unit {
+        self.unit
     }
 
     /// The one switch of estimates (ADR-11).
@@ -779,8 +808,19 @@ pub struct JudgedUnit {
     commit: CommitHash,
     run: LinkedRun,
     link: Strength,
+    made: UnitMade,
     followed: Followed,
     verdict: Verdict,
+}
+
+/// What made the link of a judged commit, as the settled commit said
+/// ([`MadeLink`]), kept with the unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnitMade {
+    /// The rule's link, from the sightings, with every claim it rests on.
+    Sightings(Link),
+    /// The correction that made the link.
+    Correction(KeptCorrection),
 }
 
 impl JudgedUnit {
@@ -799,6 +839,14 @@ impl JudgedUnit {
         self.link
     }
 
+    /// What made the link: the rule, with its claims, or a correction.
+    pub fn made(&self) -> MadeLink<'_> {
+        match &self.made {
+            UnitMade::Sightings(link) => MadeLink::Sightings(link),
+            UnitMade::Correction(by) => MadeLink::Correction { run: &self.run, by },
+        }
+    }
+
     /// Where its replacements led.
     pub fn followed(&self) -> &Followed {
         &self.followed
@@ -815,6 +863,8 @@ impl JudgedUnit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeAccount {
     definition: DefinitionRef,
+    /// The unit the definition declares (ADR-111).
+    unit: Unit,
     estimates: EvidencePolicy,
     judged_at: Timestamp,
     shadowed: Vec<Shadowed>,
@@ -952,14 +1002,23 @@ impl OutcomeAccount {
         )?;
         let mut units = Vec::new();
         for judged in account.commits() {
-            let Some((run, link)) = judged.settled().linked() else {
+            // The run and the strength are what `Settled::linked` gives; the
+            // link itself is kept so that the tool calls that made the commit
+            // can be read from its claims (ADR-111).
+            let Settles::Linked(made) = judged.settled().settles() else {
                 continue;
+            };
+            let run = made.run();
+            let kept = match made {
+                MadeLink::Sightings(link) => UnitMade::Sightings(link.clone()),
+                MadeLink::Correction { by, .. } => UnitMade::Correction(by.clone()),
             };
             let verdict = definition.judge(judged.followed(), &mut presence, &mut ask);
             units.push(JudgedUnit {
                 commit: judged.commit().clone(),
                 run: run.clone(),
-                link,
+                link: made.strength(),
+                made: kept,
                 followed: judged.followed().clone(),
                 verdict,
             });
@@ -1003,6 +1062,7 @@ impl OutcomeAccount {
         let runs = account.split(pricing, |run| part_in(&judged, run, &linkage).part())?;
         Ok(OutcomeAccount {
             definition: definition.reference().clone(),
+            unit: definition.unit(),
             estimates: definition.estimates(),
             judged_at,
             shadowed: definition.shadowed(),
@@ -1052,6 +1112,12 @@ impl OutcomeAccount {
     /// The switch of estimates everything was counted under.
     pub fn estimates(&self) -> EvidencePolicy {
         self.estimates
+    }
+
+    /// The unit the definition judged under declares (ADR-111): `run` for a
+    /// definition of format 1.
+    pub fn unit(&self) -> Unit {
+        self.unit
     }
 
     /// When the judgement was made (REQ-20).
@@ -1118,6 +1184,7 @@ mod tests {
     fn merged_pull_request(estimates: EvidencePolicy) -> Definition {
         Definition::new(
             reference("1"),
+            Unit::Run,
             estimates,
             vec![
                 Rule::new(Condition::Reverted(main_ref()), OutcomeState::Loss),
@@ -1390,6 +1457,7 @@ mod tests {
         let first = merged_pull_request(EvidencePolicy::RecordsOnly);
         let changed = Definition::new(
             reference("2"),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(open.clone(), OutcomeState::Loss)],
             OutcomeState::Unknown,
@@ -1413,6 +1481,7 @@ mod tests {
         let release = RefName::try_from("refs/tags/v1").expect("valid");
         let definition = Definition::new(
             reference("1"),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![
                 Rule::new(
@@ -1445,6 +1514,7 @@ mod tests {
         assert_eq!(
             Definition::new(
                 reference("1"),
+                Unit::Run,
                 EvidencePolicy::RecordsOnly,
                 vec![],
                 OutcomeState::Pending
@@ -1541,6 +1611,7 @@ mod tests {
     fn reachable_main() -> Definition {
         Definition::new(
             reference("1"),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 Condition::Reachable(RefTarget::Exact(main_ref())),
@@ -1920,6 +1991,7 @@ mod tests {
         .expect("one chain");
         let definition = Definition::new(
             reference("1"),
+            Unit::Run,
             EvidencePolicy::WithEstimates,
             vec![Rule::new(
                 Condition::Reachable(RefTarget::Exact(main_ref())),
@@ -1967,6 +2039,7 @@ mod tests {
         ] {
             let definition = Definition::new(
                 reference("1"),
+                Unit::Run,
                 estimates,
                 vec![Rule::new(
                     Condition::Reachable(RefTarget::Exact(main_ref())),
@@ -2009,6 +2082,7 @@ mod tests {
         ] {
             let definition = Definition::new(
                 reference("1"),
+                Unit::Run,
                 estimates,
                 vec![Rule::new(
                     Condition::Reachable(RefTarget::Exact(main_ref())),
@@ -2142,6 +2216,7 @@ mod tests {
     fn reachable_under(estimates: EvidencePolicy) -> Definition {
         Definition::new(
             reference("1"),
+            Unit::Run,
             estimates,
             vec![Rule::new(
                 Condition::Reachable(RefTarget::Exact(main_ref())),

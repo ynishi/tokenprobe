@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797573739941,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a44971df22d3fc023d4f627fcd06e6d73748ddfe",
+      "hash": "sha256:7ad64eaf4a2a9615b6d5fb8c82c94d4d41abfe1d63cefff6e2c3f0b55974394c",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "109"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28767-cc93-764b-954b-3f759332f369"
+    }
+  ],
+  "id": "01a287be-85f6-75d6-b4ae-7d3290d56b75",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The word ADR-109 decides.",
+  "revision": "80e89bdc3dd6946d2dae997a3a8864263ddc8817",
+  "seen": "sha256:91438cb53bf3a50095cf58f00cff9534e0bc294a001c2ee887059c3bf38a129a",
+  "seen_address": "3e699aca4f85a36913e45688db21431828741500",
+  "subject": "01a28767-d751-7692-972a-1500bca1e41f",
+  "v": 1,
+  "verb": "approve"
+}

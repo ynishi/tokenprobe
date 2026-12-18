@@ -63,6 +63,7 @@ pub mod prices;
 pub mod rfc3339;
 mod system_files;
 pub mod wire_names;
+pub mod work_tools;
 
 /// `"a"`, `"a" or "b"`, `"a", "b" or "c"`: the names in quotes, the last joined
 /// to the others by `last`. The words of a refusal that lists what a file may

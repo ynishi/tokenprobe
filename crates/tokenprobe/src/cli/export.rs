@@ -7,11 +7,17 @@
 //! Ledger::read_calls(scope) ─> ReadCalls { calls, damaged }
 //!
 //! --format json
+//!   Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs,
+//!                                        work placements; no marks, no
+//!                                        declarations)
 //!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
-//!       Pricing::price(call) ─> ExportCall::of                       │
-//!   ExportEnd (Calls::len, the damaged files)                       ─┘
+//!       Pricing::price(call), PlaceFacts::place_of(call)             │
+//!         ─> ExportCall::of                                          │
+//!   ExportEnd (Calls::len, the damaged files,                        │
+//!              the files a place is decided from not read)          ─┘
 //!   damaged files ─> a notice on standard error as well
+//!   files a place is decided from not read ─> a notice of their own
 //!
 //! --format otel-genai
 //!   otel_genai::export(&Calls, &Pricing) ─> GenAiExport ─┬─ lines() ─> out, a line each
@@ -32,6 +38,12 @@
 //!   puts the count in a notice.
 //! - The calls are written in the order of [`tokenprobe::domain::call::Calls::iter`],
 //!   and the last line of the `json` form holds `Calls::len`.
+//! - The `work` of a line of the `json` form is the place
+//!   [`tokenprobe::domain::place::PlaceFacts::place_of`] says, read from the
+//!   submissions, the stamps, the records of runs and the work placements of
+//!   the whole ledger, whatever `--session` says; the work marks and the work
+//!   declarations are not read. `otel-genai`
+//!   writes no work: it keeps the form OTLP gives it.
 //!
 //! What the lines promise a reader, the order and the last line included, is
 //! the "`export`" part of the crate doc.
@@ -39,7 +51,12 @@
 //! # Errors
 //!
 //! Those of `report` ([`super::error`]), `GenAi` for `otel-genai`, and `Write`:
-//! a line could not be written; look at where the standard output goes.
+//! a line could not be written; look at where the standard output goes. For
+//! `json`, `PlaceFacts` too: the calls of the whole ledger, the prompt
+//! submissions, the prompt stamps, the records of runs or the work placements
+//! could not be listed ([`tokenprobe::app::ports::StoreError`]).
+//! A file of them that cannot be read is not an error: it is named in the end
+//! line's `place_damaged_files` and in a notice.
 
 use std::io::Write;
 
@@ -72,21 +89,32 @@ pub(super) fn run(
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     let calls = read.calls();
+    // The submissions, the stamps, the records of runs and the work placements
+    // of the whole ledger: a call finds the stamp of the prompt its place
+    // reaches in its own session, and the placements that hold over it. The
+    // work marks and the work declarations are not read.
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
 
     write_line(out, &ExportHeader::new(from, session, pricing))?;
     for call in calls.iter() {
         let cost = priced(pricing, call)?;
-        write_line(out, &ExportCall::of(call, &cost)?)?;
+        write_line(out, &ExportCall::of(call, &cost, &facts.place_of(call))?)?;
     }
     // A count of calls in memory fits a `u64`; the saturation only keeps the
     // conversion total.
     let number = u64::try_from(calls.len()).unwrap_or(u64::MAX);
-    write_line(out, &ExportEnd::new(number, read.damaged()))?;
+    write_line(
+        out,
+        &ExportEnd::new(number, read.damaged(), facts.damaged()),
+    )?;
     out.flush().map_err(CliError::Write)?;
     let mut finished = Finished::done(String::new());
     finished
         .notices
         .extend(damaged_notice(read.damaged().count()));
+    finished
+        .notices
+        .extend(place_damaged_notice(facts.damaged().count()));
     Ok(finished)
 }
 
@@ -153,6 +181,41 @@ pub(super) fn damaged_notice(number: u64) -> Option<String> {
     }
 }
 
+/// The sentence that says how many files of the ledger a place is decided from
+/// could not be read (`place_damaged_files`: the prompt and stamp files, the
+/// files of the records a subagent's route reads (ADR-109), the work
+/// placement files (ADR-110) and the work mark files, since whether one of
+/// tokenprobe's tools made a mark cannot be read (ADR-112)), and what that
+/// does to the work of the calls;
+/// none when none is damaged. A call whose route needs a fact such a file held
+/// is written outside any work, under the reason of that fact: `stamp_missing`
+/// or `submission_not_seen` for a stamp, the reason of a record not seen for a
+/// record of a route, `placement_broken` for a placement. A prompt file that
+/// cannot be read changes only a prompt with no readable stamp (the core's
+/// `PlaceFacts::place_of_prompt` reads the stamp first). It is apart from
+/// [`damaged_notice`]: these calls are in the output. `classes --sorted` and
+/// `outcomes --sorted` say it the same way ([`super::sorted`]).
+pub(super) fn place_damaged_notice(number: u64) -> Option<String> {
+    match number {
+        0 => None,
+        1 => Some(
+            "1 file of the ledger a place is decided from could not be read: a call whose \
+             route needs what it held is written outside any work, under the reason of what \
+             is missing (stamp_missing or submission_not_seen for a stamp, a record not \
+             seen for a record of a route, placement_broken for a placement); \
+             report --by work names it"
+                .to_owned(),
+        ),
+        number => Some(format!(
+            "{number} files of the ledger a place is decided from could not be read: a call \
+             whose route needs what one of them held is written outside any work, under the \
+             reason of what is missing (stamp_missing or submission_not_seen for a stamp, a \
+             record not seen for a record of a route, placement_broken for a placement); \
+             report --by work names them"
+        )),
+    }
+}
+
 /// The sentence that says how many calls were not written as spans, and where
 /// they are.
 fn without_time_notice(number: u64) -> String {
@@ -177,6 +240,22 @@ pub(super) fn write_line<T: Serialize>(out: &mut dyn Write, line: &T) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notice_of_the_files_a_place_is_decided_from_is_its_own_and_none_for_none() {
+        assert_eq!(place_damaged_notice(0), None);
+        assert_eq!(
+            place_damaged_notice(2).as_deref(),
+            Some(
+                "2 files of the ledger a place is decided from could not be read: a call \
+                 whose route needs what one of them held is written outside any work, under \
+                 the reason of what is missing (stamp_missing or submission_not_seen for a \
+                 stamp, a record not seen for a record of a route, placement_broken for a \
+                 placement); report --by work names them"
+            )
+        );
+        assert_ne!(place_damaged_notice(1), damaged_notice(1));
+    }
 
     #[test]
     fn the_notice_says_how_many_calls_were_left_out_and_where_they_are() {

@@ -41,13 +41,17 @@
 use crate::app::calls::calls_of;
 use crate::app::classes::{ReadClassesError, observed};
 use crate::app::label::read_labels;
-use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge};
+use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge, refuse_session_under_work};
 use crate::app::ports::{KindSource, LabelStore, Scope, TraitReader};
 use crate::domain::classed::ClassedOutcomes;
 use crate::domain::classify::ClassRules;
+use crate::domain::link::links::KeptSightings;
 use crate::domain::outcome::Definition;
+use crate::domain::place::PlaceFacts;
 use crate::domain::price::Pricing;
+use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
+use crate::domain::work_outcome::WorkOutcomes;
 
 /// Why the outcomes and the classes could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -75,11 +79,31 @@ pub struct ClassedPorts<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadClassedOutcomes {
     classed: ClassedOutcomes,
+    /// Every commit sighting of the ledger, read once for the account: what
+    /// [`ReadClassedOutcomes::work`] tells `no_link` from `not_observed` by.
+    sightings: KeptSightings,
     kind_sources: Vec<KindSource>,
     damaged: Damaged,
 }
 
 impl ReadClassedOutcomes {
+    /// What came of each piece of work (ADR-111), as
+    /// [`crate::app::outcomes::ReadOutcomes::work`] tells it, from the same
+    /// account the classes were put together with and the same sightings:
+    /// the core's one entrance to [`WorkOutcomes`] (`WorkOutcomes::of`)
+    /// alone works it out.
+    ///
+    /// # Errors
+    ///
+    /// [`TotalsError`]: the calls of the range cannot be summed.
+    pub fn work<'a>(
+        &'a self,
+        places: &'a PlaceFacts,
+        pricing: &Pricing<'_>,
+    ) -> Result<WorkOutcomes<'a>, TotalsError> {
+        WorkOutcomes::of(self.classed.outcomes(), places, &self.sightings, pricing)
+    }
+
     /// The outcomes of the range (each commit linked to a run judged, and the
     /// calls of the range split by the state of their run), the calls of the
     /// same range sorted under the rules, and the figures by kind and state.
@@ -110,6 +134,9 @@ pub fn classed_outcomes(
     rules: ClassRules,
     pricing: &Pricing<'_>,
 ) -> Result<ReadClassedOutcomes, ReadClassedError> {
+    // One session under the unit `work` is refused as `outcomes` refuses it,
+    // before anything is read (ADR-111).
+    refuse_session_under_work(scope, definition)?;
     let outcome_ports = &ports.outcomes;
     let observed = observed(outcome_ports.store, outcome_ports.differing, ports.traits)
         .map_err(ReadClassesError::from)?;
@@ -122,7 +149,7 @@ pub fn classed_outcomes(
     )
     .map_err(ReadClassesError::from)?
     .into_parts();
-    let (outcomes, mut damaged) = judge(
+    let (outcomes, sightings, mut damaged) = judge(
         outcome_ports,
         every_call,
         damaged,
@@ -130,13 +157,14 @@ pub fn classed_outcomes(
         definition,
         pricing,
     )?
-    .into_parts();
+    .into_judged();
     let (labels, damaged_labels) = read_labels(ports.labels).map_err(ReadClassesError::from)?;
     damaged.absorb(damaged_labels);
     let classed = ClassedOutcomes::of(outcomes, &observed.names, &labels, rules, pricing)
         .map_err(ReadClassesError::from)?;
     Ok(ReadClassedOutcomes {
         classed,
+        sightings,
         kind_sources,
         damaged,
     })
@@ -163,7 +191,7 @@ mod tests {
     use crate::domain::observation::{Parent, RunRef};
     use crate::domain::outcome::{
         Answer, Condition as OutcomeCondition, DefinitionDigest, DefinitionId, DefinitionRef,
-        DefinitionVersion, OutcomeState, Presence, RefName, RefTarget, Rule,
+        DefinitionVersion, OutcomeState, Presence, RefName, RefTarget, Rule, Unit,
     };
     use crate::domain::price::TableDate;
     use crate::domain::time::Timestamp;
@@ -183,7 +211,7 @@ mod tests {
         }
     }
 
-    fn definition() -> Definition {
+    fn definition(unit: Unit) -> Definition {
         Definition::new(
             DefinitionRef::new(
                 DefinitionId::try_from("t").expect("valid"),
@@ -191,6 +219,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[1; 32]),
             ),
+            unit,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 OutcomeCondition::Reachable(RefTarget::Exact(
@@ -255,15 +284,17 @@ mod tests {
         kinds: &FakeKinds,
         scope: &Scope,
     ) -> Result<ReadClassedOutcomes, ReadClassedError> {
-        read_over(store, &FakeDiffering::default(), kinds, scope)
+        read_over(store, &FakeDiffering::default(), kinds, scope, Unit::Run)
     }
 
-    /// As [`read_with`], with the records set apart in `differing`.
+    /// As [`read_with`], with the records set apart in `differing`, under a
+    /// definition of `unit`.
     fn read_over(
         store: &FakeStore,
         differing: &FakeDiffering,
         kinds: &FakeKinds,
         scope: &Scope,
+        unit: Unit,
     ) -> Result<ReadClassedOutcomes, ReadClassedError> {
         let named = FactSpec::event("r1").session("s1").run(agent_run());
         store.insert(named.observation(1), envelope());
@@ -287,7 +318,7 @@ mod tests {
             traits: &traits,
             labels: &FakeLabelStore::default(),
         };
-        classed_outcomes(&ports, scope, &definition(), rules(), &Pricing::NoTable)
+        classed_outcomes(&ports, scope, &definition(unit), rules(), &Pricing::NoTable)
     }
 
     fn kinds() -> FakeKinds {
@@ -302,7 +333,7 @@ mod tests {
         let kinds = kinds();
         let store = FakeStore::default();
         let differing = FakeDiffering::default();
-        let read = read_over(&store, &differing, &kinds, &Scope::All).expect("read");
+        let read = read_over(&store, &differing, &kinds, &Scope::All, Unit::Run).expect("read");
         // The observations and the records set apart are read once each.
         assert_eq!(store.reads(), 1);
         assert_eq!(differing.reads(), 1);
@@ -330,6 +361,28 @@ mod tests {
         // correction was given, so no commit was judged.
         assert_eq!(classed.states().figures().all().totals().calls(), 1);
         assert_eq!(classed.states().kinds().count(), 0);
+    }
+
+    #[test]
+    fn one_session_under_a_definition_of_unit_work_is_refused_before_anything_is_read() {
+        let store = FakeStore::default();
+        let differing = FakeDiffering::default();
+        let session = SessionId::try_from("s1").expect("valid");
+        let refused = read_over(
+            &store,
+            &differing,
+            &kinds(),
+            &Scope::Session(session),
+            Unit::Work,
+        );
+        assert!(matches!(
+            refused,
+            Err(ReadClassedError::Outcomes(
+                ReadOutcomesError::SessionUnderWorkUnit
+            ))
+        ));
+        assert_eq!(store.reads(), 0);
+        assert_eq!(differing.reads(), 0);
     }
 
     #[test]

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162296,
+  "expires": null,
+  "frame": [],
+  "id": "01a28675-4647-7430-9eff-1159af6156d2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: whether the ids are comparable outside the conditions observed. It says what it needs, who holds it and what is done if the answer is no.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:526a82d30de2e5329e116601e55182e4d99bb52dad290ceda7a4306a05968086",
+  "seen_address": "cfb1143eecfda8a964f6edfb4603d6dd0caeee9f",
+  "subject": "01a2849f-57b8-7c27-80d5-be5a7fa9c9cb",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797611077431,
+  "expires": null,
+  "frame": [
+    {
+      "address": "63d758b87115328a2d75dbc6d284b9105dcc1eac",
+      "hash": "sha256:29e133d8bfe5a25f010713412cfdbb79366450cd165d9965458b6bf05935daf0",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "106"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28653-999a-72e9-9684-88677a67d33c"
+    },
+    {
+      "address": "df03e6a385dcb1a40105e4a3e0bbebcaa15671cc",
+      "hash": "sha256:ed929c0c839eb166a488d1d49c98053b216ef537985fd843a49b92619b163b74",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "112"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28959-589d-76a6-a7bd-0be6d3101097"
+    }
+  ],
+  "id": "01a289f8-3f87-70cb-ad25-911afa84a644",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The meaning is kept; a mark of a tool reaches the prompt beside the stamp, which is never changed, as ADR-112 decides.",
+  "revision": "5db022d77c593c30e6114fcef808aec05a1c935a",
+  "seen": "sha256:9f6adbcdd76ff2f299a0a4f78b640fa207c1cb749ce701fa435aabcb0cb52a24",
+  "seen_address": "3eff85abf261c950d1fa20b9f3f57f0d6fcbf7a2",
+  "subject": "01a28653-999c-7c84-9d4a-036735628fd7",
+  "v": 1,
+  "verb": "approve"
+}

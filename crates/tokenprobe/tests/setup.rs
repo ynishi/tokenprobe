@@ -108,17 +108,31 @@ fn hook_command() -> String {
     }
 }
 
-/// The three events of a Bash call, each with the one entry that runs the command.
+/// The removal sentence names the four events, in the order the settings list them.
+const EVENTS: &str = "PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit";
+
+/// The four events: the one before a tool call, with the matcher of every tool
+/// whose calls are tied, the two after a Bash call, each with the matcher `Bash`,
+/// each with the one entry that runs the command, and `UserPromptSubmit`, which is
+/// of no tool and has the same entry without a matcher.
 fn expected_settings() -> Value {
     let entry = json!([{
         "matcher": "Bash",
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
+    let before_entry = json!([{
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
+        "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
+    }]);
+    let prompt_entry = json!([{
+        "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
+    }]);
     json!({
         "hooks": {
-            "PreToolUse": entry,
+            "PreToolUse": before_entry,
             "PostToolUse": entry,
-            "PostToolUseFailure": entry
+            "PostToolUseFailure": entry,
+            "UserPromptSubmit": prompt_entry
         }
     })
 }
@@ -136,10 +150,20 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         .iter()
         .position(|line| {
             line.starts_with(&format!(
-                "# To let `{command}` see the commits of Bash calls"
+                "# To let `{command}` see the commits of Bash calls and keep the ids of each \
+                 prompt submitted and of the prompt each call of Bash, Agent, SendMessage and \
+                 tokenprobe's tools was made in, merge this into"
             ))
         })
         .expect("the explanation of the settings");
+    // The order of a change from an earlier tokenprobe.
+    assert_eq!(
+        lines.last().copied(),
+        Some(
+            "# When you change from an earlier tokenprobe: first replace every tokenprobe \
+             that reads the ledger, then these settings, then import the transcripts again."
+        )
+    );
     let end = lines
         .iter()
         .position(|line| line.starts_with("# To remove them"))
@@ -153,9 +177,15 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         lines[end],
         format!(
             "# To remove them, delete from each of the lists of the events \
-             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             ({EVENTS}) under \"hooks\" the entry whose \
              command is `{command}`, and keep the others."
         )
+    );
+    // The event of a prompt is of no tool, so its entry has no matcher.
+    assert!(
+        settings["hooks"]["UserPromptSubmit"][0]
+            .get("matcher")
+            .is_none()
     );
     // The ledger is given after `hook`, and an absolute path.
     assert!(
@@ -250,7 +280,7 @@ fn the_json_is_one_document_with_the_same_content() {
         document["remove_hooks"],
         format!(
             "To remove them, delete from each of the lists of the events \
-             (PreToolUse, PostToolUse, PostToolUseFailure) under \"hooks\" the entry whose \
+             ({EVENTS}) under \"hooks\" the entry whose \
              command is `{}`, and keep the others.",
             hook_command()
         )

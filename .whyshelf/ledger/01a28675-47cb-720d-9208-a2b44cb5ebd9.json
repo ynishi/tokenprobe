@@ -1,0 +1,102 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162683,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2fd7d0854181c4340140efbebc3f40c5a9b9fff1",
+      "hash": "sha256:e9934b4fe0dc6ed9e392b28dd2c7956a7ed5fc74814a27bec2dc677e6cdbb3fa",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa293e0a5b5"
+    },
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "b23504b507651fbdb2b73317b4e1e9989f888549",
+      "hash": "sha256:4ea00fcda84449c83ae114aa47b22914b3e5c9d31ef7070eb2c9aa39be30e8c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "35"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac29f37b550"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28675-47cb-720d-9208-a2b44cb5ebd9",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides the piece of work REQ-40 asks for as the maintainer described it: a span received through an intake (a command, the hook, a variable), tied to calls by ids carried in between, never worked out from commits and times. It amends ADR-101 (the kinds of format 2) and ADR-64 (the hook reads the working directory of a prompt submitted and starts git once). Reviewed against the code and the run with real sessions of the agent; just check passes.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:29e133d8bfe5a25f010713412cfdbb79366450cd165d9965458b6bf05935daf0",
+  "seen_address": "63d758b87115328a2d75dbc6d284b9105dcc1eac",
+  "subject": "01a28653-999a-72e9-9684-88677a67d33c",
+  "v": 1,
+  "verb": "approve"
+}

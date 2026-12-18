@@ -95,6 +95,7 @@ pub(super) fn run(
         // `--json` changes nothing.
         return sorted::run_classes(
             out,
+            &ledger,
             &read,
             location.from,
             session.as_ref(),

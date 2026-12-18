@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162883,
+  "expires": null,
+  "frame": [
+    {
+      "address": "76934fb05cca1bc2f33f04e18c94320d9f4a7883",
+      "hash": "sha256:0a2fbfb6813e3ec2b5f9ef1e350434dbb5da8cff6b3126bfd87815ae0c450797",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "89"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27e66-854e-70bf-827f-4ab0948dcaad"
+    },
+    {
+      "address": "dd15c5e25a849757334f61857f6e0d2b400e782d",
+      "hash": "sha256:332b5205749cff03ae5d957b3d320cf3b3c1bfbfb0639da64d183016ae40eed9",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "101"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2849f-57b5-7c3e-a9ff-de462d113382"
+    }
+  ],
+  "id": "01a28675-4895-739f-bbe3-2857f1ba3df1",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The meaning is kept and the axis of prompts is added to it: a call with no prompt id, and the prompts with no call when no submission is in range, are not observed, as ADR-101 decides.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:cd86e6c8a4eddd1fcfb3b350bf34a3819c82360f77727d9533cb205ad6a73014",
+  "seen_address": "815b679a550a249d44036347e92e054504da389a",
+  "subject": "01a27e66-854e-70bf-827f-4ab2abf3e29c",
+  "v": 1,
+  "verb": "approve"
+}

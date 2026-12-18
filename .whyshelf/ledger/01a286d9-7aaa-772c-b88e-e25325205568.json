@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797558729295,
+  "expires": null,
+  "frame": [
+    {
+      "address": "639b07109bab6c6ee8d7a6d788fcd7f1ce9d65b0",
+      "hash": "sha256:e9174550efba9c3b45511319821e883822fc62d6fe2c6dff305b76c56656aefc",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "88"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27e66-854e-70bf-827f-4aaf877c279c"
+    },
+    {
+      "address": "508bd5f6b0d6e3a885f06f40c413cadad44a4a08",
+      "hash": "sha256:101587588e1adaeee3eeb6dc6d0d0f313fba6995d1e74e402cbc84a9c0edca62",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "91"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a27ff3-561f-7019-b456-5f646ac165b5"
+    },
+    {
+      "address": "400e28886c1a96f2e8ea30e448e1d75805ac78b1",
+      "hash": "sha256:f3cf18b1566079883475f676f046f6b716db864637ebd87f2c4326884d99ceca",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "108"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a286b5-d251-71ba-af5d-77590bbd9219"
+    }
+  ],
+  "id": "01a286d9-7aaa-772c-b88e-e25325205568",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The meaning is kept and the work of the call is added to it, as ADR-108 decides.",
+  "revision": "d99b32b7effb4ce603feeedeb5d0a1e30e0efdb0",
+  "seen": "sha256:a9eed89a84aea868dcdd03e116aba1ac78db655f889f3f53856f88d51e23652b",
+  "seen_address": "8502296cf654cdc75e510cddfbbd427980d9f63d",
+  "subject": "01a27e66-854e-70bf-827f-4ab1d5a9fd86",
+  "v": 1,
+  "verb": "approve"
+}

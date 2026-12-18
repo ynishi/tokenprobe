@@ -160,7 +160,7 @@ mod tests {
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::outcome::{
         Answer, Condition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
-        OutcomeState, Presence, RefName, RefTarget, Rule,
+        OutcomeState, Presence, RefName, RefTarget, Rule, Unit,
     };
     use crate::domain::price::TableDate;
     use crate::domain::reconcile::Ratio;
@@ -189,6 +189,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[1; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 Condition::Reachable(RefTarget::Exact(

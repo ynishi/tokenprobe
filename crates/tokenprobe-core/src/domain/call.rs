@@ -23,7 +23,8 @@
 //!                                    all equal -> that value
 //!                                    any differ -> Absent(AmbiguousTranscript)
 //!   session, run, model, time,  event observation if there is one,
-//!   prompt                      else the first transcript observation (ADR-51)
+//!   prompt                      else the first transcript observation (ADR-51 for the
+//!                               model and the time, ADR-101 records the rest)
 //!   kind                        the kind its event comes with, as
 //!                               CallKind::Event; CallKind::NoEvent without an
 //!                               event
@@ -97,7 +98,7 @@
 //!   copied, whether the session differs from the first record's is marked by
 //!   the order (the call is in disagreement either way, for its several records).
 //! - A finding's bearing is declared once, by [`FindingKind::bearing`]; where a
-//!   call stands follows from the bearings alone (R10, R11).
+//!   call stands follows from the bearings alone.
 //! - A call is in the range of one session, the session the call has
 //!   ([`Calls::of_session`]), whatever sessions its observations name.
 //! - A kind comes only with an event observation ([`Received`]): a transcript
@@ -222,7 +223,7 @@ impl SameResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bearing {
     /// The observations of the call disagree, or a value of the call is not
-    /// sure. A call with such a finding does not agree (R11).
+    /// sure. A call with such a finding does not agree.
     Disagreement,
     /// The call's values are sure; the finding tells something about where the
     /// call was seen. It does not count against the agreement.
@@ -482,7 +483,7 @@ impl Standing {
     }
 
     /// Whether both paths can be asked about a call in this standing, so that
-    /// it is in the denominator of the share of calls that agree (R13). A call
+    /// it is in the denominator of the share of calls that agree. A call
     /// outside the record is not: the record does not carry it.
     pub fn is_comparable(self) -> bool {
         match self {
@@ -657,7 +658,7 @@ pub struct Calls(Vec<Call>);
 /// An event observation comes with the kind its event says, which the caller
 /// reads with the function given to [`Received::new`]. A transcript observation
 /// comes with none, and the function is not called for it: there is no value
-/// that puts a kind on a transcript observation (R2).
+/// that puts a kind on a transcript observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Received(Arrival);
 
@@ -832,7 +833,7 @@ impl Calls {
 }
 
 /// Whether two facts are one response written in two records of a session: they
-/// differ in nothing but the session and the prompt (R6).
+/// differ in nothing but the session and the prompt.
 ///
 /// What differs is `Fact::compare`'s to say; this only reads its answer. The
 /// relation is an equivalence (it is equality of the fields it leaves out), so
@@ -848,7 +849,7 @@ fn is_copy(left: &Fact, right: &Fact) -> bool {
 }
 
 /// Whether two facts differ in `field`, as `Fact::compare` says: the one
-/// judgement of which fields differ (R4).
+/// judgement of which fields differ.
 fn differs_in(left: &Fact, right: &Fact, field: FactField) -> bool {
     match left.compare(right) {
         Comparison::Same => false,
@@ -877,7 +878,7 @@ fn call_fields_that_differ(source: &Fact, others: &[&Observation]) -> Vec<CallFi
 }
 
 /// The observations set apart for one call, with those that are the same as
-/// another of them taken once (R5), in the order of their ids.
+/// another of them taken once, in the order of their ids.
 ///
 /// Importing one record again sets apart another observation that is the same
 /// as the earlier one; it is no new difference.
@@ -896,7 +897,7 @@ fn distinct(mut set_apart: Vec<Observation>) -> Vec<Observation> {
 }
 
 /// The transcript observations of one call, stored and set apart, split into
-/// the classes of "one response" (R6).
+/// the classes of "one response".
 ///
 /// It is the one place that decides which of them are copies of each other, who
 /// the origin is, and which one stands for a class.
@@ -928,7 +929,7 @@ impl<'a> CopyClass<'a> {
 
     /// Whether two members name one session and are not the same: a session's
     /// record does not write one response with two prompts, and nothing says
-    /// which is right (R6a).
+    /// which is right.
     fn disagrees_within_a_session(&self) -> bool {
         self.members.iter().enumerate().any(|(position, left)| {
             self.members
@@ -941,8 +942,7 @@ impl<'a> CopyClass<'a> {
         })
     }
 
-    /// The member written in the event's session, where the response came from
-    /// (R7).
+    /// The member written in the event's session, where the response came from.
     fn origin(&self, event_session: &SessionId) -> Option<&'a Observation> {
         self.members
             .iter()
@@ -951,7 +951,7 @@ impl<'a> CopyClass<'a> {
     }
 
     /// The member that stands for the class: the origin, and without one the
-    /// stored observation (R7a). It never depends on the order of receipt.
+    /// stored observation. It never depends on the order of receipt.
     fn representative(&self, event_session: Option<&SessionId>) -> Option<&'a Observation> {
         event_session
             .and_then(|session| self.origin(session))
@@ -999,8 +999,8 @@ impl<'a> CopySet<'a> {
     }
 
     /// Whether a different observation was set apart that is not a copy: a
-    /// class with no stored observation (R9), or two different members in one
-    /// session (R6a).
+    /// class with no stored observation, or two different members in one
+    /// session.
     fn holds_a_difference(&self) -> bool {
         self.classes
             .iter()
@@ -1008,7 +1008,7 @@ impl<'a> CopySet<'a> {
     }
 
     /// The mark for a response written in several sessions, or `None` when no
-    /// class of stored observations spans more than one (R6a, R7).
+    /// class of stored observations spans more than one.
     ///
     /// The other sessions are those of the members besides `call_session`. The
     /// mark says which way the response was copied only when the call has an
@@ -1074,8 +1074,8 @@ fn build_call(
         .filter(|observation| observation.key().path() == SourcePath::Transcript)
         .collect();
     // What was set apart takes no part in the values of the call, in the
-    // number of its transcript observations or in whether they are ambiguous
-    // (R8a): it is read for copies and for differences only.
+    // number of its transcript observations or in whether they are ambiguous:
+    // it is read for copies and for differences only.
     let set_apart = distinct(set_apart);
     let (apart_events, apart_transcripts): (Vec<&Observation>, Vec<&Observation>) = set_apart
         .iter()
@@ -1153,7 +1153,7 @@ fn build_call(
         findings.push(Finding::SeveralTranscriptObservations(count));
     }
     // What the call's source is compared with: the event, and the one
-    // observation that stands for each class of transcript observations (R8).
+    // observation that stands for each class of transcript observations.
     // A copy that is not the representative is not compared: that it names
     // another session is the mark `Copied`, not a difference between paths.
     let compared: Vec<&Observation> = event
@@ -1175,7 +1175,7 @@ fn build_call(
         }
     }
     // A different event observation, or a different transcript observation that
-    // is not a copy of what the call rests on (R9, R6a). What the observations
+    // is not a copy of what the call rests on. What the observations
     // of a copy differ in is not a difference (ADR-56).
     let event_differs = event.is_some_and(|stored| {
         apart_events
@@ -1964,7 +1964,7 @@ mod tests {
 
     #[test]
     fn set_apart_observations_that_are_the_same_as_each_other_count_as_one() {
-        // R5: importing a record again sets apart one more observation that is
+        // Importing a record again sets apart one more observation that is
         // the same as the one set apart before, which is no new difference.
         let stored = [FactSpec::event("r1"), FactSpec::transcript("m1", "r1")];
         let different = FactSpec::event("r1").tokens(99, 5, 3, 2);
@@ -2028,7 +2028,7 @@ mod tests {
 
     #[test]
     fn a_response_that_differs_only_in_the_prompt_of_one_session_is_a_difference_received() {
-        // R6a: one session's record does not write one response with two
+        // One session's record does not write one response with two
         // prompts, and nothing says which is right (ADR-43).
         let call = only_call_with(
             &original(),
@@ -2056,7 +2056,7 @@ mod tests {
         ] {
             let call = only_call_with(&original(), &[different]);
             // The values of the set-apart observation, a model say, are not
-            // compared with the call's source (R8), and it is not a copy: it
+            // compared with the call's source, and it is not a copy: it
             // is a difference received and nothing else.
             assert_eq!(findings_of(&call), vec![Finding::DifferingReceived]);
             assert_eq!(call.standing(), Standing::Disagrees);
@@ -2170,7 +2170,7 @@ mod tests {
     fn a_response_set_apart_without_a_stored_copy_is_a_difference_and_does_not_depend_on_order() {
         // Two set-apart observations that are copies of each other but not of
         // the stored one: one class with no stored observation, a difference
-        // received (R9), whatever order they were received in.
+        // received, whatever order they were received in.
         let stored = [
             FactSpec::event("r1").session("sa"),
             FactSpec::transcript("m1", "r1").session("sa"),
@@ -2220,7 +2220,7 @@ mod tests {
 
     #[test]
     fn a_set_apart_observation_is_not_counted_among_the_several_or_chosen_for_the_tokens() {
-        // R8a: with no event, a copy and a different observation set apart do
+        // With no event, a copy and a different observation set apart do
         // not make the tokens ambiguous, nor add to the transcript count.
         let call = only_call_with(
             &[FactSpec::transcript("m1", "r1")
@@ -2417,8 +2417,9 @@ mod tests {
 
     #[test]
     fn a_finding_that_points_to_a_disagreement_decides_before_the_path_does() {
-        // Before the ordering of R11 a call seen by one path stood by its path
-        // even with a finding; now the finding decides first, so these calls
+        // Before a finding was read ahead of the path, a call seen by one
+        // path stood by its path even with a finding; now the finding decides
+        // first, so these calls
         // stand in disagreement and not as missing from a path.
         let event = only_call(&[FactSpec::event("r1").tokens(1, 1, 1, 2).split(1, 2)]);
         assert!(event.findings().has(FindingKind::SplitMismatch));

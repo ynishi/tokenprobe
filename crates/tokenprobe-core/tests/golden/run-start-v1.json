@@ -1,0 +1,1 @@
+{"v":1,"adapter":{"name":"claude-code-transcript","version":"1.0.0"},"session_id":"sess_01","agent_id":"agent_02","started_by":{"tool_call":{"id":"toolu_01","parent":{"kind":"agent","id":"agent_01"}}}}

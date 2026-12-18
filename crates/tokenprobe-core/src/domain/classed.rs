@@ -240,7 +240,7 @@ mod tests {
     use crate::domain::observation::RunRef;
     use crate::domain::outcome::{
         self, Answer, Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
-        Presence, RefName, RefTarget, Rule,
+        Presence, RefName, RefTarget, Rule, Unit,
     };
     use crate::domain::price::TableDate;
     use crate::domain::time::Timestamp;
@@ -283,6 +283,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[7; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 outcome::Condition::Reachable(RefTarget::Exact(

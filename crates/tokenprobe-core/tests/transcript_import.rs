@@ -11,15 +11,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use tokenprobe_core::app::import::{ImportError, ImportReport};
+use tokenprobe_core::app::ports::tie::InstructionStore;
 use tokenprobe_core::app::ports::{Scope, SourceError};
 use tokenprobe_core::domain::call::{Call, Calls, FindingKind};
-use tokenprobe_core::domain::ids::{AgentId, PromptId, SessionId};
+use tokenprobe_core::domain::ids::{AgentId, PromptId, RequestId, SessionId};
+use tokenprobe_core::domain::instruction::Answers;
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
 use tokenprobe_core::domain::observation::{Parent, Run, RunRef};
+use tokenprobe_core::domain::place::{InstructionStopWord, RunStop};
 use tokenprobe_core::domain::price::Pricing;
+use tokenprobe_core::domain::tie::Read;
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::domain::tokens::{CacheWriteSplit, TokenCounts};
 use tokenprobe_core::domain::totals::Totals;
+use tokenprobe_core::domain::work::CallWork;
+use tokenprobe_core::infra::fact_store::files::FileLedger;
 use tokenprobe_core::infra::ledger::{Ledger, open};
 
 /// The directory of the case `name` among the fixtures.
@@ -789,4 +795,104 @@ fn the_files_of_a_file_manager_in_a_directory_of_records_are_passed_over() {
     let report = ledger.import_transcripts(&source).expect("imported");
     assert_eq!(report.ingest().created(), 1);
     assert_eq!(report.unreadable(), 0);
+}
+
+const OPENING_SESSION: &str = "session-opening";
+
+/// A user line of the agent `a1` in the session `OPENING_SESSION`, with no
+/// parent: of the shape of an opening instruction.
+fn opening_line(uuid: &str) -> String {
+    json!({
+        "type": "user",
+        "uuid": uuid,
+        "parentUuid": null,
+        "sessionId": OPENING_SESSION,
+        "agentId": "a1",
+        "message": { "role": "user", "content": "the instruction" },
+    })
+    .to_string()
+}
+
+#[test]
+fn a_subagent_record_imported_while_written_and_again_with_a_second_opening_is_a_dispute() {
+    let source = fresh_dir("opening_source");
+    let subagents = source.join(OPENING_SESSION).join("subagents");
+    fs::create_dir_all(&subagents).expect("created");
+    fs::write(subagents.join("agent-a1.meta.json"), "{}").expect("written");
+    let record = subagents.join("agent-a1.jsonl");
+    let response = json!({
+        "type": "assistant",
+        "uuid": "a-1",
+        "parentUuid": "u-1",
+        "timestamp": "2026-12-02T06:00:01.000Z",
+        "sessionId": OPENING_SESSION,
+        "agentId": "a1",
+        "requestId": "req_opening1",
+        "message": {
+            "id": "msg_opening1",
+            "model": "model-a",
+            "role": "assistant",
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 2,
+                "cache_read_input_tokens": 3,
+                "cache_creation_input_tokens": 4,
+            },
+        },
+    })
+    .to_string();
+    // A second line of the shape of an opening is being written: it is not a
+    // line yet, so the file holds one opening.
+    let second = opening_line("u-2");
+    let cut = &second[..second.len() / 2];
+    fs::write(
+        &record,
+        format!("{}\n{response}\n{cut}", opening_line("u-1")),
+    )
+    .expect("written");
+
+    let dir = fresh_dir("opening_ledger");
+    let ledger = open(&dir).expect("opened");
+    let first = ledger.import_transcripts(&source).expect("imported");
+    assert_eq!(first.incomplete_lines(), 1);
+    let key = (
+        session(OPENING_SESSION),
+        agent("a1"),
+        RequestId::try_from("req_opening1").expect("valid"),
+    );
+    let instruction = || {
+        let found = FileLedger::open(&dir)
+            .expect("the ledger opens")
+            .call_instructions()
+            .expect("read");
+        match found.value().of(&key.0, &key.1, &key.2) {
+            Read::Kept(answers) => Ok(answers.clone()),
+            Read::Disputed => Err("disputed"),
+            Read::NotSeen => Err("not seen"),
+        }
+    };
+    assert_eq!(instruction(), Ok(Answers::Opening));
+
+    // The line is finished. The file now holds two lines of the shape of an
+    // opening, so the instruction read again is another one, kept apart as a
+    // dispute of the call: the reason of its line changes from the one the
+    // first import gave to `instruction_disputed`, and not to
+    // `instruction_opening_not_unique` (ADR-43: no record is chosen).
+    fs::write(
+        &record,
+        format!("{}\n{response}\n{second}\n", opening_line("u-1")),
+    )
+    .expect("written");
+    let again = ledger.import_transcripts(&source).expect("imported again");
+    assert_eq!(again.incomplete_lines(), 0);
+    assert_eq!(again.unreadable(), 0);
+    assert_eq!(instruction(), Err("disputed"));
+
+    let calls = calls_of(&ledger);
+    let call = call_of(&calls, "req_opening1");
+    let facts = ledger.place_facts().expect("read");
+    assert_eq!(
+        facts.place_of(call).work(),
+        CallWork::RunStopped(RunStop::Instruction(InstructionStopWord::Disputed))
+    );
 }

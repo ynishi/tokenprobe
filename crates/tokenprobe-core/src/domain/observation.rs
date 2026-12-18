@@ -242,6 +242,12 @@ impl Run {
     pub fn place(&self) -> &RunRef {
         &self.place
     }
+
+    /// The run as a hook would name it: its session and its place, its parent
+    /// not looked at (ADR-65).
+    pub fn seen(&self) -> SeenRun {
+        SeenRun::new(self.session.clone(), seen_place(&self.place))
+    }
 }
 
 /// The run a hook names: its session and its place, without a parent (ADR-65).
@@ -673,6 +679,26 @@ mod tests {
 
     fn differs(fields: &[FactField]) -> Comparison<FactField> {
         Comparison::of(fields.iter().copied().collect::<BTreeSet<_>>())
+    }
+
+    #[test]
+    fn a_run_is_seen_by_its_session_and_its_place_without_its_parent() {
+        let session = SessionId::try_from("s1").expect("valid");
+        let main = Run::new(session.clone(), RunRef::Main);
+        assert_eq!(main.seen(), SeenRun::new(session.clone(), SeenPlace::Main));
+        for parent in [Parent::Main, Parent::Agent(agent("p1"))] {
+            let run = Run::new(
+                session.clone(),
+                RunRef::Agent {
+                    id: agent("a1"),
+                    parent,
+                },
+            );
+            assert_eq!(
+                run.seen(),
+                SeenRun::new(session.clone(), SeenPlace::Agent(agent("a1")))
+            );
+        }
     }
 
     #[test]

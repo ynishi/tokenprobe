@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, Receipt, SightingOutcome};
+use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, Receipt, SightingOutcome, TieOutcome};
 use tokenprobe_core::app::ports::hook::{SightingRecord, SightingStore};
 use tokenprobe_core::domain::compare::Comparison;
 use tokenprobe_core::domain::link::sighting::{CallEnd, CallSpan, SightedCall};
@@ -167,6 +167,213 @@ fn files_under(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+// ---- a prompt submitted ----------------------------------------------------------
+//
+// No repository is read for a prompt submitted, so these tests make no repository
+// and need no git.
+
+const PROMPT_SESSION: &str = "session-prompt";
+/// The text of a prompt, and a path, which no file of the ledger may hold.
+const PROMPT_TEXT: &str = "marker-prompt-text-52c1";
+const PROMPT_TRANSCRIPT: &str = "/srv/tokenprobe-test/marker-prompt-transcript-8e07/session.jsonl";
+const PROMPT_DIRECTORY: &str = "/srv/tokenprobe-test/marker-prompt-directory-3b9a";
+
+/// A fresh ledger directory for the test `name`, and the ledger in it.
+fn prompt_ledger(name: &str) -> (PathBuf, Ledger) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("hook_intake_prompts")
+        .join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("the directory is created");
+    let ledger = open(&dir).expect("the ledger opens");
+    (dir, ledger)
+}
+
+/// An input of `UserPromptSubmit` for the prompt `prompt`, with members that are
+/// not read and hold what the ledger must not keep.
+fn prompt_input(prompt: &str) -> Value {
+    json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": PROMPT_SESSION,
+        "prompt_id": prompt,
+        "prompt": format!("write {PROMPT_TEXT}"),
+        "cwd": PROMPT_DIRECTORY,
+        "transcript_path": PROMPT_TRANSCRIPT,
+        "permission_mode": "default"
+    })
+}
+
+/// Takes `input` in, as the hook does.
+fn take_in(ledger: &Ledger, input: &Value) -> HookOutcome {
+    let bytes = input.to_string().into_bytes();
+    ledger
+        .hook(&mut bytes.as_slice())
+        .expect("the input is taken in")
+}
+
+/// Every file of the prompt submissions of the ledger in `dir`, in path order.
+fn submission_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let root = dir.join("prompts");
+    if root.exists() {
+        files_under(&root, &mut found);
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_prompt_submission_received_twice_keeps_one_file() {
+    let (dir, ledger) = prompt_ledger("received_twice");
+
+    let first = take_in(&ledger, &prompt_input("prompt-1"));
+    assert!(
+        matches!(
+            first,
+            HookOutcome::Submitted {
+                submission: Receipt::Stored,
+                stamp: Receipt::Stored,
+            }
+        ),
+        "{first:?}"
+    );
+    let files = submission_files(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let bytes = fs::read(&files[0]).expect("the file is read");
+
+    let again = take_in(&ledger, &prompt_input("prompt-1"));
+    assert!(
+        matches!(
+            again,
+            HookOutcome::Submitted {
+                submission: Receipt::Found(Comparison::Same),
+                stamp: Receipt::Found(Comparison::Same),
+            }
+        ),
+        "{again:?}"
+    );
+    assert_eq!(submission_files(&dir), files, "no other file was made");
+    assert_eq!(fs::read(&files[0]).expect("read again"), bytes);
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
+
+    // Another prompt of the session is another file: the pair names the prompt.
+    take_in(&ledger, &prompt_input("prompt-2"));
+    assert_eq!(submission_files(&dir).len(), 2);
+}
+
+#[test]
+fn a_prompt_submission_without_a_prompt_id_is_unreadable_because_the_prompt_id_is_missing() {
+    let (dir, ledger) = prompt_ledger("without_a_prompt_id");
+
+    let mut input = prompt_input("prompt-1");
+    input
+        .as_object_mut()
+        .expect("an object")
+        .remove("prompt_id");
+    let outcome = take_in(&ledger, &input);
+    assert!(matches!(outcome, HookOutcome::Unreadable), "{outcome:?}");
+    // Kept as the Bash hook keeps an input it cannot read: one record, counted.
+    assert_eq!(ledger.unreadable_count().expect("counted"), 1);
+    assert!(submission_files(&dir).is_empty(), "no submission was kept");
+    // The ledger stays at the format it had: nothing of a later format was written.
+    let marker = fs::read_to_string(dir.join("ledger.json")).expect("the marker");
+    assert!(marker.contains("\"v\":1"), "{marker}");
+}
+
+#[test]
+fn a_prompt_submission_with_a_prompt_id_that_is_not_an_id_is_unreadable() {
+    let (dir, ledger) = prompt_ledger("not_an_id");
+
+    let not_ids = [json!(""), json!(7), json!("line\nbreak")];
+    for not_an_id in &not_ids {
+        let mut input = prompt_input("prompt-1");
+        input["prompt_id"] = not_an_id.clone();
+        let outcome = take_in(&ledger, &input);
+        assert!(matches!(outcome, HookOutcome::Unreadable), "{outcome:?}");
+    }
+    assert_eq!(
+        ledger.unreadable_count().expect("counted"),
+        not_ids.len() as u64
+    );
+    assert!(submission_files(&dir).is_empty(), "no submission was kept");
+}
+
+#[test]
+fn a_prompt_submission_needs_neither_a_tool_nor_a_directory() {
+    let (dir, ledger) = prompt_ledger("no_tool_no_directory");
+
+    let mut input = prompt_input("prompt-1");
+    let object = input.as_object_mut().expect("an object");
+    object.remove("cwd");
+    assert!(!object.contains_key("tool_name"));
+    let outcome = take_in(&ledger, &input);
+    assert!(
+        matches!(
+            outcome,
+            HookOutcome::Submitted {
+                submission: Receipt::Stored,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(submission_files(&dir).len(), 1);
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
+}
+
+#[test]
+fn the_text_of_a_prompt_is_never_kept() {
+    let (dir, ledger) = prompt_ledger("text_never_kept");
+
+    take_in(&ledger, &prompt_input("prompt-1"));
+    // An input of the same event that cannot be read holds the text too.
+    let mut unreadable = prompt_input("prompt-2");
+    unreadable
+        .as_object_mut()
+        .expect("an object")
+        .remove("prompt_id");
+    take_in(&ledger, &unreadable);
+
+    // The one file of the submission holds the two ids, the adapter and the file's
+    // version, and no other member.
+    let files = submission_files(&dir);
+    assert_eq!(files.len(), 1);
+    let kept: Value =
+        serde_json::from_slice(&fs::read(&files[0]).expect("the file is read")).expect("JSON");
+    let mut members: Vec<&str> = kept
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(members, ["adapter", "prompt_id", "session_id", "v"]);
+    assert_eq!(kept["session_id"], PROMPT_SESSION);
+    assert_eq!(kept["prompt_id"], "prompt-1");
+
+    // No file of the ledger, in its content or its name, holds the text, the
+    // transcript path or the directory.
+    let mut all = Vec::new();
+    files_under(&dir, &mut all);
+    assert!(all.len() > 1, "there is more than the submission to search");
+    for file in &all {
+        let bytes = fs::read(file).expect("the file is read");
+        let content = String::from_utf8_lossy(&bytes);
+        let name = file.to_string_lossy();
+        for what in [
+            PROMPT_TEXT,
+            PROMPT_TRANSCRIPT,
+            PROMPT_DIRECTORY,
+            "marker-prompt",
+        ] {
+            assert!(!content.contains(what), "{what} is in the bytes of {name}");
+            assert!(!name.contains(what), "{what} is in the name {name}");
+        }
+    }
+}
+
 #[test]
 fn a_call_that_made_a_commit_leaves_one_sighting() {
     let Some(case) = Case::new("made_a_commit") else {
@@ -178,7 +385,10 @@ fn a_call_that_made_a_commit_leaves_one_sighting() {
     assert!(
         matches!(
             before,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+                ..
+            }
         ),
         "{before:?}"
     );
@@ -208,6 +418,31 @@ fn a_call_that_made_a_commit_leaves_one_sighting() {
 }
 
 #[test]
+fn an_agent_id_that_is_not_an_id_before_a_bash_call_keeps_the_mark_and_no_tie() {
+    let Some(case) = Case::new("agent_unreadable") else {
+        return;
+    };
+    let ledger = case.ledger();
+
+    let mut pre = case.pre("toolu_agent");
+    pre["agent_id"] = json!(7);
+    let before = case.take(&ledger, &pre);
+    assert!(
+        matches!(
+            before,
+            HookOutcome::Before {
+                tie: TieOutcome::RunUnreadable,
+                work_tool: None,
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+            }
+        ),
+        "{before:?}"
+    );
+    // The input was read: it is no unreadable input.
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
+}
+
+#[test]
 fn a_call_that_did_nothing_leaves_no_sighting() {
     let Some(case) = Case::new("did_nothing") else {
         return;
@@ -218,7 +453,10 @@ fn a_call_that_did_nothing_leaves_no_sighting() {
     assert!(
         matches!(
             before,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+                ..
+            }
         ),
         "{before:?}"
     );
@@ -373,7 +611,10 @@ fn the_files_of_the_ledger_hold_nothing_of_the_command_the_output_the_author_or_
     assert!(
         matches!(
             again,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(_))))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(_)))),
+                ..
+            }
         ),
         "{again:?}"
     );

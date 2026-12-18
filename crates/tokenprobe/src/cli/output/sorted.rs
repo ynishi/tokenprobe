@@ -8,7 +8,9 @@
 //!                 conventions, the cost state)                        first line
 //! SortedEntryLine::of_classes | of_outcomes
 //!                (SortedEntry + what Pricing::price made of its call) one line a call
-//! SortedEnd      (how many entries, what could not be read)           last line
+//!                its `work`: SortedEntry::work, as export writes it
+//! SortedEnd      (how many entries, what could not be read, the       last line
+//!                 files a place is decided from not read)
 //! ```
 //!
 //! It writes what the core holds and decides nothing: the place of a call on
@@ -51,11 +53,13 @@ use tokenprobe::domain::outcome::{OutcomeAccount, RunOutcome};
 use tokenprobe::domain::price::{CallCost, Pricing};
 use tokenprobe::domain::sorted::SortedEntry;
 use tokenprobe::domain::totals::TotalsError;
+use tokenprobe::domain::uncounted::Damaged;
+use tokenprobe::domain::work_outcome::ByWorkSlot;
 use tokenprobe::infra::wire_names;
 
 use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
 use super::classes::RulesOutput;
-use super::outcomes::DefinitionOutput;
+use super::outcomes::{ByWorkName, UnitDefinitionOutput};
 use super::{
     ComputedStatus, Conventions, CostOutput, DamagedFilesOutput, END_KIND, EstimatesName,
     HEADER_KIND, KindSourceOutput, LedgerRule, Moment, NOTICE, Source, Unreadable,
@@ -86,7 +90,11 @@ struct SortedConventions {
     calls: Conventions,
     not_observed: &'static str,
     links: &'static str,
+    work_outcome: &'static str,
 }
+
+/// What the header says the `work_outcome` of a line is (ADR-111).
+const WORK_OUTCOME_CONVENTION: &str = "work_outcome: null under a definition of unit run; under the unit work, what came of the piece of work the call's place is in, as outcomes writes it in work.parts: {\"part\":<yield, loss, pending, unknown, mixed, no_link or not_observed>,\"tie\":<record or estimate>}, or, when the call is in no piece of work, {\"part\":\"outside\",\"reason\"} or {\"part\":\"no_prompt\",\"reason\"} with the reason; the place is read as the definition's estimates says, so under estimates excluded it can differ from the line's work, which every placement acts on; the lines of a part, each work_outcome.tie apart, add up to that part of outcomes";
 
 /// The outcome definition the parts of the runs were judged under, as the header
 /// names it: what names it, which evidence counted, when it was judged and
@@ -94,18 +102,18 @@ struct SortedConventions {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DefinitionHeader {
     #[serde(flatten)]
-    named: DefinitionOutput,
+    named: UnitDefinitionOutput,
     estimates: EstimatesName,
     judged_at: Moment,
     github: Option<String>,
 }
 
 impl DefinitionHeader {
-    /// The definition `account` judged under, with the repository `--github`
-    /// was given, none when it was not.
+    /// The definition `account` judged under, with its unit (ADR-111) and the
+    /// repository `--github` was given, none when it was not.
     pub(crate) fn of(account: &OutcomeAccount, github: Option<&str>) -> Self {
         Self {
-            named: DefinitionOutput::of(account.definition()),
+            named: UnitDefinitionOutput::of(account),
             estimates: EstimatesName(account.estimates()),
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
@@ -186,6 +194,7 @@ impl<D> SortedHeader<D> {
                 calls: Conventions::of_calls(),
                 not_observed: NOT_OBSERVED_CONVENTION,
                 links: LINKS_CONVENTION,
+                work_outcome: WORK_OUTCOME_CONVENTION,
             },
             cost: CostOutput {
                 computed: ComputedStatus::of_pricing(pricing),
@@ -263,6 +272,9 @@ pub(crate) struct NoOutcome {}
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WithOutcome<'a> {
     outcome: OutcomePlace<'a>,
+    /// What came of the piece of work of the call (ADR-111); `null` under a
+    /// definition of unit `run`.
+    work_outcome: Option<ByWorkName>,
 }
 
 /// One call, sorted: its values as an export writes them, the places it was
@@ -306,15 +318,20 @@ impl SortedEntryLine<NoOutcome> {
 
 impl<'a> SortedEntryLine<WithOutcome<'a>> {
     /// The line of an entry of `outcomes`, with what became of its run (the part
-    /// and the commits it is linked to) and what the run's [`Pricing`] made of
-    /// its call.
+    /// and the commits it is linked to), what came of the piece of work of its
+    /// call under the unit `work` (`work`, the core's
+    /// `WorkOutcomes::slot_of_call`: the part with the tie the judgement read,
+    /// none under the unit `run`) and what the run's [`Pricing`] made of its
+    /// call.
     pub(crate) fn of_outcomes(
         entry: &SortedEntry<'a, RunOutcome<'a>>,
         rules: &ClassRules,
+        work: Option<ByWorkSlot>,
         cost: &CallCost<'_>,
     ) -> Result<Self, TotalsError> {
         let outcome = WithOutcome {
             outcome: OutcomePlace(entry.outcome()),
+            work_outcome: work.map(ByWorkName),
         };
         Self::of(entry, rules, outcome, cost)
     }
@@ -334,7 +351,7 @@ impl<O> SortedEntryLine<O> {
             .collect();
         let class = ClassPlaces::of(entry.class(), entry.run_kind(), rules);
         Ok(Self::assemble(
-            CallValues::of(entry.call(), cost)?,
+            CallValues::of(entry.call(), cost, &entry.place())?,
             agent_types,
             class,
             outcome,
@@ -378,18 +395,26 @@ pub(crate) struct SortedEnd {
     entries: u64,
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
+    place_damaged_files: DamagedFilesOutput,
 }
 
 impl SortedEnd {
     /// The end of a document of `entries` entries, read with `unreadable` beside
     /// them: the records of unreadable input, and the files that could not be
-    /// read, whose calls are not among the entries.
-    pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>) -> Self {
+    /// read, whose calls are not among the entries. `place_damaged` is the
+    /// files of the whole ledger a place is decided from that could not be
+    /// read (the core's `PlaceFacts::damaged`: the prompt and stamp files, the
+    /// records of tool calls and runs, the work placements and the work marks,
+    /// ADR-112): the calls of their prompts are among the entries. Those of a prompt whose stamp file is one are outside
+    /// any work; a prompt file that is one changes only a prompt with no
+    /// readable stamp, from `stamp_missing` to `submission_not_seen`.
+    pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>, place_damaged: &Damaged) -> Self {
         Self {
             kind: END_KIND,
             entries,
             unreadable_records: unreadable.records,
             damaged_files: DamagedFilesOutput::of(unreadable.damaged),
+            place_damaged_files: DamagedFilesOutput::of(place_damaged),
         }
     }
 }
@@ -408,13 +433,17 @@ mod tests {
         DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion,
     };
     use tokenprobe::domain::price::TableDate;
+    use tokenprobe::domain::prompt::OutsidePrompt;
     use tokenprobe::domain::time::Timestamp;
-    use tokenprobe::domain::uncounted::Damaged;
+    use tokenprobe::domain::work::{CallWork, OutsideWork, PlacedBy, WorkId};
     use tokenprobe::infra::classes::{rules_of, template};
 
+    use super::super::call::{PlacedOutput, WorkPlaceOutput};
+    use super::super::outcomes::DefinitionOutput;
     use super::super::{
-        AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PresenceName, RunName,
-        SplitValue, TableRefOutput, TokenValue, time_observed,
+        AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PLACED_CONVENTION,
+        PresenceName, RunName, SplitValue, TableRefOutput, TokenValue, WORK_CONVENTION,
+        time_observed,
     };
     use super::*;
 
@@ -469,6 +498,7 @@ mod tests {
     fn outcome(outcome: RunOutcome<'_>) -> WithOutcome<'_> {
         WithOutcome {
             outcome: OutcomePlace(outcome),
+            work_outcome: None,
         }
     }
 
@@ -502,10 +532,17 @@ mod tests {
                     1_767_225_600_000_000_000,
                 ))),
             ),
-            prompt: CallPrompt::new(Observed {
-                value: Some("p1".to_owned()),
-                absent_reason: None,
-            }),
+            prompt: CallPrompt::new(
+                Observed {
+                    value: Some("p1".to_owned()),
+                    absent_reason: None,
+                },
+                WorkPlaceOutput::of(CallWork::In {
+                    work: &WorkId::try_from("issue-151").expect("valid work id"),
+                    by: PlacedBy::Stamp,
+                }),
+                PlacedOutput::own_prompt("p1"),
+            ),
             presence: CallPresence::new(PresenceName::of(
                 tokenprobe::domain::call::ObservedBy::Both,
             )),
@@ -650,7 +687,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"tokens":"#
             ),
             "{text}"
         );
@@ -660,7 +697,10 @@ mod tests {
     fn a_line_of_classes_is_written_byte_for_byte() {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
-            r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
+            r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
             r#""tokens":{"value":null,"absent_reason":"not_carried"},"#,
@@ -684,10 +724,13 @@ mod tests {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","#,
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
-            r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"model":"m","#,
+            r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"#,
+            r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
+            r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
-            r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"#,
+            r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
@@ -715,7 +758,10 @@ mod tests {
     #[test]
     fn the_header_names_the_definition_when_the_parts_of_the_runs_are_given() {
         let named = DefinitionHeader {
-            named: DefinitionOutput::of(&reference()),
+            named: UnitDefinitionOutput {
+                named: DefinitionOutput::of(&reference()),
+                unit: "run",
+            },
             estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
@@ -728,6 +774,7 @@ mod tests {
                 "version",
                 "date",
                 "sha256",
+                "unit",
                 "estimates",
                 "judged_at",
                 "github"
@@ -744,7 +791,15 @@ mod tests {
         let conventions = &value["conventions"];
         assert_eq!(
             names(conventions),
-            set(["input", "time", "not_observed", "links"])
+            set([
+                "input",
+                "time",
+                "work",
+                "placed",
+                "not_observed",
+                "links",
+                "work_outcome"
+            ])
         );
         assert_eq!(
             conventions["input"],
@@ -762,7 +817,10 @@ mod tests {
         // where `links` writes them and says a run under several commits is
         // counted once for each.
         let outcomes = header_value(Some(DefinitionHeader {
-            named: DefinitionOutput::of(&reference()),
+            named: UnitDefinitionOutput {
+                named: DefinitionOutput::of(&reference()),
+                unit: "run",
+            },
             estimates: EstimatesName(EvidencePolicy::RecordsOnly),
             judged_at: Moment::of(Timestamp::from_unix_nanos(1_797_415_200_000_000_000)),
             github: None,
@@ -777,7 +835,8 @@ mod tests {
     }
 
     #[test]
-    fn the_conventions_are_written_input_then_time_then_not_observed_then_links() {
+    fn the_conventions_are_written_input_then_time_then_work_then_placed_then_not_observed_then_links()
+     {
         let text = serde_json::to_string(&classes_header()).expect("text");
         let at = text.find(r#""conventions":"#).expect("conventions");
         let conventions = &text[at..];
@@ -785,10 +844,14 @@ mod tests {
             concat!(
                 r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-                r#""not_observed":"{not_observed}","links":"{links}"}},"#,
+                r#""work":"{work}","placed":"{placed}","#,
+                r#""not_observed":"{not_observed}","links":"{links}","work_outcome":"{work_outcome}"}},"#,
             ),
+            work = WORK_CONVENTION,
+            placed = PLACED_CONVENTION,
             not_observed = NOT_OBSERVED_CONVENTION,
             links = LINKS_CONVENTION,
+            work_outcome = WORK_OUTCOME_CONVENTION.replace('"', "\\\""),
         );
         assert!(conventions.starts_with(&expected), "{conventions}");
     }
@@ -887,10 +950,104 @@ mod tests {
         // A place no row gave has no row, and is not a kind.
         assert_eq!(classes["class"]["share"], "not_observed");
         assert_eq!(classes["class"]["share_row"], Value::Null);
+        // The work of a line is its part with the id or the reason, and, in a
+        // group, its tie and what put it there (ADR-110), and nothing else: no
+        // label, scope, source or path.
+        assert_eq!(names(&classes["work"]), set(["part", "work", "tie", "by"]));
         // No member carries a path or the text of a prompt.
-        for name in names(&classes).into_iter().chain(names(&classes["class"])) {
+        for name in names(&classes)
+            .into_iter()
+            .chain(names(&classes["class"]))
+            .chain(names(&classes["work"]))
+        {
             assert!(!name.contains("path"), "{name}");
             assert!(!name.contains("text"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_work_of_a_line_is_written_in_the_words_of_report_by_work() {
+        let place = |work| serde_json::to_value(WorkPlaceOutput::of(work)).expect("a value");
+        let id = WorkId::try_from("issue-151").expect("valid work id");
+        assert_eq!(
+            place(CallWork::In {
+                work: &id,
+                by: PlacedBy::Stamp,
+            }),
+            json!({ "part": "groups", "work": "issue-151", "tie": "record", "by": "stamp" })
+        );
+        assert_eq!(
+            place(CallWork::In {
+                work: &id,
+                by: PlacedBy::ToolMark,
+            }),
+            json!({ "part": "groups", "work": "issue-151", "tie": "record", "by": "tool_mark" })
+        );
+        for (reason, word) in [
+            (OutsideWork::StampedNone, "stamped_none"),
+            (OutsideWork::SourcesDisagree, "sources_disagree"),
+            (OutsideWork::MarksDisagree, "marks_disagree"),
+            (OutsideWork::StampUndecided, "stamp_undecided"),
+            (OutsideWork::StampMissing, "stamp_missing"),
+            (OutsideWork::SubmissionNotSeen, "submission_not_seen"),
+        ] {
+            assert_eq!(
+                place(CallWork::Outside(reason)),
+                json!({ "part": "outside", "reason": word })
+            );
+        }
+        for (path, word) in [
+            (OutsidePrompt::EventCarriedNone, "event_carried_none"),
+            (
+                OutsidePrompt::TranscriptCarriedNone,
+                "transcript_carried_none",
+            ),
+            (
+                OutsidePrompt::EventCarriedNoneTranscriptNotRead,
+                "event_carried_none_transcript_not_read",
+            ),
+        ] {
+            assert_eq!(
+                place(CallWork::NoPrompt(path)),
+                json!({ "part": "no_prompt", "reason": word })
+            );
+        }
+        for (basis, word, tie) in [
+            (
+                tokenprobe::domain::placement::Basis::Estimate,
+                "estimate",
+                "estimate",
+            ),
+            (
+                tokenprobe::domain::placement::Basis::Stated,
+                "stated",
+                "record",
+            ),
+            (tokenprobe::domain::placement::Basis::Test, "test", "record"),
+        ] {
+            assert_eq!(
+                place(CallWork::In {
+                    work: &id,
+                    by: PlacedBy::Placement(basis),
+                }),
+                json!({
+                    "part": "groups", "work": "issue-151", "tie": tie,
+                    "by": "placement", "basis": word
+                })
+            );
+            assert_eq!(
+                place(CallWork::PlacedNone(basis)),
+                json!({ "part": "outside", "reason": "placed_none", "basis": word })
+            );
+        }
+        for (kind, word) in [
+            (tokenprobe::domain::placement::SubjectKind::Call, "call"),
+            (tokenprobe::domain::placement::SubjectKind::Prompt, "prompt"),
+        ] {
+            assert_eq!(
+                place(CallWork::PlacementBroken(kind)),
+                json!({ "part": "outside", "reason": "placement_broken", "subject": word })
+            );
         }
     }
 
@@ -903,6 +1060,7 @@ mod tests {
                 records: 2,
                 damaged: &damaged,
             },
+            &damaged,
         );
         assert_eq!(
             serde_json::to_value(end).expect("a value"),
@@ -910,7 +1068,8 @@ mod tests {
                 "kind": "end",
                 "entries": 3,
                 "unreadable_records": 2,
-                "damaged_files": { "count": 0, "files": [] }
+                "damaged_files": { "count": 0, "files": [] },
+                "place_damaged_files": { "count": 0, "files": [] }
             })
         );
     }

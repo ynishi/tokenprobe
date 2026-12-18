@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797612542832,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c51bb95f52081f3354e1d8e071eb4c33e977de2d",
+      "hash": "sha256:6751b38c20e0a66b2b2d1961556579153a2893e70b45fe22c00f267d6572e797",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28a0e-9bbf-7045-b7d6-8bd253ecf3b8",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides that a subagent's opening instruction may stand below attachment lines, found when the maintainer's interactive check of ADR-112 left the calls of a subagent run in the background outside any work; it keeps ADR-109's ids-and-shape rule and amends ADR-109 in its grounds. Checked against the interactive session's ledger read again with the new build; just check passes.",
+  "revision": "6452df2534b2b951453167e2e042f10f215280ea",
+  "seen": "sha256:57186583037b4bbc095a64499586639d81bc1ebf13c47ea5279df49f1031e9ee",
+  "seen_address": "05970e51e04f815c5de5d108e6a0f739346e013e",
+  "subject": "01a28a07-6509-75a9-9e1c-8d9c86e8f688",
+  "v": 1,
+  "verb": "approve"
+}

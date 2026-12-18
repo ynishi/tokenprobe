@@ -31,11 +31,12 @@
 //!   figures (ADR-85).
 //! - `Import`: the path is not a transcript file or a directory, cannot be
 //!   read, or what was read cannot be stored. The source says which.
-//! - `Calls` and `Unreadable`: a step of the read failed (the operating system
-//!   refused a file, or an entry of the layout is one it does not allow). The
-//!   source names it. A file of a fact that cannot be read back is not this: it
-//!   is a damaged file, counted and listed beside the figures, and the read goes
-//!   on (ADR-85).
+//! - `Calls`, `Unreadable` and `Submissions`: a step of the read failed (the
+//!   operating system refused a file, or an entry of the layout is one it does
+//!   not allow). The source names it. A file of a fact that cannot be read back
+//!   is not this: it is a damaged file, counted and listed beside the figures,
+//!   and the read goes on (ADR-85). `Submissions` is of `report --by prompt`,
+//!   which reads the prompt submissions beside the calls.
 //! - `Links`: the same of what `links` reads, which is the calls, the commit
 //!   sightings (two that are of one identity) and the corrections (corrections
 //!   that are not one chain), or a sum of the calls that does not fit. The
@@ -57,6 +58,11 @@
 //!   definition with neither `--definition` nor `--template`, or both. The
 //!   argument parser (an `ArgGroup`) refuses that first, as a usage error with
 //!   exit code 2, so this is only what is left should one ever get through.
+//! - `SessionUnderWorkUnit`: `outcomes --session` with a definition of unit
+//!   `work` (ADR-111). It is found before the ledger is opened.
+//! - `WorkExportUnderRunUnit`: `work export` with a definition of unit `run`
+//!   (ADR-111). It is found before the ledger is opened, and nothing is
+//!   written.
 //! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
 //! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
 //!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
@@ -91,6 +97,57 @@
 //!   again to show it; as `Recorded` is for a correction. The message says to
 //!   look at the labels `classes` writes (under any rules) before running the
 //!   command again.
+//! - `WorkId` and `WorkLabel`: the id or the label given to `work` is not an id
+//!   (empty, too long, or with a control character). Found before the ledger is
+//!   opened.
+//! - `NoSession`: `work --session` was given no id, and the environment names no
+//!   session (`CLAUDE_CODE_SESSION_ID` is not set to an id). Give the id, or run
+//!   the command where the agent runs it.
+//! - `NoWorkingDir`: the directory the command runs in cannot be told, so the
+//!   worktree cannot be named. Name a session with `--session`.
+//! - `Work`: the work mark is not recorded. The source says why: the scope has
+//!   nothing open to stop or nothing stopped to continue, no start declared the
+//!   work, the work has another label, the directory is in no worktree, another
+//!   command marked the scope at the same time and the command is to be run
+//!   again, the marks of a scope are not one chain (the message names what to
+//!   move out of the ledger), or a store, the repository or the clock failed.
+//!   Nothing is written when the ledger does not accept the mark.
+//! - `WorkRecorded`: the mark was written, and the marks could not be read again
+//!   to show it; as `LabelRecorded` is for a label. `work status` shows what the
+//!   scope has open.
+//! - `PlaceWord`, `PlaceNeeds`, `PlaceInput` and `PlaceLine`: what was given
+//!   to `work place` is not a placement (a value that is not an id, a missing
+//!   option, standard input that cannot be read, a line that is not one). Found
+//!   before the ledger is opened; nothing is written.
+//! - `WorkPlace`: what the check of placements reads (the calls, the marks,
+//!   the stamps, the submissions, the placements, the declarations, the keys'
+//!   files) cannot be read, or the clock failed; nothing is written.
+//!   `Placement`: the one placement of `work place` is not accepted (the
+//!   source says why and what to do); nothing is written. `PlaceStopped`: it
+//!   was accepted and could not be written. With --stdin a refused line is no
+//!   error: the output says what each line came to, and the code is 1.
+//! - `WorkDeclare`: the declaration is not recorded (another label, or a store
+//!   or the clock failed). `WorkDeclared`: it was written and cannot be read
+//!   back.
+//! - `WorkSay`: the work statement is not recorded (no start or declaration
+//!   made the work known, its statements are not one chain, another command
+//!   made a statement of it at the same time, or a store or the clock failed);
+//!   nothing is written. `WorkSaid`: it was written and cannot be read back.
+//!   `WorkStatements`: the work statements cannot be listed (`work status`); a
+//!   statement file that cannot be read is no error, but a damaged file the
+//!   output counts.
+//! - `WorkMarks`: the work marks cannot be read (`work status`).
+//!   `WorkDeclarations`: the work declarations cannot be listed (`work
+//!   status`); a declaration file that cannot be read is no error, but a
+//!   damaged file the output counts. `WorkFacts`:
+//!   the calls of the whole ledger, the prompt submissions, the prompt stamps,
+//!   the records of runs or the work marks cannot be read (`report --by
+//!   work`). `PlaceFacts`: the calls of the whole ledger, the prompt
+//!   submissions, the prompt stamps, the records of runs (tool call records,
+//!   run starts, call instructions) or the work placements cannot be listed
+//!   (`export --format json`, the sorted entries); the work marks and the work
+//!   declarations are not read for them, so marks that are not one chain do
+//!   not stop them.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
 //!   for `Label`), or a sum does not fit.
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
@@ -147,6 +204,12 @@ use tokenprobe::app::measure::ReadMeasureError;
 use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
+use tokenprobe::app::work::{
+    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, SayError, WorkError,
+};
+use tokenprobe::domain::placement::PlacementRefused;
+
+use super::work::LineProblem;
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
 use tokenprobe::domain::totals::TotalsError;
@@ -220,6 +283,19 @@ pub(crate) enum CliError {
     /// Neither `--definition` nor `--template` was given, or both were.
     #[error("give one of --definition FILE and --template NAME")]
     DefinitionChoice,
+    /// `--session` was given with a definition of unit `work`: a piece of work
+    /// spans sessions, so what came of it is not told for one session
+    /// (ADR-111).
+    #[error(
+        "--session cannot be given with a definition of unit work: a piece of work spans sessions; leave --session out, or use a definition of unit run"
+    )]
+    SessionUnderWorkUnit,
+    /// `work export` was given a definition of unit `run`: the part of a piece
+    /// of work is defined only under the unit `work` (ADR-111).
+    #[error(
+        "work export cannot be given a definition of unit run: the part of a piece of work is judged only under a definition of unit work; give one of unit work, or leave the definition out"
+    )]
+    WorkExportUnderRunUnit,
     /// The repository given to `--github` is not `OWNER/NAME`.
     #[error("the repository given to --github is not valid")]
     GitHubRepository(#[source] RepositoryNameError),
@@ -258,6 +334,113 @@ pub(crate) enum CliError {
          label once more"
     )]
     LabelRecorded(#[source] LabelError),
+    /// The id given to `work` is not one the ledger accepts.
+    #[error("the work id given is not valid")]
+    WorkId(#[source] IdError),
+    /// The label given to `work start` is not one the ledger accepts.
+    #[error("the label given is not valid")]
+    WorkLabel(#[source] IdError),
+    /// `--session` was given no id and the environment names no session.
+    #[error(
+        "no session is named: give its id to `--session`, or run the command where \
+         CLAUDE_CODE_SESSION_ID is set"
+    )]
+    NoSession,
+    /// The directory the command runs in cannot be told.
+    #[error(
+        "the directory the command runs in cannot be told, so its worktree cannot be named; \
+         name a session with `--session`"
+    )]
+    NoWorkingDir,
+    /// The work mark is not recorded: the ledger does not accept it, or it
+    /// cannot be read or written before the mark is.
+    #[error("the work mark is not recorded")]
+    Work(#[source] WorkError),
+    /// The work mark is recorded, and the marks cannot be read again to show it.
+    #[error(
+        "the work mark is recorded, but what was recorded cannot be read back; look at what \
+         `tokenprobe work status` says before running the command again"
+    )]
+    WorkRecorded(#[source] WorkError),
+    /// The work marks cannot be read from the ledger.
+    #[error("the ledger's work marks cannot be read")]
+    WorkMarks(#[source] ReadMarksError),
+    /// The work declarations cannot be listed from the ledger (`work status`).
+    #[error("the ledger's work declarations cannot be read")]
+    WorkDeclarations(#[source] StoreError),
+    /// A value given to an option of `work place` is not an id. Found before
+    /// the ledger is opened.
+    #[error("the value given to {what} is not valid")]
+    PlaceWord {
+        /// The option.
+        what: &'static str,
+        /// Why.
+        #[source]
+        source: IdError,
+    },
+    /// `work place` without --stdin lacks what a placement needs.
+    #[error("work place needs {0}, or --stdin")]
+    PlaceNeeds(&'static str),
+    /// Standard input cannot be read (`work place --stdin`).
+    #[error("standard input cannot be read; nothing was written")]
+    PlaceInput(#[source] io::Error),
+    /// A line of standard input is not a placement (`work place --stdin`).
+    /// Found before the ledger is opened; nothing was written.
+    #[error("line {line} of standard input is not a work placement; nothing was written")]
+    PlaceLine {
+        /// The line, counted from 1.
+        line: usize,
+        /// Why.
+        #[source]
+        source: LineProblem,
+    },
+    /// What the check of placements needs cannot be read; nothing was written.
+    #[error("the work placements are not recorded")]
+    WorkPlace(#[source] PlaceError),
+    /// The one placement of `work place` is not accepted; nothing was written.
+    #[error("the work placement is not recorded")]
+    Placement(#[source] PlacementRefused),
+    /// The one placement of `work place` could not be written.
+    #[error("the work placement is not recorded")]
+    PlaceStopped(#[source] PlaceStop),
+    /// The work declaration is not recorded.
+    #[error("the work declaration is not recorded")]
+    WorkDeclare(#[source] DeclareError),
+    /// The work declaration is recorded, and it cannot be read back.
+    #[error(
+        "the work declaration is recorded, but what was recorded cannot be read back; running \
+         the command again with the same label changes nothing"
+    )]
+    WorkDeclared(#[source] DeclareError),
+    /// The work statement is not recorded: the ledger does not accept it, or
+    /// what it is checked against cannot be read before it is written.
+    #[error("the work statement is not recorded")]
+    WorkSay(#[source] SayError),
+    /// The work statement is recorded, and it cannot be read back.
+    #[error(
+        "the work statement is recorded, but what was recorded cannot be read back; running \
+         the command again with the same word changes nothing"
+    )]
+    WorkSaid(#[source] SayError),
+    /// The work statements cannot be read from the ledger (`work status`).
+    #[error("the ledger's work statements cannot be read")]
+    WorkStatements(#[source] ReadWorkError),
+    /// What the ledger holds about work (the prompt submissions, the prompt
+    /// stamps, the records of runs and the work marks) cannot be read:
+    /// `report --by work`.
+    #[error("what the ledger holds about work cannot be read")]
+    WorkFacts(#[source] ReadWorkError),
+    /// The calls of the whole ledger, the prompt submissions, the prompt
+    /// stamps, the records of runs (the tool call records, the run starts,
+    /// the call instructions) or the work placements, which place each call on
+    /// the axis of work, cannot be listed: `export --format json` and the
+    /// sorted entries. The work marks and the work declarations are not read
+    /// for them.
+    #[error(
+        "the ledger's calls, prompt submissions, prompt stamps, records of tool calls, run \
+         starts or call instructions, or work placements cannot be read"
+    )]
+    PlaceFacts(#[source] ReadError),
     /// The calls of the ledger cannot be classified.
     #[error("the ledger's classes cannot be worked out")]
     Classes(#[source] ReadClassesError),
@@ -275,6 +458,10 @@ pub(crate) enum CliError {
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
+    /// The prompt submissions cannot be read from the ledger (`report --by
+    /// prompt`).
+    #[error("the ledger's prompt submissions cannot be read")]
+    Submissions(#[source] StoreError),
     /// The price table cannot be read or is not valid. The error says it whole.
     #[error(transparent)]
     PriceTable(#[from] PriceFileError),
@@ -311,6 +498,10 @@ pub(crate) enum CliError {
     /// with it: it is one line on standard error.
     #[error("the hook input could not be taken in")]
     Hook(#[source] HookError),
+    /// `mcp` could not read standard input. The server stops with it; a line
+    /// that is read but is not a message is answered, never this.
+    #[error("the messages of mcp cannot be read from standard input")]
+    McpInput(#[source] io::Error),
     /// The output could not be made.
     #[error("the output cannot be made")]
     Json(#[source] serde_json::Error),

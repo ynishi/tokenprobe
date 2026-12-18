@@ -37,6 +37,22 @@
 //! kept               Kept            kind_place         KindPlace
 //! kind_slot          KindSlot        run_kind_of        RunKind
 //! unit_kind          UnitKind        made_by            MadeBy
+//! submitted          Submitted       outside_prompt     OutsidePrompt
+//! seen_without_calls SeenWithoutCalls  work_part        WorkSlot
+//! run_stop           RunStop         place_step         Step
+//! place_end          End             prompt_from        PromptFrom
+//! stopped_at         place::Stop     placement_basis    placement::Basis
+//! placement_subject  SubjectKind     placement_says     PlacementSays
+//! chain_breakage     ChainBreakage   placement_refused  PlacementRefused
+//! line_result        LineResult      written            placement::Written
+//! tie                Tie             placed_by          PlacedBy
+//! unit               Unit            work_stated        WorkStated
+//! work_outcome       work_outcome::WorkPart
+//! call_outside       CallOutside     commit_outside     CommitOutside
+//! base_by            BaseBy          named_by           place::NamedBy
+//! call_worktree      CallWorktree    tool_call_refused  app::work::ToolCallRefused
+//! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
+//!                                    CallWork::PlacementBroken
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -60,6 +76,7 @@
 //! of the members) belongs to the output that writes it.
 
 use crate::app::kept::Kept;
+use crate::app::work::ToolCallRefused;
 use crate::domain::call::{CallField, FindingKind, ObservedBy, SameResponse, Standing};
 use crate::domain::classed::UnitKind;
 use crate::domain::classify::{
@@ -79,10 +96,24 @@ use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
     Answer, Basis, Condition, ConditionKind, OutcomePart, OutcomeState, PullRequestState,
-    RunOutcome, UnknownReason,
+    RunOutcome, Unit, UnknownReason,
+};
+use crate::domain::place::{
+    CallOutside, CommitOutside, End, InstructionStopWord, NamedBy, PromptFrom, RunStop, StartStop,
+    Step, Stop as PlaceStop, ToolCallStop,
+};
+use crate::domain::placement::{
+    Basis as PlacementBasis, ChainBreakage, LineResult, PlacementRefused, PlacementSays,
+    SubjectKind, Written,
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
+use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
+use crate::domain::tie::CallWorktree;
 use crate::domain::totals::ScopeCost;
+use crate::domain::work::{
+    BaseBy, OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot, WorkStated,
+};
+use crate::domain::work_outcome::WorkPart;
 
 /// The name of a kind of finding.
 pub const fn finding(kind: FindingKind) -> &'static str {
@@ -401,6 +432,24 @@ pub const fn estimates_switch(policy: EvidencePolicy) -> &'static str {
     }
 }
 
+/// The name of the unit a definition counts over, in a definition's file of
+/// version 2 and in every document that says it (ADR-111).
+pub const fn unit(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Run => "run",
+        Unit::Work => "work",
+    }
+}
+
+/// The name of what a work statement says, in the file of a statement and in
+/// every document that writes it (ADR-111).
+pub const fn work_stated(stated: WorkStated) -> &'static str {
+    match stated {
+        WorkStated::Done => "done",
+        WorkStated::Dropped => "dropped",
+    }
+}
+
 /// What the output writes for the place of a run with no counted link, when the
 /// ledger holds a commit sighting of its session ([`UnlinkedRun::Sighted`]), in
 /// every document that writes it: the parts and a run's part of `links` and of
@@ -431,6 +480,43 @@ pub const fn outcome_part(part: OutcomePart) -> &'static str {
         OutcomePart::State(state) => outcome_state(state),
         OutcomePart::Mixed => "mixed",
         OutcomePart::Unlinked(place) => unlinked_run(place),
+    }
+}
+
+/// The name of what came of a piece of work under a definition of unit `work`
+/// (ADR-111): the state of its counted commits, `mixed`, or, with no commit
+/// placed in it, [`NO_LINK`] and [`NOT_OBSERVED`], the words ADR-96 gives a
+/// run in the same case.
+pub const fn work_outcome(part: WorkPart) -> &'static str {
+    match part {
+        WorkPart::State(state) => outcome_state(state),
+        WorkPart::Mixed => outcome_part(OutcomePart::Mixed),
+        WorkPart::NoLink => NO_LINK,
+        WorkPart::NotObserved => NOT_OBSERVED,
+    }
+}
+
+/// The name of the reason a call, or a tool call, is in no piece of work: the
+/// `reason` a line's `work` writes for the same place.
+pub const fn call_outside(reason: CallOutside) -> &'static str {
+    match reason {
+        CallOutside::Outside(reason) => outside_work(reason),
+        CallOutside::RunStopped(reason) => run_stop(reason),
+        CallOutside::NoPrompt(path) => outside_prompt(path),
+        CallOutside::PlacedNone(_) => PLACED_NONE,
+        CallOutside::PlacementBroken(_) => PLACEMENT_BROKEN,
+    }
+}
+
+/// The name of the reason a linked commit is in no piece of work (ADR-111):
+/// `linked_by_correction`, `maker_not_in_span`, `makers_disagree`, or the
+/// reason of the one place its makers reached, as [`call_outside`] names it.
+pub const fn commit_outside(reason: CommitOutside) -> &'static str {
+    match reason {
+        CommitOutside::LinkedByCorrection => "linked_by_correction",
+        CommitOutside::MakerNotInSpan => "maker_not_in_span",
+        CommitOutside::MakersDisagree => "makers_disagree",
+        CommitOutside::Maker(reason) => call_outside(reason),
     }
 }
 
@@ -673,6 +759,311 @@ pub const fn pricing_state(pricing: &Pricing<'_>) -> &'static str {
     .name()
 }
 
+/// The name of whether the submission of a prompt that has calls was seen. Not
+/// seen is not "did not happen" (TERM-28).
+pub const fn submitted(submitted: Submitted) -> &'static str {
+    match submitted {
+        Submitted::Seen => "seen",
+        Submitted::NotSeen => "not_seen",
+    }
+}
+
+/// The name of the reason a call is outside every prompt: the path that could
+/// have named its prompt carried no prompt id.
+pub const fn outside_prompt(reason: OutsidePrompt) -> &'static str {
+    match reason {
+        OutsidePrompt::EventCarriedNone => "event_carried_none",
+        OutsidePrompt::TranscriptCarriedNone => "transcript_carried_none",
+        OutsidePrompt::EventCarriedNoneTranscriptNotRead => {
+            "event_carried_none_transcript_not_read"
+        }
+    }
+}
+
+/// The name of the state of the prompts submitted with no call: `observed`
+/// when the range holds a readable submission, whether or not any prompt has no
+/// call, and `not_observed` when it holds none.
+pub const fn seen_without_calls(seen: &SeenWithoutCalls) -> &'static str {
+    match seen {
+        SeenWithoutCalls::NotObserved { .. } => "not_observed",
+        SeenWithoutCalls::Observed { .. } => "observed",
+    }
+}
+
+/// The name of the reason a call that carries a prompt id is in no piece of
+/// work (ADR-106).
+pub const fn outside_work(reason: OutsideWork) -> &'static str {
+    match reason {
+        OutsideWork::StampedNone => "stamped_none",
+        OutsideWork::SourcesDisagree => "sources_disagree",
+        OutsideWork::MarksDisagree => "marks_disagree",
+        OutsideWork::StampUndecided => "stamp_undecided",
+        OutsideWork::StampMissing => "stamp_missing",
+        OutsideWork::SubmissionNotSeen => "submission_not_seen",
+    }
+}
+
+/// The name of the reason the path of a call of a subagent's run reached no
+/// prompt (ADR-109): where it stopped, at the start of a run, at a tool call or
+/// at an instruction, and why.
+pub const fn run_stop(reason: RunStop) -> &'static str {
+    match reason {
+        RunStop::Start(why) => match why {
+            StartStop::NotSeen => "run_start_not_seen",
+            StartStop::NotCarried => "run_start_not_carried",
+            StartStop::Disputed => "run_start_disputed",
+            StartStop::Loops => "run_start_loops",
+        },
+        RunStop::ToolCall(why) => match why {
+            ToolCallStop::NotSeen => "tool_call_not_seen",
+            ToolCallStop::TieDisputed => "tie_disputed",
+            ToolCallStop::ToolUseDisputed => "tool_use_disputed",
+            ToolCallStop::RunDisagrees => "tool_call_run_disagrees",
+            ToolCallStop::PromptNotCarried => "tool_call_prompt_not_carried",
+            ToolCallStop::PromptUnreadable => "tool_call_prompt_unreadable",
+            ToolCallStop::PromptsDisagree => "tool_call_prompts_disagree",
+        },
+        RunStop::Instruction(why) => match why {
+            InstructionStopWord::NotSeen => "instruction_not_seen",
+            InstructionStopWord::Disputed => "instruction_disputed",
+            InstructionStopWord::PromptNotCarried => "instruction_prompt_not_carried",
+            InstructionStopWord::NotConfirmed => "instruction_not_confirmed",
+            InstructionStopWord::FromRun => "instruction_from_run",
+            InstructionStopWord::NotReached => "instruction_not_reached",
+            InstructionStopWord::OpeningNotUnique => "instruction_opening_not_unique",
+        },
+    }
+}
+
+/// The name of a run a call's path went up, as the member `step` of an item of
+/// a line's `placed.steps` (ADR-109): `start` when the run answered its opening
+/// instruction, `copied` when the call is a copy of a response of the run that
+/// started it.
+pub const fn place_step(step: &Step<'_>) -> &'static str {
+    match step {
+        Step::Start { .. } => "start",
+        Step::Copied { .. } => "copied",
+    }
+}
+
+/// The name of where a call's path ended, as a line's `placed.end` (ADR-109).
+pub const fn place_end(end: &End<'_>) -> &'static str {
+    match end {
+        End::OwnPrompt { .. } => "own_prompt",
+        End::NoPrompt(_) => "no_prompt",
+        End::ToolCall(_) => "tool_call",
+        End::Instruction { .. } => "instruction",
+        End::Stopped(_) => "stopped",
+    }
+}
+
+/// The name of the records of a tool call of the main run that named its
+/// prompt, as a line's `placed.prompt_from`.
+pub const fn prompt_from(from: PromptFrom) -> &'static str {
+    match from {
+        PromptFrom::Hook => "hook",
+        PromptFrom::Transcript => "transcript",
+        PromptFrom::Both => "both",
+    }
+}
+
+/// The name of where a path stopped, as the member `at` of a line's
+/// `placed.stopped_at`.
+pub const fn stopped_at(stop: &PlaceStop<'_>) -> &'static str {
+    match stop {
+        PlaceStop::Start { .. } => "start",
+        PlaceStop::ToolCall { .. } => "tool_call",
+        PlaceStop::Instruction { .. } => "instruction",
+    }
+}
+
+/// The name of the part of `report --by work` a call's place is summed in:
+/// `groups`, `outside` or `no_prompt`, the names of the members `work.groups`,
+/// `work.outside` and `work.no_prompt` of `report --by work`.
+pub const fn work_part(slot: &WorkSlot<'_>) -> &'static str {
+    match slot {
+        WorkSlot::In { .. } => "groups",
+        WorkSlot::Outside => "outside",
+        WorkSlot::NoPrompt => "no_prompt",
+    }
+}
+
+/// The reason of a call a work placement put in no piece of work
+/// ([`crate::domain::work::CallWork::PlacedNone`]): the `reason` of a line's
+/// `work`, and the member of the part `outside` of `report --by work` that
+/// counts those calls.
+pub const PLACED_NONE: &str = "placed_none";
+
+/// The reason of a call whose place the work placements of a subject would
+/// decide and that are not one chain
+/// ([`crate::domain::work::CallWork::PlacementBroken`]): the `reason` of a
+/// line's `work`, and the member of the part `outside` of `report --by work`
+/// that counts those calls.
+pub const PLACEMENT_BROKEN: &str = "placement_broken";
+
+/// The name of what put a call in a piece of work: `stamp`, `tool_mark`
+/// (ADR-112) or `placement`, the `by` of a line's `work`.
+pub const fn placed_by(by: &PlacedBy) -> &'static str {
+    match by {
+        PlacedBy::Stamp => "stamp",
+        PlacedBy::ToolMark => "tool_mark",
+        PlacedBy::Placement(_) => "placement",
+    }
+}
+
+/// The name of what put a prompt in its work before any placement: `stamp`
+/// or `tool_mark` (ADR-112), the words of [`placed_by`].
+pub const fn base_by(by: BaseBy) -> &'static str {
+    match by {
+        BaseBy::Stamp => "stamp",
+        BaseBy::ToolMark => "tool_mark",
+    }
+}
+
+/// The name of what named a piece of work for a prompt (ADR-112): a source of
+/// its stamp, `stamp_variable`, `stamp_session` or `stamp_worktree`, or
+/// `tool_mark`.
+pub const fn named_by(by: &NamedBy) -> &'static str {
+    match by {
+        NamedBy::Stamp(StampSource::Variable) => "stamp_variable",
+        NamedBy::Stamp(StampSource::SessionScope) => "stamp_session",
+        NamedBy::Stamp(StampSource::WorktreeScope) => "stamp_worktree",
+        NamedBy::ToolMark(_) => "tool_mark",
+    }
+}
+
+/// The name of the worktree a tie of a call of a marking tool names
+/// (ADR-112): `in`, `not_in_worktree` or `unreadable`, the words of the file.
+pub const fn call_worktree(worktree: &CallWorktree) -> &'static str {
+    match worktree {
+        CallWorktree::In(_) => "in",
+        CallWorktree::NotInWorktree => "not_in_worktree",
+        CallWorktree::Unreadable => "unreadable",
+    }
+}
+
+/// The name of the reason one of tokenprobe's tools refused to write
+/// (ADR-112): the `reason` of the tool's error.
+pub const fn tool_call_refused(reason: &ToolCallRefused) -> &'static str {
+    match reason {
+        ToolCallRefused::NotTied => "not_tied",
+        ToolCallRefused::CallIdInSessions => "call_id_in_sessions",
+        ToolCallRefused::TieDisputed => "tie_disputed",
+        ToolCallRefused::TieUnread(_) => "tie_unread",
+        ToolCallRefused::OtherTool => "other_tool",
+        ToolCallRefused::WorktreeNotTied(_) => "worktree_not_tied",
+    }
+}
+
+/// The name of a part of a group: `record` or `estimate`, the `tie` of a
+/// line's `work` and a member of a group of `report --by work`.
+pub const fn tie(part: Tie) -> &'static str {
+    match part {
+        Tie::Record => "record",
+        Tie::Estimate => "estimate",
+    }
+}
+
+/// The name of a source a stamp read the work of a prompt from.
+pub const fn stamp_source(source: StampSource) -> &'static str {
+    match source {
+        StampSource::Variable => "variable",
+        StampSource::SessionScope => "session_scope",
+        StampSource::WorktreeScope => "worktree_scope",
+    }
+}
+
+/// The name of the kind of a scope of work marks.
+pub const fn work_scope(scope: &WorkScope) -> &'static str {
+    match scope {
+        WorkScope::Session(_) => "session",
+        WorkScope::Worktree(_) => "worktree",
+    }
+}
+
+/// The name of what a work mark says of its scope.
+pub const fn work_says(says: &WorkSays) -> &'static str {
+    match says {
+        WorkSays::Start { .. } => "start",
+        WorkSays::Continue { .. } => "continue",
+        WorkSays::Stop => "stop",
+    }
+}
+
+/// The name of the basis of a work placement: the word of the member `basis`
+/// of its file, of a line and of the intake.
+pub const fn placement_basis(basis: PlacementBasis) -> &'static str {
+    match basis {
+        PlacementBasis::Estimate => "estimate",
+        PlacementBasis::Stated => "stated",
+        PlacementBasis::Test => "test",
+    }
+}
+
+/// The name of the kind of the subject of a work placement.
+pub const fn placement_subject(kind: SubjectKind) -> &'static str {
+    match kind {
+        SubjectKind::Prompt => "prompt",
+        SubjectKind::Call => "call",
+    }
+}
+
+/// The name of what a work placement says, as a word: `work` for a piece of
+/// work, whose id is written beside it.
+pub const fn placement_says(says: &PlacementSays) -> &'static str {
+    match says {
+        PlacementSays::Work(_) => "work",
+        PlacementSays::NoWork => "none",
+        PlacementSays::Withdraw => "withdraw",
+    }
+}
+
+/// The name of how the work placements of a subject fail to be one chain.
+pub const fn chain_breakage(breakage: ChainBreakage) -> &'static str {
+    match breakage {
+        ChainBreakage::Branch => "branch",
+        ChainBreakage::Unreached => "unreached",
+        ChainBreakage::Unread => "unread",
+    }
+}
+
+/// The name of why a work placement is not accepted: the `reason` of a line of
+/// `work place`.
+pub const fn placement_refused(refused: &PlacementRefused) -> &'static str {
+    match refused {
+        PlacementRefused::UnknownPrompt => "unknown_prompt",
+        PlacementRefused::UnknownCall => "unknown_call",
+        PlacementRefused::CallSessionDiffers { .. } => "call_session_differs",
+        PlacementRefused::Undeclared(_) => "undeclared",
+        PlacementRefused::MethodMissing => "method_missing",
+        PlacementRefused::NothingToWithdraw => "nothing_to_withdraw",
+        PlacementRefused::KeyDiffers(_) => "key_differs",
+        PlacementRefused::KeyChainMoved { .. } => "key_chain_moved",
+        PlacementRefused::ChainBroken(_) => "chain_broken",
+        PlacementRefused::Differs => "differs",
+    }
+}
+
+/// The name of what a line of `work place` came to: the `result` of the line.
+pub const fn line_result(result: &LineResult) -> &'static str {
+    match result {
+        LineResult::Kept => "kept",
+        LineResult::Already => "already",
+        LineResult::Refused(_) => "refused",
+        LineResult::NotChecked => "not_checked",
+        LineResult::NotWritten => "not_written",
+    }
+}
+
+/// The name of how much of a batch of `work place` was written.
+pub const fn written(written: Written) -> &'static str {
+    match written {
+        Written::All => "all",
+        Written::None => "none",
+        Written::Part => "part",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -696,7 +1087,7 @@ mod tests {
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::outcome::{
         Definition, DefinitionDigest, DefinitionId, DefinitionRef, DefinitionVersion, RefName,
-        RefPrefix, RefTarget, Rule,
+        RefPrefix, RefTarget, Rule, Unit,
     };
     use crate::domain::price::{
         ModelPrices, Period, PriceEntry, PriceTable, Pricing, TableDate, TableDigest, TableRef,
@@ -1182,6 +1573,7 @@ mod tests {
                 TableDate::new(20_800).expect("in range"),
                 DefinitionDigest::from_sha256(&[7; 32]),
             ),
+            Unit::Run,
             EvidencePolicy::RecordsOnly,
             vec![Rule::new(
                 Condition::PullRequest(PullRequestState::Merged),
@@ -1290,6 +1682,14 @@ mod tests {
         ];
         assert_eq!(switches, ["excluded", "counted"]);
         assert!(all_distinct(&switches));
+
+        let units: Vec<&str> = Unit::ALL.into_iter().map(unit).collect();
+        assert_eq!(units, ["run", "work"]);
+        assert!(all_distinct(&units));
+
+        let stated: Vec<&str> = WorkStated::ALL.into_iter().map(work_stated).collect();
+        assert_eq!(stated, ["done", "dropped"]);
+        assert!(all_distinct(&stated));
 
         let pull_requests = [
             pull_request_state(PullRequestState::Merged),
@@ -1510,5 +1910,215 @@ mod tests {
             seen_place(&SeenPlace::Main),
             seen_place(&seen_agent),
         ]));
+    }
+
+    #[test]
+    fn every_word_of_the_prompt_axis_is_distinct_and_snake_case() {
+        let submissions = [submitted(Submitted::Seen), submitted(Submitted::NotSeen)];
+        assert_eq!(submissions, ["seen", "not_seen"]);
+
+        let reasons = [
+            outside_prompt(OutsidePrompt::EventCarriedNone),
+            outside_prompt(OutsidePrompt::TranscriptCarriedNone),
+            outside_prompt(OutsidePrompt::EventCarriedNoneTranscriptNotRead),
+        ];
+        assert_eq!(
+            reasons,
+            [
+                "event_carried_none",
+                "transcript_carried_none",
+                "event_carried_none_transcript_not_read",
+            ]
+        );
+
+        let states = [
+            seen_without_calls(&SeenWithoutCalls::Observed {
+                prompts: Vec::new(),
+                damaged_files: 0,
+            }),
+            seen_without_calls(&SeenWithoutCalls::NotObserved { damaged_files: 0 }),
+        ];
+        assert_eq!(states, ["observed", "not_observed"]);
+
+        // The state does not depend on the count of damaged files it carries.
+        assert_eq!(
+            seen_without_calls(&SeenWithoutCalls::NotObserved { damaged_files: 3 }),
+            states[1]
+        );
+
+        let all: Vec<&str> = submissions
+            .into_iter()
+            .chain(reasons)
+            .chain(states)
+            .collect();
+        assert!(all_distinct(&all), "{all:?}");
+        for entry in all {
+            let in_words = entry
+                .split('_')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
+            assert!(in_words, "{entry} is not snake case");
+        }
+    }
+
+    #[test]
+    fn every_reason_a_path_stops_has_its_own_word_apart_from_the_prompt_reasons() {
+        let stops: Vec<&str> = RunStop::ALL.into_iter().map(run_stop).collect();
+        assert_eq!(stops.len(), 18);
+        assert!(all_distinct(&stops), "{stops:?}");
+        let prompts = OutsideWork::ALL.map(outside_work);
+        let all: Vec<&str> = stops.iter().copied().chain(prompts).collect();
+        assert!(all_distinct(&all), "{all:?}");
+        for entry in stops {
+            let in_words = entry
+                .split('_')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
+            assert!(in_words, "{entry} is not snake case");
+        }
+    }
+
+    #[test]
+    fn the_words_of_tokenprobes_tools_are_distinct_in_each_kind() {
+        use crate::domain::work::{WorkMarkKey, WorktreeRef};
+
+        let placed: Vec<&str> = [
+            PlacedBy::Stamp,
+            PlacedBy::ToolMark,
+            PlacedBy::Placement(PlacementBasis::Estimate),
+        ]
+        .iter()
+        .map(placed_by)
+        .collect();
+        assert_eq!(placed, ["stamp", "tool_mark", "placement"]);
+        assert_eq!(
+            [BaseBy::Stamp, BaseBy::ToolMark].map(base_by),
+            ["stamp", "tool_mark"]
+        );
+        let named: Vec<&str> = [
+            NamedBy::Stamp(StampSource::Variable),
+            NamedBy::Stamp(StampSource::SessionScope),
+            NamedBy::Stamp(StampSource::WorktreeScope),
+            NamedBy::ToolMark(WorkMarkKey::from_sha256(&[1; 32])),
+        ]
+        .iter()
+        .map(named_by)
+        .collect();
+        assert_eq!(
+            named,
+            [
+                "stamp_variable",
+                "stamp_session",
+                "stamp_worktree",
+                "tool_mark"
+            ]
+        );
+        use crate::domain::tie::NoCallWorktree;
+        use crate::domain::uncounted::DamagedFile;
+        let worktrees: Vec<&str> = [
+            CallWorktree::In(WorktreeRef::from_sha256(&[1; 32])),
+            CallWorktree::NotInWorktree,
+            CallWorktree::Unreadable,
+        ]
+        .iter()
+        .map(call_worktree)
+        .collect();
+        assert_eq!(worktrees, ["in", "not_in_worktree", "unreadable"]);
+        let refused: Vec<&str> = [
+            ToolCallRefused::NotTied,
+            ToolCallRefused::CallIdInSessions,
+            ToolCallRefused::TieDisputed,
+            ToolCallRefused::TieUnread(DamagedFile::new(
+                "tie_disputes/v1/ab/x.json".to_owned(),
+                "cut short".to_owned(),
+            )),
+            ToolCallRefused::OtherTool,
+            ToolCallRefused::WorktreeNotTied(NoCallWorktree::NotInWorktree),
+        ]
+        .iter()
+        .map(tool_call_refused)
+        .collect();
+        assert_eq!(
+            refused,
+            [
+                "not_tied",
+                "call_id_in_sessions",
+                "tie_disputed",
+                "tie_unread",
+                "other_tool",
+                "worktree_not_tied"
+            ]
+        );
+        for names in [&placed[..], &named[..], &worktrees[..], &refused[..]] {
+            assert!(all_distinct(names), "{names:?}");
+        }
+        assert!(
+            OutsideWork::ALL
+                .map(outside_work)
+                .contains(&"marks_disagree")
+        );
+    }
+
+    #[test]
+    fn the_words_of_a_work_placement_are_distinct_in_each_kind() {
+        use crate::domain::work::WorkId;
+
+        let bases = PlacementBasis::ALL.map(placement_basis);
+        assert_eq!(bases, ["estimate", "stated", "test"]);
+        let subjects = SubjectKind::ALL.map(placement_subject);
+        assert_eq!(subjects, ["prompt", "call"]);
+        let breakages = ChainBreakage::ALL.map(chain_breakage);
+        assert_eq!(breakages, ["branch", "unreached", "unread"]);
+        let says = [
+            PlacementSays::Work(WorkId::try_from("w").expect("valid")),
+            PlacementSays::NoWork,
+            PlacementSays::Withdraw,
+        ];
+        let says: Vec<&str> = says.iter().map(placement_says).collect();
+        assert_eq!(says, ["work", "none", "withdraw"]);
+        for names in [&bases[..], &subjects[..], &breakages[..], &says[..]] {
+            assert!(all_distinct(names), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_the_intake_of_placements_are_distinct_in_each_kind() {
+        use crate::domain::ids::{SendKey, SessionId};
+        use crate::domain::work::WorkId;
+
+        let key = || SendKey::try_from("k").expect("valid");
+        let refused = [
+            PlacementRefused::UnknownPrompt,
+            PlacementRefused::UnknownCall,
+            PlacementRefused::CallSessionDiffers {
+                call_session: SessionId::try_from("s").expect("valid"),
+            },
+            PlacementRefused::Undeclared(WorkId::try_from("w").expect("valid")),
+            PlacementRefused::MethodMissing,
+            PlacementRefused::NothingToWithdraw,
+            PlacementRefused::KeyDiffers(key()),
+            PlacementRefused::KeyChainMoved { key: key() },
+            PlacementRefused::ChainBroken(ChainBreakage::Branch),
+            PlacementRefused::Differs,
+        ];
+        let reasons: Vec<&str> = refused.iter().map(placement_refused).collect();
+        assert!(reasons.contains(&"key_chain_moved"));
+        let results: Vec<&str> = [
+            LineResult::Kept,
+            LineResult::Already,
+            LineResult::Refused(PlacementRefused::Differs),
+            LineResult::NotChecked,
+            LineResult::NotWritten,
+        ]
+        .iter()
+        .map(line_result)
+        .collect();
+        assert_eq!(
+            results,
+            ["kept", "already", "refused", "not_checked", "not_written"]
+        );
+        let amounts = [Written::All, Written::None, Written::Part].map(written);
+        assert_eq!(amounts, ["all", "none", "part"]);
+        for names in [&reasons[..], &results[..], &amounts[..]] {
+            assert!(all_distinct(names), "{names:?}");
+        }
     }
 }

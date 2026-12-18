@@ -14,7 +14,10 @@
 //!            │       (left for the next import, which finds the whole line)
 //!            │   each line ── not JSON, not an object, no `type` ──> unreadable input
 //!            │            │
-//!            │            ├─ every line: uuid, parentUuid, promptId ──> index of the file
+//!            │            ├─ every line: uuid, parentUuid, promptId, and its shape
+//!            │            │  (type, isMeta, isCompactSummary, origin.kind,
+//!            │            │  origin.from, the ids of tool_use and tool_result
+//!            │            │  blocks) ──────────────────────────> index of the file
 //!            │            ├─ other type ───────────────────────────> other_kinds
 //!            │            └─ assistant, the mark checked first
 //!            │                 `isApiErrorMessage` not true or false ─> unreadable input
@@ -32,9 +35,48 @@
 //!            │   a line whose fact, but for its time, is one of the group's already:
 //!            │                                                   ──> repeated
 //!            │   any other line ─────────────────────────────────> begins a fact
+//!            │   each line, repeated or not: its tool_use blocks of TIED_TOOLS
+//!            │     (id, tool, SendMessage's input.to) ──> a tool use, of the run
+//!            │     of the file: the group's prompt (main) or instruction (agent)
+//!            │   a subagent's file: the instruction the group answers ──────────>
+//!            │     parentUuid chain from the group's first line to the first
+//!            │     line of the copy, opening, coordinator, peer, or an end
+//!            │     a member it needs that cannot be read ─> every line of the
+//!            │                                             group is unreadable
 //!            v
 //!          one Fact per line that begins one  ──> TranscriptBatch
+//!          a subagent's meta file: toolUseId, parentAgentId ──> a run start
+//!          run starts, tool uses, instructions ──> the batch's records
 //! ```
+//!
+//! The instruction a call of a subagent's run answers (ADR-109). Before any
+//! walk, two sets of lines are decided by ids and shape, never by the order of
+//! lines: the copy (the lines holding a `tool_use` whose id is the meta file's
+//! `toolUseId`, and every line their parent links reach) and the openings (in a
+//! file that holds a copy, the user lines holding a `tool_result` of that id; in
+//! another, the user lines that are not a compact summary whose parent links
+//! pass only `attachment` lines up to a line with no parent, none at all when
+//! the user line has no parent (ADR-113): a line of another kind on the way, a
+//! parent the file does not hold, or a loop, makes it no opening). The
+//! walk follows `parentUuid` from the call's first line and stops at the first
+//! line, the call's own included, that is, in this order:
+//!
+//! ```text
+//! a line of the copy ────────────────────────────────> Copied
+//! an opening, the only one of the file ──────────────> Opening
+//! an opening, one of more ───────────────────────────> OpeningNotUnique
+//! user, isMeta, origin.kind coordinator ─────────────> MainRun(its promptId)
+//! user, isMeta, origin.kind peer ────────────────────> OtherRun(origin.from)
+//! isCompactSummary ──────────────────────────────────> NotReached(CompactSummary)
+//! any other origin.kind but task-notification ───────> NotReached(UnknownOrigin)
+//!   (a kind not known, or coordinator or peer on a line that is not a meta user line)
+//! no parent ─────────────────────────────────────────> NotReached(NoParent)
+//! a parent not in the file, or one the walk came by ─> NotReached(ParentNotInFile)
+//! ```
+//!
+//! A meta line of a task notification and one with no origin are passed over.
+//! No instruction is made in the main run's file: its calls are placed by their
+//! own prompt id.
 //!
 //! Where a run comes from (ADR-21): in a file that is not a subagent's, a line
 //! with no agent id is the main run. A subagent's file is `agent-<id>.jsonl` in
@@ -80,7 +122,19 @@
 //! - Nothing about content is kept: the structures that read a line name only the
 //!   members used, no member that holds content, a path or an account is read
 //!   into a value that outlives the line, and the reason of an unreadable input
-//!   states what was wrong with the line, never what it said.
+//!   states what was wrong with the line, never what it said. Of the blocks of a
+//!   line only kinds, ids, the name of a tool and the addressee of a message are
+//!   read; of a meta line only the kind and the sender of its origin.
+//! - The records of a batch (run starts, tool uses, instructions) count no line:
+//!   a line that gives one is counted as what it is beside them. A response whose
+//!   walk reaches a member it needs that cannot be read (`isMeta`, `origin`,
+//!   `isCompactSummary`, `parentUuid`, a `promptId` of a coordinator line or an
+//!   `origin.from` of a peer line that is not an id) is unreadable, every line of
+//!   it, as for a `promptId` the chain of ADR-44 reaches that is not valid.
+//! - A `tool_use` block of a tool of `TIED_TOOLS` whose `id`, or, of a message,
+//!   `input.to`, is not an id makes its line unreadable; a meta file whose
+//!   `toolUseId` is not an id makes every line of its record unreadable, as its
+//!   other members do.
 //! - On a line that yields a fact, a value that is there and is not valid is
 //!   never dropped quietly: a member of another JSON type, an id the domain
 //!   refuses, a time that is not a time, a count that is not a whole number of
@@ -129,14 +183,23 @@ use crate::infra::object::Obj;
 use crate::infra::rfc3339::parse_time;
 use crate::infra::system_files::is_system_file;
 
+use super::tied::{Tied, tied};
 use crate::app::ports::{
-    IgnoredLines, InputDigest, Skipped, SourceError, TranscriptBatch, TranscriptSource,
-    UnreadableInput,
+    IgnoredLines, InputDigest, Skipped, SourceError, TranscriptBatch, TranscriptRecords,
+    TranscriptSource, UnreadableInput,
 };
 use crate::domain::attributes::{AttributeName, AttributeValue, Attributes};
-use crate::domain::ids::{AgentId, IdError, MessageId, ModelId, PromptId, RequestId, SessionId};
+use crate::domain::ids::{
+    AgentId, IdError, MessageId, ModelId, PromptId, RequestId, SessionId, ToolCallId,
+};
+use crate::domain::instruction::{Answers, CallInstruction, WalkEnd};
+use crate::domain::link::sighting::CallKey;
 use crate::domain::measured::{AbsentReason, Measured};
-use crate::domain::observation::{Fact, ObservationKey, RunRef};
+use crate::domain::observation::{Fact, ObservationKey, Parent, RunRef};
+use crate::domain::tie::{
+    Addressee, CarriedPrompt, NoWorktree, RunStart, StartedBy, TiedCall, ToolUseRun,
+    TranscriptToolUse, UsedTool,
+};
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::{CacheWriteSplit, TokenCounts};
 
@@ -172,7 +235,12 @@ impl TranscriptSource for TranscriptFiles {
                 found.repeated,
             ),
         )
-        .with_skipped(Skipped::new(found.incomplete_lines, found.files_gone)))
+        .with_skipped(Skipped::new(found.incomplete_lines, found.files_gone))
+        .with_records(TranscriptRecords::new(
+            found.run_starts,
+            found.tool_uses,
+            found.instructions,
+        )))
     }
 }
 
@@ -189,6 +257,12 @@ struct Found {
     incomplete_lines: u64,
     /// Files that were listed and gone when they were read.
     files_gone: u64,
+    /// The starts of the subagents' runs, from their meta files.
+    run_starts: Vec<RunStart>,
+    /// The lines of tool calls of the tools whose calls are tied.
+    tool_uses: Vec<TranscriptToolUse>,
+    /// The instructions the calls of the subagents' runs answer.
+    instructions: Vec<CallInstruction>,
 }
 
 // ---- which files ----------------------------------------------------------
@@ -258,7 +332,8 @@ fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError
     Ok(())
 }
 
-/// What every line is read for.
+/// What every line is read for: its place in the chain of lines, and the shape
+/// that tells, in a subagent's file, the instruction a call answers (ADR-109).
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Head {
@@ -267,6 +342,47 @@ struct Head {
     uuid: Member<String>,
     parent_uuid: Member<String>,
     prompt_id: Member<String>,
+    is_meta: Member<bool>,
+    is_compact_summary: Member<bool>,
+    origin: Member<Obj<Origin>>,
+    message: Member<Obj<Blocks>>,
+}
+
+/// Where a meta line came from: its kind, and the run that sent it.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Origin {
+    kind: Member<String>,
+    from: Member<String>,
+}
+
+/// The blocks of a line's `message.content`, when it is a list; a text is no
+/// block.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Blocks {
+    content: Member<Vec<Member<Obj<Block>>>>,
+}
+
+/// What a block of `message.content` is read for: its kind, the id of a
+/// `tool_use` and its tool's name, the id a `tool_result` answers, and, of a
+/// message's input, the addressee. No text, no other member of an input.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: Member<String>,
+    id: Member<String>,
+    name: Member<String>,
+    tool_use_id: Member<String>,
+    input: Member<Obj<BlockInput>>,
+}
+
+/// Of the input of a tool call, the addressee of a message only.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BlockInput {
+    to: Member<String>,
 }
 
 /// What a line is read for to tell the session of its file: its `sessionId`
@@ -312,6 +428,7 @@ struct Message {
     model: Member<String>,
     stop_reason: Member<String>,
     usage: Option<Obj<Usage>>,
+    content: Member<Vec<Member<Obj<Block>>>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -355,13 +472,16 @@ struct ServerToolUse {
 struct Meta {
     parent_agent_id: Member<String>,
     agent_type: Member<String>,
+    tool_use_id: Member<String>,
 }
 
 /// What a subagent's meta file says: the parent agent, none for the main run,
-/// and the type the agent was started as, when it says one.
+/// the type the agent was started as, when it says one, and the tool call that
+/// started the run (REQ-9).
 struct MetaRead {
     parent: Option<AgentId>,
     agent_type: Option<String>,
+    started_by: StartedBy,
 }
 
 /// Reads one line's [`Head`], saying why it cannot when it cannot. The reason
@@ -615,6 +735,25 @@ impl Placement {
         }
     }
 
+    /// The agent of a subagent's file and what its meta file says started its
+    /// run, reading the meta file if no line has read it yet; none for a file
+    /// that is not a subagent's, one named for an id the ledger refuses, or one
+    /// whose meta file cannot be read (its lines say why, when they are placed).
+    fn start(&mut self) -> Option<(AgentId, StartedBy)> {
+        let Placement { subagent, meta } = self;
+        let Some(Subagent {
+            agent: Some(agent),
+            meta_path,
+        }) = subagent.as_ref()
+        else {
+            return None;
+        };
+        match meta.get_or_insert_with(|| read_meta(meta_path)) {
+            Ok(read) => Some((agent.clone(), read.started_by.clone())),
+            Err(_) => None,
+        }
+    }
+
     /// The run of a line that names `line_agent`, or none.
     fn run(&mut self, line_agent: Option<AgentId>) -> Result<RunRef, String> {
         let cannot = |why: &str| format!("the run of this line cannot be told: {why}");
@@ -681,13 +820,26 @@ fn read_meta(path: &Path) -> Result<MetaRead, String> {
     }
     let meta: Meta =
         serde_json::from_slice(&bytes).map_err(|_| "its meta file is not valid JSON".to_owned())?;
-    let parent = optional_id_of(&meta.parent_agent_id, "parentAgentId")?;
+    let parent = optional_id_of::<AgentId>(&meta.parent_agent_id, "parentAgentId")?;
     let agent_type = match meta.agent_type {
         Member::Missing => None,
         Member::Wrong => return Err("`agentType` in its meta file is not text".to_owned()),
         Member::Is(text) => Some(text),
     };
-    Ok(MetaRead { parent, agent_type })
+    // The metadata names the tool call that started the run, and the run it was
+    // made in: the parent it names, the main run when it names none.
+    let started_by = match optional_id_of::<ToolCallId>(&meta.tool_use_id, "toolUseId")? {
+        None => StartedBy::NotCarried,
+        Some(tool_call) => StartedBy::ToolCall {
+            tool_call,
+            parent: parent.clone().map_or(Parent::Main, Parent::Agent),
+        },
+    };
+    Ok(MetaRead {
+        parent,
+        agent_type,
+        started_by,
+    })
 }
 
 // ---- one line -----------------------------------------------------------
@@ -695,6 +847,11 @@ fn read_meta(path: &Path) -> Result<MetaRead, String> {
 /// A response line that can be a fact.
 struct Call {
     key: ObservationKey,
+    /// The request id of the key, which names the call's instruction (ADR-40).
+    request: RequestId,
+    /// The tool calls of the tools whose calls are tied that the line holds, in
+    /// the order of its blocks. Not part of the fact.
+    tool_uses: Vec<(ToolCallId, UsedTool)>,
     session: SessionId,
     model: ModelId,
     run: RunRef,
@@ -775,12 +932,14 @@ fn read_line(line: &[u8], placement: &mut Placement) -> Read {
             Kind::Unreadable("the line has no member `type` that is text".to_owned())
         }
     };
+    let shape = LineShape::of(&head);
     Read::Line {
         start: Start {
             uuid: head.uuid,
             link: Link {
                 prompt: head.prompt_id,
                 parent: head.parent_uuid,
+                shape,
             },
         },
         kind,
@@ -840,10 +999,12 @@ fn call_of(
     usage: &Usage,
     placement: &mut Placement,
 ) -> Result<Call, String> {
+    let request = id_of::<RequestId>(&line.request_id, "requestId")?;
     let key = ObservationKey::Transcript(
         id_of::<MessageId>(&message.id, "message.id")?,
-        id_of::<RequestId>(&line.request_id, "requestId")?,
+        request.clone(),
     );
+    let tool_uses = tool_uses_of(&message.content)?;
     let session = id_of::<SessionId>(&line.session_id, "sessionId")?;
     let model = id_of::<ModelId>(&message.model, "message.model")?;
     let occurred_at = match &line.timestamp {
@@ -885,6 +1046,8 @@ fn call_of(
     let attributes = attributes_of(line, message, usage, placement.agent_type())?;
     Ok(Call {
         key,
+        request,
+        tool_uses,
         session,
         model,
         run,
@@ -895,6 +1058,346 @@ fn call_of(
     })
 }
 
+/// The tool calls of the tools whose calls are tied (`TIED_TOOLS`) among the
+/// blocks of a response's `message.content`: the `id` and the tool of each
+/// `tool_use` block whose `name` is in the table, and the addressee of a
+/// message. A block of another kind, or of a tool not in the table, is not read.
+/// An `id` or an addressee that is not an id makes the line unreadable.
+fn tool_uses_of(
+    content: &Member<Vec<Member<Obj<Block>>>>,
+) -> Result<Vec<(ToolCallId, UsedTool)>, String> {
+    let Member::Is(blocks) = content else {
+        // A text, or no content: no block.
+        return Ok(Vec::new());
+    };
+    let mut uses = Vec::new();
+    for block in blocks {
+        let Member::Is(Obj(block)) = block else {
+            continue;
+        };
+        if !matches!(&block.kind, Member::Is(kind) if kind == "tool_use") {
+            continue;
+        }
+        let Some(tool) = (match &block.name {
+            Member::Is(name) => tied(name),
+            Member::Missing | Member::Wrong => None,
+        }) else {
+            continue;
+        };
+        let id = id_of::<ToolCallId>(&block.id, "message.content.id")?;
+        let tool = match tool {
+            Tied::Bash => TiedCall::Bash,
+            Tied::SubagentStart => TiedCall::SubagentStart,
+            Tied::SubagentMessage => TiedCall::SubagentMessage {
+                to: addressee_of(&block.input)?,
+            },
+            // A transcript's tool use names no worktree, and its input is not
+            // read (ADR-112).
+            Tied::WorkMark(tool) => TiedCall::WorkMark {
+                tool,
+                worktree: NoWorktree,
+            },
+            Tied::WorkSay => TiedCall::WorkSay,
+        };
+        uses.push((id, tool));
+    }
+    Ok(uses)
+}
+
+/// The addressee of a message's `tool_use`: the agent its `input.to` names, or
+/// none when it names none.
+fn addressee_of(input: &Member<Obj<BlockInput>>) -> Result<Addressee, String> {
+    match input {
+        Member::Missing => Ok(Addressee::NotCarried),
+        Member::Wrong => Err("`message.content.input` is not an object".to_owned()),
+        Member::Is(Obj(BlockInput {
+            to: Member::Missing,
+        })) => Ok(Addressee::NotCarried),
+        Member::Is(Obj(BlockInput { to })) => {
+            id_of::<AgentId>(to, "message.content.input.to").map(Addressee::Agent)
+        }
+    }
+}
+
+// ---- the instruction a call answers ---------------------------------------
+
+/// What a line says that the walk to the instruction a call answers reads: its
+/// kind, whether it is a meta line or a compact summary, the kind and the
+/// sender of its origin, and the ids of its `tool_use` and `tool_result` blocks
+/// (ADR-109). Ids and words only.
+#[derive(Clone, Default)]
+struct LineShape {
+    kind: Member<String>,
+    is_meta: Member<bool>,
+    is_compact_summary: Member<bool>,
+    /// `Wrong` when `origin` is there and is not an object.
+    origin_kind: Member<String>,
+    origin_from: Member<String>,
+    /// The ids, that are texts, of the `tool_use` blocks.
+    tool_uses: Vec<String>,
+    /// The ids, that are texts, the `tool_result` blocks answer.
+    tool_results: Vec<String>,
+}
+
+impl LineShape {
+    fn of(head: &Head) -> LineShape {
+        let (origin_kind, origin_from) = match &head.origin {
+            Member::Is(Obj(origin)) => (origin.kind.clone(), origin.from.clone()),
+            Member::Missing => (Member::Missing, Member::Missing),
+            Member::Wrong => (Member::Wrong, Member::Missing),
+        };
+        let mut tool_uses = Vec::new();
+        let mut tool_results = Vec::new();
+        if let Member::Is(Obj(Blocks {
+            content: Member::Is(blocks),
+        })) = &head.message
+        {
+            for block in blocks {
+                let Member::Is(Obj(block)) = block else {
+                    continue;
+                };
+                match (&block.kind, &block.id, &block.tool_use_id) {
+                    (Member::Is(kind), Member::Is(id), _) if kind == "tool_use" => {
+                        tool_uses.push(id.clone());
+                    }
+                    (Member::Is(kind), _, Member::Is(id)) if kind == "tool_result" => {
+                        tool_results.push(id.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        LineShape {
+            kind: head.kind.clone(),
+            is_meta: head.is_meta.clone(),
+            is_compact_summary: head.is_compact_summary.clone(),
+            origin_kind,
+            origin_from,
+            tool_uses,
+            tool_results,
+        }
+    }
+
+    fn is_user(&self) -> bool {
+        matches!(&self.kind, Member::Is(kind) if kind == "user")
+    }
+}
+
+/// The origins of a meta line that are passed over: a notice of the harness,
+/// not an instruction.
+const PASSED_ORIGINS: [&str; 1] = ["task-notification"];
+/// The origin of a later instruction of the main run.
+const COORDINATOR: &str = "coordinator";
+/// The origin of a message from another run.
+const PEER: &str = "peer";
+
+/// The two sets of lines of a subagent's file the walk stops at by their ids
+/// and shape, decided before any walk and never by the order of lines (7.2):
+/// the lines of the copy of the starting `tool_use`, and the lines of the
+/// shape of the run's opening instruction.
+struct FileShape {
+    copy: HashSet<String>,
+    openings: HashSet<String>,
+}
+
+impl FileShape {
+    /// The sets of the file whose lines are `index`, started by the tool call
+    /// `started_by` names (none: the metadata named none).
+    fn of(index: &HashMap<String, Link>, started_by: Option<&ToolCallId>) -> FileShape {
+        let mut copy: HashSet<String> = HashSet::new();
+        if let Some(started_by) = started_by {
+            let holders = index.iter().filter(|(_, link)| {
+                link.shape
+                    .tool_uses
+                    .iter()
+                    .any(|id| id == started_by.as_str())
+            });
+            for (uuid, link) in holders {
+                // The line of the copied `tool_use`, and every line its parent
+                // links reach.
+                copy.insert(uuid.clone());
+                let mut parent = &link.parent;
+                while let Member::Is(up) = parent {
+                    if !copy.insert(up.clone()) {
+                        break;
+                    }
+                    match index.get(up) {
+                        Some(next) => parent = &next.parent,
+                        None => break,
+                    }
+                }
+            }
+        }
+        let fork = !copy.is_empty();
+        let openings = index
+            .iter()
+            .filter(|(uuid, link)| {
+                !copy.contains(*uuid)
+                    && link.shape.is_user()
+                    && if fork {
+                        // In a file holding the copy, the user line holding the
+                        // result of the starting `tool_use`.
+                        started_by.is_some_and(|started_by| {
+                            link.shape
+                                .tool_results
+                                .iter()
+                                .any(|id| id == started_by.as_str())
+                        })
+                    } else {
+                        // Else, a user line that is not a compact summary and
+                        // whose parent links pass only attachment lines up to a
+                        // line with no parent (ADR-113).
+                        link.shape.is_compact_summary != Member::Is(true)
+                            && root_through_attachments(link, index)
+                    }
+            })
+            .map(|(uuid, _)| uuid.clone())
+            .collect();
+        FileShape { copy, openings }
+    }
+}
+
+/// The kind of a line the provider writes beside the run's instructions, that
+/// can stand above the opening instruction (ADR-113).
+const ATTACHMENT: &str = "attachment";
+
+/// Whether the parent links from `link` pass only attachment lines up to a line
+/// with no parent: `link` itself has none, or its parent is an attachment line
+/// for which this holds (ADR-113). A parent the file does not hold, one that is
+/// not text, a line of another kind, or a loop, ends it with no.
+fn root_through_attachments(link: &Link, index: &HashMap<String, Link>) -> bool {
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut parent = &link.parent;
+    loop {
+        let up = match parent {
+            Member::Missing => return true,
+            Member::Wrong => return false,
+            Member::Is(up) => up.as_str(),
+        };
+        if !visited.insert(up) {
+            return false;
+        }
+        let Some(next) = index.get(up) else {
+            return false;
+        };
+        if !matches!(&next.shape.kind, Member::Is(kind) if kind == ATTACHMENT) {
+            return false;
+        }
+        parent = &next.parent;
+    }
+}
+
+/// What the walk from a response found.
+enum Walked {
+    /// The instruction the call answers.
+    Answers(Answers),
+    /// A line the walk reached has a member it needs that cannot be read.
+    Refused(String),
+}
+
+/// The instruction the response that starts at `start` answers: the first line,
+/// following `parentUuid` through the lines of the file from the response's
+/// own, that is a line of the copy, an opening instruction, a later instruction
+/// of the main run, a message from another run, or where the links end
+/// (7.2). Ids and shapes only: no time and no order of lines is read.
+fn instruction_of(
+    start: &Start,
+    index: &HashMap<String, Link>,
+    shape: &FileShape,
+    links_unreadable: bool,
+) -> Walked {
+    let refused = |why: &str| {
+        Walked::Refused(format!(
+            "{why}, so the instruction the call answers cannot be told"
+        ))
+    };
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut uuid: Option<&str> = match &start.uuid {
+        Member::Is(uuid) => Some(uuid.as_str()),
+        Member::Missing | Member::Wrong => None,
+    };
+    let mut link = &start.link;
+    loop {
+        if let Some(uuid) = uuid {
+            visited.insert(uuid);
+            if shape.copy.contains(uuid) {
+                return Walked::Answers(Answers::Copied);
+            }
+            if shape.openings.contains(uuid) {
+                return Walked::Answers(if shape.openings.len() == 1 {
+                    Answers::Opening
+                } else {
+                    Answers::OpeningNotUnique
+                });
+            }
+        }
+        let line = &link.shape;
+        let is_meta = match line.is_meta {
+            Member::Is(is_meta) => is_meta,
+            Member::Missing => false,
+            Member::Wrong => return refused("`isMeta` is not true or false"),
+        };
+        let origin = match &line.origin_kind {
+            Member::Is(kind) => Some(kind.as_str()),
+            Member::Missing => None,
+            Member::Wrong => return refused("`origin` or `origin.kind` is not of its type"),
+        };
+        if line.is_user() && is_meta && origin == Some(COORDINATOR) {
+            return match &link.prompt {
+                Member::Missing => Walked::Answers(Answers::MainRun(None)),
+                Member::Is(text) => match PromptId::try_from(text.as_str()) {
+                    Ok(prompt) => Walked::Answers(Answers::MainRun(Some(prompt))),
+                    Err(error) => refused(&format!(
+                        "`promptId` is not an id the ledger accepts: {error}"
+                    )),
+                },
+                Member::Wrong => refused("`promptId` is not text"),
+            };
+        }
+        if line.is_user() && is_meta && origin == Some(PEER) {
+            return match id_of::<AgentId>(&line.origin_from, "origin.from") {
+                Ok(sender) => Walked::Answers(Answers::OtherRun(sender)),
+                Err(reason) => refused(&reason),
+            };
+        }
+        match line.is_compact_summary {
+            Member::Is(true) => {
+                return Walked::Answers(Answers::NotReached(WalkEnd::CompactSummary));
+            }
+            Member::Is(false) | Member::Missing => {}
+            Member::Wrong => return refused("`isCompactSummary` is not true or false"),
+        }
+        // An origin the walk does not know as an instruction stops it: one of a
+        // kind not known, and one of the kind of an instruction on a line that
+        // is not of its shape (a user line that is meta, read above). Passing
+        // over either would place the call, unsaid, under an instruction before it.
+        if let Some(kind) = origin
+            && !PASSED_ORIGINS.contains(&kind)
+        {
+            return Walked::Answers(Answers::NotReached(WalkEnd::UnknownOrigin));
+        }
+        let parent = match &link.parent {
+            Member::Is(parent) => parent.as_str(),
+            Member::Missing => return Walked::Answers(Answers::NotReached(WalkEnd::NoParent)),
+            Member::Wrong => return refused("`parentUuid` is neither text nor null"),
+        };
+        // A loop names no line outside it to go on to: the links end there as
+        // they end on a parent the file does not hold.
+        if visited.contains(parent) {
+            return Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile));
+        }
+        let Some(next) = index.get(parent) else {
+            return if links_unreadable {
+                refused("a line of the file has a `uuid` or `parentUuid` that is not text")
+            } else {
+                Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile))
+            };
+        };
+        uuid = Some(parent);
+        link = next;
+    }
+}
+
 // ---- one file -----------------------------------------------------------
 
 /// What a line says about where it sits in a chain of lines.
@@ -902,6 +1405,8 @@ fn call_of(
 struct Link {
     prompt: Member<String>,
     parent: Member<String>,
+    /// What the walk to an instruction reads of the line.
+    shape: LineShape,
 }
 
 /// A line's own id and its place in the chain. For a response, the chain starts
@@ -1036,6 +1541,30 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
         }
     }
 
+    // In a subagent's file whose meta file can be read: the start of its run
+    // (REQ-9), kept by the session the file is of, and the lines the walk to an
+    // instruction stops at, decided once for the file by ids and shape. The
+    // session the start is kept by is the one the first line that names a
+    // session names, in the order of the lines: a file whose lines name two
+    // sessions (none has been seen) keeps its start under the first only, and
+    // the calls of the other session find no start of the run.
+    let start = placement.start();
+    if let (Some((agent, started_by)), Some(session)) = (&start, &session) {
+        found.run_starts.push(RunStart::new(
+            session.clone(),
+            agent.clone(),
+            started_by.clone(),
+        ));
+    }
+    let walk = start.map(|(agent, started_by)| {
+        let tool_call = match &started_by {
+            StartedBy::ToolCall { tool_call, .. } => Some(tool_call),
+            StartedBy::NotCarried => None,
+        };
+        let shape = FileShape::of(&index, tool_call);
+        (agent, shape)
+    });
+
     let mut groups: Vec<Group> = groups.into_values().collect();
     groups.sort_by_key(|group| group.first_seen);
     for group in groups {
@@ -1043,18 +1572,52 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
             Prompt::Found(id) => Measured::Present(id),
             Prompt::NotReached => Measured::Absent(AbsentReason::NotCarried),
             Prompt::Refused(reason) => {
-                for line in group.lines {
-                    found.unreadable.push(UnreadableInput::new(
-                        line.id.digest,
-                        line.id.size,
-                        reason.clone(),
-                    ));
-                }
+                refuse(group.lines, &reason, found);
                 continue;
             }
         };
+        // The run of the file's lines: the instruction a call of a subagent's
+        // run answers, or the prompt of a call of the main run, by the rule that
+        // gives the call its prompt (ADR-44).
+        let run = match &walk {
+            None => ToolUseRun::Main {
+                prompt: match &prompt {
+                    Measured::Present(id) => CarriedPrompt::Carried(id.clone()),
+                    Measured::Absent(_) => CarriedPrompt::NotCarried,
+                },
+            },
+            Some((agent, shape)) => {
+                match instruction_of(&group.start, &index, shape, links_unreadable) {
+                    Walked::Answers(answers) => ToolUseRun::Agent {
+                        agent: agent.clone(),
+                        answers,
+                    },
+                    Walked::Refused(reason) => {
+                        refuse(group.lines, &reason, found);
+                        continue;
+                    }
+                }
+            }
+        };
+        if let (ToolUseRun::Agent { agent, answers }, Some(first)) = (&run, group.lines.first()) {
+            found.instructions.push(CallInstruction::new(
+                first.call.session.clone(),
+                agent.clone(),
+                first.call.request.clone(),
+                answers.clone(),
+            ));
+        }
         let mut firsts: Vec<Call> = Vec::new();
-        for line in group.lines {
+        for mut line in group.lines {
+            // Every line of the response is read for its tool calls, a repeated
+            // one too: a response writes each of its blocks on a line of its own.
+            for (id, tool) in std::mem::take(&mut line.call.tool_uses) {
+                found.tool_uses.push(TranscriptToolUse::new(
+                    CallKey::new(line.call.session.clone(), id),
+                    tool,
+                    run.clone(),
+                ));
+            }
             if firsts.iter().any(|first| first.same_but_time(&line.call)) {
                 found.repeated = found.repeated.saturating_add(1);
             } else {
@@ -1077,6 +1640,17 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
         found.unreadable.extend(of_file);
     }
     Ok(())
+}
+
+/// Makes every line of a response an unreadable input for `reason`.
+fn refuse(lines: Vec<CallLine>, reason: &str, found: &mut Found) {
+    for line in lines {
+        found.unreadable.push(UnreadableInput::new(
+            line.id.digest,
+            line.id.size,
+            reason.to_owned(),
+        ));
+    }
 }
 
 /// What the chain from a response reached.
@@ -1141,6 +1715,7 @@ fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::tie::MarkTool;
 
     #[test]
     fn a_file_that_is_gone_when_it_is_read_is_counted_and_is_no_error() {
@@ -1454,6 +2029,641 @@ mod tests {
                 ..
             } => assert!(reason.contains("`agentType`"), "{reason}"),
             _ => panic!("the line should be unreadable"),
+        }
+    }
+
+    // ---- the records beside the facts (ADR-109) ----
+
+    use serde_json::{Value, json};
+
+    /// A value that must be found in no record and no reason.
+    const SECRET: &str = "secret-text-5d1c";
+
+    /// A line of `kind` with its own id, its parent, the session `s`, and the
+    /// members of `more`.
+    fn line(kind: &str, uuid: &str, parent: Option<&str>, more: Value) -> String {
+        let mut value =
+            json!({ "type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "s" });
+        if let (Some(object), Value::Object(more)) = (value.as_object_mut(), more) {
+            object.extend(more);
+        }
+        value.to_string()
+    }
+
+    /// A response `request` of the agent `agent` (none: the main run), whose
+    /// `message.content` is `content`.
+    fn response(
+        uuid: &str,
+        parent: Option<&str>,
+        request: &str,
+        agent: Option<&str>,
+        content: Value,
+    ) -> String {
+        let mut more = json!({
+            "timestamp": "2026-12-02T00:00:00Z",
+            "requestId": request,
+            "message": {
+                "id": format!("m-{request}"),
+                "model": "x",
+                "usage": { "input_tokens": 1, "output_tokens": 1,
+                           "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0 },
+                "content": content
+            }
+        });
+        if let Some(agent) = agent {
+            more["agentId"] = json!(agent);
+        }
+        line("assistant", uuid, parent, more)
+    }
+
+    /// A response of the agent `a1` with one text block.
+    fn said(uuid: &str, parent: Option<&str>, request: &str) -> String {
+        response(
+            uuid,
+            parent,
+            request,
+            Some("a1"),
+            json!([{ "type": "text", "text": SECRET }]),
+        )
+    }
+
+    /// A meta user line of `origin`, carrying `prompt`.
+    fn meta_line(uuid: &str, parent: &str, origin: Value, prompt: Value) -> String {
+        line(
+            "user",
+            uuid,
+            Some(parent),
+            json!({ "isMeta": true, "origin": origin, "promptId": prompt,
+                    "message": { "content": SECRET } }),
+        )
+    }
+
+    /// Writes `lines` into a fresh directory of the test `name`: as the record
+    /// of the agent `a1` beside a meta file `meta`, or, with none, as a main
+    /// session's record; reads it, and gives what was found.
+    fn read_lines(name: &str, meta: Option<&str>, lines: &[String]) -> Found {
+        let base = std::env::temp_dir()
+            .join("tokenprobe-transcript-unit")
+            .join(format!("{name}-{}", std::process::id()));
+        let (dir, file) = match meta {
+            Some(_) => (base.join("subagents"), "agent-a1.jsonl"),
+            None => (base, "s.jsonl"),
+        };
+        fs::create_dir_all(&dir).expect("the directory is created");
+        if let Some(meta) = meta {
+            fs::write(dir.join("agent-a1.meta.json"), meta).expect("the meta file is written");
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        fs::write(dir.join(file), text).expect("the record is written");
+        let mut found = Found::default();
+        read_file(&dir.join(file), &mut found).expect("read");
+        found
+    }
+
+    fn request(text: &str) -> RequestId {
+        RequestId::try_from(text).expect("valid")
+    }
+
+    fn agent_id(text: &str) -> AgentId {
+        AgentId::try_from(text).expect("valid")
+    }
+
+    fn prompt_id(text: &str) -> PromptId {
+        PromptId::try_from(text).expect("valid")
+    }
+
+    fn call_id(text: &str) -> ToolCallId {
+        ToolCallId::try_from(text).expect("valid")
+    }
+
+    /// The instructions found, by request id, in the order of the request ids.
+    fn answers(found: &Found) -> Vec<(RequestId, Answers)> {
+        let mut all: Vec<(RequestId, Answers)> = found
+            .instructions
+            .iter()
+            .map(|given| (given.request().clone(), given.answers().clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    /// A subagent's record whose lines reach each kind of line the walk stops
+    /// at, and the instruction each response answers.
+    fn every_stop() -> (Vec<String>, Vec<(RequestId, Answers)>) {
+        let tool_result = json!({ "content": [{ "type": "tool_result", "tool_use_id": "x", "content": SECRET }] });
+        let lines = vec![
+            // The opening: a user line with no parent, carrying no prompt id.
+            line(
+                "user",
+                "l1",
+                None,
+                json!({ "message": { "content": SECRET } }),
+            ),
+            said("a1", Some("l1"), "r1"),
+            // A later instruction of the main run, then a tool's result that
+            // carries another prompt id: the result is no instruction.
+            meta_line("c1", "a1", json!({ "kind": "coordinator" }), json!("p2")),
+            line(
+                "user",
+                "t1",
+                Some("c1"),
+                json!({ "promptId": "p3", "message": tool_result }),
+            ),
+            said("a2", Some("t1"), "r2"),
+            // A notice is passed over.
+            meta_line(
+                "n1",
+                "a2",
+                json!({ "kind": "task-notification" }),
+                json!("p4"),
+            ),
+            line(
+                "user",
+                "m1",
+                Some("n1"),
+                json!({ "isMeta": true, "message": { "content": SECRET } }),
+            ),
+            said("a3", Some("m1"), "r3"),
+            meta_line(
+                "e1",
+                "a3",
+                json!({ "kind": "peer", "from": "a2" }),
+                json!("p5"),
+            ),
+            said("a4", Some("e1"), "r4"),
+            line(
+                "user",
+                "s1",
+                None,
+                json!({ "isCompactSummary": true, "message": { "content": SECRET } }),
+            ),
+            said("a5", Some("s1"), "r5"),
+            meta_line(
+                "u1",
+                "a1",
+                json!({ "kind": "a-kind-not-known" }),
+                json!("p6"),
+            ),
+            said("a6", Some("u1"), "r6"),
+            said("a7", Some("not-in-the-file"), "r7"),
+            line(
+                "system",
+                "x1",
+                None,
+                json!({ "subtype": "compact_boundary" }),
+            ),
+            said("a8", Some("x1"), "r8"),
+        ];
+        let expected = vec![
+            (request("r1"), Answers::Opening),
+            (request("r2"), Answers::MainRun(Some(prompt_id("p2")))),
+            (request("r3"), Answers::MainRun(Some(prompt_id("p2")))),
+            (request("r4"), Answers::OtherRun(agent_id("a2"))),
+            (request("r5"), Answers::NotReached(WalkEnd::CompactSummary)),
+            (request("r6"), Answers::NotReached(WalkEnd::UnknownOrigin)),
+            (request("r7"), Answers::NotReached(WalkEnd::ParentNotInFile)),
+            (request("r8"), Answers::NotReached(WalkEnd::NoParent)),
+        ];
+        (lines, expected)
+    }
+
+    #[test]
+    fn a_call_of_a_subagent_answers_the_first_instruction_its_links_reach() {
+        let (lines, expected) = every_stop();
+        let found = read_lines("every-stop", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), expected);
+        for given in &found.instructions {
+            assert_eq!(given.session().as_str(), "s");
+            assert_eq!(given.agent(), &agent_id("a1"));
+        }
+        // The start of the run, from the meta file: the main run when it names
+        // no parent.
+        assert_eq!(
+            found.run_starts,
+            vec![RunStart::new(
+                SessionId::try_from("s").expect("valid"),
+                agent_id("a1"),
+                StartedBy::ToolCall {
+                    tool_call: call_id("t0"),
+                    parent: Parent::Main,
+                },
+            )]
+        );
+        let kept = format!("{:?}{:?}", found.instructions, found.run_starts);
+        assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    #[test]
+    fn the_instruction_does_not_change_with_the_order_of_the_lines() {
+        let (mut lines, expected) = every_stop();
+        lines.reverse();
+        let found = read_lines("every-stop-reversed", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        assert_eq!(answers(&found), expected);
+    }
+
+    #[test]
+    fn the_origin_of_an_instruction_on_a_line_not_of_its_shape_stops_the_walk() {
+        let lines = vec![
+            line(
+                "user",
+                "l1",
+                None,
+                json!({ "message": { "content": SECRET } }),
+            ),
+            said("a1", Some("l1"), "r1"),
+            // A user line of the coordinator that is not meta: not passed over,
+            // so the call is not put under the opening before it.
+            line(
+                "user",
+                "c1",
+                Some("a1"),
+                json!({ "origin": { "kind": "coordinator" }, "promptId": "p2",
+                        "message": { "content": SECRET } }),
+            ),
+            said("a2", Some("c1"), "r2"),
+            // A meta line of a peer that is not a user line.
+            line(
+                "system",
+                "e1",
+                Some("a1"),
+                json!({ "isMeta": true, "origin": { "kind": "peer", "from": "a2" } }),
+            ),
+            said("a3", Some("e1"), "r3"),
+        ];
+        let found = read_lines("instruction-origin-off-shape", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![
+                (request("r1"), Answers::Opening),
+                (request("r2"), Answers::NotReached(WalkEnd::UnknownOrigin)),
+                (request("r3"), Answers::NotReached(WalkEnd::UnknownOrigin)),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_lines_of_the_shape_of_an_opening_leave_the_opening_not_unique() {
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            said("a1", Some("l1"), "r1"),
+            line("user", "l2", None, json!({ "promptId": "p1" })),
+            said("a2", Some("l2"), "r2"),
+        ];
+        let found = read_lines("two-openings", Some("{}"), &lines);
+        assert_eq!(
+            answers(&found),
+            vec![
+                (request("r1"), Answers::OpeningNotUnique),
+                (request("r2"), Answers::OpeningNotUnique),
+            ]
+        );
+        // The metadata named no tool call.
+        assert_eq!(
+            found.run_starts.first().map(RunStart::by),
+            Some(&StartedBy::NotCarried)
+        );
+    }
+
+    /// An attachment line of `uuid` under `parent`.
+    fn attachment(uuid: &str, parent: Option<&str>) -> String {
+        line(
+            "attachment",
+            uuid,
+            parent,
+            json!({ "attachment": { "content": SECRET } }),
+        )
+    }
+
+    /// A user line of `uuid` under `parent`, an instruction carrying no prompt id.
+    fn instruction(uuid: &str, parent: Option<&str>) -> String {
+        line(
+            "user",
+            uuid,
+            parent,
+            json!({ "message": { "content": SECRET } }),
+        )
+    }
+
+    #[test]
+    fn an_opening_under_an_attachment_with_no_parent_is_the_opening() {
+        let lines = vec![
+            attachment("at1", None),
+            instruction("l1", Some("at1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("opening-under-attachment", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn an_opening_under_two_attachments_is_the_opening() {
+        let lines = vec![
+            attachment("at1", None),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("opening-under-two-attachments", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn an_opening_under_attachments_is_the_same_whatever_the_order_of_lines() {
+        let mut lines = vec![
+            attachment("at1", None),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        lines.reverse();
+        let found = read_lines("opening-under-attachments-reversed", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn attachments_whose_parent_links_loop_make_no_opening_and_the_read_ends() {
+        let lines = vec![
+            attachment("at1", Some("at2")),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("attachments-in-a-loop", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::ParentNotInFile))]
+        );
+    }
+
+    #[test]
+    fn a_user_line_under_a_line_of_another_kind_is_no_opening() {
+        let lines = vec![
+            line("system", "x1", None, json!({ "subtype": "a-subtype" })),
+            instruction("l1", Some("x1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("user-under-system", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::NoParent))]
+        );
+    }
+
+    #[test]
+    fn a_user_line_under_an_attachment_whose_parent_is_not_in_the_file_is_no_opening() {
+        let lines = vec![
+            attachment("at1", Some("not-in-the-file")),
+            instruction("l1", Some("at1")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("attachment-parent-not-in-file", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::ParentNotInFile))]
+        );
+    }
+
+    #[test]
+    fn in_a_file_holding_a_copy_the_result_of_the_starting_tool_call_is_the_opening() {
+        let lines = vec![
+            // The copy: the top line of the starting run, with a prompt id, and
+            // its response holding the starting `tool_use`, written as `a1`'s.
+            line("user", "k0", None, json!({ "promptId": "p0" })),
+            response(
+                "k1",
+                Some("k0"),
+                "r0",
+                Some("a1"),
+                json!([{ "type": "tool_use", "id": "t0", "name": "Agent",
+                         "input": { "prompt": SECRET } }]),
+            ),
+            // The run's own instruction: the result of that `tool_use`.
+            line(
+                "user",
+                "o1",
+                Some("k1"),
+                json!({ "message": { "content": [{ "type": "tool_result", "tool_use_id": "t0" }] } }),
+            ),
+            said("b1", Some("o1"), "r1"),
+        ];
+        let meta = r#"{"toolUseId":"t0","parentAgentId":"b0"}"#;
+        let found = read_lines("fork", Some(meta), &lines);
+        assert_eq!(
+            answers(&found),
+            vec![
+                (request("r0"), Answers::Copied),
+                (request("r1"), Answers::Opening),
+            ]
+        );
+        // The copied `tool_use` is a tool use of the copying run, never of the
+        // parent's.
+        assert_eq!(
+            found.tool_uses,
+            vec![TranscriptToolUse::new(
+                CallKey::new(SessionId::try_from("s").expect("valid"), call_id("t0")),
+                TiedCall::SubagentStart,
+                ToolUseRun::Agent {
+                    agent: agent_id("a1"),
+                    answers: Answers::Copied,
+                },
+            )]
+        );
+        assert_eq!(
+            found.run_starts.first().map(RunStart::by),
+            Some(&StartedBy::ToolCall {
+                tool_call: call_id("t0"),
+                parent: Parent::Agent(agent_id("b0")),
+            })
+        );
+    }
+
+    #[test]
+    fn the_tool_calls_of_the_main_run_are_read_with_the_prompt_of_their_response() {
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            response(
+                "a1",
+                Some("l1"),
+                "r1",
+                None,
+                json!([
+                    { "type": "text", "text": SECRET },
+                    { "type": "tool_use", "id": "t1", "name": "Bash",
+                      "input": { "command": SECRET } },
+                    { "type": "tool_use", "id": "t3", "name": "Edit",
+                      "input": { "file_path": SECRET } }
+                ]),
+            ),
+            // A second line of the same response, a repeat of its fact, holding
+            // the next block.
+            response(
+                "a2",
+                Some("a1"),
+                "r1",
+                None,
+                json!([{ "type": "tool_use", "id": "t2", "name": "SendMessage",
+                         "input": { "to": "a1", "message": SECRET } }]),
+            ),
+        ];
+        let found = read_lines("main-tool-uses", None, &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(found.repeated, 1);
+        let main = ToolUseRun::Main {
+            prompt: CarriedPrompt::Carried(prompt_id("p1")),
+        };
+        let key = |id: &str| CallKey::new(SessionId::try_from("s").expect("valid"), call_id(id));
+        assert_eq!(
+            found.tool_uses,
+            vec![
+                TranscriptToolUse::new(key("t1"), TiedCall::Bash, main.clone()),
+                TranscriptToolUse::new(
+                    key("t2"),
+                    TiedCall::SubagentMessage {
+                        to: Addressee::Agent(agent_id("a1")),
+                    },
+                    main,
+                ),
+            ]
+        );
+        // No instruction and no start in the main run's file.
+        assert!(found.instructions.is_empty() && found.run_starts.is_empty());
+        let kept = format!("{:?}", found.tool_uses);
+        assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    #[test]
+    fn the_tool_uses_of_tokenprobes_tools_are_read_with_no_worktree_and_no_input() {
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            response(
+                "a1",
+                Some("l1"),
+                "r1",
+                None,
+                json!([
+                    { "type": "tool_use", "id": "t1", "name": "mcp__tokenprobe__work_start",
+                      "input": { "id": SECRET } },
+                    { "type": "tool_use", "id": "t2", "name": "mcp__tokenprobe__work_say",
+                      "input": { "id": SECRET, "says": "done" } },
+                    { "type": "tool_use", "id": "t3", "name": "mcp__tokenprobe__work_status",
+                      "input": {} }
+                ]),
+            ),
+        ];
+        let found = read_lines("main-work-tools", None, &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        let main = ToolUseRun::Main {
+            prompt: CarriedPrompt::Carried(prompt_id("p1")),
+        };
+        let key = |id: &str| CallKey::new(SessionId::try_from("s").expect("valid"), call_id(id));
+        assert_eq!(
+            found.tool_uses,
+            vec![
+                TranscriptToolUse::new(
+                    key("t1"),
+                    TiedCall::WorkMark {
+                        tool: MarkTool::Start,
+                        worktree: NoWorktree,
+                    },
+                    main.clone(),
+                ),
+                TranscriptToolUse::new(key("t2"), TiedCall::WorkSay, main),
+            ]
+        );
+        let kept = format!("{:?}", found.tool_uses);
+        assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    #[test]
+    fn a_member_the_records_need_that_is_not_an_id_makes_the_line_unreadable() {
+        let cases = [
+            (
+                "tool-use-id",
+                json!([{ "type": "tool_use", "id": 7, "name": "Agent", "input": {} }]),
+                "`message.content.id`",
+            ),
+            (
+                "addressee",
+                json!([{ "type": "tool_use", "id": "t1", "name": "SendMessage",
+                         "input": { "to": 7, "message": SECRET } }]),
+                "`message.content.input.to`",
+            ),
+        ];
+        for (name, content, member) in cases {
+            let lines = vec![
+                line("user", "l1", None, json!({ "promptId": "p1" })),
+                response("a1", Some("l1"), "r1", None, content),
+            ];
+            let found = read_lines(name, None, &lines);
+            assert!(
+                found.facts.is_empty() && found.tool_uses.is_empty(),
+                "{name}"
+            );
+            let reasons: Vec<&str> = found
+                .unreadable
+                .iter()
+                .map(UnreadableInput::reason)
+                .collect();
+            assert_eq!(reasons.len(), 1, "{name}");
+            assert!(reasons[0].contains(member), "{name}: {reasons:?}");
+            assert!(!reasons[0].contains(SECRET), "{name}");
+        }
+        // The tool call of a meta file that is not an id: no start, and every
+        // line of the record unreadable, naming it.
+        let lines = vec![
+            line("user", "l1", None, json!({})),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("meta-tool-use-id", Some(r#"{"toolUseId":7}"#), &lines);
+        assert!(found.run_starts.is_empty() && found.instructions.is_empty());
+        assert_eq!(found.unreadable.len(), 1);
+        assert!(found.unreadable[0].reason().contains("`toolUseId`"));
+    }
+
+    #[test]
+    fn an_instruction_line_whose_ids_cannot_be_read_makes_the_response_unreadable() {
+        for (name, origin, prompt, member) in [
+            (
+                "coordinator-prompt",
+                json!({ "kind": "coordinator" }),
+                json!(7),
+                "`promptId`",
+            ),
+            (
+                "peer-sender",
+                json!({ "kind": "peer", "from": "" }),
+                json!("p1"),
+                "`origin.from`",
+            ),
+        ] {
+            let lines = vec![
+                line("user", "l1", None, json!({})),
+                said("a0", Some("l1"), "r0"),
+                meta_line("c1", "a0", origin, prompt),
+                said("a1", Some("c1"), "r1"),
+            ];
+            let found = read_lines(name, Some(r#"{"toolUseId":"t0"}"#), &lines);
+            assert_eq!(
+                answers(&found),
+                vec![(request("r0"), Answers::Opening)],
+                "{name}"
+            );
+            let reasons: Vec<&str> = found
+                .unreadable
+                .iter()
+                .map(UnreadableInput::reason)
+                .collect();
+            assert_eq!(reasons.len(), 1, "{name}: {reasons:?}");
+            assert!(reasons[0].contains(member), "{name}: {reasons:?}");
         }
     }
 }

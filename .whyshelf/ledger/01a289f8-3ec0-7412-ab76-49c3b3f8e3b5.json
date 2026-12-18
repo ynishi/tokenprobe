@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797611077226,
+  "expires": null,
+  "frame": [],
+  "id": "01a289f8-3ec0-7412-ab76-49c3b3f8e3b5",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Part 3 is closed by ADR-112; parts 4 to 8 are kept open.",
+  "revision": "5db022d77c593c30e6114fcef808aec05a1c935a",
+  "seen": "sha256:d40fc23635bc1564787c6fdc54459c5fad31534b0c1b80e63003c8f08f099b2c",
+  "seen_address": "efb3eb3d21bfa98c87e7903667b0a9f086a7caa3",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}

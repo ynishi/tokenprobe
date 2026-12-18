@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797597880915,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "ff7ce216282f93bd2fb941aa88515d9dfe7d5f7d",
+      "hash": "sha256:7586c4ca0cf2efc3049e96d9c53c17810ecd3ad5c1356447ddfc47ed3fb0205e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aae98b9dd06"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a2892e-e2a5-7353-98df-387e378ee8aa",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides how a linked commit is placed in the piece of work of the tool calls that made it, and what came of a piece of work under a definition of unit work, as the maintainer approved on 2026-12-18: work is the unit over sessions and subagents, a definition of format 2 declares its unit, and the works and commits are written as data. It amends ADR-81 and ADR-107 in its grounds. Reviewed against the code in two rounds and a third fix; just check passes.",
+  "revision": "9d6edd872ca1aa410bc7097c0aed6c76a1d983af",
+  "seen": "sha256:e17e2e19b30fefcaac7740690f0a16947456e9f0fb5a10f6b8f680d82972bd3a",
+  "seen_address": "153fd7bcf3487c806b5fa3c48a40fa0a78f1d315",
+  "subject": "01a28887-9921-7617-b770-40516bf7d218",
+  "v": 1,
+  "verb": "approve"
+}

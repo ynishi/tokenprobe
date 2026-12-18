@@ -8,6 +8,8 @@
 //!                             ├─ import: Ledger::import_transcripts ─> ImportOutput
 //!                             ├─ report: Ledger::read_calls ─> Pricing ─> Totals::of ─> ReportOutput
 //!                             │            --prices FILE ─> files::read ─┘ (without it: no table)
+//!                             │            --by prompt: Ledger::read_submissions ─> Prompts::of
+//!                             │              ─> Prompts::split ─> ReportOutput::by_prompt
 //!                             ├─ reconcile: Ledger::read_calls ─> Reconciliation::of ─> ReconcileOutput
 //!                             ├─ links: --estimates ─> EvidencePolicy ─┐
 //!                             │         --prices FILE ─> Pricing ──────┴─ Ledger::links ─> LinksOutput
@@ -26,6 +28,10 @@
 //!                             ├─ correct: made | not-made HASH --session ID [--agent ID]
 //!                             │            ─> Proposal ─> Ledger::correct ─> CorrectOutput
 //!                             ├─ label: --session ID LABEL ─> Ledger::label ─> LabelOutput
+//!                             ├─ work: start ID | continue [ID] | stop ─> Ledger::work_mark ─> WorkOutput
+//!                             │        status ─> Ledger::work_marks, work_declarations ─> WorkStatusOutput
+//!                             │        declare ID ─> Ledger::work_declare ─> WorkDeclareOutput
+//!                             │        place (one | --stdin) ─> Ledger::work_place ─> WorkPlaceOutput | lines
 //!                             ├─ classes: --rules FILE | --template NAME ─> ClassRules ─┐
 //!                             │           --prices FILE ─> Pricing ─────────────────────┴─┐
 //!                             │             Ledger::classes ─> ClassesOutput <────────────┘
@@ -36,8 +42,12 @@
 //!                             │                                              ─> one line per span ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             ├─ hook: Ledger::hook(input) ─> notices (exit 0 always)
+//!                             ├─ mcp: a message of input a line ─> mcp::run ─> a line of out each
+//!                             │        (the ledger opened per request: Ledger::work_mark_by_tool,
+//!                             │         work_say_by_tool, work_marks)
 //!                             └─ setup:  SetupOutput   (no ledger; the hook command is the
-//!                             │          absolute path of the running executable)
+//!                             │          absolute path of the running executable, and so is
+//!                             │          the command of the server)
 //!                             │
 //!                      output::{json | text}  ──> Finished: the text main writes to
 //!                                                 standard output, the notices it
@@ -52,7 +62,8 @@
 //! nothing, and refuse a directory that is not a ledger (one with no
 //! `ledger.json`, or that does not exist) with
 //! one line that names it, leaving it as it was, and a ledger of a later version
-//! of the format. `correct` and `label` write to a ledger that is there: they
+//! of the format. `work status` reads as they do. `correct`, `label` and the
+//! marks of `work` write to a ledger that is there: they
 //! open the directory to read first, so that one that is not a ledger is refused
 //! and nothing is made in it, and then to write. What the user wrote
 //! (`--prices`, `--definition`, `--rules` and the templates) is read by
@@ -69,7 +80,10 @@
 //!   `classes --sorted` and `outcomes --sorted`, which write their lines as
 //!   `export` does) go to the writer of standard output, so that the lines are
 //!   not formed into one text, and `hook` reads its one input from `input`,
-//!   which is standard input.
+//!   which is standard input, as `work place --stdin` reads its lines there
+//!   (every line checked for its form before the ledger is opened). `mcp`
+//!   reads its messages from `input` and writes its answers to `out`, a line
+//!   each, as the protocol has it.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -102,12 +116,14 @@ mod label;
 mod links;
 mod listen;
 mod location;
+mod mcp;
 mod measure;
 mod outcomes;
 mod output;
 mod reconcile;
 mod setup;
 mod sorted;
+mod work;
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -117,6 +133,7 @@ use tokenprobe::app::ports::{Scope, StoreError};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::price::Pricing;
+use tokenprobe::domain::prompt::Prompts;
 use tokenprobe::domain::totals::Totals;
 use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::ledger::{Ledger, OpenError, open, open_reading};
@@ -126,10 +143,12 @@ pub(crate) use error::{CliError, EXIT_COULD_NOT};
 pub(crate) use hook::{drain, usage_notice};
 pub(crate) use location::{Environment, Platform};
 
-use args::{Command, ExportFormat};
+use args::{Command, ExportFormat, ReportBy};
 use files::Wanted;
 use location::{Location, resolve};
-use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable};
+use output::{ImportOutput, ReportOutput, SetupOutput, Unreadable, WorkSection};
+use tokenprobe::domain::placement::DeclaredWork;
+use tokenprobe::domain::work::WorkPlaces;
 
 /// The exit code of a command that did what it was asked, and whose answer is
 /// "yes" where it asks a question.
@@ -192,6 +211,15 @@ pub(crate) fn run(
             platform,
             input,
         )),
+        Command::Mcp => mcp::run(
+            &LedgerOpener {
+                args,
+                environment,
+                platform,
+            },
+            input,
+            out,
+        ),
         Command::Listen { port } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;
@@ -212,7 +240,11 @@ pub(crate) fn run(
             let output = import(&ledger, location, path)?;
             render(args.json, &output, ImportOutput::text).map(Finished::done)
         }
-        Command::Report { session, prices } => {
+        Command::Report {
+            session,
+            prices,
+            by,
+        } => {
             let session = parse_session(session.as_deref())?;
             // What the user wrote is read before the ledger is opened, so that a
             // table that is wrong is refused before the ledger is touched.
@@ -221,7 +253,7 @@ pub(crate) fn run(
                 ..Wanted::default()
             })?;
             let (location, ledger) = open_existing(args, environment, platform)?;
-            let output = report(&ledger, location, session.as_ref(), &given.pricing())?;
+            let output = report(&ledger, location, session.as_ref(), &given.pricing(), *by)?;
             render(args.json, &output, ReportOutput::text).map(Finished::done)
         }
         Command::Reconcile { session } => {
@@ -302,6 +334,64 @@ pub(crate) fn run(
             let (session, text) = label::words_of(session, label)?;
             let (location, ledger) = open_existing_to_write(args, environment, platform)?;
             label::run(args.json, &ledger, location, session, text)
+        }
+        Command::Work { action } => {
+            // The words are checked before the ledger is opened, so that an id
+            // that is wrong touches no ledger.
+            match work::asked_of(action, environment)? {
+                work::Asked::Mark(asked, scope) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::mark(args.json, &ledger, location, asked, scope, environment)
+                }
+                work::Asked::Status(scope) => {
+                    let (location, ledger) = open_existing(args, environment, platform)?;
+                    work::status(args.json, &ledger, location, scope)
+                }
+                work::Asked::Declare(id, label) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::declare(args.json, &ledger, location, id, label, environment)
+                }
+                work::Asked::Say(id, says) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::say(args.json, &ledger, location, id, says, environment)
+                }
+                work::Asked::Export {
+                    definition,
+                    template,
+                    repository,
+                    github,
+                } => work::export(
+                    args,
+                    environment,
+                    platform,
+                    out,
+                    &work::ExportAsked {
+                        definition: definition.as_deref(),
+                        template: template.as_deref(),
+                        repository: repository.as_deref(),
+                        github: github.as_deref(),
+                    },
+                ),
+                work::Asked::Place(asked) => {
+                    let (location, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::place(args.json, &ledger, location, asked)
+                }
+                work::Asked::PlaceStdin { writer, batch } => {
+                    // Every line is read and checked for its form before the
+                    // ledger is opened.
+                    let lines = work::read_lines(input)?;
+                    let (_, ledger) = open_existing_to_write(args, environment, platform)?;
+                    work::place_lines(
+                        &ledger,
+                        tokenprobe::app::work::PlaceAsked {
+                            lines,
+                            writer,
+                            batch,
+                            made_in: work::session_of(environment),
+                        },
+                    )
+                }
+            }
         }
         Command::Classes {
             rules,
@@ -403,6 +493,43 @@ fn open_existing_to_write(
     Ok((location, ledger))
 }
 
+/// Whether a request of `mcp` reads the ledger or writes to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// To read, as `work status` does.
+    Read,
+    /// To write to a ledger that is there, as the marks of `work` do.
+    Write,
+}
+
+/// How `mcp` opens the ledger for a request: the server opens it anew for
+/// each, and a test gives one of its own.
+pub(crate) trait Opener {
+    /// Where the ledger is, and the ledger, opened for `access`.
+    ///
+    /// # Errors
+    ///
+    /// What opening it the way the commands do returns.
+    fn open(&self, access: Access) -> Result<(Location, Ledger), CliError>;
+}
+
+/// The ledger the arguments and the environment name, opened as the `work`
+/// commands open it.
+struct LedgerOpener<'a> {
+    args: &'a Args,
+    environment: &'a Environment,
+    platform: Platform,
+}
+
+impl Opener for LedgerOpener<'_> {
+    fn open(&self, access: Access) -> Result<(Location, Ledger), CliError> {
+        match access {
+            Access::Read => open_existing(self.args, self.environment, self.platform),
+            Access::Write => open_existing_to_write(self.args, self.environment, self.platform),
+        }
+    }
+}
+
 /// The ledger opened to write, which makes the directory, its layout and the
 /// marker when they are missing: for `import`, `listen` and `hook`.
 fn open_ledger(location: &Location) -> Result<Ledger, CliError> {
@@ -450,13 +577,56 @@ fn report(
     location: Location,
     session: Option<&SessionId>,
     pricing: &Pricing<'_>,
+    by: ReportBy,
 ) -> Result<ReportOutput, CliError> {
     let read = ledger
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     let totals = Totals::of(read.calls(), pricing)?;
     let unreadable = unreadable(ledger, read.damaged())?;
-    Ok(ReportOutput::new(location, session, &totals, unreadable)?)
+    match by {
+        ReportBy::Run => Ok(ReportOutput::new(location, session, &totals, unreadable)?),
+        ReportBy::Prompt => {
+            // The submissions of the whole ledger; `Prompts::of` narrows them to
+            // the session of the range, and holds the calls its split sums.
+            let (submissions, damaged_prompt_files) =
+                ledger.read_submissions().map_err(CliError::Submissions)?;
+            let prompts = Prompts::of(
+                session,
+                read.calls(),
+                &submissions,
+                damaged_prompt_files.count(),
+            );
+            let split = prompts.split(pricing)?;
+            Ok(ReportOutput::by_prompt(
+                location,
+                session,
+                &totals,
+                unreadable,
+                &prompts,
+                &split,
+                &damaged_prompt_files,
+            )?)
+        }
+        ReportBy::Work => {
+            // The stamps, the submissions, the records of runs and the marks of
+            // the whole ledger: a call finds the stamp of the prompt its place
+            // reaches in its own session, and `WorkPlaces` holds the calls its
+            // split sums, each in the place the place facts say, as the lines
+            // of `export` write it. A file that cannot be read costs what it
+            // held, so the facts carry every file of those kinds that could not
+            // be read, shown beside the counts.
+            let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
+            let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+            let places = WorkPlaces::of(read.calls(), facts.placed(), &declared, facts.marks());
+            let split = places.split(pricing)?;
+            let ties = places.split_ties(pricing)?;
+            let section = WorkSection::of(&places, &split, &ties, &declared, facts.damaged())?;
+            Ok(ReportOutput::by_work(
+                location, session, &totals, unreadable, section,
+            )?)
+        }
+    }
 }
 
 /// Whether estimates count in this run: made once from `--estimates`, and the

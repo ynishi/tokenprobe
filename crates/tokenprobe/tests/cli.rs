@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokenprobe::app::hook::HookOutcome;
 
 const NESTED_SESSION: &str = "e1000000-0000-4000-8000-000000000000";
 const CHILD: &str = "a0123456789abcdef";
@@ -1391,4 +1392,870 @@ fn a_price_table_in_a_directory_that_does_not_exist_creates_no_ledger() {
     let line = failure(&run);
     assert!(line.contains("is not a ledger"), "{line}");
     assert!(!ledger.exists());
+}
+
+// ---- report: the bytes it writes, pinned -------------------------------------
+
+/// The text of `report --prices` over the whole of the fixture `two_prompts`, and
+/// its JSON, as they are written before `report` takes `--by`. They were written
+/// by hand from the records and the events of the fixture and the price table
+/// `example-2026-12.json`, never made with the program, and a change of one byte
+/// of what `report` writes moves them. The path of the ledger, which is not the
+/// same in every run, is `<LEDGER>` in them.
+const REPORT_TWO_PROMPTS_TEXT: &str = include_str!("golden/report-two-prompts.txt");
+const REPORT_TWO_PROMPTS_JSON: &str = include_str!("golden/report-two-prompts-v1.json");
+
+/// What stands in the goldens where the program writes the path of the ledger.
+const LEDGER_PLACEHOLDER: &str = "<LEDGER>";
+
+/// The body of the events of the fixture `two_prompts`.
+fn two_prompts_events() -> String {
+    fs::read_to_string(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tokenprobe-core/tests/fixtures/claude_code_events/two_prompts_events.json"
+    )))
+    .expect("the fixture is readable")
+}
+
+/// A ledger of the fixture `two_prompts`: its records imported, and its events
+/// received as `listen` would receive them. Seven calls, two prompts: four calls
+/// are on both paths, two only in the records and one only in the events, and
+/// three calls carry no prompt id, one on each of the three ways it can be so.
+fn two_prompts_ledger(name: &str) -> PathBuf {
+    let ledger = imported(name, "two_prompts");
+    let opened = tokenprobe::infra::ledger::open(&ledger).expect("the ledger is opened");
+    let received = opened
+        .receive_events(two_prompts_events().as_bytes())
+        .expect("the events are received");
+    assert_eq!(received.ingest().created(), 5);
+    ledger
+}
+
+/// `output` with `path`, which is where the program wrote the path of the
+/// ledger, replaced by the placeholder of the goldens. It is written once.
+fn with_placeholder(output: &str, path: &str) -> String {
+    assert_eq!(
+        output.matches(path).count(),
+        1,
+        "the path is written once: {output}"
+    );
+    output.replace(path, LEDGER_PLACEHOLDER)
+}
+
+#[test]
+fn the_text_of_a_report_of_two_prompts_with_a_price_table_is_the_golden_text() {
+    let ledger = two_prompts_ledger("pinned_text");
+    let table = prices_fixture("example-2026-12.json");
+    let run = in_ledger(&ledger, false, &["report", "--prices", text_of(&table)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    let shown = with_placeholder(&run.stdout, text_of(&ledger));
+    assert_eq!(shown, REPORT_TWO_PROMPTS_TEXT);
+}
+
+#[test]
+fn the_json_of_a_report_of_two_prompts_with_a_price_table_is_the_golden_document() {
+    let ledger = two_prompts_ledger("pinned_json");
+    let table = prices_fixture("example-2026-12.json");
+    let run = in_ledger(&ledger, true, &["report", "--prices", text_of(&table)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    // The path as the document writes it: a JSON string, without its quotes.
+    let written = serde_json::to_string(text_of(&ledger)).expect("a text is JSON");
+    let shown = with_placeholder(&run.stdout, written.trim_matches('"'));
+    assert_eq!(shown, REPORT_TWO_PROMPTS_JSON);
+}
+
+// ---- report --by prompt ------------------------------------------------------
+//
+// The ledgers of these tests are made from the fixtures `two_prompts` (see the
+// README of the fixtures, which says which call is in which prompt and why a
+// call is outside every prompt) and `nested`, with the prompt submissions the
+// hook of `UserPromptSubmit` keeps put in by the same intake the program has.
+
+const TWO_PROMPTS_SESSION: &str = "c7000000-0000-4000-8000-000000000000";
+const FIRST_PROMPT: &str = "c7000000-0000-4000-8000-0000000000b1";
+const SECOND_PROMPT: &str = "c7000000-0000-4000-8000-0000000000b2";
+const NESTED_PROMPT: &str = "e1000000-0000-4000-8000-0000000000b1";
+
+/// The input of the hook when the prompt `prompt` of `session` is submitted,
+/// with the two members the intake reads and none of the others.
+fn prompt_input(session: &str, prompt: &str) -> String {
+    json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt_id": prompt
+    })
+    .to_string()
+}
+
+/// Gives `input` to the intake of the hook of the ledger, as `tokenprobe hook`
+/// does.
+fn take_hook(ledger: &Path, input: &str) -> HookOutcome {
+    tokenprobe::infra::ledger::open(ledger)
+        .expect("the ledger is opened")
+        .hook(&mut input.as_bytes())
+        .expect("the input is taken")
+}
+
+/// Keeps the submission of the prompt `prompt` of `session`.
+fn submitted(ledger: &Path, session: &str, prompt: &str) {
+    let outcome = take_hook(ledger, &prompt_input(session, prompt));
+    assert!(
+        matches!(outcome, HookOutcome::Submitted { .. }),
+        "{outcome:?}"
+    );
+}
+
+/// Keeps the submissions of the two prompts of the fixture `two_prompts`.
+fn both_submitted(ledger: &Path) {
+    submitted(ledger, TWO_PROMPTS_SESSION, FIRST_PROMPT);
+    submitted(ledger, TWO_PROMPTS_SESSION, SECOND_PROMPT);
+}
+
+/// `report --by prompt --json` with the further arguments.
+fn by_prompt(ledger: &Path, further: &[&str]) -> Value {
+    let mut arguments = vec!["report", "--by", "prompt"];
+    arguments.extend_from_slice(further);
+    document(&in_ledger(ledger, true, &arguments))
+}
+
+/// The text of `report --by prompt` with the further arguments.
+fn by_prompt_text(ledger: &Path, further: &[&str]) -> String {
+    let mut arguments = vec!["report", "--by", "prompt"];
+    arguments.extend_from_slice(further);
+    let run = in_ledger(ledger, false, &arguments);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    run.stdout
+}
+
+/// The groups of a document of `report --by prompt`.
+fn groups_of(report: &Value) -> &[Value] {
+    report["prompts"]["groups"].as_array().expect("a list")
+}
+
+/// The group of the prompt `prompt` of a document of `report --by prompt`.
+fn group_of<'a>(report: &'a Value, prompt: &str) -> &'a Value {
+    groups_of(report)
+        .iter()
+        .find(|group| group["prompt"] == prompt)
+        .unwrap_or_else(|| panic!("no group of the prompt {prompt} in {report}"))
+}
+
+/// What the marker of the ledger says, without the line break.
+fn marker_of(ledger: &Path) -> String {
+    fs::read_to_string(ledger.join("ledger.json"))
+        .expect("the marker is read")
+        .trim()
+        .to_owned()
+}
+
+/// A decimal text as a whole number of the millionth of the millionth, so that
+/// amounts are added without a float.
+fn scaled(amount: &str) -> u128 {
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    assert!(fraction.len() <= 12, "{amount}");
+    let padded = format!("{fraction:0<12}");
+    whole.parse::<u128>().expect("a whole part") * 1_000_000_000_000
+        + padded.parse::<u128>().expect("a fraction")
+}
+
+/// A count that is `null` (a value of a figure that counted nothing) as 0.
+fn count_of(value: &Value) -> u128 {
+    if value.is_null() {
+        0
+    } else {
+        u128::from(value.as_u64().expect("a count"))
+    }
+}
+
+/// The amount of a figure of money, 0 when it counted nothing.
+fn amount_of(figure: &Value) -> u128 {
+    match figure["value"]["amount"].as_str() {
+        Some(amount) => scaled(amount),
+        None => {
+            assert!(figure["value"].is_null(), "{figure}");
+            0
+        }
+    }
+}
+
+/// Every number of the figures of a scope, as numbers that can be added, in a
+/// fixed order: the five sums of the tokens, what each figure counted and left
+/// out, the split, the amounts and the calls left unpriced by each reason.
+fn figures_of(scope: &Value) -> Vec<u128> {
+    let tokens = &scope["tokens"];
+    let split = &scope["cache_write_split"];
+    let reported = &scope["reported_cost"];
+    let computed = &scope["computed_cost"];
+    let mut all = Vec::new();
+    for kind in KINDS {
+        all.push(count_of(&tokens["value"][kind]));
+    }
+    for figure in [tokens, split, reported, computed] {
+        all.push(count_of(&figure["counted"]));
+        all.push(count_of(&figure["absent"]));
+    }
+    all.push(count_of(&split["value"]["five_minutes"]));
+    all.push(count_of(&split["value"]["one_hour"]));
+    all.push(amount_of(reported));
+    all.push(amount_of(computed));
+    for name in UNPRICED {
+        all.push(count_of(&computed["unpriced"][name]));
+    }
+    all
+}
+
+/// The first lines of a text, up to the first that starts with `stop`.
+fn heading_of<'a>(text: &'a str, stop: &str) -> Vec<&'a str> {
+    text.lines()
+        .take_while(|line| !line.starts_with(stop))
+        .collect()
+}
+
+#[test]
+fn calls_without_a_prompt_id_are_outside_every_prompt_with_their_reasons() {
+    let ledger = two_prompts_ledger("by_prompt_outside");
+    let report = by_prompt(&ledger, &[]);
+    assert_eq!(report["calls"], 7);
+    assert_eq!(report["without_prompt"], 3);
+    let outside = &report["prompts"]["outside"];
+    assert_eq!(outside["calls"], 3);
+    // One reason each: the event alone, the record alone, and both paths with
+    // the record's prompt id not read because the event carried none.
+    assert_eq!(
+        outside["reasons"],
+        json!({
+            "event_carried_none": 1,
+            "transcript_carried_none": 1,
+            "event_carried_none_transcript_not_read": 1
+        })
+    );
+    // The other four calls are in the two prompts, two each.
+    let groups = groups_of(&report);
+    assert_eq!(groups.len(), 2);
+    for (group, prompt) in groups.iter().zip([FIRST_PROMPT, SECOND_PROMPT]) {
+        assert_eq!(group["session"], TWO_PROMPTS_SESSION);
+        assert_eq!(group["prompt"], prompt);
+        assert_eq!(group["calls"], 2);
+    }
+
+    let text = by_prompt_text(&ledger, &[]);
+    has_line(
+        &text,
+        "outside any prompt: event_carried_none 1, transcript_carried_none 1, \
+         event_carried_none_transcript_not_read 1",
+    );
+
+    // A ledger of records alone: every reason is there, and the ones that do not
+    // apply are 0, not left out.
+    let records = imported("by_prompt_outside_records", "prompts");
+    let report = by_prompt(&records, &[]);
+    assert_eq!(report["calls"], 6);
+    assert_eq!(report["without_prompt"], 2);
+    let outside = &report["prompts"]["outside"];
+    assert_eq!(outside["calls"], 2);
+    assert_eq!(
+        outside["reasons"],
+        json!({
+            "event_carried_none": 0,
+            "transcript_carried_none": 2,
+            "event_carried_none_transcript_not_read": 0
+        })
+    );
+    let in_prompts: u64 = groups_of(&report)
+        .iter()
+        .map(|group| group["calls"].as_u64().expect("a count"))
+        .sum();
+    assert_eq!(in_prompts, 4);
+}
+
+#[test]
+fn the_outside_block_has_one_set_of_figures_and_its_reasons_add_up() {
+    let ledger = two_prompts_ledger("by_prompt_outside_figures");
+    let table = prices_fixture("example-2026-12.json");
+    let report = by_prompt(&ledger, &["--prices", text_of(&table)]);
+    let outside = &report["prompts"]["outside"];
+
+    // One set of figures for all the calls outside, and the reasons are counts
+    // and not scopes of their own.
+    let mut members: Vec<&str> = outside
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [
+            "cache_write_split",
+            "calls",
+            "computed_cost",
+            "findings",
+            "reasons",
+            "reported_cost",
+            "tokens"
+        ]
+    );
+    let reasons = outside["reasons"].as_object().expect("an object");
+    assert_eq!(reasons.len(), 3);
+    let added: u64 = reasons
+        .values()
+        .map(|number| number.as_u64().expect("a count"))
+        .sum();
+    assert_eq!(added, 3);
+    assert_eq!(outside["calls"], 3);
+
+    // The three calls: 5 (event only), 6 (record only) and 7 (both paths).
+    assert_eq!(
+        outside["tokens"],
+        json!({
+            "value": {
+                "input": 10055,
+                "output": 20066,
+                "cache_read": 30077,
+                "cache_write": 40088,
+                "total": 100286
+            },
+            "counted": 3,
+            "absent": 0
+        })
+    );
+    assert_eq!(
+        outside["cache_write_split"]["value"],
+        json!({"five_minutes": 15033, "one_hour": 25055})
+    );
+    assert_eq!(outside["reported_cost"]["value"]["amount"], "0.012");
+    assert_eq!(outside["reported_cost"]["counted"], 2);
+    assert_eq!(outside["reported_cost"]["absent"], 1);
+    // The model of call 6 is not in the table: counted as not priced, never as 0.
+    assert_eq!(outside["computed_cost"]["value"]["amount"], "0.47109");
+    assert_eq!(outside["computed_cost"]["counted"], 2);
+    assert_eq!(outside["computed_cost"]["absent"], 1);
+    assert_eq!(unpriced_of(&outside["computed_cost"]), [0, 0, 1, 0, 0, 0]);
+
+    let text = by_prompt_text(&ledger, &["--prices", text_of(&table)]);
+    has_line(
+        &text,
+        "outside any prompt: event_carried_none 1, transcript_carried_none 1, \
+         event_carried_none_transcript_not_read 1",
+    );
+    has_line(&text, "  calls: 3");
+    has_line(
+        &text,
+        "  computed cost: 0.47109 usd (2 calls counted, 1 not counted: model not in table 1)",
+    );
+}
+
+#[test]
+fn a_sub_agents_calls_are_in_the_prompt_that_started_it() {
+    let ledger = imported("by_prompt_nested", "nested");
+    let events = fs::read_to_string(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tokenprobe-core/tests/fixtures/claude_code_events/nested_events.json"
+    )))
+    .expect("the fixture is readable");
+    let received = tokenprobe::infra::ledger::open(&ledger)
+        .expect("the ledger is opened")
+        .receive_events(events.as_bytes())
+        .expect("the events are received");
+    assert_eq!(received.ingest().created(), 4);
+    submitted(&ledger, NESTED_SESSION, NESTED_PROMPT);
+
+    let report = by_prompt(&ledger, &[]);
+    assert_eq!(report["calls"], 4);
+    // The main run and the two sub-agents are runs of the report, and the one
+    // prompt holds the calls of all three.
+    assert_eq!(report["runs"].as_array().expect("runs is a list").len(), 3);
+    let groups = groups_of(&report);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["session"], NESTED_SESSION);
+    assert_eq!(groups[0]["prompt"], NESTED_PROMPT);
+    assert_eq!(groups[0]["submission"], "seen");
+    assert_eq!(groups[0]["calls"], 4);
+    assert_eq!(report["prompts"]["outside"]["calls"], 0);
+    assert_eq!(groups[0]["tokens"], report["totals"]["tokens"]);
+    assert_eq!(
+        report["prompts"]["seen_without_calls"],
+        json!({"state": "observed", "damaged_files": 0, "prompts": []})
+    );
+    // The sub-agent's run is named in `runs`, and `runs` is as it is without the
+    // option.
+    let runs = report["runs"].clone();
+    assert_eq!(runs, self::report(&ledger, &[])["runs"]);
+    assert!(
+        runs.as_array()
+            .expect("a list")
+            .iter()
+            .any(|run| run["run"]["id"] == CHILD)
+    );
+}
+
+#[test]
+fn a_prompt_submitted_with_no_call_is_named_and_has_no_figures() {
+    let ledger = two_prompts_ledger("by_prompt_no_call");
+    both_submitted(&ledger);
+    let third = "c7000000-0000-4000-8000-0000000000b3";
+    submitted(&ledger, TWO_PROMPTS_SESSION, third);
+
+    let report = by_prompt(&ledger, &[]);
+    assert_eq!(report["prompts"]["submissions"]["in_range"], 3);
+    // It is no group of nothing, and it takes no call: the two prompts and the
+    // calls outside hold the same seven.
+    assert_eq!(groups_of(&report).len(), 2);
+    assert!(
+        groups_of(&report)
+            .iter()
+            .all(|group| group["prompt"] != third)
+    );
+    assert_eq!(report["prompts"]["outside"]["calls"], 3);
+    // It is named, with its session and nothing else.
+    assert_eq!(
+        report["prompts"]["seen_without_calls"],
+        json!({
+            "state": "observed",
+            "damaged_files": 0,
+            "prompts": [{"session": TWO_PROMPTS_SESSION, "prompt": third}]
+        })
+    );
+
+    let text = by_prompt_text(&ledger, &[]);
+    has_line(
+        &text,
+        "submitted with no call in the ledger: observed, 1 of the submissions seen \
+         (damaged prompt files: 0)",
+    );
+    has_line(
+        &text,
+        &format!("  prompt {third} (session {TWO_PROMPTS_SESSION})"),
+    );
+    // Under its name there is no figure line: its line is the last of the text.
+    let last = format!("  prompt {third} (session {TWO_PROMPTS_SESSION})\n");
+    assert!(text.ends_with(&last), "{text}");
+}
+
+#[test]
+fn a_ledger_with_no_submission_shows_prompts_with_their_submission_not_seen_and_says_not_observed()
+{
+    let ledger = two_prompts_ledger("by_prompt_format_1");
+    // The import of the subagent's transcript wrote the start of its run and the
+    // instruction its call answers, kinds of format 2 (ADR-109); no submission
+    // was written.
+    assert_eq!(marker_of(&ledger), r#"{"v":2}"#);
+    assert!(!ledger.join("prompts").exists());
+
+    let report = by_prompt(&ledger, &[]);
+    assert_eq!(report["prompts"]["submissions"]["in_range"], 0);
+    let groups = groups_of(&report);
+    assert_eq!(groups.len(), 2);
+    for group in groups {
+        assert_eq!(group["submission"], "not_seen");
+        assert_eq!(group["calls"], 2);
+    }
+    // No list is not an empty list: it is not observed which prompts had no call.
+    assert_eq!(
+        report["prompts"]["seen_without_calls"],
+        json!({"state": "not_observed", "damaged_files": 0, "prompts": null})
+    );
+
+    let text = by_prompt_text(&ledger, &[]);
+    has_line(
+        &text,
+        "prompt submissions: 0 in range; damaged prompt files: 0, of the whole ledger",
+    );
+    has_line(
+        &text,
+        "submitted with no call in the ledger: not_observed, no prompt submission in range \
+         (damaged prompt files: 0)",
+    );
+    assert!(
+        text.lines()
+            .filter(|line| line.starts_with("prompt c7000000-"))
+            .all(|line| line.contains("  submission: not_seen  first call: ")),
+        "{text}"
+    );
+
+    // Reading it changed nothing: the marker is the same, with no prompt files.
+    assert_eq!(marker_of(&ledger), r#"{"v":2}"#);
+    assert!(!ledger.join("prompts").exists());
+}
+
+#[test]
+fn report_by_prompt_of_one_session_reads_only_its_submissions() {
+    let ledger = two_prompts_ledger("by_prompt_one_session");
+    let nested = fixture("nested");
+    document(&in_ledger(&ledger, true, &["import", text_of(&nested)]));
+    both_submitted(&ledger);
+    let other_without_call = "e1000000-0000-4000-8000-0000000000b9";
+    submitted(&ledger, NESTED_SESSION, NESTED_PROMPT);
+    submitted(&ledger, NESTED_SESSION, other_without_call);
+
+    let whole = by_prompt(&ledger, &[]);
+    assert_eq!(whole["prompts"]["submissions"]["in_range"], 4);
+    assert_eq!(groups_of(&whole).len(), 3);
+
+    // The range of the session of `two_prompts`: its two submissions, and the
+    // prompt of the other session that no call answers is neither counted nor
+    // listed.
+    let of_two_prompts = by_prompt(&ledger, &["--session", TWO_PROMPTS_SESSION]);
+    assert_eq!(of_two_prompts["calls"], 7);
+    assert_eq!(of_two_prompts["prompts"]["submissions"]["in_range"], 2);
+    assert_eq!(groups_of(&of_two_prompts).len(), 2);
+    assert_eq!(
+        of_two_prompts["prompts"]["seen_without_calls"],
+        json!({"state": "observed", "damaged_files": 0, "prompts": []})
+    );
+
+    // The range of the other: its two submissions, one of them with no call.
+    let of_nested = by_prompt(&ledger, &["--session", NESTED_SESSION]);
+    assert_eq!(of_nested["calls"], 4);
+    assert_eq!(of_nested["prompts"]["submissions"]["in_range"], 2);
+    assert_eq!(groups_of(&of_nested).len(), 1);
+    assert_eq!(group_of(&of_nested, NESTED_PROMPT)["submission"], "seen");
+    assert_eq!(of_nested["prompts"]["outside"]["calls"], 0);
+    assert_eq!(
+        of_nested["prompts"]["seen_without_calls"],
+        json!({
+            "state": "observed",
+            "damaged_files": 0,
+            "prompts": [{"session": NESTED_SESSION, "prompt": other_without_call}]
+        })
+    );
+
+    // A session the ledger holds no call and no submission of: nothing is
+    // observed, and it is not an error.
+    let of_none = by_prompt(
+        &ledger,
+        &["--session", "99999999-0000-4000-8000-000000000000"],
+    );
+    assert_eq!(of_none["calls"], 0);
+    assert_eq!(of_none["prompts"]["submissions"]["in_range"], 0);
+    assert!(groups_of(&of_none).is_empty());
+    assert_eq!(of_none["prompts"]["outside"]["calls"], 0);
+    assert_eq!(
+        of_none["prompts"]["seen_without_calls"]["state"],
+        "not_observed"
+    );
+}
+
+#[test]
+fn the_prompts_and_the_calls_outside_add_up_to_the_report_in_every_figure() {
+    let table = prices_fixture("example-2026-12.json");
+    for (name, with_submissions) in [
+        ("by_prompt_adds_up", false),
+        ("by_prompt_adds_up_seen", true),
+    ] {
+        let ledger = two_prompts_ledger(name);
+        if with_submissions {
+            both_submitted(&ledger);
+        }
+        let run = in_ledger(
+            &ledger,
+            true,
+            &["report", "--by", "prompt", "--prices", text_of(&table)],
+        );
+        let report = document(&run);
+        let totals = &report["totals"];
+        assert!(totals["computed_cost"].is_object(), "{totals}");
+
+        // Every figure, and what it counted and left out: the groups and the
+        // calls outside make the totals.
+        let outside = &report["prompts"]["outside"];
+        let mut parts = vec![figures_of(outside)];
+        let mut calls = count_of(&outside["calls"]);
+        let mut findings = vec![outside["findings"].clone()];
+        for group in groups_of(&report) {
+            parts.push(figures_of(group));
+            calls += count_of(&group["calls"]);
+            findings.push(group["findings"].clone());
+        }
+        let wanted = figures_of(totals);
+        assert!(wanted.iter().any(|number| *number > 0));
+        for (at, number) in wanted.iter().enumerate() {
+            let added: u128 = parts.iter().map(|part| part[at]).sum();
+            assert_eq!(added, *number, "{name}: figure {at} of {wanted:?}");
+        }
+        assert_eq!(calls, count_of(&report["calls"]), "{name}");
+        for (kind, number) in report["findings"].as_object().expect("an object") {
+            let added: u128 = findings.iter().map(|each| count_of(&each[kind])).sum();
+            assert_eq!(added, count_of(number), "{name}: finding {kind}");
+        }
+
+        // Where the members stand: `prompts` after `runs`, and `conventions`
+        // last; the version is still 1.
+        assert_eq!(report["v"], 1);
+        let stdout = &run.stdout;
+        let runs_at = stdout.find("\"runs\":").expect("runs");
+        let prompts_at = stdout.find("\"prompts\":").expect("prompts");
+        let conventions_at = stdout.find("\"conventions\":").expect("conventions");
+        assert!(
+            runs_at < prompts_at && prompts_at < conventions_at,
+            "{stdout}"
+        );
+        assert_eq!(stdout.matches("\"conventions\":").count(), 1);
+        assert!(
+            report["conventions"]["time"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        );
+        // The heading's own figures are as the report without the option gives
+        // them.
+        let by_run = self::report(&ledger, &["--prices", text_of(&table)]);
+        for member in [
+            "calls",
+            "totals",
+            "runs",
+            "findings",
+            "without_prompt",
+            "cost",
+        ] {
+            assert_eq!(report[member], by_run[member], "{name}: {member}");
+        }
+        assert!(by_run.get("prompts").is_none());
+        assert!(by_run.get("conventions").is_none());
+    }
+}
+
+#[test]
+fn a_copied_response_is_in_one_prompt_only() {
+    const ORIGINAL: &str = "f7000000-0000-4000-8000-000000000001";
+    const FORK: &str = "f7000000-0000-4000-8000-000000000002";
+    const REQUEST: &str = "req_f7010000000000000000001";
+    const MESSAGE: &str = "msg_f7010000000000000000001";
+
+    // The response is in the record of two sessions, as a fork copies it, and the
+    // event names the session it was made in.
+    let records = fresh_dir("by_prompt_copied_records");
+    for session in [ORIGINAL, FORK] {
+        let user = json!({
+            "type": "user",
+            "uuid": format!("{session}-u"),
+            "parentUuid": null,
+            "promptId": format!("{session}-prompt"),
+            "sessionId": session,
+            "timestamp": "2026-12-02T09:00:00.000Z",
+            "message": {"role": "user", "content": "placeholder"}
+        });
+        let response = json!({
+            "type": "assistant",
+            "uuid": format!("{session}-a"),
+            "parentUuid": format!("{session}-u"),
+            "timestamp": "2026-12-02T09:00:01.000Z",
+            "sessionId": session,
+            "requestId": REQUEST,
+            "message": {
+                "id": MESSAGE,
+                "model": "model-a",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "placeholder"}],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 20,
+                    "cache_read_input_tokens": 30,
+                    "cache_creation_input_tokens": 40
+                }
+            }
+        });
+        fs::write(
+            records.join(format!("{session}.jsonl")),
+            format!("{user}\n{response}\n"),
+        )
+        .expect("the record is written");
+    }
+    let text = |key: &str, value: &str| json!({"key": key, "value": {"stringValue": value}});
+    let int = |key: &str, value: u64| json!({"key": key, "value": {"intValue": value}});
+    let body = json!({"resourceLogs": [{
+        "resource": {"attributes": [text("service.name", "claude-code")]},
+        "scopeLogs": [{
+            "scope": {"name": "com.anthropic.claude_code.events", "version": "0.0.0-fixture"},
+            "logRecords": [{
+                "timeUnixNano": "1796184001000000000",
+                "attributes": [
+                    text("event.name", "api_request"),
+                    text("session.id", ORIGINAL),
+                    text("prompt.id", &format!("{ORIGINAL}-prompt")),
+                    text("request_id", REQUEST),
+                    text("model", "model-a"),
+                    int("input_tokens", 10),
+                    int("output_tokens", 20),
+                    int("cache_read_tokens", 30),
+                    int("cache_creation_tokens", 40)
+                ]
+            }]
+        }]
+    }]})
+    .to_string();
+    let ledger = fresh_dir("by_prompt_copied");
+    document(&in_ledger(&ledger, true, &["import", text_of(&records)]));
+    let received = tokenprobe::infra::ledger::open(&ledger)
+        .expect("the ledger is opened")
+        .receive_events(body.as_bytes())
+        .expect("the events are received");
+    assert_eq!(received.ingest().created(), 1);
+    submitted(&ledger, ORIGINAL, &format!("{ORIGINAL}-prompt"));
+    submitted(&ledger, FORK, &format!("{FORK}-prompt"));
+
+    // One call, so one prompt: the original's. The fork's prompt, which no call of
+    // the range answers, is named as submitted with no call.
+    let whole = by_prompt(&ledger, &[]);
+    assert_eq!(whole["calls"], 1);
+    assert_eq!(whole["findings"]["copied"], 1);
+    let groups = groups_of(&whole);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["session"], ORIGINAL);
+    assert_eq!(groups[0]["prompt"], format!("{ORIGINAL}-prompt"));
+    assert_eq!(groups[0]["calls"], 1);
+    assert_eq!(whole["prompts"]["outside"]["calls"], 0);
+    assert_eq!(
+        whole["prompts"]["seen_without_calls"]["prompts"],
+        json!([{"session": FORK, "prompt": format!("{FORK}-prompt")}])
+    );
+
+    // In the range of each session, the call is in the one prompt of the session
+    // that has it, and in the other range there is none.
+    let of_original = by_prompt(&ledger, &["--session", ORIGINAL]);
+    assert_eq!(of_original["calls"], 1);
+    assert_eq!(groups_of(&of_original).len(), 1);
+    let of_fork = by_prompt(&ledger, &["--session", FORK]);
+    assert_eq!(of_fork["calls"], 0);
+    assert!(groups_of(&of_fork).is_empty());
+    assert_eq!(of_fork["prompts"]["outside"]["calls"], 0);
+}
+
+#[test]
+fn a_prompt_submission_without_a_prompt_id_adds_one_unreadable_record_and_its_prompt_is_not_seen() {
+    let ledger = two_prompts_ledger("by_prompt_unreadable");
+    let before = by_prompt(&ledger, &[]);
+    assert_eq!(before["unreadable_records"], 0);
+    let marker = marker_of(&ledger);
+
+    let input = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": TWO_PROMPTS_SESSION
+    })
+    .to_string();
+    let outcome = take_hook(&ledger, &input);
+    assert!(matches!(outcome, HookOutcome::Unreadable), "{outcome:?}");
+
+    // One record more of unreadable input, in both groupings, and nothing else
+    // changed: no submission was kept, no prompt was seen, and the marker of the
+    // ledger is what it was.
+    let after = by_prompt(&ledger, &[]);
+    assert_eq!(after["unreadable_records"], 1);
+    assert_eq!(report(&ledger, &[])["unreadable_records"], 1);
+    assert_eq!(after["prompts"], before["prompts"]);
+    assert_eq!(after["totals"], before["totals"]);
+    assert_eq!(after["prompts"]["submissions"]["in_range"], 0);
+    assert!(
+        groups_of(&after)
+            .iter()
+            .all(|group| group["submission"] == "not_seen")
+    );
+    assert_eq!(
+        after["prompts"]["seen_without_calls"]["state"],
+        "not_observed"
+    );
+    assert_eq!(marker_of(&ledger), marker);
+    assert!(!ledger.join("prompts").exists());
+
+    // A submission that does name its prompt is seen; the record of unreadable
+    // input stays one.
+    submitted(&ledger, TWO_PROMPTS_SESSION, FIRST_PROMPT);
+    let later = by_prompt(&ledger, &[]);
+    assert_eq!(later["unreadable_records"], 1);
+    assert_eq!(group_of(&later, FIRST_PROMPT)["submission"], "seen");
+    assert_eq!(group_of(&later, SECOND_PROMPT)["submission"], "not_seen");
+    assert_eq!(marker_of(&ledger), r#"{"v":2}"#);
+}
+
+#[test]
+fn damaged_prompt_files_are_under_prompts_and_the_heading_is_unchanged() {
+    let ledger = two_prompts_ledger("by_prompt_damaged");
+    both_submitted(&ledger);
+    let without_option = in_ledger(&ledger, false, &["report"]);
+    assert_eq!(without_option.code, Some(0), "{}", without_option.stderr);
+
+    let mut pending = vec![ledger.join("prompts")];
+    let mut damaged = None;
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if damaged.is_none() {
+                fs::write(&path, "{").expect("damaged");
+                damaged = Some(path);
+            }
+        }
+    }
+    assert!(damaged.is_some());
+
+    let report = by_prompt(&ledger, &[]);
+    // The count of the heading is the count of the other files, and is 0.
+    assert_eq!(report["damaged_files"]["count"], 0);
+    assert_eq!(report["damaged_files"]["files"], json!([]));
+    let under_prompts = &report["prompts"]["damaged_files"];
+    assert_eq!(under_prompts["count"], 1);
+    let files = under_prompts["files"].as_array().expect("a list");
+    assert_eq!(files.len(), 1);
+    let path = files[0]["path"].as_str().expect("a path");
+    assert!(path.starts_with("prompts/"), "{path}");
+    assert!(
+        files[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    // The submission the file held is not counted: one prompt is seen and the
+    // other is not, and none is named as submitted with no call.
+    assert_eq!(report["prompts"]["submissions"]["in_range"], 1);
+    let submissions: Vec<&str> = groups_of(&report)
+        .iter()
+        .map(|group| group["submission"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        submissions.iter().filter(|name| **name == "seen").count(),
+        1
+    );
+    assert_eq!(
+        submissions
+            .iter()
+            .filter(|name| **name == "not_seen")
+            .count(),
+        1
+    );
+    assert_eq!(
+        report["prompts"]["seen_without_calls"],
+        json!({"state": "observed", "damaged_files": 1, "prompts": []})
+    );
+
+    // The text says the same, and its heading is the heading of the report
+    // without the option, line for line.
+    let text = by_prompt_text(&ledger, &[]);
+    has_line(&text, "damaged files: 0");
+    has_line(
+        &text,
+        "prompt submissions: 1 in range; damaged prompt files: 1, of the whole ledger",
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("  prompts/") && line.contains(": ")),
+        "{text}"
+    );
+    has_line(
+        &text,
+        "submitted with no call in the ledger: observed, 0 of the submissions seen \
+         (damaged prompt files: 1)",
+    );
+    assert_eq!(
+        heading_of(&text, "prompt submissions:"),
+        heading_of(&without_option.stdout, "run: ")
+    );
+
+    // The report without the option does not read the prompt files: its bytes are
+    // what they were.
+    let again = in_ledger(&ledger, false, &["report"]);
+    assert_eq!(again.stdout, without_option.stdout);
 }
