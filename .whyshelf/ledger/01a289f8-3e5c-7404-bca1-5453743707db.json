@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797611077135,
+  "expires": null,
+  "frame": [],
+  "id": "01a289f8-3e5c-7404-bca1-5453743707db",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is kept open; ADR-112 adds to its needs what is to be seen of the hook before a call of the marking tools.",
+  "revision": "5db022d77c593c30e6114fcef808aec05a1c935a",
+  "seen": "sha256:a8e5a30480cbf052d3602cfec5e683137b63b4e37e4da4cbf27f99585d77791b",
+  "seen_address": "5fd262aa77664e568c805d2cd91ade3bd1625a2e",
+  "subject": "01a2849f-57bf-705f-8429-ddbefe27ef79",
+  "v": 1,
+  "verb": "approve"
+}
