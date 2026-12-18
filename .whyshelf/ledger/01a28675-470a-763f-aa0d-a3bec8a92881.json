@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162490,
+  "expires": null,
+  "frame": [],
+  "id": "01a28675-470a-763f-aa0d-a3bec8a92881",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: which path gives a call its prompt when the event carries none. It says what it needs and what is done if the answer is no.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:2a47df25e4241d614235913c9ee289101e0b3fa5b0978630d8b5b9ba91758ed5",
+  "seen_address": "59182af8ef2f4f833c033b4cf783e9268db4d329",
+  "subject": "01a2849f-57bd-7f94-a3ac-a8329e92d512",
+  "v": 1,
+  "verb": "approve"
+}

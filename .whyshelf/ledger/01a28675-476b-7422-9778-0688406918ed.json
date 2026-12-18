@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162586,
+  "expires": null,
+  "frame": [],
+  "id": "01a28675-476b-7422-9778-0688406918ed",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Open: what a prompt does when the hook reaches its timeout. It says what was observed, what it still needs and what is done if a prompt is blocked.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:e54fb9e5f62410f8ad2411294bfe965b006d0f6df474071366a8873865bde49e",
+  "seen_address": "36eefeec06e0da4b84413fb2c6b59b457ad73c59",
+  "subject": "01a2849f-57bf-705f-8429-ddbefe27ef79",
+  "v": 1,
+  "verb": "approve"
+}

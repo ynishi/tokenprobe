@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797552162098,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2fd7d0854181c4340140efbebc3f40c5a9b9fff1",
+      "hash": "sha256:e9934b4fe0dc6ed9e392b28dd2c7956a7ed5fc74814a27bec2dc677e6cdbb3fa",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa293e0a5b5"
+    },
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    }
+  ],
+  "id": "01a28675-4583-7034-9b56-0557a9bb1879",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer's decision of 2026-12-17, in the maintainer's words: every call is sorted into the piece of work it served; a session or a run is a fact a call carries and never the unit; a tie is made by ids carried in between; what cannot be placed is said so, never 0 and never spread. Approved by the maintainer, who runs this script.",
+  "revision": "2326ed1b46d6f72e2cf5f6f9d8424aa7240c2188",
+  "seen": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+  "seen_address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+  "subject": "01a2849f-57b3-704f-99fd-34c997b53eec",
+  "v": 1,
+  "verb": "approve"
+}
