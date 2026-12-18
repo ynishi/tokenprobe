@@ -492,8 +492,9 @@
 //! the work. A call of a subagent's run: the instruction it answers, read from
 //! its transcript, leads to a prompt of the main run. The run's opening
 //! instruction (told by ids and shape: in a file holding a copy of the starting
-//! tool call, the line of that tool call's result; in another, a user line whose
-//! parent links pass only attachment lines up to a line with no parent, ADR-113)
+//! tool call, the line of that tool call's result; in another, a user line, not a
+//! compact summary, whose parent links pass only attachment lines up to a line
+//! with no parent, ADR-113)
 //! leads, through the run's start in its transcript's metadata, to
 //! the tool call that started the run, and that tool call's records name its
 //! prompt; a later instruction the main run sent carries the prompt it was sent

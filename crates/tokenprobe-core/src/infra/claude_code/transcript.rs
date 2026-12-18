@@ -2373,6 +2373,36 @@ mod tests {
     }
 
     #[test]
+    fn an_opening_under_attachments_is_the_same_whatever_the_order_of_lines() {
+        let mut lines = vec![
+            attachment("at1", None),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        lines.reverse();
+        let found = read_lines("opening-under-attachments-reversed", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+    }
+
+    #[test]
+    fn attachments_whose_parent_links_loop_make_no_opening_and_the_read_ends() {
+        let lines = vec![
+            attachment("at1", Some("at2")),
+            attachment("at2", Some("at1")),
+            instruction("l1", Some("at2")),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("attachments-in-a-loop", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::NotReached(WalkEnd::ParentNotInFile))]
+        );
+    }
+
+    #[test]
     fn a_user_line_under_a_line_of_another_kind_is_no_opening() {
         let lines = vec![
             line("system", "x1", None, json!({ "subtype": "a-subtype" })),
