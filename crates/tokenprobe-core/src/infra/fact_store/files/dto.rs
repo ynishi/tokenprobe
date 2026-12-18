@@ -110,11 +110,15 @@ pub(super) enum Kind {
     WorkDeclarations,
     /// `work_statements/v1`.
     WorkStatements,
+    /// `work_tool_calls/v1` (ADR-112).
+    WorkToolCalls,
+    /// `work_tool_call_disputes/v1` (ADR-112).
+    WorkToolCallDisputes,
 }
 
 impl Kind {
     /// Every kind.
-    pub(super) const ALL: [Kind; 22] = [
+    pub(super) const ALL: [Kind; 24] = [
         Kind::Facts,
         Kind::Differing,
         Kind::Unreadable,
@@ -137,6 +141,8 @@ impl Kind {
         Kind::WorkPlacementKeys,
         Kind::WorkDeclarations,
         Kind::WorkStatements,
+        Kind::WorkToolCalls,
+        Kind::WorkToolCallDisputes,
     ];
 
     /// The format a ledger is at once a fact of this kind is in it: the number the
@@ -154,7 +160,8 @@ impl Kind {
             // of them is refused by a build that reads format 1 alone. No release
             // wrote format 2 before the records of tool calls, run starts and
             // instructions, and the work placements, their keys, the work
-            // declarations and the work statements, were added to it.
+            // declarations, the work statements and the work tool calls with
+            // their disputes (ADR-112), were added to it.
             Kind::Prompts
             | Kind::Stamps
             | Kind::WorkMarks
@@ -169,7 +176,9 @@ impl Kind {
             | Kind::WorkPlacements
             | Kind::WorkPlacementKeys
             | Kind::WorkDeclarations
-            | Kind::WorkStatements => 2,
+            | Kind::WorkStatements
+            | Kind::WorkToolCalls
+            | Kind::WorkToolCallDisputes => 2,
         }
     }
 }

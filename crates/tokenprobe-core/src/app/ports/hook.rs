@@ -54,8 +54,11 @@
 //! - The run and the prompt of a [`BeforeInput`] go to the tie of the tool call
 //!   only: a [`HeadMark`] has no run to keep them in, so a run that could not be
 //!   read ([`BeforeRun::Unreadable`]) costs the tie and not the mark. Only a
-//!   [`BeforeTool::Bash`] holds a directory, so the hook of another tool cannot
-//!   open a repository.
+//!   [`BeforeTool::Bash`] holds a directory a repository is opened for, so the
+//!   hook of another tool cannot open a repository. A
+//!   [`BeforeTool::WorkMark`] holds a directory too, which goes to
+//!   [`Worktrees::worktree_of`](crate::app::ports::work::Worktrees::worktree_of)
+//!   only (ADR-112).
 //!
 //! # Errors
 //!
@@ -80,7 +83,7 @@ use crate::domain::journal::{HeadMarks, JournalId, JournalsNow, Tail, TailQuesti
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::SeenPlace;
-use crate::domain::tie::{Addressee, CarriedPrompt, TiedCall, ToolCallTie};
+use crate::domain::tie::{Addressee, CallWorktree, CarriedPrompt, MarkTool, TiedCall, ToolCallTie};
 
 /// The directory the hook ran in, as the agent gave it.
 ///
@@ -219,17 +222,19 @@ pub enum BeforeTool {
         /// The agent the input names as the addressee.
         to: Addressee,
     },
-}
-
-impl BeforeTool {
-    /// The tool, as the tie of the call keeps it.
-    pub fn tied(&self) -> TiedCall {
-        match self {
-            Self::Bash { .. } => TiedCall::Bash,
-            Self::SubagentStart => TiedCall::SubagentStart,
-            Self::SubagentMessage { to } => TiedCall::SubagentMessage { to: to.clone() },
-        }
-    }
+    /// One of tokenprobe's tools that mark work (ADR-112): the hook asks the
+    /// worktree of `dir` once, as for a prompt submitted, and keeps it on the
+    /// tie; no repository is opened and no head mark is taken.
+    WorkMark {
+        /// Which marking tool: start, continue or stop.
+        tool: MarkTool,
+        /// The directory the hook ran in, when the input carried one. It is read
+        /// to find the worktree and never kept.
+        dir: Option<WorkingDir>,
+    },
+    /// tokenprobe's tool that states work done or dropped (ADR-112): no
+    /// repository is opened, no git is run.
+    WorkSay,
 }
 
 impl BeforeInput {
@@ -276,22 +281,53 @@ impl BeforeInput {
         &self.tool
     }
 
-    /// The tie of the call, or why there is none: the tie is named by the id of
-    /// the tool call (ADR-61), so without it none is kept, and it holds the run,
-    /// so with a run that is not known none is kept either.
+    /// Why no record of the call would be kept, if none would: every record
+    /// before a call is named by the id of the tool call (ADR-61), and a tie
+    /// holds the run, so with a run that is not known none is kept either.
     ///
     /// # Errors
     ///
     /// [`Untied`]: the input had no id of the call, or its agent id is not an id.
-    pub fn tie(&self) -> Result<ToolCallTie, Untied> {
+    pub fn untied(&self) -> Result<(), Untied> {
+        self.keyed().map(|_| ())
+    }
+
+    /// The key and the run of the tie, or why there is none.
+    fn keyed(&self) -> Result<(CallKey, &SeenPlace), Untied> {
         let call = self.call.as_ref().ok_or(Untied::NoCallId)?;
         let BeforeRun::Seen(run) = &self.run else {
             return Err(Untied::RunUnreadable);
         };
+        Ok((CallKey::new(self.session.clone(), call.clone()), run))
+    }
+
+    /// The tie of the call, or why there is none ([`BeforeInput::untied`]).
+    /// The input's tool is the tie's tool; for a marking tool of tokenprobe's,
+    /// `worktree_of` is asked the worktree of the input's directory, once, and
+    /// for no other tool and not when no tie is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Untied`]: the input had no id of the call, or its agent id is not an id.
+    pub fn tie(
+        &self,
+        worktree_of: impl FnOnce(Option<&WorkingDir>) -> CallWorktree,
+    ) -> Result<ToolCallTie, Untied> {
+        let (key, run) = self.keyed()?;
+        let tool = match &self.tool {
+            BeforeTool::Bash { .. } => TiedCall::Bash,
+            BeforeTool::SubagentStart => TiedCall::SubagentStart,
+            BeforeTool::SubagentMessage { to } => TiedCall::SubagentMessage { to: to.clone() },
+            BeforeTool::WorkMark { tool, dir } => TiedCall::WorkMark {
+                tool: *tool,
+                worktree: worktree_of(dir.as_ref()),
+            },
+            BeforeTool::WorkSay => TiedCall::WorkSay,
+        };
         Ok(ToolCallTie::new(
-            CallKey::new(self.session.clone(), call.clone()),
+            key,
             run.clone(),
-            self.tool.tied(),
+            tool,
             self.prompt.clone(),
         ))
     }

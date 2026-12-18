@@ -130,7 +130,20 @@ impl Case {
     /// session, of the tool `tool`, made in the prompt `prompt`, with `input` as
     /// the tool's input.
     fn before_tool(&self, tool: &str, tool_use_id: &str, prompt: &str, input: Value) {
-        let hook_input = json!({
+        self.before_tool_in(None, tool, tool_use_id, prompt, input);
+    }
+
+    /// Like [`Case::before_tool`], for a call of the run of the subagent
+    /// `agent` when one is given.
+    fn before_tool_in(
+        &self,
+        agent: Option<&str>,
+        tool: &str,
+        tool_use_id: &str,
+        prompt: &str,
+        input: Value,
+    ) {
+        let mut hook_input = json!({
             "hook_event_name": "PreToolUse",
             "session_id": SESSION,
             "prompt_id": prompt,
@@ -138,8 +151,11 @@ impl Case {
             "tool_use_id": tool_use_id,
             "tool_input": input,
             "cwd": self.root.to_str().expect("a text path"),
-        })
-        .to_string();
+        });
+        if let Some(agent) = agent {
+            hook_input["agent_id"] = json!(agent);
+        }
+        let hook_input = hook_input.to_string();
         let run = self.run(&["hook"], &[], hook_input.as_bytes());
         assert_eq!(run.code, Some(0));
         assert_eq!(run.stdout, "");
@@ -240,6 +256,47 @@ impl Case {
     /// Submits the prompt `prompt` in the directory of the case.
     fn submit(&self, prompt: &str) {
         self.submit_in(&self.root, prompt, &[]);
+    }
+
+    /// Calls the tool `tool` of tokenprobe's server with `arguments`, as the
+    /// tool call `call` of the main run made in `prompt` (ADR-112): the hook
+    /// before the call keeps its records, then `tokenprobe mcp` answers the
+    /// call, which it does without an error.
+    fn by_tool(&self, tool: &str, call: &str, prompt: &str, arguments: Value) {
+        let answer = self.tool_answer(None, tool, call, prompt, arguments);
+        assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    }
+
+    /// Like [`Case::by_tool`], as a call of the run of the subagent `agent`
+    /// when one is given: the answer of JSON-RPC, whatever it is.
+    fn tool_answer(
+        &self,
+        agent: Option<&str>,
+        tool: &str,
+        call: &str,
+        prompt: &str,
+        arguments: Value,
+    ) -> Value {
+        self.before_tool_in(
+            agent,
+            &format!("mcp__tokenprobe__{tool}"),
+            call,
+            prompt,
+            json!({}),
+        );
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": arguments,
+                "_meta": {"claudecode/toolUseId": call}
+            }
+        });
+        let run = self.run(&["mcp"], &[], format!("{request}\n").as_bytes());
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        serde_json::from_str(run.stdout.trim_end()).expect("one answer of JSON-RPC")
     }
 
     /// `work place --stdin --writer <writer>` with the JSON lines `lines` on
@@ -382,8 +439,9 @@ fn written_member(stdout: &str, name: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The members of a line's `placed`, in the order written (ADR-109, ADR-110).
-const PLACED_MEMBERS: [&str; 8] = [
+/// The members of a line's `placed`, in the order written (ADR-109, ADR-110,
+/// ADR-112).
+const PLACED_MEMBERS: [&str; 9] = [
     "steps",
     "end",
     "prompt",
@@ -391,6 +449,7 @@ const PLACED_MEMBERS: [&str; 8] = [
     "prompt_from",
     "instructed_by",
     "stopped_at",
+    "marks",
     "late",
 ];
 
@@ -669,11 +728,16 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
                 let id = work["work"].as_str().expect("a work id").to_owned();
                 let tie = work["tie"].as_str().expect("a tie").to_owned();
                 let by = match work["by"].as_str() {
-                    Some("stamp") => {
+                    Some(by @ ("stamp" | "tool_mark")) => {
                         assert_eq!(member_names(work), ["by", "part", "tie", "work"], "{line}");
                         assert_eq!(tie, "record", "{line}");
                         assert!(line["placed"]["late"].is_null(), "{line}");
-                        "stamp".to_owned()
+                        // A call is put in work by a tool's mark only when a
+                        // mark of a tool reaches the prompt of its route.
+                        if by == "tool_mark" {
+                            assert_ne!(line["placed"]["marks"], json!([]), "{line}");
+                        }
+                        by.to_owned()
                     }
                     Some("placement") => {
                         assert_eq!(
@@ -786,7 +850,7 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
         }
         assert_eq!(
             member_names(&group["record"]["by"]),
-            ["stamp", "stated", "test"],
+            ["stamp", "stated", "test", "tool_mark"],
             "{group}"
         );
         assert_eq!(Value::from(by_calls), group["record"]["calls"], "{group}");
@@ -1543,6 +1607,282 @@ fn marks_that_are_not_one_chain_stop_report_by_work_and_not_the_lines() {
     assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
 }
 
+/// The tool call of tokenprobe's tools that marks work inside the second
+/// prompt of the fixture `two_prompts`.
+const TOOL_MARK_CALL: &str = "toolu_c7000000000000000000091";
+
+/// ADR-112: a ledger of a command's marks and of a tool's mark. The first
+/// prompt is in the work the command started, by its stamp; the second,
+/// submitted after the command stopped that work, is in the work a tool's mark
+/// made inside it started, every call of its main run, by `tool_mark`. The
+/// lines of each part add up to that part of `report --by work`, the parts of
+/// a group's record by what put the calls there included.
+#[test]
+fn the_lines_add_up_to_report_by_work_with_a_commands_mark_and_a_tools_mark() {
+    let Some(case) = Case::new("command_and_tool_marks") else {
+        return;
+    };
+    case.json(&["work", "start", "by-command", "--session", SESSION]);
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "stop", "--session", SESSION]);
+    case.submit(SECOND_PROMPT);
+    case.by_tool(
+        "work_start",
+        TOOL_MARK_CALL,
+        SECOND_PROMPT,
+        json!({ "id": "by-tool" }),
+    );
+
+    let first = case.main_calls_of_prompt(FIRST_PROMPT);
+    let second = case.main_calls_of_prompt(SECOND_PROMPT);
+    assert!(first > 0 && second > 0, "{first} {second}");
+    let report = case.by_work();
+    let command = group_of(&report, "by-command");
+    assert_eq!(command["record"]["calls"], first, "{report}");
+    assert_eq!(command["record"]["by"]["stamp"]["calls"], first, "{report}");
+    assert_eq!(command["record"]["by"]["tool_mark"]["calls"], 0, "{report}");
+    let tool = group_of(&report, "by-tool");
+    assert_eq!(tool["open"], true, "{report}");
+    assert_eq!(tool["record"]["calls"], second, "{report}");
+    assert_eq!(
+        tool["record"]["by"]["tool_mark"]["calls"], second,
+        "{report}"
+    );
+    assert_eq!(tool["record"]["by"]["stamp"]["calls"], 0, "{report}");
+    // The second prompt is no longer outside for its stamp of no work, and the
+    // tool's mark reached its prompt.
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["stamped_none"], 0,
+        "{report}"
+    );
+    for (reason, count) in report["work"]["findings"]["tool_marks_unplaced"]
+        .as_object()
+        .expect("the reasons")
+    {
+        assert_eq!(count, 0, "{reason}");
+    }
+
+    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    for line in export.of_main_prompt(FIRST_PROMPT) {
+        assert_eq!(line["work"], stamped_in("by-command"), "{line}");
+        assert_eq!(line["placed"]["marks"], json!([]), "{line}");
+    }
+    let lines = export.of_main_prompt(SECOND_PROMPT);
+    assert_eq!(u64::try_from(lines.len()).expect("a count"), second);
+    for line in lines {
+        assert_eq!(
+            line["work"],
+            json!({"part": "groups", "work": "by-tool", "tie": "record", "by": "tool_mark"}),
+            "{line}"
+        );
+        assert_eq!(
+            line["placed"]["marks"],
+            json!([{"call": TOOL_MARK_CALL, "says": "start", "work": "by-tool"}]),
+            "{line}"
+        );
+    }
+}
+
+/// The keys of the marks a source `tool_mark` names in an item of `named`,
+/// each checked to be the hexadecimal text of a key.
+fn named_mark_keys(named: &Value) -> Vec<String> {
+    let keys: Vec<String> = named["marks"]
+        .as_array()
+        .expect("the keys of the marks")
+        .iter()
+        .map(|key| key.as_str().expect("a key is a text").to_owned())
+        .collect();
+    for key in &keys {
+        assert!(
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_hexdigit()),
+            "{key}"
+        );
+    }
+    keys
+}
+
+/// ADR-112: the stamp names the work a command started, and a tool's mark made
+/// inside the same prompt names other work. The prompt is in neither, for
+/// `marks_disagree`, and `findings.disagreements` lists it with its reason and
+/// what each source named: the stamp's source by its word, the tool's mark by
+/// `tool_mark` and the key of the mark.
+#[test]
+fn a_stamp_and_a_tools_mark_that_name_different_work_put_the_prompt_outside_with_both() {
+    let Some(case) = Case::new("stamp_and_tool_mark_disagree") else {
+        return;
+    };
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "start", "by-command", "--session", SESSION]);
+    case.submit(SECOND_PROMPT);
+    case.by_tool(
+        "work_start",
+        TOOL_MARK_CALL,
+        SECOND_PROMPT,
+        json!({ "id": "by-tool" }),
+    );
+
+    let report = case.by_work();
+    let second = case.calls_of_prompt(SECOND_PROMPT);
+    assert!(second > 0);
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["marks_disagree"], second,
+        "{report}"
+    );
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["sources_disagree"], 0,
+        "{report}"
+    );
+    let disagreements = report["work"]["findings"]["disagreements"]
+        .as_array()
+        .expect("a list");
+    assert_eq!(disagreements.len(), 1, "{report}");
+    let disagreement = &disagreements[0];
+    assert_eq!(disagreement["session"], SESSION);
+    assert_eq!(disagreement["prompt"], SECOND_PROMPT);
+    assert_eq!(disagreement["reason"], "marks_disagree");
+    let named = disagreement["named"].as_array().expect("a list");
+    assert_eq!(named.len(), 2, "{disagreement}");
+    assert_eq!(
+        named[0],
+        json!({"work": "by-command", "from": ["session_scope"]}),
+        "{disagreement}"
+    );
+    assert_eq!(named[1]["work"], "by-tool", "{disagreement}");
+    assert_eq!(named[1]["from"], json!(["tool_mark"]), "{disagreement}");
+    assert_eq!(named_mark_keys(&named[1]).len(), 1, "{disagreement}");
+    assert_eq!(
+        report["work"]["findings"]["held_back"],
+        json!([]),
+        "{report}"
+    );
+    assert_the_lines_add_up_to_report_by_work(&case);
+}
+
+/// A variable of the work that is not an id: the stamp does not decide.
+const NOT_AN_ID: &str = "two\twords";
+
+/// ADR-112: the stamp of the prompt did not decide (`stamp_undecided`) and a
+/// tool's mark made inside it named work. The prompt keeps the stamp's reason,
+/// and `findings.held_back` lists the work the mark named.
+#[test]
+fn the_work_a_tools_mark_names_in_a_prompt_whose_stamp_did_not_decide_is_held_back() {
+    let Some(case) = Case::new("tool_mark_held_back") else {
+        return;
+    };
+    case.submit(FIRST_PROMPT);
+    case.submit_in(&case.root, SECOND_PROMPT, &[("TOKENPROBE_WORK", NOT_AN_ID)]);
+    case.by_tool(
+        "work_start",
+        TOOL_MARK_CALL,
+        SECOND_PROMPT,
+        json!({ "id": "held" }),
+    );
+
+    let report = case.by_work();
+    let second = case.calls_of_prompt(SECOND_PROMPT);
+    assert!(second > 0);
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["stamp_undecided"], second,
+        "{report}"
+    );
+    assert_eq!(
+        report["work"]["outside"]["reasons"]["marks_disagree"], 0,
+        "{report}"
+    );
+    let held_back = report["work"]["findings"]["held_back"]
+        .as_array()
+        .expect("a list");
+    assert_eq!(held_back.len(), 1, "{report}");
+    assert_eq!(held_back[0]["prompt"], SECOND_PROMPT);
+    assert_eq!(held_back[0]["reason"], "stamp_undecided");
+    let named = held_back[0]["named"].as_array().expect("a list");
+    assert_eq!(named.len(), 1, "{report}");
+    assert_eq!(named[0]["work"], "held");
+    assert_eq!(named[0]["from"], json!(["tool_mark"]));
+    assert_eq!(named_mark_keys(&named[0]).len(), 1);
+    assert_eq!(
+        report["work"]["findings"]["disagreements"],
+        json!([]),
+        "{report}"
+    );
+    assert_the_lines_add_up_to_report_by_work(&case);
+}
+
+/// A subagent the ledger has no start of.
+const UNSEEN_AGENT: &str = "a7777777777777777";
+
+/// ADR-112: a tool's mark made inside a subagent whose transcript was never
+/// imported is kept in its scope's chain, and its tool call's route reaches no
+/// prompt: `findings.tool_marks_unplaced` counts it under the reason the route
+/// stopped (`tool_call_not_seen`: the transcript's tool use is not there), of
+/// the whole ledger.
+#[test]
+fn a_tools_mark_whose_call_reaches_no_prompt_is_counted_unplaced() {
+    let Some(case) = Case::new("tool_mark_unplaced") else {
+        return;
+    };
+    case.submit(FIRST_PROMPT);
+    case.submit(SECOND_PROMPT);
+    let answer = case.tool_answer(
+        Some(UNSEEN_AGENT),
+        "work_start",
+        "toolu_c7000000000000000000092",
+        SECOND_PROMPT,
+        json!({ "id": "lost" }),
+    );
+    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    assert_eq!(
+        case.json(&["work", "status", "--session", SESSION])["open"]["work"],
+        "lost"
+    );
+
+    let report = case.by_work();
+    let unplaced = report["work"]["findings"]["tool_marks_unplaced"]
+        .as_object()
+        .expect("the reasons");
+    let counted: Vec<(&String, &Value)> = unplaced
+        .iter()
+        .filter(|(_, count)| **count != json!(0))
+        .collect();
+    assert_eq!(
+        counted,
+        [(&"tool_call_not_seen".to_owned(), &json!(1))],
+        "{report}"
+    );
+}
+
+/// ADR-112: a statement the `work say` command kept is found by the tool
+/// `work_say` that says the same: the tool answers without an error that it
+/// wrote nothing and that a command made the one kept.
+#[test]
+fn a_tools_statement_found_kept_by_a_command_says_it_wrote_nothing_and_who_did() {
+    let Some(case) = Case::new("tool_say_after_command") else {
+        return;
+    };
+    case.submit(FIRST_PROMPT);
+    case.json(&["work", "start", "said", "--session", SESSION]);
+    case.json(&["work", "say", "said", "done"]);
+    let statements = case.files_of("work_statements");
+    let answer = case.tool_answer(
+        None,
+        "work_say",
+        "toolu_c7000000000000000000093",
+        FIRST_PROMPT,
+        json!({ "id": "said", "says": "done" }),
+    );
+    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        text.lines().any(|line| line
+            == "this tool call wrote nothing: the statement kept, which says the same, was made \
+                by a `work say` command"),
+        "{text}"
+    );
+    assert_eq!(case.files_of("work_statements"), statements);
+}
+
 /// The subagent of the records the tests of a subagent's path write, and the
 /// run that sends it a message of its own.
 const AGENT: &str = "a9000000000000001";
@@ -1766,7 +2106,7 @@ fn assert_the_text_of_the_outside_parts(case: &Case, stopped: Option<&str>, no_p
 /// [`STARTED_BY`] in the first prompt, named by `from`.
 fn placed_by_start(from: &str) -> String {
     format!(
-        r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"tool_call","prompt":"{FIRST_PROMPT}","reached_through":"{STARTED_BY}","prompt_from":"{from}","instructed_by":null,"stopped_at":null,"late":null}}"#
+        r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"tool_call","prompt":"{FIRST_PROMPT}","reached_through":"{STARTED_BY}","prompt_from":"{from}","instructed_by":null,"stopped_at":null,"marks":[],"late":null}}"#
     )
 }
 
@@ -1807,19 +2147,19 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
     assert_eq!(
         placed[LATER],
         format!(
-            r#"{{"steps":[],"end":"instruction","prompt":"{SECOND_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":["{SENT_BY}"],"stopped_at":null,"late":null}}"#
+            r#"{{"steps":[],"end":"instruction","prompt":"{SECOND_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":["{SENT_BY}"],"stopped_at":null,"marks":[],"late":null}}"#
         )
     );
     assert_eq!(
         placed[FROM_OTHER_RUN],
         format!(
-            r#"{{"steps":[],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"instruction","id":"{OTHER_AGENT}"}},"late":null}}"#
+            r#"{{"steps":[],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"instruction","id":"{OTHER_AGENT}"}},"marks":[],"late":null}}"#
         )
     );
     assert_eq!(
         placed[MAIN_FIRST],
         format!(
-            r#"{{"steps":[],"end":"own_prompt","prompt":"{FIRST_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null}}"#
+            r#"{{"steps":[],"end":"own_prompt","prompt":"{FIRST_PROMPT}","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null}}"#
         )
     );
 
@@ -1965,7 +2305,7 @@ fn a_copied_response_of_the_main_run_with_no_prompt_id_is_in_no_prompt() {
     assert_eq!(
         placed[COPIED],
         format!(
-            r#"{{"steps":[{{"step":"copied","run":"{AGENT}","starter":{{"kind":"main"}}}}],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null}}"#
+            r#"{{"steps":[{{"step":"copied","run":"{AGENT}","starter":{{"kind":"main"}}}}],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null}}"#
         )
     );
     // The run's own call answers its opening instruction.
@@ -2024,7 +2364,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
         assert_eq!(
             placed[request],
             format!(
-                r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"tool_call","id":"{STARTED_BY}"}},"late":null}}"#
+                r#"{{"steps":[{{"step":"start","run":"{AGENT}","started_by":"{STARTED_BY}","started_in":{{"kind":"main"}}}}],"end":"stopped","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":{{"at":"tool_call","id":"{STARTED_BY}"}},"marks":[],"late":null}}"#
             )
         );
     }
@@ -2289,7 +2629,7 @@ fn a_placement_of_basis_test_is_read_apart_in_the_record_and_a_line_that_is_not_
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let lines: Vec<&str> = run.stdout.lines().collect();
     assert!(
-        lines.contains(&"  by record (stamp, stated, test): calls: 1"),
+        lines.contains(&"  by record (stamp, tool_mark, stated, test): calls: 1"),
         "{}",
         run.stdout
     );

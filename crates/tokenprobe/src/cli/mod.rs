@@ -42,8 +42,12 @@
 //!                             │                                              ─> one line per span ─> out
 //!                             ├─ listen: Ledger::receive_events per request ─> StoppedOutput
 //!                             ├─ hook: Ledger::hook(input) ─> notices (exit 0 always)
+//!                             ├─ mcp: a message of input a line ─> mcp::run ─> a line of out each
+//!                             │        (the ledger opened per request: Ledger::work_mark_by_tool,
+//!                             │         work_say_by_tool, work_marks)
 //!                             └─ setup:  SetupOutput   (no ledger; the hook command is the
-//!                             │          absolute path of the running executable)
+//!                             │          absolute path of the running executable, and so is
+//!                             │          the command of the server)
 //!                             │
 //!                      output::{json | text}  ──> Finished: the text main writes to
 //!                                                 standard output, the notices it
@@ -77,7 +81,9 @@
 //!   `export` does) go to the writer of standard output, so that the lines are
 //!   not formed into one text, and `hook` reads its one input from `input`,
 //!   which is standard input, as `work place --stdin` reads its lines there
-//!   (every line checked for its form before the ledger is opened).
+//!   (every line checked for its form before the ledger is opened). `mcp`
+//!   reads its messages from `input` and writes its answers to `out`, a line
+//!   each, as the protocol has it.
 //! - The commands call the core and format what it returns; what a call is,
 //!   whether two paths agree about it, and every sum (over the calls of a
 //!   report, and over the deliveries `listen` received), is the core's.
@@ -110,6 +116,7 @@ mod label;
 mod links;
 mod listen;
 mod location;
+mod mcp;
 mod measure;
 mod outcomes;
 mod output;
@@ -204,6 +211,15 @@ pub(crate) fn run(
             platform,
             input,
         )),
+        Command::Mcp => mcp::run(
+            &LedgerOpener {
+                args,
+                environment,
+                platform,
+            },
+            input,
+            out,
+        ),
         Command::Listen { port } => {
             let location = resolve(args.ledger.as_deref(), environment, platform)?;
             let ledger = open_ledger(&location)?;
@@ -475,6 +491,43 @@ fn open_existing_to_write(
     open_reading_ledger(&location)?;
     let ledger = open_ledger(&location)?;
     Ok((location, ledger))
+}
+
+/// Whether a request of `mcp` reads the ledger or writes to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// To read, as `work status` does.
+    Read,
+    /// To write to a ledger that is there, as the marks of `work` do.
+    Write,
+}
+
+/// How `mcp` opens the ledger for a request: the server opens it anew for
+/// each, and a test gives one of its own.
+pub(crate) trait Opener {
+    /// Where the ledger is, and the ledger, opened for `access`.
+    ///
+    /// # Errors
+    ///
+    /// What opening it the way the commands do returns.
+    fn open(&self, access: Access) -> Result<(Location, Ledger), CliError>;
+}
+
+/// The ledger the arguments and the environment name, opened as the `work`
+/// commands open it.
+struct LedgerOpener<'a> {
+    args: &'a Args,
+    environment: &'a Environment,
+    platform: Platform,
+}
+
+impl Opener for LedgerOpener<'_> {
+    fn open(&self, access: Access) -> Result<(Location, Ledger), CliError> {
+        match access {
+            Access::Read => open_existing(self.args, self.environment, self.platform),
+            Access::Write => open_existing_to_write(self.args, self.environment, self.platform),
+        }
+    }
 }
 
 /// The ledger opened to write, which makes the directory, its layout and the

@@ -9,18 +9,19 @@
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
-use tokenprobe::app::kept::KeepOutcome;
-use tokenprobe::app::work::{Marked, PlaceAsked, PlaceOutcome};
-use tokenprobe::domain::place::RunStop;
+use tokenprobe::app::kept::{KeepOutcome, Kept};
+use tokenprobe::app::work::{Marked, MarkedByTool, PlaceAsked, PlaceOutcome, SaidByTool};
+use tokenprobe::domain::observation::SeenPlace;
+use tokenprobe::domain::place::{NamedBy, NamedWork, RunStop};
 use tokenprobe::domain::placement::{
     Basis, DeclaredWork, LineResult, PlacementSays, SubjectAsked, SubjectKind, WorkDeclaration,
 };
+use tokenprobe::domain::prompt::PromptRef;
 use tokenprobe::domain::totals::{CallSplit, ScopeView, TotalsError};
 use tokenprobe::domain::uncounted::DamagedFile;
 use tokenprobe::domain::work::{
-    DisagreedPrompt, KeptWorkMark, KeptWorkStatement, OutsideWork, PlacedBy, StampSource,
-    StatementKey, StatementsOf, Tie, TieSlot, WorkGroup, WorkId, WorkMarks, WorkPlaces, WorkScope,
-    WorkSlot, WorkStatements,
+    KeptWorkMark, KeptWorkStatement, MadeBy, OutsideWork, PlacedBy, StatementKey, StatementsOf,
+    Tie, TieSlot, WorkGroup, WorkId, WorkMarks, WorkPlaces, WorkScope, WorkSlot, WorkStatements,
 };
 use tokenprobe::infra::wire_names;
 
@@ -87,8 +88,53 @@ struct MarkHeld {
     /// The label a start gave; null when it gave none, and for the others.
     label: Option<String>,
     made_at: Moment,
-    /// The session the command ran in, when the agent's environment named one.
+    /// The session it was made in: for a command, the one the agent's
+    /// environment named, if any; for one of tokenprobe's tools, its tool
+    /// call's.
     made_in: Option<String>,
+    /// The tool call that made it, for a mark of one of tokenprobe's tools;
+    /// null for a command's (ADR-112).
+    tool_call: Option<ToolCallOutput>,
+}
+
+/// The tool call that made a mark or a statement: its id and the run it was
+/// made in, `"main"` or `{"agent":"<id>"}`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct ToolCallOutput {
+    call: String,
+    run: RunOutput,
+}
+
+/// A run, as `tool_call.run` writes it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RunOutput {
+    Main,
+    Agent(String),
+}
+
+impl ToolCallOutput {
+    /// The tool call of `by`; none for a command.
+    pub(super) fn of(by: &MadeBy) -> Option<Self> {
+        match by {
+            MadeBy::Command { .. } => None,
+            MadeBy::Tool { call, run } => Some(Self {
+                call: call.call().as_str().to_owned(),
+                run: match run {
+                    SeenPlace::Main => RunOutput::Main,
+                    SeenPlace::Agent(agent) => RunOutput::Agent(agent.as_str().to_owned()),
+                },
+            }),
+        }
+    }
+
+    /// The words of the text: `tool call <id> (main run | run <agent>)`.
+    pub(super) fn words(&self) -> String {
+        match &self.run {
+            RunOutput::Main => format!("tool call {} of the main run", self.call),
+            RunOutput::Agent(agent) => format!("tool call {} of the run {agent}", self.call),
+        }
+    }
 }
 
 impl MarkHeld {
@@ -109,6 +155,7 @@ impl MarkHeld {
             label,
             made_at: Moment::of(mark.made_at()),
             made_in: mark.made_in().map(|session| session.as_str().to_owned()),
+            tool_call: ToolCallOutput::of(mark.by()),
         }
     }
 }
@@ -132,6 +179,18 @@ impl WorkOutput {
 
     /// The output as plain text, without a final line break.
     pub(crate) fn text(&self) -> String {
+        let mut text = self.text_without_reaches();
+        text.push('\n');
+        text.push_str(
+            "reaches: the prompts of the scope submitted after this mark; a prompt already \
+             submitted keeps its stamp",
+        );
+        text
+    }
+
+    /// The text but its last line, which says which prompts the mark reaches:
+    /// a tool's mark reaches its own prompt as well (ADR-112).
+    fn text_without_reaches(&self) -> String {
         let said = self.kept.said("work mark");
         let scope = self.mark.scope.words();
         let what = match (&self.mark.work, self.mark.says) {
@@ -147,13 +206,101 @@ impl WorkOutput {
             lines.push(format!("closed: {closed}"));
         }
         lines.push(format!("made at: {}", self.mark.made_at));
-        lines.push(
-            "reaches: the prompts of the scope submitted after this mark; a prompt already \
-             submitted keeps its stamp"
-                .to_owned(),
-        );
         lines.join("\n")
     }
+}
+
+// ---- the tools of mcp (ADR-112) -------------------------------------------------
+
+/// The text the tools `work_start`, `work_continue` and `work_stop` of
+/// `tokenprobe mcp` answer with: what `work` writes, the tool call the mark is
+/// tied to and, for a call of the main run, the prompt its tie carried; for a
+/// tool call whose mark was kept before, that nothing was written again.
+pub(crate) fn tool_mark_text(location: Location, marked: &MarkedByTool) -> String {
+    let output = WorkOutput::new(location, marked.marked());
+    let tied = ToolCallOutput::of(&MadeBy::Tool {
+        call: marked.call().clone(),
+        run: marked.run().clone(),
+    });
+    let mut lines = vec![output.text_without_reaches()];
+    if let Some(tied) = tied {
+        lines.push(format!("tied to: {}", tied.words()));
+    }
+    if let Some(prompt) = marked.carried().prompt() {
+        lines.push(format!("prompt its tie carried: {}", prompt.as_str()));
+    }
+    let kept = marked.marked().kept();
+    let resent = kept.kept() == Kept::Already
+        && kept.record().mark().by().same_tool_call(&MadeBy::Tool {
+            call: marked.call().clone(),
+            run: marked.run().clone(),
+        });
+    if resent {
+        lines.push("this tool call's mark was kept before; nothing was written again".to_owned());
+    }
+    lines.push(
+        "reaches: the prompt this tool call was made in, as a whole, and the prompts of the scope \
+         submitted after this mark"
+            .to_owned(),
+    );
+    lines.join("\n")
+}
+
+/// The text the tool `work_say` of `tokenprobe mcp` answers with: what
+/// `work say` writes, the tool call it is tied to, and, when the statement was
+/// already kept, whether this tool call wrote it and who did.
+pub(crate) fn tool_say_text(location: Location, said: &SaidByTool) -> String {
+    let output = WorkSayOutput::new(location, said.kept());
+    let mine = MadeBy::Tool {
+        call: said.call().clone(),
+        run: said.run().clone(),
+    };
+    let mut lines = vec![output.text()];
+    if let Some(tied) = ToolCallOutput::of(&mine) {
+        lines.push(format!("tied to: {}", tied.words()));
+    }
+    if said.kept().kept() == Kept::Already {
+        let found = said.kept().record();
+        if said.wrote() {
+            lines.push(
+                "this tool call's statement was kept before; nothing was written again".to_owned(),
+            );
+        } else {
+            let writer = match ToolCallOutput::of(found.statement().by()) {
+                Some(other) => other.words(),
+                None => "a `work say` command".to_owned(),
+            };
+            lines.push(format!(
+                "this tool call wrote nothing: the statement kept, which says the same, was made by {writer}"
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The text the tool `work_status` of `tokenprobe mcp` answers with: every
+/// scope of the ledger that has work open now, with the label of the work, and
+/// the files that could not be read.
+pub(crate) fn tool_status_text<'d>(
+    location: &Location,
+    marks: &WorkMarks,
+    declared: &DeclaredWork<'_>,
+    damaged: impl IntoIterator<Item = &'d DamagedFile>,
+) -> String {
+    let open = marks.open_now();
+    let mut lines = vec![
+        ledger_line(location),
+        format!("scopes with work open, of the whole ledger: {}", open.len()),
+    ];
+    for (scope, work) in open {
+        lines.push(format!(
+            "  {}: {}",
+            ScopeOutput::of(scope).words(),
+            WorkName::of(work, declared).words()
+        ));
+    }
+    DamagedFilesOutput::of_files(damaged).lines(&mut lines);
+    lines.join("\n")
 }
 
 // ---- work declare -------------------------------------------------------------
@@ -216,8 +363,12 @@ struct StatementHeld {
     /// first.
     after: Option<String>,
     made_at: Moment,
-    /// The session the command ran in, when the agent's environment named one.
+    /// The session it was made in: for a command, the one the agent's
+    /// environment named, if any; for the tool `work_say`, its tool call's.
     made_in: Option<String>,
+    /// The tool call that made it, for the tool `work_say`; null for a
+    /// command's (ADR-112).
+    tool_call: Option<ToolCallOutput>,
 }
 
 impl StatementHeld {
@@ -232,6 +383,7 @@ impl StatementHeld {
             made_in: statement
                 .made_in()
                 .map(|session| session.as_str().to_owned()),
+            tool_call: ToolCallOutput::of(statement.by()),
         }
     }
 }
@@ -706,8 +858,8 @@ impl PartFigures {
 }
 
 /// The tie `record` of a group: its calls and figures, and `by`, the same
-/// apart by what put the calls there (`stamp`, `stated`, `test`), which add up
-/// to it.
+/// apart by what put the calls there (`stamp`, `tool_mark`, `stated`,
+/// `test`), which add up to it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct RecordOutput {
     #[serde(flatten)]
@@ -749,8 +901,9 @@ impl Serialize for GroupTies {
 
 /// What put a call of a group's `record` there, in the order `record.by`
 /// writes them.
-const RECORD_BY: [PlacedBy; 3] = [
+const RECORD_BY: [PlacedBy; 4] = [
     PlacedBy::Stamp,
+    PlacedBy::ToolMark,
     PlacedBy::Placement(Basis::Stated),
     PlacedBy::Placement(Basis::Test),
 ];
@@ -759,6 +912,7 @@ const RECORD_BY: [PlacedBy; 3] = [
 const fn record_by_name(by: PlacedBy) -> &'static str {
     match by {
         PlacedBy::Stamp => wire_names::placed_by(&PlacedBy::Stamp),
+        PlacedBy::ToolMark => wire_names::placed_by(&PlacedBy::ToolMark),
         PlacedBy::Placement(basis) => wire_names::placement_basis(basis),
     }
 }
@@ -954,8 +1108,18 @@ struct NoPromptOutput {
 /// What the work marks and the stamps say beside the figures.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct WorkFindings {
-    /// The prompts with a call in range whose sources named different work.
-    disagreements: Vec<DisagreementOutput>,
+    /// The prompts a call in range outside any work reached, whose stamp and
+    /// tools' marks named different work (`sources_disagree`,
+    /// `marks_disagree`).
+    disagreements: Vec<NamedPromptOutput>,
+    /// The prompts a call in range outside any work reached, whose stamp did
+    /// not decide while a tool's mark named work: the work it named is held
+    /// back, and the prompt keeps the stamp's reason (ADR-112).
+    held_back: Vec<NamedPromptOutput>,
+    /// The marks of tokenprobe's tools whose tool call's route reached no
+    /// prompt, per reason the route stopped, 0 included: of the whole ledger,
+    /// since a mark is not a call of the range (ADR-112).
+    tool_marks_unplaced: RunReasons,
     /// The scopes of the whole ledger that have work open now.
     open_work: Vec<OpenOutput>,
     /// The work a start or a work declaration declared that has no call in
@@ -963,44 +1127,64 @@ struct WorkFindings {
     work_without_calls: Vec<String>,
 }
 
-/// A prompt whose sources named different work.
+/// A prompt outside any work, its reason, and the work each of its sources
+/// named.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct DisagreementOutput {
+struct NamedPromptOutput {
     session: String,
     prompt: String,
+    reason: &'static str,
     named: Vec<NamedOutput>,
 }
 
-/// A piece of work with the sources that named it.
+/// A piece of work with the sources that named it: the words of the stamp's
+/// sources and `tool_mark`, and, when a tool's mark named it, the keys of
+/// those marks.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct NamedOutput {
     work: String,
     from: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    marks: Vec<String>,
 }
 
-impl DisagreementOutput {
-    fn of(disagreed: &DisagreedPrompt) -> Self {
+impl NamedPromptOutput {
+    fn of(prompt: &PromptRef, reason: OutsideWork, named: &NamedWork) -> Self {
         Self {
-            session: disagreed.prompt().session().as_str().to_owned(),
-            prompt: disagreed.prompt().prompt().as_str().to_owned(),
-            named: disagreed
-                .named()
+            session: prompt.session().as_str().to_owned(),
+            prompt: prompt.prompt().as_str().to_owned(),
+            reason: wire_names::outside_work(reason),
+            named: named
                 .named()
                 .iter()
-                .map(|(work, from)| NamedOutput {
-                    work: work.as_str().to_owned(),
-                    from: sources(from),
-                })
+                .map(|(work, from)| NamedOutput::of(work, from))
                 .collect(),
         }
     }
 }
 
-/// The names of `from`, in the order the sources are declared.
-fn sources(from: &std::collections::BTreeSet<StampSource>) -> Vec<&'static str> {
-    from.iter()
-        .map(|source| wire_names::stamp_source(*source))
-        .collect()
+impl NamedOutput {
+    /// `work` and what named it: each source of the stamp by its word, in the
+    /// order the sources are declared, then `tool_mark` once when a tool's
+    /// mark named it, with the key of each such mark.
+    fn of(work: &WorkId, from: &std::collections::BTreeSet<NamedBy>) -> Self {
+        let mut words = Vec::new();
+        let mut marks = Vec::new();
+        for named in from {
+            match named {
+                NamedBy::Stamp(source) => words.push(wire_names::stamp_source(*source)),
+                NamedBy::ToolMark(key) => marks.push(key.to_hex()),
+            }
+        }
+        if !marks.is_empty() {
+            words.push(wire_names::placed_by(&PlacedBy::ToolMark));
+        }
+        Self {
+            work: work.as_str().to_owned(),
+            from: words,
+            marks,
+        }
+    }
 }
 
 impl WorkGroupOutput {
@@ -1045,6 +1229,23 @@ impl WorkGroupOutput {
             first_call_at: group.first_call_at().map(Moment::of),
             ties: GroupTies { record, estimate },
         })
+    }
+}
+
+/// A line for each prompt of `prompts`: its id, session and reason, and the
+/// work each source named.
+fn named_prompt_lines(lines: &mut Vec<String>, prompts: &[NamedPromptOutput]) {
+    for one in prompts {
+        let named = one
+            .named
+            .iter()
+            .map(|named| format!("{} by {}", named.work, named.from.join(" and ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        lines.push(format!(
+            "  prompt {} (session {}), {}: {named}",
+            one.prompt, one.session, one.reason
+        ));
     }
 }
 
@@ -1109,9 +1310,18 @@ impl WorkSection {
             findings: WorkFindings {
                 disagreements: places
                     .disagreements()
-                    .iter()
-                    .map(DisagreementOutput::of)
+                    .map(|(prompt, reason, named)| NamedPromptOutput::of(prompt, reason, named))
                     .collect(),
+                held_back: places
+                    .held_back()
+                    .map(|(prompt, reason, named)| NamedPromptOutput::of(prompt, reason, named))
+                    .collect(),
+                tool_marks_unplaced: RunReasons::of(
+                    &places
+                        .tool_marks_unplaced()
+                        .map(|(reason, number)| (reason, u64::try_from(number).unwrap_or(u64::MAX)))
+                        .collect(),
+                ),
                 open_work: places
                     .open_work()
                     .iter()
@@ -1156,7 +1366,7 @@ impl WorkSection {
             ));
             let record = &group.ties.record;
             lines.push(format!(
-                "  by record (stamp, stated, test): calls: {}",
+                "  by record (stamp, tool_mark, stated, test): calls: {}",
                 record.sum.calls
             ));
             figure_lines(lines, &record.sum.figures, "    ");
@@ -1207,18 +1417,16 @@ impl WorkSection {
             "prompts whose sources disagree: {}",
             self.findings.disagreements.len()
         ));
-        for disagreed in &self.findings.disagreements {
-            let named = disagreed
-                .named
-                .iter()
-                .map(|one| format!("{} by {}", one.work, one.from.join(" and ")))
-                .collect::<Vec<_>>()
-                .join("; ");
-            lines.push(format!(
-                "  prompt {} (session {}): {named}",
-                disagreed.prompt, disagreed.session
-            ));
-        }
+        named_prompt_lines(lines, &self.findings.disagreements);
+        lines.push(format!(
+            "prompts whose stamp did not decide, with work a tool's mark named held back: {}",
+            self.findings.held_back.len()
+        ));
+        named_prompt_lines(lines, &self.findings.held_back);
+        lines.push(format!(
+            "marks of tokenprobe's tools whose tool call reached no prompt, of the whole ledger, by reason: {}",
+            self.findings.tool_marks_unplaced.words()
+        ));
         lines.push(format!(
             "work open now, of the whole ledger: {}",
             self.findings.open_work.len()

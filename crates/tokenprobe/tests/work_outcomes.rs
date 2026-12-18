@@ -527,6 +527,41 @@ impl World {
         assert_eq!(run.stdout, "");
     }
 
+    /// Calls the tool `tool` of tokenprobe's server with `arguments`, as the
+    /// tool call `call` of the main run made in `prompt` (ADR-112): the hook
+    /// before the call keeps its records, then `tokenprobe mcp` answers the
+    /// call, which it does without an error.
+    fn by_tool(&self, tool: &str, call: &str, prompt: &str, arguments: Value) {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": SESSION,
+            "prompt_id": prompt,
+            "tool_name": format!("mcp__tokenprobe__{tool}"),
+            "tool_use_id": call,
+            "tool_input": {},
+            "cwd": text_of(&self.root),
+        })
+        .to_string();
+        let run = self.run(&["hook"], input.as_bytes());
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout, "");
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": arguments,
+                "_meta": {"claudecode/toolUseId": call}
+            }
+        });
+        let run = self.run(&["mcp"], format!("{request}\n").as_bytes());
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        let answer: Value =
+            serde_json::from_str(run.stdout.trim_end()).expect("one answer of JSON-RPC");
+        assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    }
+
     /// Keeps `contents` as the hook after a tool call keeps them.
     fn keep(&self, contents: Vec<SightingContent>) {
         let files = FileLedger::open(&self.ledger).expect("opened");
@@ -805,6 +840,55 @@ fn a_commit_is_in_the_work_of_the_call_that_made_it_not_of_one_that_printed_it_l
         "{}",
         text.stdout
     );
+}
+
+/// The tool call of tokenprobe's tools that marks work inside the first prompt.
+const TOOL_MARK_CALL: &str = "toolu_e1000000000000000000091";
+
+/// ADR-111, ADR-112: the first prompt is submitted with no work open, and a
+/// tool's mark made inside it starts work. The commit the prompt's Bash tool
+/// call made is in that work, tied by record, through the place of the tool
+/// call that made it, as the calls of the prompt are.
+#[test]
+fn a_commit_made_in_a_prompt_a_tools_mark_put_in_work_is_in_that_work() {
+    let Some(world) = World::new("tool_mark_commit", None) else {
+        return;
+    };
+    world.submit(PROMPTS[0]);
+    world.by_tool(
+        "work_start",
+        TOOL_MARK_CALL,
+        PROMPTS[0],
+        json!({ "id": "w-tool" }),
+    );
+    let run = run_of(None);
+    let commit = world.repo.on_main.as_str();
+    world.keep(vec![sighting(
+        &run,
+        TOOLS[0],
+        printing(&[commit]),
+        adding(1, &[commit]),
+    )]);
+
+    let excluded = world.by_work("excluded");
+    let doc = world.outcomes(&excluded);
+    let judged = commit_of(&doc, commit);
+    assert_eq!(judged["work"], in_work("w-tool", "record"), "{doc}");
+    assert_eq!(judged["counted"], true);
+    assert_eq!(part_of(&doc, "w-tool"), "yield");
+    assert_eq!(doc["work"]["commits_by_place"]["groups"], 1);
+    assert_eq!(doc["work"]["commits_by_place"]["outside"], json!({}));
+
+    let works = world.works_under(&excluded);
+    let line = works.commit(commit);
+    assert_eq!(line["link"], "record");
+    assert_eq!(line["work"], in_work("w-tool", "record"));
+    assert_eq!(makers(line), [TOOLS[0]]);
+    assert_eq!(
+        works.work("w-tool")["commits"],
+        json!({"record": 1, "estimate": 0})
+    );
+    assert_eq!(works.work("w-tool")["outcome"], json!({"part": "yield"}));
 }
 
 /// ADR-111, ADR-61 (an estimate): a failed call added the commit's entry in work A, a

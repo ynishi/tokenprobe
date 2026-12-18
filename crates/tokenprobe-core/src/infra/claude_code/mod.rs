@@ -171,7 +171,7 @@
 //! | `hook_event_name` | which hook it is | always |
 //! | `tool_name` | whether the tool is one of `TIED_TOOLS` (before a call) or Bash (after one) | the hooks of a tool call |
 //! | `session_id` | the session | always (after the event is one that is taken) |
-//! | `cwd` | the working directory, found to be in a repository and never kept | the hooks of a Bash call, not empty |
+//! | `cwd` | the working directory, found to be in a repository and never kept | the hooks of a Bash call, not empty; before a call of tokenprobe's three marking tools, read when it is a text that is not empty, to find its worktree (ADR-112) |
 //! | `tool_use_id` | the id of the tool call | when it is there |
 //! | `agent_id` | the agent that made the call | when it is there (after a call, an id; before one, the run of the tie, and one that is not an id leaves no tie) |
 //! | `tool_response` | an object, or a text | PostToolUse |
@@ -188,7 +188,16 @@
 //! after a call.
 //!
 //! Before a call of `Agent` or `SendMessage` no directory is read and no
-//! repository is opened. A `prompt_id` before a tool call that is not an id does
+//! repository is opened. Before a call of tokenprobe's own tools (ADR-112,
+//! named `mcp__tokenprobe__work_start`, `…work_continue`, `…work_stop` and
+//! `…work_say`; `…work_status` writes nothing and is not taken) no member of
+//! `tool_input` is read and no repository is opened: the hook keeps the tie of
+//! the call (ADR-109) and, under the id of the call alone, the session it was
+//! made in (the work tool call), which the server of the tools reads to find the
+//! tie. Before the three that mark, the worktree of `cwd` is asked once, as for
+//! a prompt submitted, and kept on the tie as the digest a stamp names it by, or
+//! as no worktree, or as unreadable when `cwd` is missing, empty, not a text or
+//! git could not be asked; before `work_say` no git is run. No path is kept. A `prompt_id` before a tool call that is not an id does
 //! not make the input unreadable: the tie of the call is named by the session
 //! and the id of the tool call, and the prompt is kept as `unreadable` on it
 //! (ADR-109). Nor does an `agent_id` before a tool call that is not an id: the

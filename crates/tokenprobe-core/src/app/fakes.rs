@@ -13,7 +13,7 @@ use crate::app::ports::hook::{
 };
 use crate::app::ports::placement::{FoundPlacements, PlacementStore};
 use crate::app::ports::statement::{FoundStatements, StatementStore};
-use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
+use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
     AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, Found,
@@ -23,7 +23,7 @@ use crate::app::ports::{
 };
 use crate::domain::classify::AgentName;
 use crate::domain::commit::{Candidate, ShortHash};
-use crate::domain::ids::{ObservationId, RequestId, SendKey};
+use crate::domain::ids::{ObservationId, RequestId, SendKey, ToolCallId};
 use crate::domain::instruction::{CallInstruction, CallInstructions};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
@@ -38,7 +38,7 @@ use crate::domain::placement::{
 };
 use crate::domain::prompt::PromptSubmission;
 use crate::domain::tie::{
-    Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse,
+    Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse, WorkToolCall,
 };
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
@@ -1199,9 +1199,22 @@ pub(crate) struct FakeWorkStore {
     failing_marks: bool,
     /// The marks every read finds in a file it cannot read.
     unread: Vec<KeptWorkMark>,
+    /// Marks another writer puts between the check and the put: each is kept
+    /// just before a put of a mark of its name (its scope and the mark it
+    /// follows).
+    racing: Mutex<Vec<KeptWorkMark>>,
 }
 
 impl FakeWorkStore {
+    /// This store, in which another writer puts `marks` after a mark was
+    /// checked: each is found under its name when the mark of that name is put.
+    pub(crate) fn racing(self, marks: Vec<KeptWorkMark>) -> Self {
+        Self {
+            racing: Mutex::new(marks),
+            ..self
+        }
+    }
+
     /// A store that holds `kept`, and whose every read finds each of `unread`,
     /// which are among them, in a file it cannot read.
     pub(crate) fn holding_unread(kept: Vec<KeptWorkMark>, unread: Vec<KeptWorkMark>) -> Self {
@@ -1239,6 +1252,15 @@ impl WorkStore for FakeWorkStore {
     ) -> Result<PutOutcome<KeptWorkMark>, StoreError> {
         let wanted = mark.mark();
         let mut kept = locked(&self.marks);
+        // Another writer's mark of the same name, put between the check and
+        // this put.
+        let mut racing = locked(&self.racing);
+        if let Some(index) = racing.iter().position(|held| {
+            held.mark().scope() == wanted.scope() && held.mark().after() == wanted.after()
+        }) {
+            kept.push(racing.remove(index));
+        }
+        drop(racing);
         let found = kept.iter().find(|held| {
             held.mark().scope() == wanted.scope() && held.mark().after() == wanted.after()
         });
@@ -1345,6 +1367,10 @@ pub(crate) struct FakeRecordStore {
     start_disputes: Mutex<Vec<RunStart>>,
     instructions: Mutex<Vec<CallInstruction>>,
     instruction_disputes: Mutex<Vec<CallInstruction>>,
+    work_tool_calls: Mutex<Vec<WorkToolCall>>,
+    work_tool_call_disputes: Mutex<Vec<WorkToolCall>>,
+    /// The keys whose tie's file cannot be read by [`ToolCallStore::tie_of`].
+    unread_ties: Vec<CallKey>,
 }
 
 /// Keeps `value` in `kept` under the key `key_of` gives, or, when the key holds a
@@ -1405,6 +1431,63 @@ impl ToolCallStore for FakeRecordStore {
             locked(&self.use_disputes).clone(),
         );
         Ok(Gathered::new(records, Damaged::default()))
+    }
+
+    fn tie_of(&self, key: &CallKey) -> Result<Lookup<ToolCallTie>, StoreError> {
+        if self.unread_ties.contains(key) {
+            return Ok(Lookup::Damaged(DamagedFile::new(
+                format!("tool_call_ties/{}.json", key.call().as_str()),
+                "cut short".to_owned(),
+            )));
+        }
+        if locked(&self.tie_disputes)
+            .iter()
+            .any(|one| one.key() == key)
+        {
+            return Ok(Lookup::Disputed);
+        }
+        Ok(locked(&self.ties)
+            .iter()
+            .find(|one| one.key() == key)
+            .map_or(Lookup::NotSeen, |tie| Lookup::Kept(tie.clone())))
+    }
+
+    fn put_work_tool_call(
+        &self,
+        call: &WorkToolCall,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<WorkToolCall>, StoreError> {
+        Ok(put_record(
+            &self.work_tool_calls,
+            &self.work_tool_call_disputes,
+            call,
+            |one| one.call().clone(),
+        ))
+    }
+
+    fn work_tool_call(&self, call: &ToolCallId) -> Result<Lookup<WorkToolCall>, StoreError> {
+        if locked(&self.work_tool_call_disputes)
+            .iter()
+            .any(|one| one.call() == call)
+        {
+            return Ok(Lookup::Disputed);
+        }
+        Ok(locked(&self.work_tool_calls)
+            .iter()
+            .find(|one| one.call() == call)
+            .map_or(Lookup::NotSeen, |kept| Lookup::Kept(kept.clone())))
+    }
+}
+
+impl FakeRecordStore {
+    /// This store, whose file of the tie of `key` cannot be read.
+    pub(crate) fn with_unread_tie(self, key: CallKey) -> Self {
+        let mut unread_ties = self.unread_ties;
+        unread_ties.push(key);
+        Self {
+            unread_ties,
+            ..self
+        }
     }
 }
 
@@ -1533,6 +1616,9 @@ pub(crate) struct FakeStatementStore {
     statements: Mutex<Vec<KeptWorkStatement>>,
     /// The statement files every read finds and cannot read.
     unread: Vec<(String, DamagedFile)>,
+    /// Statements another writer puts between the check and the put: each is
+    /// kept just before a put of a statement of its name.
+    racing: Mutex<Vec<KeptWorkStatement>>,
 }
 
 impl FakeStatementStore {
@@ -1545,6 +1631,16 @@ impl FakeStatementStore {
         Self {
             statements: Mutex::new(kept),
             unread,
+            racing: Mutex::default(),
+        }
+    }
+
+    /// This store, in which another writer puts `statements` after a
+    /// statement was checked.
+    pub(crate) fn racing(self, statements: Vec<KeptWorkStatement>) -> Self {
+        Self {
+            racing: Mutex::new(statements),
+            ..self
         }
     }
 
@@ -1562,6 +1658,16 @@ impl StatementStore for FakeStatementStore {
     ) -> Result<PutOutcome<KeptWorkStatement>, StoreError> {
         let statement = checked.statement();
         let mut kept = locked(&self.statements);
+        // Another writer's statement of the same name, put between the check
+        // and this put.
+        let mut racing = locked(&self.racing);
+        if let Some(index) = racing.iter().position(|held| {
+            held.statement().work() == statement.work()
+                && held.statement().after() == statement.after()
+        }) {
+            kept.push(racing.remove(index));
+        }
+        drop(racing);
         if let Some(held) = kept.iter().find(|held| {
             held.statement().work() == statement.work()
                 && held.statement().after() == statement.after()
@@ -1695,6 +1801,7 @@ mod tests {
     use crate::domain::instruction::Answers;
     use crate::domain::observation::{Parent, SeenPlace};
     use crate::domain::tie::{CarriedPrompt, Read, StartedBy, TiedCall, ToolUseRun};
+    use crate::domain::work::MadeBy;
 
     fn adapter() -> AdapterId {
         AdapterId::new("fake", "1").expect("valid")
@@ -1868,7 +1975,7 @@ mod tests {
             WorkStated::Done,
             None,
             Timestamp::from_unix_nanos(1),
-            None,
+            MadeBy::Command { made_in: None },
         );
         assert_eq!(
             store
@@ -1881,7 +1988,7 @@ mod tests {
             WorkStated::Dropped,
             None,
             Timestamp::from_unix_nanos(2),
-            None,
+            MadeBy::Command { made_in: None },
         );
         match store
             .put_statement(&CheckedStatement::unchecked(again), &adapter())

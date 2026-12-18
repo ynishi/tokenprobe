@@ -194,7 +194,8 @@ use crate::domain::link::sighting::CallKey;
 use crate::domain::measured::{AbsentReason, Measured};
 use crate::domain::observation::{Fact, ObservationKey, Parent, RunRef};
 use crate::domain::tie::{
-    Addressee, CarriedPrompt, RunStart, StartedBy, TiedCall, ToolUseRun, TranscriptToolUse,
+    Addressee, CarriedPrompt, NoWorktree, RunStart, StartedBy, TiedCall, ToolUseRun,
+    TranscriptToolUse, UsedTool,
 };
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::{CacheWriteSplit, TokenCounts};
@@ -847,7 +848,7 @@ struct Call {
     request: RequestId,
     /// The tool calls of the tools whose calls are tied that the line holds, in
     /// the order of its blocks. Not part of the fact.
-    tool_uses: Vec<(ToolCallId, TiedCall)>,
+    tool_uses: Vec<(ToolCallId, UsedTool)>,
     session: SessionId,
     model: ModelId,
     run: RunRef,
@@ -1061,7 +1062,7 @@ fn call_of(
 /// An `id` or an addressee that is not an id makes the line unreadable.
 fn tool_uses_of(
     content: &Member<Vec<Member<Obj<Block>>>>,
-) -> Result<Vec<(ToolCallId, TiedCall)>, String> {
+) -> Result<Vec<(ToolCallId, UsedTool)>, String> {
     let Member::Is(blocks) = content else {
         // A text, or no content: no block.
         return Ok(Vec::new());
@@ -1087,6 +1088,13 @@ fn tool_uses_of(
             Tied::SubagentMessage => TiedCall::SubagentMessage {
                 to: addressee_of(&block.input)?,
             },
+            // A transcript's tool use names no worktree, and its input is not
+            // read (ADR-112).
+            Tied::WorkMark(tool) => TiedCall::WorkMark {
+                tool,
+                worktree: NoWorktree,
+            },
+            Tied::WorkSay => TiedCall::WorkSay,
         };
         uses.push((id, tool));
     }
@@ -1673,6 +1681,7 @@ fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::tie::MarkTool;
 
     #[test]
     fn a_file_that_is_gone_when_it_is_read_is_counted_and_is_no_error() {
@@ -2388,6 +2397,49 @@ mod tests {
         );
         // No instruction and no start in the main run's file.
         assert!(found.instructions.is_empty() && found.run_starts.is_empty());
+        let kept = format!("{:?}", found.tool_uses);
+        assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    #[test]
+    fn the_tool_uses_of_tokenprobes_tools_are_read_with_no_worktree_and_no_input() {
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            response(
+                "a1",
+                Some("l1"),
+                "r1",
+                None,
+                json!([
+                    { "type": "tool_use", "id": "t1", "name": "mcp__tokenprobe__work_start",
+                      "input": { "id": SECRET } },
+                    { "type": "tool_use", "id": "t2", "name": "mcp__tokenprobe__work_say",
+                      "input": { "id": SECRET, "says": "done" } },
+                    { "type": "tool_use", "id": "t3", "name": "mcp__tokenprobe__work_status",
+                      "input": {} }
+                ]),
+            ),
+        ];
+        let found = read_lines("main-work-tools", None, &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        let main = ToolUseRun::Main {
+            prompt: CarriedPrompt::Carried(prompt_id("p1")),
+        };
+        let key = |id: &str| CallKey::new(SessionId::try_from("s").expect("valid"), call_id(id));
+        assert_eq!(
+            found.tool_uses,
+            vec![
+                TranscriptToolUse::new(
+                    key("t1"),
+                    TiedCall::WorkMark {
+                        tool: MarkTool::Start,
+                        worktree: NoWorktree,
+                    },
+                    main.clone(),
+                ),
+                TranscriptToolUse::new(key("t2"), TiedCall::WorkSay, main),
+            ]
+        );
         let kept = format!("{:?}", found.tool_uses);
         assert!(!kept.contains(SECRET), "{kept}");
     }

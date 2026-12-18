@@ -16,8 +16,17 @@
 //!     an agent id that is not an id ────────────────> TieOutcome::RunUnreadable
 //!     put_tie  Created ─> Stored ; Exists ─> Same ; Disputed ─> Disputed
 //!              (a dispute is kept by the store; the first tie stays)
-//!   the tie and the mark are each tried whatever came of the other; the first
-//!   error is returned
+//!     the tool kept is the input's (BeforeInput::tie): Bash | SubagentStart |
+//!     SubagentMessage | WorkSay; WorkMark { tool, worktree }: worktree_of(dir)
+//!     once, and only when a tie is kept (ADR-112)
+//!       Ok(Some) ─> In   Ok(None) ─> NotInWorktree   Err or no dir ─> Unreadable
+//!   the work tool call (tokenprobe's three marking tools and work_say; ADR-112):
+//!     no id of the call ────────────────────────────> TieOutcome::NoCallId
+//!     an agent id that is not an id (no tie) ───────> TieOutcome::RunUnreadable
+//!     put_work_tool_call(call id, session)  Created ─> Stored ; Exists ─> Same
+//!                                           Disputed ─> Disputed (the first stays)
+//!   the tie, the work tool call and the mark are each tried whatever came of the
+//!   others; the first error is returned
 //!   the mark (Bash only; for another tool: mark None, no repository opened):
 //!   no id of the call ──────────────────────────────> NoCallId
 //!   open(dir)  NotARepository | OtherObjectNames ───> NotInRepository | OtherObjectNames
@@ -92,7 +101,11 @@
 //!   the tie does not cost the mark either; the first error is returned. An
 //!   agent id that is not an id costs the tie only: the mark holds no run.
 //! - The hook before a call of a tool that is not Bash opens no repository and
-//!   runs no git: its input holds no directory ([`BeforeTool`]).
+//!   takes no head mark ([`BeforeTool`]). Before a call of one of tokenprobe's
+//!   three marking tools it asks the worktree of the call's directory once, as
+//!   for a prompt submitted, and keeps it on the tie; before the tools of
+//!   subagents and `work_say` it runs no git (ADR-109, ADR-112). It reads no
+//!   argument of tokenprobe's tools and keeps no path.
 //! - A hook after a call does not fail for a repository that could not be asked:
 //!   what could not be told is kept as such, and the failure is a
 //!   [`AfterProblem`] shown to the user and never kept.
@@ -133,6 +146,7 @@ use crate::domain::link::sighting::{
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{SeenPlace, SeenRun};
 use crate::domain::prompt::{PromptRef, PromptSubmission, SubmissionField};
+use crate::domain::tie::{CallWorktree, WorkToolCall};
 use crate::domain::uncounted::Damaged;
 use crate::domain::work::StampField;
 
@@ -170,6 +184,11 @@ pub enum HookOutcome {
     Before {
         /// What came of the tie of the tool call.
         tie: TieOutcome,
+        /// What came of the work tool call, the session kept under the id of the
+        /// call alone (ADR-112); none when the tool is not one of tokenprobe's
+        /// tools that write. `RunUnreadable` is never its answer: it holds no
+        /// run.
+        work_tool: Option<TieOutcome>,
         /// What came of the mark; none when the tool is not Bash.
         mark: Option<MarkOutcome>,
     },
@@ -335,15 +354,28 @@ pub enum ReadSightingsError {
 pub fn take_hook(read: HookRead, ports: &HookPorts<'_>) -> Result<HookOutcome, HookError> {
     match read {
         HookRead::Before(input) => {
-            // Both are tried whatever came of the other, so that a store that
-            // fails for one does not cost the other; the first error is returned.
+            // Each is tried whatever came of the others, so that a store that
+            // fails for one does not cost the others; the first error is
+            // returned.
             let tie = tie(&input, ports);
+            let work_tool = match input.tool() {
+                BeforeTool::WorkMark { .. } | BeforeTool::WorkSay => {
+                    work_tool_call(&input, ports).map(Some)
+                }
+                BeforeTool::Bash { .. }
+                | BeforeTool::SubagentStart
+                | BeforeTool::SubagentMessage { .. } => Ok(None),
+            };
             let mark = match input.tool() {
                 BeforeTool::Bash { dir } => before(&input, dir, ports).map(Some),
-                BeforeTool::SubagentStart | BeforeTool::SubagentMessage { .. } => Ok(None),
+                BeforeTool::SubagentStart
+                | BeforeTool::SubagentMessage { .. }
+                | BeforeTool::WorkMark { .. }
+                | BeforeTool::WorkSay => Ok(None),
             };
             Ok(HookOutcome::Before {
                 tie: tie?,
+                work_tool: work_tool?,
                 mark: mark?,
             })
         }
@@ -376,18 +408,67 @@ pub fn read_sightings(
     Ok((KeptSightings::new(kept)?, damaged))
 }
 
-/// The hook before a call: its tie, kept under the key of the call, once.
+/// The worktree of the directory of a call of a marking tool: the worktree, no
+/// worktree, or that it could not be read (no directory in the input, or the
+/// repository could not be asked). "None" and "could not be read" stay apart.
+fn call_worktree(dir: Option<&WorkingDir>, ports: &HookPorts<'_>) -> CallWorktree {
+    let Some(dir) = dir else {
+        return CallWorktree::Unreadable;
+    };
+    match ports.worktrees.worktree_of(dir) {
+        Ok(Some(worktree)) => CallWorktree::In(worktree),
+        Ok(None) => CallWorktree::NotInWorktree,
+        Err(_) => CallWorktree::Unreadable,
+    }
+}
+
+/// What came of a record before a call that is not kept.
+fn untied_outcome(why: Untied) -> TieOutcome {
+    match why {
+        Untied::NoCallId => TieOutcome::NoCallId,
+        Untied::RunUnreadable => TieOutcome::RunUnreadable,
+    }
+}
+
+/// The hook before a call: its tie, kept under the key of the call, once. For
+/// a marking tool of tokenprobe's, the worktree of the call's directory is
+/// asked once, through the port a stamp asks it through (ADR-112); no
+/// repository is opened.
 fn tie(input: &BeforeInput, ports: &HookPorts<'_>) -> Result<TieOutcome, StoreError> {
-    let tie = match input.tie() {
+    let tie = match input.tie(|dir| call_worktree(dir, ports)) {
         Ok(tie) => tie,
-        Err(Untied::NoCallId) => return Ok(TieOutcome::NoCallId),
-        Err(Untied::RunUnreadable) => return Ok(TieOutcome::RunUnreadable),
+        Err(why) => return Ok(untied_outcome(why)),
     };
     Ok(match ports.tool_calls.put_tie(&tie, ports.adapter)? {
         PutOutcome::Created => TieOutcome::Stored,
         PutOutcome::Exists(_) => TieOutcome::Same,
         PutOutcome::Disputed(_) => TieOutcome::Disputed,
     })
+}
+
+/// The hook before a call of one of tokenprobe's tools: the session of the
+/// call, kept under the id of the call alone, once (ADR-112). It is kept only
+/// when a tie is: the server reads the run from the tie, and a work tool call
+/// with no tie lets nothing be written. With neither kept, the server finds no
+/// record of the call.
+fn work_tool_call(input: &BeforeInput, ports: &HookPorts<'_>) -> Result<TieOutcome, StoreError> {
+    if let Err(why) = input.untied() {
+        return Ok(untied_outcome(why));
+    }
+    let Some(call) = input.call() else {
+        return Ok(TieOutcome::NoCallId);
+    };
+    let record = WorkToolCall::new(call.clone(), input.session().clone());
+    Ok(
+        match ports
+            .tool_calls
+            .put_work_tool_call(&record, ports.adapter)?
+        {
+            PutOutcome::Created => TieOutcome::Stored,
+            PutOutcome::Exists(_) => TieOutcome::Same,
+            PutOutcome::Disputed(_) => TieOutcome::Disputed,
+        },
+    )
 }
 
 /// The hook before a Bash call run in `dir`: the mark of every journal of HEAD,
@@ -634,6 +715,7 @@ mod tests {
         FixedClock, failure,
     };
     use crate::app::ports::hook::{BeforeRun, RepositoryNow, RepositoryStep, SightingRecord};
+    use crate::app::ports::tie::Lookup;
     use crate::app::ports::{Gathered, InputDigest, UnreadableInput};
     use crate::domain::commit::Candidate;
     use crate::domain::commit::fixtures::{commit, made, object, short_of};
@@ -652,9 +734,11 @@ mod tests {
     use crate::domain::link::sighting::SightingName;
     use crate::domain::observation::fixtures::agent;
     use crate::domain::tie::{
-        Addressee, CarriedPrompt, Read, TiedCall, ToolCallRecords, ToolCallTie, TranscriptToolUse,
+        Addressee, CarriedPrompt, MarkTool, Read, TiedCall, ToolCallRecords, ToolCallTie,
+        TranscriptToolUse,
     };
     use crate::domain::time::Timestamp;
+    use crate::domain::work::WorktreeRef;
     use crate::domain::work::{PromptStamp, Stamped, VariableSeen};
 
     fn adapter() -> AdapterId {
@@ -832,7 +916,7 @@ mod tests {
 
     fn before_outcome(result: Result<HookOutcome, HookError>) -> (TieOutcome, Option<MarkOutcome>) {
         match result.expect("taken in") {
-            HookOutcome::Before { tie, mark } => (tie, mark),
+            HookOutcome::Before { tie, mark, .. } => (tie, mark),
             other => panic!("not the outcome of a hook before a call: {other:?}"),
         }
     }
@@ -1097,6 +1181,227 @@ mod tests {
         fn tool_call_records(&self) -> Result<Gathered<ToolCallRecords>, StoreError> {
             Err(failure())
         }
+
+        fn tie_of(&self, _key: &CallKey) -> Result<Lookup<ToolCallTie>, StoreError> {
+            Err(failure())
+        }
+
+        fn put_work_tool_call(
+            &self,
+            _call: &WorkToolCall,
+            _adapter: &AdapterId,
+        ) -> Result<PutOutcome<WorkToolCall>, StoreError> {
+            Err(failure())
+        }
+
+        fn work_tool_call(&self, _call: &ToolCallId) -> Result<Lookup<WorkToolCall>, StoreError> {
+            Err(failure())
+        }
+    }
+
+    // ---- tokenprobe's tools (ADR-112) ----
+
+    fn worktree_x() -> WorktreeRef {
+        WorktreeRef::from_sha256(&[0x58; 32])
+    }
+
+    /// What the hook before a call of one of tokenprobe's tools came to.
+    fn tool_outcome(
+        result: Result<HookOutcome, HookError>,
+    ) -> (TieOutcome, Option<TieOutcome>, Option<MarkOutcome>) {
+        match result.expect("taken in") {
+            HookOutcome::Before {
+                tie,
+                work_tool,
+                mark,
+            } => (tie, work_tool, mark),
+            other => panic!("not the outcome of a hook before a call: {other:?}"),
+        }
+    }
+
+    fn work_tool_kept(rig: &Rig, call: &str) -> Lookup<WorkToolCall> {
+        rig.records.work_tool_call(&tool(call)).expect("read")
+    }
+
+    #[test]
+    fn the_hook_before_a_marking_tool_keeps_the_tie_with_the_worktree_and_the_work_tool_call() {
+        let repository = repository();
+        let mut rig = Rig::in_repository(&repository);
+        rig.worktrees = FakeWorktrees::in_worktree(worktree_x());
+        let read = hook_before_tool(
+            Some("t1"),
+            CarriedPrompt::Carried(PromptId::try_from("p1").expect("valid")),
+            BeforeTool::WorkMark {
+                tool: MarkTool::Continue,
+                dir: Some(dir()),
+            },
+        );
+        assert_eq!(
+            tool_outcome(rig.take(read)),
+            (TieOutcome::Stored, Some(TieOutcome::Stored), None)
+        );
+        assert_eq!(
+            tie_kept(&rig, "t1"),
+            Some(tie_of(
+                "t1",
+                CarriedPrompt::Carried(PromptId::try_from("p1").expect("valid")),
+                TiedCall::WorkMark {
+                    tool: MarkTool::Continue,
+                    worktree: CallWorktree::In(worktree_x())
+                }
+            ))
+        );
+        assert_eq!(
+            work_tool_kept(&rig, "t1"),
+            Lookup::Kept(WorkToolCall::new(tool("t1"), session("s1")))
+        );
+        // No repository is opened and no head mark is taken.
+        assert!(rig.repositories.opened().is_empty());
+        assert_eq!(repository.asked().marks, 0);
+        assert_eq!(rig.marks.calls(), 0);
+    }
+
+    #[test]
+    fn the_worktree_of_a_marking_tool_is_none_or_unreadable_apart() {
+        let cases = [
+            (
+                "no directory",
+                None,
+                FakeWorktrees::in_worktree(worktree_x()),
+                CallWorktree::Unreadable,
+            ),
+            (
+                "in no worktree",
+                Some(dir()),
+                FakeWorktrees::outside(),
+                CallWorktree::NotInWorktree,
+            ),
+            (
+                "git cannot be asked",
+                Some(dir()),
+                FakeWorktrees::failing(),
+                CallWorktree::Unreadable,
+            ),
+        ];
+        for (name, given, worktrees, expected) in cases {
+            let mut rig = Rig::over(FakeRepositories::not_a_repository());
+            rig.worktrees = worktrees;
+            let read = hook_before_tool(
+                Some("t1"),
+                CarriedPrompt::NotCarried,
+                BeforeTool::WorkMark {
+                    tool: MarkTool::Start,
+                    dir: given,
+                },
+            );
+            assert_eq!(tool_outcome(rig.take(read)).0, TieOutcome::Stored, "{name}");
+            assert_eq!(
+                tie_kept(&rig, "t1"),
+                Some(tie_of(
+                    "t1",
+                    CarriedPrompt::NotCarried,
+                    TiedCall::WorkMark {
+                        tool: MarkTool::Start,
+                        worktree: expected
+                    }
+                )),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_read_keeps_neither_the_tie_nor_the_work_tool_call() {
+        for before in [
+            BeforeTool::WorkMark {
+                tool: MarkTool::Stop,
+                dir: Some(dir()),
+            },
+            BeforeTool::WorkSay,
+        ] {
+            let rig = Rig::over(FakeRepositories::not_a_repository());
+            let read = hook_before_in(
+                Some("t1"),
+                BeforeRun::Unreadable,
+                CarriedPrompt::NotCarried,
+                before.clone(),
+            );
+            assert_eq!(
+                tool_outcome(rig.take(read)),
+                (
+                    TieOutcome::RunUnreadable,
+                    Some(TieOutcome::RunUnreadable),
+                    None
+                ),
+                "{before:?}"
+            );
+            assert_eq!(tie_kept(&rig, "t1"), None, "{before:?}");
+            assert_eq!(work_tool_kept(&rig, "t1"), Lookup::NotSeen, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn the_hook_before_work_say_keeps_the_tie_and_the_work_tool_call_and_runs_no_git() {
+        let repository = repository();
+        let mut rig = Rig::in_repository(&repository);
+        // A teller that fails would show any ask of the worktree in the tie.
+        rig.worktrees = FakeWorktrees::failing();
+        let read = hook_before_tool(Some("t1"), CarriedPrompt::NotCarried, BeforeTool::WorkSay);
+        assert_eq!(
+            tool_outcome(rig.take(read)),
+            (TieOutcome::Stored, Some(TieOutcome::Stored), None)
+        );
+        assert_eq!(
+            tie_kept(&rig, "t1"),
+            Some(tie_of("t1", CarriedPrompt::NotCarried, TiedCall::WorkSay))
+        );
+        assert!(rig.repositories.opened().is_empty());
+        assert_eq!(rig.marks.calls(), 0);
+    }
+
+    #[test]
+    fn a_work_tool_call_of_another_session_is_a_dispute_and_the_first_stays() {
+        let rig = Rig::over(FakeRepositories::not_a_repository());
+        let say_in = |session_id: &str| {
+            HookRead::Before(BeforeInput::new(
+                session(session_id),
+                Some(tool("t1")),
+                BeforeRun::Seen(SeenPlace::Main),
+                CarriedPrompt::NotCarried,
+                BeforeTool::WorkSay,
+            ))
+        };
+        assert_eq!(
+            tool_outcome(rig.take(say_in("s1"))).1,
+            Some(TieOutcome::Stored)
+        );
+        assert_eq!(
+            tool_outcome(rig.take(say_in("s1"))).1,
+            Some(TieOutcome::Same)
+        );
+        assert_eq!(
+            tool_outcome(rig.take(say_in("s2"))).1,
+            Some(TieOutcome::Disputed)
+        );
+        assert_eq!(work_tool_kept(&rig, "t1"), Lookup::Disputed);
+    }
+
+    #[test]
+    fn a_call_of_tokenprobes_tools_without_an_id_keeps_nothing() {
+        let rig = Rig::over(FakeRepositories::not_a_repository());
+        let read = hook_before_tool(None, CarriedPrompt::NotCarried, BeforeTool::WorkSay);
+        assert_eq!(
+            tool_outcome(rig.take(read)),
+            (TieOutcome::NoCallId, Some(TieOutcome::NoCallId), None)
+        );
+    }
+
+    #[test]
+    fn the_hooks_of_other_tools_keep_no_work_tool_call() {
+        let rig = Rig::in_repository(&repository());
+        let (_, work_tool, _) = tool_outcome(rig.take(hook_before(Some("t1"))));
+        assert_eq!(work_tool, None);
+        assert_eq!(work_tool_kept(&rig, "t1"), Lookup::NotSeen);
     }
 
     #[test]

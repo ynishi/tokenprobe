@@ -17,6 +17,9 @@
 //!
 //! - No member is optional and none is written as `null`: what may be absent is
 //!   a form of its own (`"first"`, `"no_label"`, `"no_session"`, `"no_work"`).
+//!   The one exception is a mark's `tool_call` (ADR-112): only a tool's mark
+//!   writes it, and a file without it is a command's, as every file before it
+//!   was. A command's mark is written without it, byte for byte as before.
 //! - A value is built with the constructors of the domain and nothing else.
 //! - A mark's time is a member of its own: it is data, and is neither the name
 //!   of the file nor compared. A stamp holds no time.
@@ -28,12 +31,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::app::ports::{AdapterId, StoreError};
-use crate::domain::ids::{PromptId, SessionId};
+use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
+use crate::domain::link::sighting::CallKey;
+use crate::domain::observation::SeenPlace;
 use crate::domain::prompt::PromptRef;
 use crate::domain::time::Timestamp;
 use crate::domain::work::{
-    Disagreement, PromptStamp, StampSource, Stamped, Undecided, WorkId, WorkLabel, WorkMark,
-    WorkMarkKey, WorkSays, WorkScope, WorktreeRef,
+    Disagreement, MadeBy, PromptStamp, StampSource, Stamped, Undecided, WorkId, WorkLabel,
+    WorkMark, WorkMarkKey, WorkSays, WorkScope, WorktreeRef,
 };
 
 use super::dto::{
@@ -52,10 +57,76 @@ struct MarkFileDto {
     adapter: AdapterDto,
     /// When the mark was made, in nanoseconds since the Unix epoch.
     made_at: i64,
-    /// The session the command ran in, when the agent's environment named one.
+    /// The session the command ran in, when the agent's environment named one;
+    /// for a tool, the session of its call.
     made_in: MadeInDto,
+    /// The tool call that made the mark (ADR-112). A command's mark is written
+    /// without the member, so its bytes are as before ADR-112, and a file
+    /// without it is a command's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call: Option<ToolCallDto>,
     /// What the mark says.
     mark: MarkDto,
+}
+
+/// The call of tokenprobe's tools that wrote a mark or a statement (ADR-112).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ToolCallDto {
+    /// The id of the tool call.
+    call: String,
+    /// The run the call was made in.
+    run: ToolRunDto,
+}
+
+/// The run a call of tokenprobe's tools was made in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ToolRunDto {
+    /// The main run.
+    Main,
+    /// This agent's run.
+    Agent(String),
+}
+
+/// The member `tool_call` of who wrote a mark or a statement.
+pub(super) fn tool_call_to_dto(by: &MadeBy) -> Option<ToolCallDto> {
+    match by {
+        MadeBy::Command { .. } => None,
+        MadeBy::Tool { call, run } => Some(ToolCallDto {
+            call: call.call().as_str().to_owned(),
+            run: match run {
+                SeenPlace::Main => ToolRunDto::Main,
+                SeenPlace::Agent(agent) => ToolRunDto::Agent(agent.as_str().to_owned()),
+            },
+        }),
+    }
+}
+
+/// Who wrote a mark or a statement, from its members `made_in` and
+/// `tool_call`. A tool's call was made in a session, so a tool call with no
+/// session is refused, and the session is the one `made_in` names.
+pub(super) fn made_by_from_dto(
+    made_in: Option<SessionId>,
+    tool_call: Option<ToolCallDto>,
+) -> Result<MadeBy, String> {
+    let Some(tool_call) = tool_call else {
+        return Ok(MadeBy::Command { made_in });
+    };
+    let Some(session) = made_in else {
+        return Err("a tool call is written with no session it was made in".to_owned());
+    };
+    let call = text_id::<ToolCallId>(&tool_call.call, "the tool call id")?;
+    let run = match tool_call.run {
+        ToolRunDto::Main => SeenPlace::Main,
+        ToolRunDto::Agent(text) => {
+            SeenPlace::Agent(text_id::<AgentId>(&text, "the agent id of the run")?)
+        }
+    };
+    Ok(MadeBy::Tool {
+        call: CallKey::new(session, call),
+        run,
+    })
 }
 
 /// The session a mark was made in.
@@ -141,6 +212,7 @@ pub(super) fn encode_mark(mark: &WorkMark, adapter: &AdapterId) -> Result<Vec<u8
             None => MadeInDto::NoSession,
             Some(session) => MadeInDto::Session(session.as_str().to_owned()),
         },
+        tool_call: tool_call_to_dto(mark.by()),
         mark: MarkDto {
             scope: match mark.scope() {
                 WorkScope::Session(session) => ScopeDto::Session(session.as_str().to_owned()),
@@ -185,6 +257,7 @@ fn mark_from_dto(dto: MarkFileDto) -> Result<WorkMark, String> {
             "the session the mark was made in",
         )?),
     };
+    let by = made_by_from_dto(made_in, dto.tool_call)?;
     let said = dto.mark;
     let scope = match said.scope {
         ScopeDto::Session(text) => {
@@ -215,7 +288,7 @@ fn mark_from_dto(dto: MarkFileDto) -> Result<WorkMark, String> {
         },
         SaysDto::Stop => WorkSays::Stop,
     };
-    Ok(WorkMark::new(scope, after, says, made_at, made_in))
+    Ok(WorkMark::new(scope, after, says, made_at, by))
 }
 
 // ---- prompt stamps ------------------------------------------------------------
@@ -428,7 +501,7 @@ mod tests {
                 label: Some(WorkLabel::try_from("fix").expect("valid")),
             },
             Timestamp::from_unix_nanos(1_700_000_000_000_000_000),
-            None,
+            MadeBy::Command { made_in: None },
         );
         let bytes = encode_mark(&first, &adapter()).expect("encoded");
         let golden = include_str!("../../../../tests/golden/work-mark-start-v1.json");
@@ -440,7 +513,9 @@ mod tests {
             Some(WorkMarkKey::from_hex(&"ab12".repeat(16)).expect("a valid key")),
             WorkSays::Stop,
             Timestamp::from_unix_nanos(1_700_000_100_000_000_000),
-            Some(session("sess_01")),
+            MadeBy::Command {
+                made_in: Some(session("sess_01")),
+            },
         );
         let bytes = encode_mark(&later, &adapter()).expect("encoded");
         let golden = include_str!("../../../../tests/golden/work-mark-stop-v1.json");
@@ -454,10 +529,118 @@ mod tests {
                 work: work("issue-12"),
             },
             Timestamp::from_unix_nanos(1),
-            None,
+            MadeBy::Command { made_in: None },
         );
         let bytes = encode_mark(&again, &adapter()).expect("encoded");
         assert_eq!(decode_mark(&bytes, "here").expect("read"), again);
+    }
+
+    fn by_tool(run: SeenPlace) -> MadeBy {
+        MadeBy::Tool {
+            call: CallKey::new(
+                session("sess_01"),
+                ToolCallId::try_from("toolu_01").expect("valid"),
+            ),
+            run,
+        }
+    }
+
+    #[test]
+    fn a_mark_of_a_tool_is_written_with_its_call_and_read_back() {
+        let in_main = WorkMark::new(
+            WorkScope::Session(session("sess_01")),
+            None,
+            WorkSays::Stop,
+            Timestamp::from_unix_nanos(1),
+            by_tool(SeenPlace::Main),
+        );
+        let text = text_of(encode_mark(&in_main, &adapter()).expect("encoded"));
+        assert!(
+            text.contains(
+                r#""made_in":{"session":"sess_01"},"tool_call":{"call":"toolu_01","run":"main"},"#
+            ),
+            "{text}"
+        );
+        assert_eq!(decode_mark(text.as_bytes(), "here").expect("read"), in_main);
+
+        let in_agent = WorkMark::new(
+            WorkScope::Session(session("sess_01")),
+            None,
+            WorkSays::Stop,
+            Timestamp::from_unix_nanos(1),
+            by_tool(SeenPlace::Agent(
+                AgentId::try_from("agent_01").expect("valid"),
+            )),
+        );
+        let text = text_of(encode_mark(&in_agent, &adapter()).expect("encoded"));
+        assert!(
+            text.contains(r#""tool_call":{"call":"toolu_01","run":{"agent":"agent_01"}},"#),
+            "{text}"
+        );
+        assert_eq!(
+            decode_mark(text.as_bytes(), "here").expect("read"),
+            in_agent
+        );
+    }
+
+    #[test]
+    fn a_mark_without_a_tool_call_is_a_commands() {
+        let mark = WorkMark::new(
+            WorkScope::Session(session("sess_01")),
+            None,
+            WorkSays::Stop,
+            Timestamp::from_unix_nanos(1),
+            MadeBy::Command {
+                made_in: Some(session("sess_01")),
+            },
+        );
+        let text = text_of(encode_mark(&mark, &adapter()).expect("encoded"));
+        assert!(!text.contains("tool_call"), "{text}");
+        assert_eq!(decode_mark(text.as_bytes(), "here").expect("read"), mark);
+    }
+
+    #[test]
+    fn a_tool_call_with_no_session_or_a_bad_id_is_refused() {
+        let mark = WorkMark::new(
+            WorkScope::Session(session("sess_01")),
+            None,
+            WorkSays::Stop,
+            Timestamp::from_unix_nanos(1),
+            by_tool(SeenPlace::Main),
+        );
+        let good = text_of(encode_mark(&mark, &adapter()).expect("encoded"));
+        let cases = [
+            (
+                "no session",
+                good.replace(
+                    r#""made_in":{"session":"sess_01"}"#,
+                    r#""made_in":"no_session""#,
+                ),
+            ),
+            ("an empty call id", good.replace("toolu_01", "")),
+            (
+                "an empty agent id",
+                good.replace(r#""run":"main""#, r#""run":{"agent":""}"#),
+            ),
+            (
+                "a run that is not one",
+                good.replace(r#""run":"main""#, r#""run":"side""#),
+            ),
+            (
+                "an extra member",
+                good.replace(r#""run":"main""#, r#""run":"main","cwd":"x""#),
+            ),
+        ];
+        for (name, text) in cases {
+            assert_ne!(text, good, "{name}: the case changes the file");
+            assert!(
+                matches!(
+                    decode_mark(text.as_bytes(), "here"),
+                    Err(StoreError::Unreadable { .. })
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -549,7 +732,7 @@ mod tests {
             None,
             WorkSays::Stop,
             Timestamp::from_unix_nanos(1),
-            None,
+            MadeBy::Command { made_in: None },
         );
         let good = text_of(encode_mark(&mark, &adapter()).expect("encoded"));
         let cases = [

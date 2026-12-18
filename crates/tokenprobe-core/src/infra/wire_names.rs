@@ -49,6 +49,8 @@
 //! unit               Unit            work_stated        WorkStated
 //! work_outcome       work_outcome::WorkPart
 //! call_outside       CallOutside     commit_outside     CommitOutside
+//! base_by            BaseBy          named_by           place::NamedBy
+//! call_worktree      CallWorktree    tool_call_refused  app::work::ToolCallRefused
 //! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
 //!                                    CallWork::PlacementBroken
 //! ```
@@ -74,6 +76,7 @@
 //! of the members) belongs to the output that writes it.
 
 use crate::app::kept::Kept;
+use crate::app::work::ToolCallRefused;
 use crate::domain::call::{CallField, FindingKind, ObservedBy, SameResponse, Standing};
 use crate::domain::classed::UnitKind;
 use crate::domain::classify::{
@@ -96,8 +99,8 @@ use crate::domain::outcome::{
     RunOutcome, Unit, UnknownReason,
 };
 use crate::domain::place::{
-    CallOutside, CommitOutside, End, InstructionStopWord, PromptFrom, RunStop, StartStop, Step,
-    Stop as PlaceStop, ToolCallStop,
+    CallOutside, CommitOutside, End, InstructionStopWord, NamedBy, PromptFrom, RunStop, StartStop,
+    Step, Stop as PlaceStop, ToolCallStop,
 };
 use crate::domain::placement::{
     Basis as PlacementBasis, ChainBreakage, LineResult, PlacementRefused, PlacementSays,
@@ -105,9 +108,10 @@ use crate::domain::placement::{
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
+use crate::domain::tie::CallWorktree;
 use crate::domain::totals::ScopeCost;
 use crate::domain::work::{
-    OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot, WorkStated,
+    BaseBy, OutsideWork, PlacedBy, StampSource, Tie, WorkSays, WorkScope, WorkSlot, WorkStated,
 };
 use crate::domain::work_outcome::WorkPart;
 
@@ -792,6 +796,7 @@ pub const fn outside_work(reason: OutsideWork) -> &'static str {
     match reason {
         OutsideWork::StampedNone => "stamped_none",
         OutsideWork::SourcesDisagree => "sources_disagree",
+        OutsideWork::MarksDisagree => "marks_disagree",
         OutsideWork::StampUndecided => "stamp_undecided",
         OutsideWork::StampMissing => "stamp_missing",
         OutsideWork::SubmissionNotSeen => "submission_not_seen",
@@ -896,12 +901,57 @@ pub const PLACED_NONE: &str = "placed_none";
 /// that counts those calls.
 pub const PLACEMENT_BROKEN: &str = "placement_broken";
 
-/// The name of what put a call in a piece of work: `stamp` or `placement`,
-/// the `by` of a line's `work`.
+/// The name of what put a call in a piece of work: `stamp`, `tool_mark`
+/// (ADR-112) or `placement`, the `by` of a line's `work`.
 pub const fn placed_by(by: &PlacedBy) -> &'static str {
     match by {
         PlacedBy::Stamp => "stamp",
+        PlacedBy::ToolMark => "tool_mark",
         PlacedBy::Placement(_) => "placement",
+    }
+}
+
+/// The name of what put a prompt in its work before any placement: `stamp`
+/// or `tool_mark` (ADR-112), the words of [`placed_by`].
+pub const fn base_by(by: BaseBy) -> &'static str {
+    match by {
+        BaseBy::Stamp => "stamp",
+        BaseBy::ToolMark => "tool_mark",
+    }
+}
+
+/// The name of what named a piece of work for a prompt (ADR-112): a source of
+/// its stamp, `stamp_variable`, `stamp_session` or `stamp_worktree`, or
+/// `tool_mark`.
+pub const fn named_by(by: &NamedBy) -> &'static str {
+    match by {
+        NamedBy::Stamp(StampSource::Variable) => "stamp_variable",
+        NamedBy::Stamp(StampSource::SessionScope) => "stamp_session",
+        NamedBy::Stamp(StampSource::WorktreeScope) => "stamp_worktree",
+        NamedBy::ToolMark(_) => "tool_mark",
+    }
+}
+
+/// The name of the worktree a tie of a call of a marking tool names
+/// (ADR-112): `in`, `not_in_worktree` or `unreadable`, the words of the file.
+pub const fn call_worktree(worktree: &CallWorktree) -> &'static str {
+    match worktree {
+        CallWorktree::In(_) => "in",
+        CallWorktree::NotInWorktree => "not_in_worktree",
+        CallWorktree::Unreadable => "unreadable",
+    }
+}
+
+/// The name of the reason one of tokenprobe's tools refused to write
+/// (ADR-112): the `reason` of the tool's error.
+pub const fn tool_call_refused(reason: &ToolCallRefused) -> &'static str {
+    match reason {
+        ToolCallRefused::NotTied => "not_tied",
+        ToolCallRefused::CallIdInSessions => "call_id_in_sessions",
+        ToolCallRefused::TieDisputed => "tie_disputed",
+        ToolCallRefused::TieUnread(_) => "tie_unread",
+        ToolCallRefused::OtherTool => "other_tool",
+        ToolCallRefused::WorktreeNotTied(_) => "worktree_not_tied",
     }
 }
 
@@ -1924,6 +1974,87 @@ mod tests {
                 .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
             assert!(in_words, "{entry} is not snake case");
         }
+    }
+
+    #[test]
+    fn the_words_of_tokenprobes_tools_are_distinct_in_each_kind() {
+        use crate::domain::work::{WorkMarkKey, WorktreeRef};
+
+        let placed: Vec<&str> = [
+            PlacedBy::Stamp,
+            PlacedBy::ToolMark,
+            PlacedBy::Placement(PlacementBasis::Estimate),
+        ]
+        .iter()
+        .map(placed_by)
+        .collect();
+        assert_eq!(placed, ["stamp", "tool_mark", "placement"]);
+        assert_eq!(
+            [BaseBy::Stamp, BaseBy::ToolMark].map(base_by),
+            ["stamp", "tool_mark"]
+        );
+        let named: Vec<&str> = [
+            NamedBy::Stamp(StampSource::Variable),
+            NamedBy::Stamp(StampSource::SessionScope),
+            NamedBy::Stamp(StampSource::WorktreeScope),
+            NamedBy::ToolMark(WorkMarkKey::from_sha256(&[1; 32])),
+        ]
+        .iter()
+        .map(named_by)
+        .collect();
+        assert_eq!(
+            named,
+            [
+                "stamp_variable",
+                "stamp_session",
+                "stamp_worktree",
+                "tool_mark"
+            ]
+        );
+        use crate::domain::tie::NoCallWorktree;
+        use crate::domain::uncounted::DamagedFile;
+        let worktrees: Vec<&str> = [
+            CallWorktree::In(WorktreeRef::from_sha256(&[1; 32])),
+            CallWorktree::NotInWorktree,
+            CallWorktree::Unreadable,
+        ]
+        .iter()
+        .map(call_worktree)
+        .collect();
+        assert_eq!(worktrees, ["in", "not_in_worktree", "unreadable"]);
+        let refused: Vec<&str> = [
+            ToolCallRefused::NotTied,
+            ToolCallRefused::CallIdInSessions,
+            ToolCallRefused::TieDisputed,
+            ToolCallRefused::TieUnread(DamagedFile::new(
+                "tie_disputes/v1/ab/x.json".to_owned(),
+                "cut short".to_owned(),
+            )),
+            ToolCallRefused::OtherTool,
+            ToolCallRefused::WorktreeNotTied(NoCallWorktree::NotInWorktree),
+        ]
+        .iter()
+        .map(tool_call_refused)
+        .collect();
+        assert_eq!(
+            refused,
+            [
+                "not_tied",
+                "call_id_in_sessions",
+                "tie_disputed",
+                "tie_unread",
+                "other_tool",
+                "worktree_not_tied"
+            ]
+        );
+        for names in [&placed[..], &named[..], &worktrees[..], &refused[..]] {
+            assert!(all_distinct(names), "{names:?}");
+        }
+        assert!(
+            OutsideWork::ALL
+                .map(outside_work)
+                .contains(&"marks_disagree")
+        );
     }
 
     #[test]

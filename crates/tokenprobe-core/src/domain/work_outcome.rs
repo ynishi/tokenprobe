@@ -806,6 +806,7 @@ mod tests {
                 RunStarts::new(Kept::new(self.starts, Vec::<(SessionId, AgentId)>::new())),
                 CallInstructions::default(),
                 Placements::new(self.placements, BTreeSet::new()),
+                crate::domain::place::ToolMarks::default(),
                 Damaged::default(),
             )
         }

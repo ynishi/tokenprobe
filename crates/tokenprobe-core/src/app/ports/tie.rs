@@ -4,6 +4,9 @@
 //!
 //! ```text
 //! hook    ──put_tie──────────> ToolCallStore     the tie the hook keeps before a tool call
+//!         ──put_work_tool_call> ToolCallStore    before a call of tokenprobe's tools: its
+//!                                                 session, named by the call id alone
+//! server  ──work_tool_call, tie_of ──> one record each, read by its name (ADR-112)
 //! import  ──put_tool_use─────> ToolCallStore     the line of a tool call in a transcript
 //!         ──put_run_start────> RunStartStore     the start of a subagent's run (metadata)
 //!         ──put_instruction──> InstructionStore  the instruction a call answers
@@ -29,8 +32,13 @@
 //! The stores fail with [`StoreError`]; see [`super`].
 
 use super::{AdapterId, Gathered, PutOutcome, StoreError};
+use crate::domain::ids::ToolCallId;
 use crate::domain::instruction::{CallInstruction, CallInstructions};
-use crate::domain::tie::{RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse};
+use crate::domain::link::sighting::CallKey;
+use crate::domain::tie::{
+    RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse, WorkToolCall,
+};
+use crate::domain::uncounted::DamagedFile;
 
 /// The keeper of the records of tool calls: the hook's ties and the
 /// transcripts' tool uses.
@@ -57,6 +65,37 @@ pub trait ToolCallStore {
     /// Every tie and tool use kept, by key, with the keys disputed, and the
     /// files that could not be read.
     fn tool_call_records(&self) -> Result<Gathered<ToolCallRecords>, StoreError>;
+
+    /// The tie kept under `key`, read by its name alone (ADR-112): the server
+    /// of tokenprobe's tools reads one tie and never walks them all.
+    fn tie_of(&self, key: &CallKey) -> Result<Lookup<ToolCallTie>, StoreError>;
+
+    /// Keeps `call`, the session a call of one of tokenprobe's tools was made
+    /// in, under the name of the id of the call alone, as
+    /// [`ToolCallStore::put_tie`] keeps a tie: written once, a second that
+    /// differs kept apart as a dispute (ADR-112).
+    fn put_work_tool_call(
+        &self,
+        call: &WorkToolCall,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<WorkToolCall>, StoreError>;
+
+    /// The work tool call kept under the id `call`, read by its name alone.
+    fn work_tool_call(&self, call: &ToolCallId) -> Result<Lookup<WorkToolCall>, StoreError>;
+}
+
+/// One record read by its name: kept, disputed, not there, or a file that
+/// cannot be read. "Not there" and "cannot be read" are two answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup<T> {
+    /// The record kept under the name, with no dispute.
+    Kept(T),
+    /// A second, different record was received for the name: none is chosen.
+    Disputed,
+    /// No record is kept under the name.
+    NotSeen,
+    /// The file under the name, or a dispute of it, cannot be read.
+    Damaged(DamagedFile),
 }
 
 /// The keeper of the starts of subagents' runs.

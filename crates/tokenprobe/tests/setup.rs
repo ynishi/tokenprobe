@@ -121,7 +121,7 @@ fn expected_settings() -> Value {
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     let before_entry = json!([{
-        "matcher": "Bash|Agent|SendMessage",
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     let prompt_entry = json!([{
@@ -151,8 +151,8 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         .position(|line| {
             line.starts_with(&format!(
                 "# To let `{command}` see the commits of Bash calls and keep the ids of each \
-                 prompt submitted and of the prompt each call of Bash, Agent and SendMessage \
-                 was made in, merge this into"
+                 prompt submitted and of the prompt each call of Bash, Agent, SendMessage and \
+                 tokenprobe's tools was made in, merge this into"
             ))
         })
         .expect("the explanation of the settings");

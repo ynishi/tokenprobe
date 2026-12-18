@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use tokenprobe_core::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
+use tokenprobe_core::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use tokenprobe_core::app::ports::{AdapterId, PutOutcome};
 use tokenprobe_core::domain::ids::{AgentId, PromptId, RequestId, SessionId, ToolCallId};
 use tokenprobe_core::domain::instruction::{Answers, CallInstruction, WalkEnd};
 use tokenprobe_core::domain::link::sighting::CallKey;
 use tokenprobe_core::domain::observation::{Parent, SeenPlace};
 use tokenprobe_core::domain::tie::{
-    Addressee, CarriedPrompt, Read, RunStart, StartedBy, TiedCall, ToolCallTie, ToolUseRun,
-    TranscriptToolUse,
+    Addressee, CallWorktree, CarriedPrompt, MarkTool, Read, RunStart, StartedBy, TiedCall,
+    ToolCallTie, ToolUseRun, TranscriptToolUse, WorkToolCall,
 };
 use tokenprobe_core::infra::fact_store::files::FileLedger;
 
@@ -143,6 +143,8 @@ fn a_ledger_with_no_record_reads_none_and_lays_nothing_out() {
         "run_start_disputes",
         "call_instructions",
         "call_instruction_disputes",
+        "work_tool_calls",
+        "work_tool_call_disputes",
     ] {
         assert!(!dir.join(kind).exists(), "{kind}");
     }
@@ -382,4 +384,135 @@ fn a_file_that_cannot_be_read_or_is_under_another_name_costs_its_record_only() {
         .map(|tie| tie.key().call().as_str())
         .collect();
     assert_eq!(bash, ["toolu_02"]);
+}
+
+#[test]
+fn the_tie_of_one_call_is_looked_up_kept_not_seen_disputed_or_damaged() {
+    let dir = fresh_dir("tie_of");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    assert_eq!(ledger.tie_of(&key()).expect("read"), Lookup::NotSeen);
+    assert_eq!(marker_text(&dir), MARKER_V1, "a lookup raises nothing");
+
+    let marking = ToolCallTie::new(
+        key(),
+        SeenPlace::Agent(agent("agent_01")),
+        TiedCall::WorkMark {
+            tool: MarkTool::Continue,
+            worktree: CallWorktree::NotInWorktree,
+        },
+        CarriedPrompt::NotCarried,
+    );
+    ledger.put_tie(&marking, &hook()).expect("kept");
+    assert_eq!(
+        ledger.tie_of(&key()).expect("read"),
+        Lookup::Kept(marking.clone())
+    );
+    let other = CallKey::new(session(), tool_call("toolu_02"));
+    assert_eq!(ledger.tie_of(&other).expect("read"), Lookup::NotSeen);
+
+    // A tie that differs is a dispute, and the lookup says so.
+    let differing = ToolCallTie::new(
+        key(),
+        SeenPlace::Main,
+        TiedCall::WorkSay,
+        CarriedPrompt::NotCarried,
+    );
+    ledger.put_tie(&differing, &hook()).expect("kept");
+    assert_eq!(ledger.tie_of(&key()).expect("read"), Lookup::Disputed);
+
+    // A file cut short under the name of a call is damaged, not missing.
+    let cut = tie_file(&dir, "tool call tie\nsess_01\ntoolu_02");
+    fs::create_dir_all(cut.parent().expect("a parent")).expect("made");
+    fs::write(&cut, &TIE[..10]).expect("written");
+    assert!(
+        matches!(ledger.tie_of(&other).expect("read"), Lookup::Damaged(_)),
+        "a file that cannot be read is told apart from none"
+    );
+}
+
+/// A dispute file that cannot be read may be of any call: whose it is cannot be
+/// told, so the lookup of every tie of the kind is damaged and names that file,
+/// whatever name the file is under (ADR-112; no call is guessed).
+#[test]
+fn an_unreadable_dispute_of_another_name_makes_every_lookup_damaged_and_names_it() {
+    let dir = fresh_dir("tie_of_unread_dispute");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    ledger.put_tie(&tie("prompt_01"), &hook()).expect("kept");
+    assert_eq!(
+        ledger.tie_of(&key()).expect("read"),
+        Lookup::Kept(tie("prompt_01"))
+    );
+
+    // A dispute file cut short, under a name that is not of this call's tie.
+    let cut_name = "cd".repeat(32);
+    let cut_dir = dir.join("tie_disputes").join("v1").join("cd");
+    fs::create_dir_all(&cut_dir).expect("made");
+    fs::write(cut_dir.join(format!("{cut_name}.json")), &TIE[..10]).expect("written");
+
+    let location = format!("tie_disputes/v1/cd/{cut_name}.json");
+    for call in ["toolu_01", "toolu_02"] {
+        let found = ledger
+            .tie_of(&CallKey::new(session(), tool_call(call)))
+            .expect("read");
+        assert!(
+            matches!(&found, Lookup::Damaged(file) if file.location() == location),
+            "{call}: {found:?}"
+        );
+    }
+}
+
+/// The path of the tie file named by the digest of `text`.
+fn tie_file(dir: &Path, text: &str) -> PathBuf {
+    let name = hex_digest(text);
+    dir.join("tool_call_ties")
+        .join("v1")
+        .join(&name[..2])
+        .join(format!("{name}.json"))
+}
+
+#[test]
+fn a_work_tool_call_is_named_by_its_id_alone_and_another_session_is_a_dispute() {
+    let dir = fresh_dir("work_tool_call");
+    let ledger = FileLedger::open(&dir).expect("opened");
+    let id = tool_call("toolu_01");
+    assert_eq!(ledger.work_tool_call(&id).expect("read"), Lookup::NotSeen);
+
+    let call = WorkToolCall::new(id.clone(), session());
+    assert_eq!(
+        ledger.put_work_tool_call(&call, &hook()).expect("kept"),
+        PutOutcome::Created
+    );
+    assert_eq!(marker_text(&dir), MARKER_V2);
+    let name = hex_digest("work_tool_call\ntoolu_01");
+    let file = dir
+        .join("work_tool_calls")
+        .join("v1")
+        .join(&name[..2])
+        .join(format!("{name}.json"));
+    assert_eq!(
+        fs::read_to_string(file).expect("the file"),
+        r#"{"v":1,"adapter":{"name":"claude-code-hook","version":"1.0.0"},"call":"toolu_01","session":"sess_01"}"#
+    );
+    assert_eq!(
+        ledger.work_tool_call(&id).expect("read"),
+        Lookup::Kept(call.clone())
+    );
+    assert_eq!(
+        ledger.put_work_tool_call(&call, &hook()).expect("kept"),
+        PutOutcome::Exists(call.clone())
+    );
+
+    // The same call id in another session: the id is in two sessions.
+    let elsewhere = WorkToolCall::new(id.clone(), SessionId::try_from("sess_02").expect("valid"));
+    assert_eq!(
+        ledger
+            .put_work_tool_call(&elsewhere, &hook())
+            .expect("kept"),
+        PutOutcome::Disputed(call)
+    );
+    assert_eq!(ledger.work_tool_call(&id).expect("read"), Lookup::Disputed);
+    assert_eq!(
+        ledger.work_tool_call(&tool_call("toolu_09")).expect("read"),
+        Lookup::NotSeen
+    );
 }

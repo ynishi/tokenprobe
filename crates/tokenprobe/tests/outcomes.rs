@@ -2831,6 +2831,11 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
              and a signal; tests/listen.rs covers it",
         ),
         ("help", "clap's own"),
+        (
+            "mcp",
+            "it answers JSON-RPC on standard input and writes no document of its own; \
+             tests/mcp.rs covers it",
+        ),
     ];
     // The command of a document is the first word of its name
     // (`classes --sorted` is `classes`), so the walked commands are not written

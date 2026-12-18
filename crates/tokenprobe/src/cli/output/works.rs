@@ -379,7 +379,9 @@ pub(crate) struct WorksEnd {
     place_damaged_files: DamagedFilesOutput,
     /// The files a piece of work is read from that could not be read, as
     /// `work.damaged_files` of `report --by work` names them: those of
-    /// `place_damaged_files` first, then the mark files, the declaration files
+    /// `place_damaged_files` first (the work mark files that could not be read
+    /// among them, ADR-112), then the mark files left out of their chain, the
+    /// declaration files
     /// and, read here too, the statement files. A declaration or a statement
     /// decides no place, so its files are here and not in
     /// `place_damaged_files` (ADR-110).

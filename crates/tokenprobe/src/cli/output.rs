@@ -112,9 +112,10 @@
 //!   `PlaceFacts::place_of` says, the one `report --by work` sums, named by
 //!   `wire_names::{work_part, outside_work, run_stop, outside_prompt}`.
 //! - The end line of `export` and of the sorted entries keeps `damaged_files`
-//!   for the files whose facts are not among the lines, and writes the prompt
-//!   and stamp files of the whole ledger that could not be read apart, in
-//!   `place_damaged_files`: the calls of their prompts are among the lines.
+//!   for the files whose facts are not among the lines, and writes the files
+//!   of the whole ledger a place is decided from that could not be read apart,
+//!   in `place_damaged_files` (the prompt, stamp, record, placement and work
+//!   mark files): the calls of their prompts are among the lines.
 //! - `report --by prompt` writes what the core's [`tokenprobe::domain::prompt::Prompts`]
 //!   decided and the figures of the one `Prompts::split`: which prompt a call is
 //!   in, why a call is outside every prompt, and which prompts were submitted
@@ -189,7 +190,7 @@ pub(crate) use outcomes::{ByWork, OutcomesOutput};
 pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
 pub(crate) use work::{
     WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSayOutput, WorkSection, WorkStatusOutput,
-    place_lines_text,
+    place_lines_text, tool_mark_text, tool_say_text, tool_status_text,
 };
 pub(crate) use works::{
     CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkFacts, WorkLine, WorksDefinition,
@@ -1951,11 +1952,11 @@ impl TimeConvention {
 
 /// What the `work` of every call's line says: its part is the part of
 /// `report --by work` the call is summed in.
-const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else the stamp of that prompt), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work";
+const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work";
 
 /// What the `placed` of every call's line says: the route the call was placed
 /// through (ADR-109). The sentence holds no "path": the headers write no path.
-const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null";
+const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null";
 
 /// What the tokens, the time and the work of every call mean: the conventions
 /// an export's header states, and the sorted entries' header states as well
@@ -2218,9 +2219,10 @@ pub(crate) struct ExportEnd {
 impl ExportEnd {
     /// The end of an export of `calls` calls, read with `damaged` files that
     /// could not be read: their facts are not among the calls. `place_damaged`
-    /// is the prompt files and the stamp files of the whole ledger that could
-    /// not be read (the core's `PlaceFacts::damaged`): the calls of their
-    /// prompts are among the lines. Those of a prompt whose stamp file is one
+    /// is the files of the whole ledger a place is decided from that could not
+    /// be read (the core's `PlaceFacts::damaged`: the prompt and stamp files,
+    /// the records of tool calls and runs, the work placements and the work
+    /// marks, ADR-112): the calls of their prompts are among the lines. Those of a prompt whose stamp file is one
     /// are outside any work; a prompt file that is one changes only a prompt
     /// with no readable stamp, from `stamp_missing` to `submission_not_seen`.
     pub(crate) fn new(calls: u64, damaged: &Damaged, place_damaged: &Damaged) -> Self {
@@ -2349,11 +2351,24 @@ struct Variable {
     value: String,
 }
 
+/// How the server of `mcp` is registered with the agent (ADR-112): the
+/// fragment of a file of servers, and the command of the agent that adds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpServerSettings {
+    /// `{"mcpServers":{"tokenprobe":{"command":…,"args":["mcp"]}}}`.
+    pub(crate) settings: serde_json::Value,
+    /// The command of the agent that registers the same server, as shell.
+    pub(crate) add_command: String,
+}
+
 /// The result of `setup --print`.
 ///
 /// `hook_settings` is the fragment of a settings file that names the hooks, and
-/// `remove_hooks` says how to take them out again; what is under `command` and
-/// `settings_text` is how the text says them, and is not part of the document.
+/// `remove_hooks` says how to take them out again; `mcp_servers` is the
+/// fragment that registers the server of `mcp`, and `mcp_add` the command that
+/// does the same. What is under `command`, `settings_text` and
+/// `mcp_servers_text` is how the text says them, and is not part of the
+/// document.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct SetupOutput {
     v: u8,
@@ -2363,10 +2378,14 @@ pub(crate) struct SetupOutput {
     notice: &'static str,
     hook_settings: HookSettings,
     remove_hooks: String,
+    mcp_servers: serde_json::Value,
+    mcp_add: String,
     #[serde(skip)]
     command: String,
     #[serde(skip)]
     settings_text: String,
+    #[serde(skip)]
+    mcp_servers_text: String,
 }
 
 impl SetupOutput {
@@ -2380,7 +2399,10 @@ impl SetupOutput {
         variables: Vec<(&'static str, String)>,
         hook_settings: HookSettings,
         command: String,
+        mcp: McpServerSettings,
     ) -> Result<Self, CliError> {
+        let mcp_servers_text =
+            serde_json::to_string_pretty(&mcp.settings).map_err(CliError::Json)?;
         let export = variables
             .iter()
             .map(|(name, value)| format!("export {name}={value}"))
@@ -2406,8 +2428,11 @@ impl SetupOutput {
             notice: SETUP_NOTICE,
             hook_settings,
             remove_hooks,
+            mcp_servers: mcp.settings,
+            mcp_add: mcp.add_command,
             command,
             settings_text,
+            mcp_servers_text,
         })
     }
 
@@ -2428,12 +2453,21 @@ impl SetupOutput {
         lines.extend(self.unset.iter().cloned());
         lines.push(format!(
             "# To let `{command}` see the commits of Bash calls and keep the ids of each prompt \
-submitted and of the prompt each call of Bash, Agent and SendMessage was made in, merge this into \
-a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, \
-beside the entries already there."
+submitted and of the prompt each call of Bash, Agent, SendMessage and tokenprobe's tools was made \
+in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list \
+of that event, beside the entries already there."
         ));
         lines.push(self.settings_text.clone());
         lines.push(format!("# {}", self.remove_hooks));
+        lines.push(
+            "# To let an agent mark work inside the prompt it is working in, register the server \
+of `tokenprobe mcp` under the name `tokenprobe`, as a server of its own and not inside a plugin, \
+so that its tools have the names the hooks above match: merge this into the `.mcp.json` of a \
+project, beside the servers already there, or run the command after it."
+                .to_owned(),
+        );
+        lines.push(self.mcp_servers_text.clone());
+        lines.push(self.mcp_add.clone());
         lines.push(format!(
             "# For another ledger than the default, make the command `{command} --ledger \
 <absolute path>`, with the option after `{HOOK}`, or set TOKENPROBE_LEDGER where Claude Code \
@@ -3715,8 +3749,8 @@ open connections: cut short";
         let conventions = concat!(
             r#""conventions":{"input":"excludes cache reads and cache writes","#,
             r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else the stamp of that prompt), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work","#,
-            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"},"#,
+            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work","#,
+            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"},"#,
         );
         let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
         assert_eq!(
@@ -3754,7 +3788,7 @@ open connections: cut short";
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
             r#""prompt":{"value":"p1","absent_reason":null},"#,
             r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
@@ -3778,7 +3812,7 @@ open connections: cut short";
             r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
             r#""prompt":{"value":null,"absent_reason":"not_carried"},"#,
             r#""work":{"part":"no_prompt","reason":"transcript_carried_none"},"#,
-            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
+            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""presence":"transcript_only","#,
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
@@ -3858,6 +3892,7 @@ open connections: cut short";
             RunStarts::default(),
             CallInstructions::default(),
             Placements::default(),
+            tokenprobe::domain::place::ToolMarks::default(),
             Damaged::default(),
         );
         let line = |nanos| {
@@ -3982,13 +4017,17 @@ open connections: cut short";
             vec![("A", "1".to_owned()), ("B", "x/y".to_owned())],
             hook_settings("tokenprobe hook", 10),
             "tokenprobe hook".to_owned(),
+            McpServerSettings {
+                settings: serde_json::json!({"mcpServers": {"tokenprobe": {"command": "tokenprobe", "args": ["mcp"]}}}),
+                add_command: "claude mcp add --scope user tokenprobe -- tokenprobe mcp".to_owned(),
+            },
         )
         .expect("made");
         // Before a tool call the hook also ties the tools that start a subagent
         // and send it a message (ADR-109); after one, only Bash.
         let before_entry = r#"[
       {
-        "matcher": "Bash|Agent|SendMessage",
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
         "hooks": [
           {
             "type": "command",
@@ -4031,7 +4070,7 @@ export B=x/y
 # To undo it, run these in the same shell:
 unset A
 unset B
-# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent and SendMessage was made in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
+# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent, SendMessage and tokenprobe's tools was made in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
 {{
   \"hooks\": {{
     \"PreToolUse\": {before_entry},
@@ -4041,11 +4080,23 @@ unset B
   }}
 }}
 # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
+# To let an agent mark work inside the prompt it is working in, register the server of `tokenprobe mcp` under the name `tokenprobe`, as a server of its own and not inside a plugin, so that its tools have the names the hooks above match: merge this into the `.mcp.json` of a project, beside the servers already there, or run the command after it.
+{{
+  \"mcpServers\": {{
+    \"tokenprobe\": {{
+      \"args\": [
+        \"mcp\"
+      ],
+      \"command\": \"tokenprobe\"
+    }}
+  }}
+}}
+claude mcp add --scope user tokenprobe -- tokenprobe mcp
 # For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
 # When you change from an earlier tokenprobe: first replace every tokenprobe that reads the ledger, then these settings, then import the transcripts again."
         );
         assert_eq!(output.text(), expected);
-        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
+        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let prompt_compact =
             r#"[{"hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
@@ -4057,7 +4108,9 @@ unset B
                     r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
                     r#""notice":"This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.","#,
                     r#""hook_settings":{{"hooks":{{"PreToolUse":{before_compact},"PostToolUse":{compact},"PostToolUseFailure":{compact},"UserPromptSubmit":{prompt_compact}}}}},"#,
-                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
+                    r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.","#,
+                    r#""mcp_servers":{{"mcpServers":{{"tokenprobe":{{"args":["mcp"],"command":"tokenprobe"}}}}}},"#,
+                    r#""mcp_add":"claude mcp add --scope user tokenprobe -- tokenprobe mcp"}}"#,
                 ),
                 before_compact = before_compact,
                 compact = compact,

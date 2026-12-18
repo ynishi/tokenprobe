@@ -4,19 +4,22 @@
 //!
 //! ```text
 //! tokenprobe work start|continue|stop          a prompt is submitted (the hook)
-//!   CheckedMark::of(asked, scope, .., marks)     Stamped::decide(session, worktree,
-//!     Err(WorkRefused): nothing is written         variable, marks)
-//!     Ok: the next mark of the scope's chain       -> Work | NoWork | Disagree
-//!                                                   | Undecided
-//! WorkMarks::new(kept*)   one chain per scope      PromptStamp(prompt, stamped)
-//!   open(scope)           the work a scope has
-//!                         open now
+//! or one of tokenprobe's tools (ADR-112)         Stamped::decide(session, worktree,
+//!   CheckedMark::of(asked, scope, by, .., marks)   variable, marks)
+//!     Err(WorkRefused): nothing is written         -> Work | NoWork | Disagree
+//!     Ok: the next mark of the scope's chain        | Undecided
+//!   against(kept): a tool's mark also compares     PromptStamp(prompt, stamped)
+//!     the tool call that wrote `kept`
+//! WorkMarks::new(kept*)   one chain per scope
+//!   open(scope)           the work a scope has open now
+//!   made_by_call(call)    the mark a tool call made
 //!
-//! Stamps::work_of(prompt)  where a prompt stands: the stamp of the prompt
-//!   prompt ─> stamp ─ work id ─> the work
+//! PlaceFacts::place_of_prompt(prompt) (domain::place)  where a prompt stands:
+//!   its stamp and the marks of tools that reach it -> PromptWork: In { work,
+//!   by: Stamp | ToolMark } | Outside(reason)
 //!
 //! PlaceFacts::place_of(call) (domain::place)  the one place a call is placed
-//!                         -> CallWork: In { work, by: Stamp | Placement(basis) }
+//!                         -> CallWork: In { work, by: Stamp | ToolMark | Placement(basis) }
 //!                            | Outside(reason) | RunStopped(reason) | NoPrompt(path)
 //!                            | PlacedNone(basis) | PlacementBroken(subject kind)
 //!                                                  the line of each call
@@ -30,7 +33,10 @@
 //!   placed_none_*()       the calls a placement put in no work, per basis
 //!   placement_broken_*()  the calls whose placements are not one chain, per subject kind
 //!   no_prompt()           the calls placed as calls of a main run that carry no prompt id
-//!   disagreements(), open_work(), work_without_calls()
+//!   disagreements(), held_back()  what was named for the prompts the calls
+//!                         outside reached, read from place_of_prompt
+//!   tool_marks_unplaced() the marks of tools whose route reached no prompt
+//!   open_work(), work_without_calls()
 //!
 //! tokenprobe work say ID done|dropped  (ADR-111)
 //!   CheckedStatement::of(work, says, .., DeclaredWork, WorkStatements)
@@ -43,11 +49,14 @@
 //!
 //! A piece of work is received, never worked out: a mark says that work is open
 //! in a scope, and the stamp of a prompt, made when the prompt is submitted,
-//! says which work the prompt is in. A call reaches its work by ids alone: the
-//! prompt its place reaches ([`PlaceFacts::place_of`]) names a stamp, and the
-//! stamp names the work, unless a work placement received afterwards holds for
-//! the call or for that prompt ([`crate::domain::placement`]). No time is
-//! compared anywhere in this module; the times it holds are data.
+//! says which work the prompt is in. A mark one of tokenprobe's tools makes
+//! carries its tool call, and also names the work of the prompt that call's
+//! route reaches, as a whole, beside the stamp (ADR-112). A call reaches its
+//! work by ids alone: the prompt its place reaches ([`PlaceFacts::place_of`])
+//! is placed by its stamp and the marks of tools that reach it, unless a work
+//! placement received afterwards holds for the call or for that prompt
+//! ([`crate::domain::placement`]). No time is compared anywhere in this
+//! module; the times it holds are data.
 //!
 //! Invariants:
 //!
@@ -58,11 +67,13 @@
 //! - What a prompt is stamped with is [`Stamped::decide`] alone. Sources that
 //!   name different work are a disagreement: the prompt is in no work, and no
 //!   source is ranked above another.
-//! - A stamp is never changed: the work open when a prompt was submitted is the
-//!   work of the prompt, whatever was marked later.
+//! - A stamp is never changed: what the stamp says is the work open when a
+//!   prompt was submitted, whatever was marked later. A mark of a tool reaches
+//!   the prompt beside the stamp, never by changing it.
 //! - A call is in the piece of work its place names: the last work placement
 //!   of the call, else the last work placement of the prompt its route
-//!   reaches, else the stamp of that prompt: its own prompt for a call of the
+//!   reaches, else the place of that prompt by its stamp and the marks of
+//!   tokenprobe's tools that reach it: its own prompt for a call of the
 //!   main run, the prompt of the instruction it answers for a call of a
 //!   subagent's run ([`PlaceFacts::place_of`]). Every other call is outside
 //!   every piece of work, with its reason, or is a call of a main run with no
@@ -106,12 +117,13 @@ use super::compare::Comparison;
 use super::hex::{from_lower_hex, lower_hex};
 use super::ids::{SessionId, id_newtype};
 use super::label::Breakage;
+use super::link::sighting::CallKey;
 use super::measured::Measured;
 use super::observation::{RunRef, SeenPlace};
-use super::place::{PlaceFacts, RunStop};
+use super::place::{NamedWork, PlaceFacts, RunStop};
 use super::placement::{Basis, ChainBreakage, DeclaredWork, SubjectKind, WorkDeclarations};
 use super::price::Pricing;
-use super::prompt::{OutsidePrompt, PromptRef, Submissions};
+use super::prompt::{OutsidePrompt, PromptRef};
 use super::time::Timestamp;
 use super::totals::{CallSplit, Totals, TotalsError};
 
@@ -232,6 +244,59 @@ impl WorkSays {
     }
 }
 
+/// Who wrote a work mark or a work statement (ADR-112).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MadeBy {
+    /// A `work` command, with the session the agent's environment named: data.
+    Command {
+        /// The session the environment named, none when it named none.
+        made_in: Option<SessionId>,
+    },
+    /// One of tokenprobe's tools: the tool call that made it and the run it
+    /// was made in, as the call's tie says.
+    Tool {
+        /// The session and the id of the tool call.
+        call: CallKey,
+        /// The run the tool call was made in.
+        run: SeenPlace,
+    },
+}
+
+impl MadeBy {
+    /// The session it was made in: the environment's for a command, the tool
+    /// call's for a tool. Data, read by no placement.
+    pub fn made_in(&self) -> Option<&SessionId> {
+        match self {
+            MadeBy::Command { made_in } => made_in.as_ref(),
+            MadeBy::Tool { call, .. } => Some(call.session()),
+        }
+    }
+
+    /// The tool call, for a tool; none for a command.
+    pub fn tool_call(&self) -> Option<&CallKey> {
+        match self {
+            MadeBy::Command { .. } => None,
+            MadeBy::Tool { call, .. } => Some(call),
+        }
+    }
+
+    /// Whether both were made by one of tokenprobe's tools, through the same
+    /// tool call (its session and id) and in the same run. A command is never
+    /// the same tool call, as itself or as another command.
+    pub fn same_tool_call(&self, other: &MadeBy) -> bool {
+        match (self, other) {
+            (
+                MadeBy::Tool { call, run },
+                MadeBy::Tool {
+                    call: other_call,
+                    run: other_run,
+                },
+            ) => call == other_call && run == other_run,
+            (MadeBy::Command { .. }, _) | (_, MadeBy::Command { .. }) => false,
+        }
+    }
+}
+
 /// One mark of a scope, with the mark of the same scope it follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkMark {
@@ -239,26 +304,32 @@ pub struct WorkMark {
     after: Option<WorkMarkKey>,
     says: WorkSays,
     made_at: Timestamp,
-    made_in: Option<SessionId>,
+    by: MadeBy,
 }
 
 impl WorkMark {
-    /// A mark as a store reads it back. A mark a command makes is made by
-    /// [`CheckedMark::of`].
+    /// A mark as a store reads it back. A mark a command or a tool makes is
+    /// made by [`CheckedMark::of`].
     pub fn new(
         scope: WorkScope,
         after: Option<WorkMarkKey>,
         says: WorkSays,
         made_at: Timestamp,
-        made_in: Option<SessionId>,
+        by: MadeBy,
     ) -> Self {
         Self {
             scope,
             after,
             says,
             made_at,
-            made_in,
+            by,
         }
+    }
+
+    /// Who wrote it: a command, or one of tokenprobe's tools through a tool
+    /// call.
+    pub fn by(&self) -> &MadeBy {
+        &self.by
     }
 
     /// The scope it applies to.
@@ -281,10 +352,10 @@ impl WorkMark {
         self.made_at
     }
 
-    /// The session the command that made it ran in, when the agent's
-    /// environment named one: data, read by no placement.
+    /// The session it was made in: the one the agent's environment named for a
+    /// command, the tool call's for a tool. Data, read by no placement.
     pub fn made_in(&self) -> Option<&SessionId> {
-        self.made_in.as_ref()
+        self.by.made_in()
     }
 }
 
@@ -497,6 +568,15 @@ impl WorkMarks {
         named
     }
 
+    /// The mark the tool call `call` made, if one is kept in a chain: a tool
+    /// call makes one mark at most (ADR-112).
+    pub fn made_by_call(&self, call: &CallKey) -> Option<&KeptWorkMark> {
+        self.chains
+            .values()
+            .flatten()
+            .find(|kept| kept.mark.by.tool_call() == Some(call))
+    }
+
     /// The scopes that have work open now, each with that work, in the order of
     /// the scopes.
     pub fn open_now(&self) -> Vec<(&WorkScope, &WorkId)> {
@@ -618,7 +698,7 @@ impl CheckedMark {
     pub fn of(
         asked: WorkAsked,
         scope: WorkScope,
-        made_in: Option<SessionId>,
+        by: MadeBy,
         made_at: Timestamp,
         marks: &WorkMarks,
         declarations: &WorkDeclarations,
@@ -661,7 +741,7 @@ impl CheckedMark {
         };
         let after = marks.head(&scope).copied();
         Ok(CheckedMark {
-            mark: WorkMark::new(scope, after, says, made_at, made_in),
+            mark: WorkMark::new(scope, after, says, made_at, by),
             closed,
         })
     }
@@ -678,17 +758,28 @@ impl CheckedMark {
     }
 
     /// Whether `kept`, found under the name this mark would take, is the same
-    /// mark: it says the same. The time and the session it was made in are data
-    /// and are not compared.
+    /// mark: it says the same, and, when this mark is one a tool makes, it was
+    /// made by the same tool call ([`MadeBy::same_tool_call`]). A command's mark
+    /// compares what it says alone, whoever wrote `kept`: it places no prompt
+    /// it was made in (ADR-94). The time is data and is not compared.
+    ///
+    /// A tool's mark places the prompt its tool call reaches (ADR-112), so a
+    /// mark another writer kept under its name would leave the tool call with
+    /// no mark of its own: it is refused, and the agent calls the tool again.
     ///
     /// # Errors
     ///
-    /// [`WorkRefused::RecordedAtOnce`]: it says something else.
+    /// [`WorkRefused::RecordedAtOnce`]: it says something else, or this mark
+    /// is a tool's and another writer (another tool call or a command) wrote
+    /// `kept`.
     pub fn against(&self, kept: &KeptWorkMark) -> Result<(), WorkRefused> {
-        if kept.mark.says == self.mark.says {
-            Ok(())
-        } else {
-            Err(WorkRefused::RecordedAtOnce)
+        if kept.mark.says != self.mark.says {
+            return Err(WorkRefused::RecordedAtOnce);
+        }
+        match &self.mark.by {
+            MadeBy::Command { .. } => Ok(()),
+            MadeBy::Tool { .. } if self.mark.by.same_tool_call(&kept.mark.by) => Ok(()),
+            MadeBy::Tool { .. } => Err(WorkRefused::RecordedAtOnce),
         }
     }
 }
@@ -959,44 +1050,46 @@ impl Stamps {
     pub fn prompts(&self) -> impl Iterator<Item = &PromptRef> {
         self.0.keys()
     }
-
-    /// Where `prompt` stands on the axis of work: in the work its stamp names,
-    /// or in none, with the reason. `submissions` tells a prompt whose stamp is
-    /// missing from one no hook ran for.
-    ///
-    /// This is the one place that reads a stamp as a place; it is read through
-    /// [`PlaceFacts::place_of_prompt`] alone.
-    pub fn work_of(&self, prompt: &PromptRef, submissions: &Submissions) -> PromptWork<'_> {
-        match self.of(prompt) {
-            Some(Stamped::Work(stamped)) => PromptWork::In(stamped.work()),
-            Some(Stamped::NoWork) => PromptWork::Outside(OutsideWork::StampedNone),
-            Some(Stamped::Disagree(_)) => PromptWork::Outside(OutsideWork::SourcesDisagree),
-            Some(Stamped::Undecided(_)) => PromptWork::Outside(OutsideWork::StampUndecided),
-            None if submissions.holds(prompt) => PromptWork::Outside(OutsideWork::StampMissing),
-            None => PromptWork::Outside(OutsideWork::SubmissionNotSeen),
-        }
-    }
 }
 
-/// Where a prompt stands on the axis of work by its stamp, without the work
-/// placements: the place without placements.
+/// Where a prompt stands on the axis of work by its stamp and the marks of
+/// tokenprobe's tools that reach it, without the work placements: the place
+/// without placements. Decided by [`PlaceFacts::place_of_prompt`] alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptWork<'a> {
-    /// Its stamp names this work.
-    In(&'a WorkId),
+    /// In this work, named by `by`.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// What named it.
+        by: BaseBy,
+    },
     /// It is in no piece of work, for this reason.
     Outside(OutsideWork),
 }
 
+/// What named the work of a prompt that is in one, below the placements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BaseBy {
+    /// Its stamp alone.
+    Stamp,
+    /// A mark of one of tokenprobe's tools that reaches it; the stamp named the
+    /// same work or none (ADR-112).
+    ToolMark,
+}
+
 impl<'a> PromptWork<'a> {
     /// The place of a call whose route reached a prompt that stands here, with
-    /// no placement over it: in the stamp's work, placed by the stamp, or
+    /// no placement over it: in the prompt's work, placed by what named it, or
     /// outside with the prompt's reason.
     pub fn as_call_work(self) -> CallWork<'a> {
         match self {
-            PromptWork::In(work) => CallWork::In {
+            PromptWork::In { work, by } => CallWork::In {
                 work,
-                by: PlacedBy::Stamp,
+                by: match by {
+                    BaseBy::Stamp => PlacedBy::Stamp,
+                    BaseBy::ToolMark => PlacedBy::ToolMark,
+                },
             },
             PromptWork::Outside(reason) => CallWork::Outside(reason),
         }
@@ -1007,7 +1100,8 @@ impl<'a> PromptWork<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallWork<'a> {
     /// In this piece of work, placed by `by`: the stamp of the prompt its
-    /// route reached, or a work placement.
+    /// route reached, a mark of one of tokenprobe's tools that reaches that
+    /// prompt, or a work placement.
     In {
         /// The work.
         work: &'a WorkId,
@@ -1048,8 +1142,11 @@ impl<'a> CallWork<'a> {
 /// What put a call in a piece of work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PlacedBy {
-    /// The stamp of the prompt its route reached (ADR-106, ADR-109).
+    /// The stamp of the prompt its route reached, alone (ADR-106, ADR-109).
     Stamp,
+    /// A mark of one of tokenprobe's tools that reaches the prompt its route
+    /// reached; the stamp named the same work or none (ADR-112).
+    ToolMark,
     /// A work placement of this basis, of the call or of that prompt.
     Placement(Basis),
 }
@@ -1062,7 +1159,9 @@ impl PlacedBy {
     pub fn tie(&self) -> Tie {
         match self {
             PlacedBy::Placement(Basis::Estimate) => Tie::Estimate,
-            PlacedBy::Stamp | PlacedBy::Placement(Basis::Stated | Basis::Test) => Tie::Record,
+            PlacedBy::Stamp
+            | PlacedBy::ToolMark
+            | PlacedBy::Placement(Basis::Stated | Basis::Test) => Tie::Record,
         }
     }
 }
@@ -1071,8 +1170,9 @@ impl PlacedBy {
 /// The two are never added into one figure (REQ-4, REQ-11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tie {
-    /// By the stamp and the route, or by a placement its sender states or puts
-    /// in to check the tool.
+    /// By the stamp and the route, by a mark of one of tokenprobe's tools that
+    /// reaches the prompt, or by a placement its sender states or puts in to
+    /// check the tool.
     Record,
     /// By a placement its sender made by comparing times.
     Estimate,
@@ -1090,6 +1190,9 @@ pub enum OutsideWork {
     StampedNone,
     /// The sources of the stamp named different work.
     SourcesDisagree,
+    /// The stamp and the marks of tokenprobe's tools that reach the prompt, or
+    /// those marks alone, named different work (ADR-112).
+    MarksDisagree,
     /// The hook took the prompt and could not decide its work.
     StampUndecided,
     /// The submission of its prompt was seen, and no readable stamp names it.
@@ -1101,13 +1204,41 @@ pub enum OutsideWork {
 
 impl OutsideWork {
     /// Every reason, in the order they are declared.
-    pub const ALL: [OutsideWork; 5] = [
+    pub const ALL: [OutsideWork; 6] = [
         OutsideWork::StampedNone,
         OutsideWork::SourcesDisagree,
+        OutsideWork::MarksDisagree,
         OutsideWork::StampUndecided,
         OutsideWork::StampMissing,
         OutsideWork::SubmissionNotSeen,
     ];
+
+    /// Whether a prompt outside for this reason, with work named for it, is
+    /// listed as a disagreement (`sources_disagree`, `marks_disagree`) or as
+    /// held back (a stamp that did not decide, while a tool's mark named
+    /// work). The one place that says which list a reason goes in.
+    pub fn lists(self) -> NamedList {
+        match self {
+            OutsideWork::SourcesDisagree | OutsideWork::MarksDisagree => NamedList::Disagreement,
+            OutsideWork::StampUndecided
+            | OutsideWork::StampMissing
+            | OutsideWork::SubmissionNotSeen => NamedList::HeldBack,
+            OutsideWork::StampedNone => NamedList::None,
+        }
+    }
+}
+
+/// The list of `report --by work` a prompt outside any work is named in, when
+/// work was named for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NamedList {
+    /// Its sources named different work.
+    Disagreement,
+    /// Its stamp did not decide, and a mark of a tool named work: that work is
+    /// held back, not placed.
+    HeldBack,
+    /// Not listed.
+    None,
 }
 
 /// A call's key in [`Totals::split_calls`], which [`WorkPlaces::split`] asks
@@ -1213,25 +1344,6 @@ impl WorkGroup {
     }
 }
 
-/// A prompt whose stamp is a disagreement, with what its sources named.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DisagreedPrompt {
-    prompt: PromptRef,
-    named: Disagreement,
-}
-
-impl DisagreedPrompt {
-    /// The prompt.
-    pub fn prompt(&self) -> &PromptRef {
-        &self.prompt
-    }
-
-    /// What its sources named.
-    pub fn named(&self) -> &Disagreement {
-        &self.named
-    }
-}
-
 /// Every call's place on the axis of work, decided once, and the calls it was
 /// decided of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1247,7 +1359,9 @@ pub struct WorkPlaces<'c> {
     placed_none: LateCounts<Basis>,
     placement_broken: LateCounts<SubjectKind>,
     no_prompt: u64,
-    disagreements: Vec<DisagreedPrompt>,
+    disagreements: Vec<(PromptRef, OutsideWork, NamedWork)>,
+    held_back: Vec<(PromptRef, OutsideWork, NamedWork)>,
+    tool_marks_unplaced: BTreeMap<RunStop, usize>,
     open_work: Vec<(WorkScope, WorkId)>,
     work_without_calls: Vec<WorkId>,
 }
@@ -1335,19 +1449,19 @@ impl<'c> WorkPlaces<'c> {
     /// piece of work with its reason, or among the calls of a main run with no
     /// prompt id. The result holds `calls`, which [`WorkPlaces::split`] sums.
     ///
-    /// `facts`, `declared` and `marks` are the ledger's. A stamp is found by
-    /// the session and the prompt id the place reached together, so a stamp of
-    /// another session is never read for it. The place of each call is the one
-    /// [`PlaceFacts::place_of`] says; `declared` gives only the labels and the
-    /// work with no call (a start's or a declaration's), and `marks` what is
-    /// open.
+    /// `facts`, `declared` and `marks` are the ledger's. The place of each call
+    /// is the one [`PlaceFacts::place_of`] says; what was named for a prompt
+    /// outside, listed in [`WorkPlaces::disagreements`] and
+    /// [`WorkPlaces::held_back`], is read from [`PlaceFacts::place_of_prompt`]
+    /// for the prompts the calls outside reached, and for no other prompt.
+    /// `declared` gives only the labels and the work with no call (a start's
+    /// or a declaration's), and `marks` what is open.
     pub fn of(
         calls: &'c Calls,
         facts: &'c PlaceFacts,
         declared: &DeclaredWork<'_>,
         marks: &WorkMarks,
     ) -> WorkPlaces<'c> {
-        let stamps = facts.stamps();
         let open: BTreeSet<&WorkId> = marks.open_now().into_iter().map(|(_, work)| work).collect();
         let mut placed: Vec<(&'c Call, WorkSlot<'c>)> = Vec::new();
         let mut by_work: BTreeMap<WorkId, WorkGroup> = BTreeMap::new();
@@ -1361,7 +1475,8 @@ impl<'c> WorkPlaces<'c> {
             .collect();
         let mut placed_none: BTreeMap<Basis, Tally<'c>> = BTreeMap::new();
         let mut placement_broken: BTreeMap<SubjectKind, Tally<'c>> = BTreeMap::new();
-        let mut disagreements: BTreeMap<PromptRef, Disagreement> = BTreeMap::new();
+        let mut named_outside: BTreeMap<PromptRef, Option<(OutsideWork, NamedWork)>> =
+            BTreeMap::new();
         let mut no_prompt = 0_u64;
         for call in calls.iter() {
             // Where a call is is said in one place, for the lines and the sums.
@@ -1391,13 +1506,16 @@ impl<'c> WorkPlaces<'c> {
                     let (count, prompts) = outside.entry(reason).or_default();
                     *count = count.saturating_add(1);
                     if let Some(prompt) = reached {
-                        // What the sources named is listed beside the count of
-                        // its reason.
-                        if let Some(Stamped::Disagree(named)) = stamps.of(&prompt) {
-                            disagreements
-                                .entry(prompt.clone())
-                                .or_insert_with(|| named.clone());
-                        }
+                        // What was named for the prompt is listed beside the
+                        // count of its reason, read from the one place that
+                        // decided the prompt's place, once per prompt.
+                        named_outside.entry(prompt.clone()).or_insert_with(|| {
+                            facts
+                                .place_of_prompt(&prompt)
+                                .base()
+                                .named()
+                                .map(|named| (reason, named.clone()))
+                        });
                         prompts.insert(prompt);
                     }
                 }
@@ -1438,10 +1556,23 @@ impl<'c> WorkPlaces<'c> {
             .iter()
             .map(|(reason, (_, runs))| (*reason, count_of(runs.len())))
             .collect();
-        let disagreements = disagreements
-            .into_iter()
-            .map(|(prompt, named)| DisagreedPrompt { prompt, named })
-            .collect();
+        let mut disagreements = Vec::new();
+        let mut held_back = Vec::new();
+        for (prompt, listed) in named_outside {
+            if let Some((reason, named)) = listed {
+                match reason.lists() {
+                    NamedList::Disagreement => disagreements.push((prompt, reason, named)),
+                    NamedList::HeldBack => held_back.push((prompt, reason, named)),
+                    NamedList::None => {}
+                }
+            }
+        }
+        let mut tool_marks_unplaced: BTreeMap<RunStop, usize> =
+            RunStop::ALL.into_iter().map(|reason| (reason, 0)).collect();
+        for unplaced in facts.unplaced_marks() {
+            let count = tool_marks_unplaced.entry(unplaced.why()).or_default();
+            *count = count.saturating_add(1);
+        }
 
         let mut groups: Vec<WorkGroup> = by_work.into_values().collect();
         groups.sort_by(|a, b| {
@@ -1475,6 +1606,8 @@ impl<'c> WorkPlaces<'c> {
             placement_broken,
             no_prompt,
             disagreements,
+            held_back,
+            tool_marks_unplaced,
             open_work,
             work_without_calls,
         }
@@ -1597,10 +1730,40 @@ impl<'c> WorkPlaces<'c> {
         self.no_prompt
     }
 
-    /// The prompts with a call in range whose sources named different work, in
-    /// the order of the prompts.
-    pub fn disagreements(&self) -> &[DisagreedPrompt] {
-        &self.disagreements
+    /// The prompts a call in range outside every piece of work reached whose
+    /// sources named different work (`sources_disagree`, `marks_disagree`), in
+    /// the order of the prompts, each with its reason and what each source
+    /// named. Read from the one place a prompt's place is decided
+    /// ([`PlaceFacts::place_of_prompt`]), for the same calls the reasons count.
+    pub fn disagreements(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&PromptRef, OutsideWork, &NamedWork)> {
+        self.disagreements
+            .iter()
+            .map(|(prompt, reason, named)| (prompt, *reason, named))
+    }
+
+    /// The prompts a call in range outside every piece of work reached whose
+    /// stamp did not decide (`stamp_undecided`, `stamp_missing`,
+    /// `submission_not_seen`) while a mark of one of tokenprobe's tools named
+    /// work for them, in the order of the prompts, each with its reason and the
+    /// work the marks named: held back, not placed (ADR-112).
+    pub fn held_back(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&PromptRef, OutsideWork, &NamedWork)> {
+        self.held_back
+            .iter()
+            .map(|(prompt, reason, named)| (prompt, *reason, named))
+    }
+
+    /// The marks of tokenprobe's tools of the whole ledger whose tool call's
+    /// route reached no prompt, counted per reason the route stopped; every
+    /// reason is present, 0 included. A mark is not a call, so the count does
+    /// not depend on the calls in range.
+    pub fn tool_marks_unplaced(&self) -> impl ExactSizeIterator<Item = (RunStop, usize)> + '_ {
+        self.tool_marks_unplaced
+            .iter()
+            .map(|(reason, count)| (*reason, *count))
     }
 
     /// The scopes of the whole ledger that have work open now, each with that
@@ -1673,27 +1836,32 @@ pub struct WorkStatement {
     says: WorkStated,
     after: Option<StatementKey>,
     made_at: Timestamp,
-    made_in: Option<SessionId>,
+    by: MadeBy,
 }
 
 impl WorkStatement {
     /// A statement of `work` saying `says`, following the statement `after`
-    /// (none for the first), received at `made_at` by a command run in
-    /// `made_in` when that is known.
+    /// (none for the first), received at `made_at`, written by `by`: a command,
+    /// or one of tokenprobe's tools through a tool call (ADR-112).
     pub fn new(
         work: WorkId,
         says: WorkStated,
         after: Option<StatementKey>,
         made_at: Timestamp,
-        made_in: Option<SessionId>,
+        by: MadeBy,
     ) -> Self {
         Self {
             work,
             says,
             after,
             made_at,
-            made_in,
+            by,
         }
+    }
+
+    /// Who wrote it: data, never compared.
+    pub fn by(&self) -> &MadeBy {
+        &self.by
     }
 
     /// The piece of work it is said of.
@@ -1716,9 +1884,10 @@ impl WorkStatement {
         self.made_at
     }
 
-    /// The session the command that received it ran in, when known.
+    /// The session it was made in: the one the agent's environment named for a
+    /// command, when it named one; the tool call's for a tool.
     pub fn made_in(&self) -> Option<&SessionId> {
-        self.made_in.as_ref()
+        self.by.made_in()
     }
 }
 
@@ -1813,6 +1982,17 @@ impl WorkStatements {
         }
     }
 
+    /// The statement of `work` the tool call `call` made, if one is kept in
+    /// its chain: a tool call sent again writes none again (ADR-112).
+    pub fn made_by_call(&self, work: &WorkId, call: &CallKey) -> Option<&KeptWorkStatement> {
+        let kept: &[KeptWorkStatement] = match self.chains.get(work) {
+            Some(StatementChain::Whole(kept)) => kept,
+            Some(StatementChain::Broken(_)) | None => &[],
+        };
+        kept.iter()
+            .find(|one| one.statement.by.tool_call() == Some(call))
+    }
+
     /// The last statement of `work`: none when it has none, or when its
     /// statements are not one chain (then no statement is the last one).
     pub fn last(&self, work: &WorkId) -> Option<&WorkStatement> {
@@ -1844,8 +2024,8 @@ impl CheckedStatement {
 
     /// The statement that `work` is `says`, after the last statement of the
     /// work, or why it is refused (ADR-111). `made_at` is when it is received,
-    /// and `made_in` the session the command ran in: data, neither compared nor
-    /// ordered.
+    /// and `by` who wrote it (a command, or a tool through its tool call):
+    /// data, neither compared nor ordered.
     ///
     /// The checks, in order: a start or a declaration made the work known
     /// (`known`, the set a work placement is checked against); the work's
@@ -1861,7 +2041,7 @@ impl CheckedStatement {
         work: WorkId,
         says: WorkStated,
         made_at: Timestamp,
-        made_in: Option<SessionId>,
+        by: MadeBy,
         known: &DeclaredWork<'_>,
         statements: &WorkStatements,
     ) -> Result<StatementChecked, StatementRefused> {
@@ -1881,14 +2061,15 @@ impl CheckedStatement {
             },
         };
         Ok(StatementChecked::New(CheckedStatement {
-            statement: WorkStatement::new(work, says, after, made_at, made_in),
+            statement: WorkStatement::new(work, says, after, made_at, by),
         }))
     }
 
     /// Whether `kept`, found under the name this statement would take (its
     /// work and the statement it follows), is the same statement: it says the
-    /// same of the same work after the same one. The time and the session are
-    /// data and are not compared.
+    /// same of the same work after the same one. The time and the writer
+    /// (`by`) are data and are not compared: a statement places nothing
+    /// (ADR-111), so one another writer kept first is the same statement.
     ///
     /// # Errors
     ///
@@ -1988,12 +2169,12 @@ mod tests {
     use crate::domain::link::sighting::CallKey;
     use crate::domain::observation::Parent;
     use crate::domain::observation::fixtures::FactSpec;
-    use crate::domain::place::{InstructionStopWord, StartStop, ToolCallStop};
+    use crate::domain::place::{InstructionStopWord, NamedBy, StartStop, ToolCallStop, ToolMarks};
     use crate::domain::placement::{
         KeptPlacement, Placement, PlacementContent, PlacementKey, PlacementSays, PlacementSubject,
         Placements, WorkDeclaration,
     };
-    use crate::domain::prompt::PromptSubmission;
+    use crate::domain::prompt::{PromptSubmission, Submissions};
     use crate::domain::tie::{
         CarriedPrompt, Kept, RunStarts, StartedBy, TiedCall, ToolCallRecords, ToolUseRun,
         TranscriptToolUse,
@@ -2009,6 +2190,7 @@ mod tests {
             RunStarts::default(),
             CallInstructions::default(),
             Placements::default(),
+            ToolMarks::default(),
             Damaged::default(),
         )
     }
@@ -2070,7 +2252,7 @@ mod tests {
         let checked = CheckedMark::of(
             asked,
             scope.clone(),
-            None,
+            MadeBy::Command { made_in: None },
             at(1),
             marks,
             &WorkDeclarations::default(),
@@ -2122,7 +2304,7 @@ mod tests {
         let second = CheckedMark::of(
             start("b"),
             scope.clone(),
-            None,
+            MadeBy::Command { made_in: None },
             at(2),
             &marks,
             &WorkDeclarations::default(),
@@ -2132,7 +2314,7 @@ mod tests {
         let again = CheckedMark::of(
             start("a"),
             scope.clone(),
-            None,
+            MadeBy::Command { made_in: None },
             at(2),
             &marks,
             &WorkDeclarations::default(),
@@ -2142,7 +2324,7 @@ mod tests {
         let stop = CheckedMark::of(
             WorkAsked::Stop,
             scope,
-            None,
+            MadeBy::Command { made_in: None },
             at(2),
             &marks,
             &WorkDeclarations::default(),
@@ -2159,7 +2341,7 @@ mod tests {
             CheckedMark::of(
                 asked,
                 scope.clone(),
-                None,
+                MadeBy::Command { made_in: None },
                 at(1),
                 marks,
                 &WorkDeclarations::default(),
@@ -2202,7 +2384,7 @@ mod tests {
             CheckedMark::of(
                 start("a"),
                 scope.clone(),
-                None,
+                MadeBy::Command { made_in: None },
                 at(1),
                 &labelled,
                 &WorkDeclarations::default()
@@ -2231,7 +2413,7 @@ mod tests {
                     label: Some(label("other")),
                 },
                 scope.clone(),
-                None,
+                MadeBy::Command { made_in: None },
                 at(1),
                 &none,
                 &declared
@@ -2246,7 +2428,7 @@ mod tests {
             CheckedMark::of(
                 WorkAsked::Continue(Some(work("d"))),
                 scope,
-                None,
+                MadeBy::Command { made_in: None },
                 at(1),
                 &none,
                 &declared
@@ -2267,7 +2449,13 @@ mod tests {
     #[test]
     fn two_marks_after_the_same_one_are_not_a_chain() {
         let scope = WorkScope::Session(session("s1"));
-        let first = WorkMark::new(scope.clone(), None, WorkSays::Stop, at(1), None);
+        let first = WorkMark::new(
+            scope.clone(),
+            None,
+            WorkSays::Stop,
+            at(1),
+            MadeBy::Command { made_in: None },
+        );
         let kept = vec![
             KeptWorkMark::new(WorkMarkKey::from_sha256(&[1; 32]), first.clone()),
             KeptWorkMark::new(WorkMarkKey::from_sha256(&[2; 32]), first),
@@ -2284,7 +2472,7 @@ mod tests {
         let wanted = CheckedMark::of(
             start("a"),
             scope.clone(),
-            None,
+            MadeBy::Command { made_in: None },
             at(1),
             &none,
             &WorkDeclarations::default(),
@@ -2300,15 +2488,127 @@ mod tests {
                     label: None,
                 },
                 at(9),
-                Some(session("s9")),
+                MadeBy::Command {
+                    made_in: Some(session("s9")),
+                },
             ),
         );
         assert_eq!(wanted.against(&same), Ok(()));
         let other = KeptWorkMark::new(
             WorkMarkKey::from_sha256(&[1; 32]),
-            WorkMark::new(scope, None, WorkSays::Stop, at(1), None),
+            WorkMark::new(
+                scope,
+                None,
+                WorkSays::Stop,
+                at(1),
+                MadeBy::Command { made_in: None },
+            ),
         );
         assert_eq!(wanted.against(&other), Err(WorkRefused::RecordedAtOnce));
+    }
+
+    fn tool_call(session_text: &str, id: &str) -> CallKey {
+        CallKey::new(
+            session(session_text),
+            ToolCallId::try_from(id).expect("valid tool call id"),
+        )
+    }
+
+    fn by_tool(session_text: &str, id: &str, run: SeenPlace) -> MadeBy {
+        MadeBy::Tool {
+            call: tool_call(session_text, id),
+            run,
+        }
+    }
+
+    /// A tool's mark compares the writer of the mark found under its name; a
+    /// command's compares what it says alone (ADR-94, ADR-112): put mark ×
+    /// mark found.
+    #[test]
+    fn a_tool_mark_found_under_the_name_is_the_same_only_when_the_same_tool_call_wrote_it() {
+        let scope = WorkScope::Session(session("s1"));
+        let says = || WorkSays::Start {
+            work: work("a"),
+            label: None,
+        };
+        let put = |by: MadeBy| {
+            CheckedMark::of(
+                start("a"),
+                scope.clone(),
+                by,
+                at(1),
+                &WorkMarks::default(),
+                &WorkDeclarations::default(),
+            )
+            .expect("ok")
+        };
+        let found = |by: MadeBy, says: WorkSays| {
+            KeptWorkMark::new(
+                WorkMarkKey::from_sha256(&[1; 32]),
+                WorkMark::new(scope.clone(), None, says, at(9), by),
+            )
+        };
+        let command = |id: &str| MadeBy::Command {
+            made_in: Some(session(id)),
+        };
+        let t1 = || by_tool("s1", "t1", SeenPlace::Main);
+        let founds = [
+            found(command("s1"), says()),
+            found(command("s2"), says()),
+            found(t1(), says()),
+            found(by_tool("s1", "t2", SeenPlace::Main), says()),
+            found(
+                by_tool(
+                    "s1",
+                    "t1",
+                    SeenPlace::Agent(AgentId::try_from("a").expect("valid")),
+                ),
+                says(),
+            ),
+            found(t1(), WorkSays::Stop),
+        ];
+        let ok = Ok(());
+        let refused = Err(WorkRefused::RecordedAtOnce);
+        let command_row = [&ok, &ok, &ok, &ok, &ok, &refused];
+        let tool_row = [&refused, &refused, &ok, &refused, &refused, &refused];
+        for ((kept, want_command), want_tool) in founds.iter().zip(command_row).zip(tool_row) {
+            assert_eq!(&put(command("s1")).against(kept), want_command, "{kept:?}");
+            assert_eq!(&put(t1()).against(kept), want_tool, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn made_by_says_its_session_and_whether_it_is_the_same_tool_call() {
+        let t1 = by_tool("s2", "t1", SeenPlace::Main);
+        assert_eq!(t1.made_in(), Some(&session("s2")));
+        assert_eq!(t1.tool_call(), Some(&tool_call("s2", "t1")));
+        assert!(t1.same_tool_call(&t1.clone()));
+        let command = MadeBy::Command {
+            made_in: Some(session("s2")),
+        };
+        assert_eq!(command.made_in(), Some(&session("s2")));
+        assert_eq!(command.tool_call(), None);
+        assert!(!command.same_tool_call(&command.clone()));
+        assert!(!t1.same_tool_call(&command));
+        assert!(!t1.same_tool_call(&by_tool("s1", "t1", SeenPlace::Main)));
+    }
+
+    #[test]
+    fn the_mark_a_tool_call_made_is_found_by_its_call() {
+        let scope = WorkScope::Session(session("s1"));
+        let mark = KeptWorkMark::new(
+            WorkMarkKey::from_sha256(&[1; 32]),
+            WorkMark::new(
+                scope,
+                None,
+                WorkSays::Stop,
+                at(1),
+                by_tool("s1", "t1", SeenPlace::Main),
+            ),
+        );
+        let marks = WorkMarks::new(vec![mark.clone()]).expect("one chain");
+        assert_eq!(marks.made_by_call(&tool_call("s1", "t1")), Some(&mark));
+        assert_eq!(marks.made_by_call(&tool_call("s1", "t2")), None);
     }
 
     #[test]
@@ -2478,6 +2778,7 @@ mod tests {
             &BTreeMap::from([
                 (OutsideWork::StampedNone, 1),
                 (OutsideWork::SourcesDisagree, 1),
+                (OutsideWork::MarksDisagree, 0),
                 (OutsideWork::StampUndecided, 1),
                 (OutsideWork::StampMissing, 1),
                 (OutsideWork::SubmissionNotSeen, 1),
@@ -2485,11 +2786,28 @@ mod tests {
         );
         assert_eq!(places.outside_prompts(), places.outside_calls());
         assert_eq!(places.no_prompt(), 1);
-        assert_eq!(places.disagreements().len(), 1);
+        let disagreements: Vec<_> = places.disagreements().collect();
+        assert_eq!(disagreements.len(), 1);
+        let expected: BTreeMap<WorkId, BTreeSet<NamedBy>> = disagree
+            .named()
+            .iter()
+            .map(|(id, sources)| {
+                (
+                    id.clone(),
+                    sources.iter().copied().map(NamedBy::Stamp).collect(),
+                )
+            })
+            .collect();
         assert_eq!(
-            places.disagreements().first().map(DisagreedPrompt::named),
-            Some(&disagree)
+            disagreements
+                .first()
+                .map(|(prompt, reason, named)| (*prompt, *reason, named.named())),
+            Some((&named("s1", "p3"), OutsideWork::SourcesDisagree, &expected))
         );
+        // No tool's mark named work for the undecided prompt: none is held back.
+        assert_eq!(places.held_back().len(), 0);
+        assert!(places.tool_marks_unplaced().all(|(_, count)| count == 0));
+        assert_eq!(places.tool_marks_unplaced().len(), RunStop::ALL.len());
         assert_eq!(places.work_without_calls(), &[work("idle")]);
         assert_eq!(places.open_work().len(), 2);
 
@@ -2633,6 +2951,7 @@ mod tests {
                 [],
             )),
             Placements::default(),
+            ToolMarks::default(),
             Damaged::default(),
         );
 
@@ -2800,6 +3119,7 @@ mod tests {
                 // The chains of p2 and of r8 cannot be read.
                 BTreeSet::from([PlacementSubject::Prompt(named("s1", "p2")), on_call("r8")]),
             ),
+            ToolMarks::default(),
             Damaged::default(),
         );
 
@@ -2922,6 +3242,7 @@ mod tests {
                 )],
                 BTreeSet::new(),
             ),
+            ToolMarks::default(),
             Damaged::default(),
         );
 
@@ -2941,6 +3262,171 @@ mod tests {
         assert_eq!(places.work_without_calls(), &[work("c")]);
     }
 
+    /// ADR-112: what was named for a prompt outside is listed for the prompts
+    /// the calls in range reached and nowhere else, read from the one place
+    /// the prompt's base is decided; a placement that puts the prompt in work
+    /// takes it off the list, and a withdraw puts it back. The tool marks whose
+    /// route reached no prompt are counted per reason, 0 included.
+    #[test]
+    fn the_prompts_named_outside_are_those_the_calls_outside_reach() {
+        let calls = calls_of(&[
+            FactSpec::event("r1").session("s1").prompt("p1"),
+            FactSpec::event("r2").session("s1").prompt("p2"),
+            FactSpec::event("r3").session("s1").prompt("p3"),
+        ]);
+        let stamps = Stamps::new([
+            PromptStamp::new(
+                named("s1", "p1"),
+                stamped_with("W", &[StampSource::Variable]),
+            ),
+            PromptStamp::new(
+                named("s1", "p2"),
+                Stamped::Undecided(Undecided::MarksNotRead),
+            ),
+            PromptStamp::new(
+                named("s1", "p3"),
+                stamped_with("W", &[StampSource::Variable]),
+            ),
+            // Out of range: no call in range reaches it.
+            PromptStamp::new(
+                named("s2", "p1"),
+                stamped_with("W", &[StampSource::Variable]),
+            ),
+        ]);
+        let used = |session_text: &str, id: &str, prompt: &str| {
+            TranscriptToolUse::new(
+                tool_call(session_text, id),
+                TiedCall::WorkMark {
+                    tool: crate::domain::tie::MarkTool::Start,
+                    worktree: crate::domain::tie::NoWorktree,
+                },
+                ToolUseRun::Main {
+                    prompt: CarriedPrompt::Carried(PromptId::try_from(prompt).expect("valid")),
+                },
+            )
+        };
+        let tool_mark = |number: u8, session_text: &str, id: &str, opens: &str| {
+            KeptWorkMark::new(
+                WorkMarkKey::from_sha256(&[number; 32]),
+                WorkMark::new(
+                    WorkScope::Session(session(session_text)),
+                    None,
+                    WorkSays::Start {
+                        work: work(opens),
+                        label: None,
+                    },
+                    at(i64::from(number)),
+                    by_tool(session_text, id, SeenPlace::Main),
+                ),
+            )
+        };
+        let marks = || {
+            ToolMarks::of([
+                tool_mark(1, "s1", "t1", "V"),
+                tool_mark(2, "s1", "t2", "W"),
+                tool_mark(3, "s1", "t3", "V"),
+                tool_mark(4, "s2", "t4", "V"),
+                // No record of t5: its route reaches no prompt.
+                tool_mark(5, "s1", "t5", "V"),
+            ])
+        };
+        let records = || {
+            ToolCallRecords::new(
+                [],
+                [],
+                [
+                    used("s1", "t1", "p1"),
+                    used("s1", "t2", "p2"),
+                    used("s1", "t3", "p3"),
+                    used("s2", "t4", "p1"),
+                ],
+                [],
+            )
+        };
+        let p3 = || PlacementSubject::Prompt(named("s1", "p3"));
+        let facts_with = |given: &[(PlacementSubject, PlacementSays, Basis)]| {
+            PlaceFacts::new(
+                Submissions::new([]),
+                stamps.clone(),
+                records(),
+                RunStarts::default(),
+                CallInstructions::default(),
+                placements(given, BTreeSet::new()),
+                marks(),
+                Damaged::default(),
+            )
+        };
+        let placed = facts_with(&[(p3(), PlacementSays::Work(work("W")), Basis::Stated)]);
+        let places = places_of(&calls, &placed, &WorkMarks::default());
+
+        let marked_v = BTreeSet::from([NamedBy::ToolMark(WorkMarkKey::from_sha256(&[1; 32]))]);
+        let disagreements: Vec<_> = places
+            .disagreements()
+            .map(|(prompt, reason, named)| (prompt.clone(), reason, named.named().clone()))
+            .collect();
+        assert_eq!(
+            disagreements,
+            vec![(
+                named("s1", "p1"),
+                OutsideWork::MarksDisagree,
+                BTreeMap::from([
+                    (
+                        work("W"),
+                        BTreeSet::from([NamedBy::Stamp(StampSource::Variable)])
+                    ),
+                    (work("V"), marked_v),
+                ]),
+            )]
+        );
+        let held_back: Vec<_> = places
+            .held_back()
+            .map(|(prompt, reason, named)| (prompt.clone(), reason, named.named().clone()))
+            .collect();
+        assert_eq!(
+            held_back,
+            vec![(
+                named("s1", "p2"),
+                OutsideWork::StampUndecided,
+                BTreeMap::from([(
+                    work("W"),
+                    BTreeSet::from([NamedBy::ToolMark(WorkMarkKey::from_sha256(&[2; 32]))])
+                )]),
+            )]
+        );
+        // The counts of the reasons and the lists are made of the same calls.
+        assert_eq!(
+            places.outside_calls().get(&OutsideWork::MarksDisagree),
+            Some(&1)
+        );
+        assert_eq!(
+            places.outside_calls().get(&OutsideWork::StampUndecided),
+            Some(&1)
+        );
+        let unplaced: BTreeMap<RunStop, usize> = places.tool_marks_unplaced().collect();
+        assert_eq!(unplaced.len(), RunStop::ALL.len());
+        assert_eq!(
+            unplaced.get(&RunStop::ToolCall(ToolCallStop::NotSeen)),
+            Some(&1)
+        );
+        assert_eq!(unplaced.values().sum::<usize>(), 1);
+
+        // A withdraw returns p3 to its base, and to the list.
+        let withdrawn = facts_with(&[
+            (p3(), PlacementSays::Work(work("W")), Basis::Stated),
+            (p3(), PlacementSays::Withdraw, Basis::Stated),
+        ]);
+        let places = places_of(&calls, &withdrawn, &WorkMarks::default());
+        let listed: Vec<PromptRef> = places
+            .disagreements()
+            .map(|(prompt, _, _)| prompt.clone())
+            .collect();
+        assert_eq!(listed, vec![named("s1", "p1"), named("s1", "p3")]);
+        assert_eq!(
+            places.outside_calls().get(&OutsideWork::MarksDisagree),
+            Some(&2)
+        );
+    }
+
     fn statement(work_id: &str, says: WorkStated, key: u8, after: Option<u8>) -> KeptWorkStatement {
         KeptWorkStatement::new(
             StatementKey::from_sha256(&[key; 32]),
@@ -2949,7 +3435,7 @@ mod tests {
                 says,
                 after.map(|after| StatementKey::from_sha256(&[after; 32])),
                 Timestamp::from_unix_nanos(i64::from(key)),
-                None,
+                MadeBy::Command { made_in: None },
             ),
         )
     }
@@ -3058,7 +3544,14 @@ mod tests {
             BTreeSet::from([work("unread")]),
         );
         let check = |id: &str, says: WorkStated| {
-            CheckedStatement::of(work(id), says, at(5), None, &known, &statements)
+            CheckedStatement::of(
+                work(id),
+                says,
+                at(5),
+                MadeBy::Command { made_in: None },
+                &known,
+                &statements,
+            )
         };
 
         // Work nothing made known is refused.
@@ -3102,12 +3595,42 @@ mod tests {
                 WorkStated::Dropped,
                 Some(StatementKey::from_sha256(&[1; 32])),
                 at(9),
-                Some(session("s2")),
+                MadeBy::Command {
+                    made_in: Some(session("s2")),
+                },
             ),
         );
         assert_eq!(next.against(&same), Ok(()));
         let other = statement("declared", WorkStated::Done, 2, Some(1));
         assert_eq!(next.against(&other), Err(StatementRefused::Differs));
+        // The writer is not compared (ADR-111, ADR-112): the same statement a
+        // tool call wrote is the same statement, for a command's statement and
+        // for a tool's alike.
+        let by_tool_call = KeptWorkStatement::new(
+            StatementKey::from_sha256(&[2; 32]),
+            WorkStatement::new(
+                work("declared"),
+                WorkStated::Dropped,
+                Some(StatementKey::from_sha256(&[1; 32])),
+                at(9),
+                by_tool("s2", "t2", SeenPlace::Main),
+            ),
+        );
+        assert_eq!(next.against(&by_tool_call), Ok(()));
+        let tool_next = match CheckedStatement::of(
+            work("declared"),
+            WorkStated::Dropped,
+            at(5),
+            by_tool("s1", "t1", SeenPlace::Main),
+            &known,
+            &statements,
+        ) {
+            Ok(StatementChecked::New(checked)) => checked,
+            other => panic!("expected a new statement, got {other:?}"),
+        };
+        assert_eq!(tool_next.against(&same), Ok(()));
+        assert_eq!(tool_next.against(&by_tool_call), Ok(()));
+        assert_eq!(tool_next.against(&other), Err(StatementRefused::Differs));
 
         // Known work whose statements are not one chain takes none after them.
         let broken_known =
@@ -3117,7 +3640,7 @@ mod tests {
                 work("unread"),
                 WorkStated::Done,
                 at(5),
-                None,
+                MadeBy::Command { made_in: None },
                 &DeclaredWork::of(&marks, &broken_known),
                 &statements,
             ),
@@ -3126,6 +3649,34 @@ mod tests {
                 breakage: ChainBreakage::Unread,
             })
         );
+    }
+
+    #[test]
+    fn the_statement_a_tool_call_made_is_found_by_its_call() {
+        let kept = KeptWorkStatement::new(
+            StatementKey::from_sha256(&[1; 32]),
+            WorkStatement::new(
+                work("a"),
+                WorkStated::Done,
+                None,
+                at(1),
+                by_tool("s1", "t1", SeenPlace::Main),
+            ),
+        );
+        let statements = WorkStatements::new(vec![kept.clone()], BTreeSet::new());
+        assert_eq!(
+            statements.made_by_call(&work("a"), &tool_call("s1", "t1")),
+            Some(&kept)
+        );
+        assert_eq!(
+            statements.made_by_call(&work("a"), &tool_call("s1", "t2")),
+            None
+        );
+        assert_eq!(
+            statements.made_by_call(&work("b"), &tool_call("s1", "t1")),
+            None
+        );
+        assert_eq!(kept.statement().made_in(), Some(&session("s1")));
     }
 
     #[test]

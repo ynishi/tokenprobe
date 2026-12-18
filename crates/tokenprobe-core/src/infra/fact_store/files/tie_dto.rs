@@ -6,7 +6,7 @@
 //! of a key is a file of the same shape as the record of the key.
 //!
 //! ```text
-//! write   ToolCallTie | TranscriptToolUse | RunStart | CallInstruction
+//! write   ToolCallTie | TranscriptToolUse | RunStart | CallInstruction | WorkToolCall
 //!            ──(total)──> DTO ──serde_json──> bytes
 //! read    bytes ──version first, then serde_json──> DTO ──(checked)──> the value
 //!                  └─ not JSON, unknown version, unknown or missing member,
@@ -32,9 +32,10 @@ use crate::domain::instruction::{Answers, CallInstruction, WalkEnd};
 use crate::domain::link::sighting::CallKey;
 use crate::domain::observation::{Parent, SeenPlace};
 use crate::domain::tie::{
-    Addressee, CarriedPrompt, RunStart, StartedBy, TiedCall, ToolCallTie, ToolUseRun,
-    TranscriptToolUse,
+    Addressee, CallWorktree, CarriedPrompt, MarkTool, NoWorktree, RunStart, StartedBy, TiedCall,
+    ToolCallTie, ToolUseRun, TranscriptToolUse, UsedTool, WorkToolCall,
 };
+use crate::domain::work::WorktreeRef;
 
 use super::dto::{
     AdapterDto, VERSION, adapter_from_dto, adapter_to_dto, parse, serialize, text_id, unreadable,
@@ -67,10 +68,11 @@ enum PromptDto {
     Unreadable,
 }
 
-/// A tool.
+/// A tool, with what the record says of the worktree of a marking tool's call:
+/// a [`WorktreeDto`] in a tie, a [`NoWorktreeDto`] in a transcript's tool use.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum ToolDto {
+enum ToolDto<W> {
     /// The tool that runs a shell command.
     Bash,
     /// The tool that starts a subagent.
@@ -80,6 +82,47 @@ enum ToolDto {
         /// The addressee.
         to: AddresseeDto,
     },
+    /// One of tokenprobe's tools that mark work (ADR-112).
+    WorkMark {
+        /// Which one.
+        tool: MarkToolDto,
+        /// The worktree of the call's directory.
+        worktree: W,
+    },
+    /// tokenprobe's tool that states work done or dropped (ADR-112).
+    WorkSay,
+}
+
+/// Which of tokenprobe's marking tools.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum MarkToolDto {
+    /// `work_start`.
+    Start,
+    /// `work_continue`.
+    Continue,
+    /// `work_stop`.
+    Stop,
+}
+
+/// The worktree a tie of a call of a marking tool names.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorktreeDto {
+    /// This worktree, as the 64 characters a stamp names it by.
+    In(String),
+    /// The directory is in no worktree.
+    NotInWorktree,
+    /// No directory, or git could not be asked.
+    Unreadable,
+}
+
+/// The worktree a transcript's tool use of a marking tool names: none.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NoWorktreeDto {
+    /// The record names none.
+    NotCarried,
 }
 
 /// The addressee of a message.
@@ -173,7 +216,7 @@ fn prompt_from_dto(dto: PromptDto) -> Result<CarriedPrompt, String> {
     })
 }
 
-fn tool_to_dto(tool: &TiedCall) -> ToolDto {
+fn tool_to_dto<W, D>(tool: &TiedCall<W>, worktree_to_dto: impl FnOnce(&W) -> D) -> ToolDto<D> {
     match tool {
         TiedCall::Bash => ToolDto::Bash,
         TiedCall::SubagentStart => ToolDto::SubagentStart,
@@ -184,10 +227,22 @@ fn tool_to_dto(tool: &TiedCall) -> ToolDto {
                 Addressee::Unreadable => AddresseeDto::Unreadable,
             },
         },
+        TiedCall::WorkMark { tool, worktree } => ToolDto::WorkMark {
+            tool: match tool {
+                MarkTool::Start => MarkToolDto::Start,
+                MarkTool::Continue => MarkToolDto::Continue,
+                MarkTool::Stop => MarkToolDto::Stop,
+            },
+            worktree: worktree_to_dto(worktree),
+        },
+        TiedCall::WorkSay => ToolDto::WorkSay,
     }
 }
 
-fn tool_from_dto(dto: ToolDto) -> Result<TiedCall, String> {
+fn tool_from_dto<W, D>(
+    dto: ToolDto<D>,
+    worktree_from_dto: impl FnOnce(D) -> Result<W, String>,
+) -> Result<TiedCall<W>, String> {
     Ok(match dto {
         ToolDto::Bash => TiedCall::Bash,
         ToolDto::SubagentStart => TiedCall::SubagentStart,
@@ -200,7 +255,45 @@ fn tool_from_dto(dto: ToolDto) -> Result<TiedCall, String> {
                 AddresseeDto::Unreadable => Addressee::Unreadable,
             },
         },
+        ToolDto::WorkMark { tool, worktree } => TiedCall::WorkMark {
+            tool: match tool {
+                MarkToolDto::Start => MarkTool::Start,
+                MarkToolDto::Continue => MarkTool::Continue,
+                MarkToolDto::Stop => MarkTool::Stop,
+            },
+            worktree: worktree_from_dto(worktree)?,
+        },
+        ToolDto::WorkSay => TiedCall::WorkSay,
     })
+}
+
+fn tie_tool_to_dto(tool: &TiedCall) -> ToolDto<WorktreeDto> {
+    tool_to_dto(tool, |worktree| match worktree {
+        CallWorktree::In(worktree) => WorktreeDto::In(worktree.to_hex()),
+        CallWorktree::NotInWorktree => WorktreeDto::NotInWorktree,
+        CallWorktree::Unreadable => WorktreeDto::Unreadable,
+    })
+}
+
+fn tie_tool_from_dto(dto: ToolDto<WorktreeDto>) -> Result<TiedCall, String> {
+    tool_from_dto(dto, |worktree| {
+        Ok(match worktree {
+            WorktreeDto::In(text) => CallWorktree::In(
+                WorktreeRef::from_hex(&text)
+                    .map_err(|error| format!("the worktree of the call: {error}"))?,
+            ),
+            WorktreeDto::NotInWorktree => CallWorktree::NotInWorktree,
+            WorktreeDto::Unreadable => CallWorktree::Unreadable,
+        })
+    })
+}
+
+fn used_tool_to_dto(tool: &UsedTool) -> ToolDto<NoWorktreeDto> {
+    tool_to_dto(tool, |NoWorktree| NoWorktreeDto::NotCarried)
+}
+
+fn used_tool_from_dto(dto: ToolDto<NoWorktreeDto>) -> Result<UsedTool, String> {
+    tool_from_dto(dto, |NoWorktreeDto::NotCarried| Ok(NoWorktree))
 }
 
 fn walk_end_to_dto(end: WalkEnd) -> WalkEndDto {
@@ -275,7 +368,7 @@ struct TieFileDto {
     /// The run the call was made in, as far as the agent id tells it.
     run: PlaceDto,
     /// The tool.
-    tool: ToolDto,
+    tool: ToolDto<WorktreeDto>,
     /// What the input said of the prompt.
     prompt: PromptDto,
 }
@@ -288,7 +381,7 @@ pub(super) fn encode_tie(tie: &ToolCallTie, adapter: &AdapterId) -> Result<Vec<u
         session_id: tie.key().session().as_str().to_owned(),
         tool_use_id: tie.key().call().as_str().to_owned(),
         run: seen_place_to_dto(tie.run()),
-        tool: tool_to_dto(tie.tool()),
+        tool: tie_tool_to_dto(tie.tool()),
         prompt: prompt_to_dto(tie.prompt()),
     };
     serialize(&dto, "serializing a tool call tie file")
@@ -305,8 +398,58 @@ fn tie_from_dto(dto: TieFileDto) -> Result<ToolCallTie, String> {
     Ok(ToolCallTie::new(
         call_key_from_dto(&dto.session_id, &dto.tool_use_id)?,
         seen_place_from_dto(dto.run, "the agent id of the run")?,
-        tool_from_dto(dto.tool)?,
+        tie_tool_from_dto(dto.tool)?,
         prompt_from_dto(dto.prompt)?,
+    ))
+}
+
+// ---- work tool calls (ADR-112) --------------------------------------------------
+
+/// The file of one work tool call: the session a call of tokenprobe's tools was
+/// made in, named by the id of the call alone.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkToolCallFileDto {
+    /// The version of the format.
+    v: u64,
+    /// The reader that kept it, with its version (ADR-38).
+    adapter: AdapterDto,
+    /// The id of the tool call.
+    call: String,
+    /// The session the call was made in.
+    session: String,
+}
+
+/// The bytes of the file that holds `call`, kept by `adapter`.
+pub(super) fn encode_work_tool_call(
+    call: &WorkToolCall,
+    adapter: &AdapterId,
+) -> Result<Vec<u8>, StoreError> {
+    let dto = WorkToolCallFileDto {
+        v: VERSION,
+        adapter: adapter_to_dto(adapter),
+        call: call.call().as_str().to_owned(),
+        session: call.session().as_str().to_owned(),
+    };
+    serialize(&dto, "serializing a work tool call file")
+}
+
+/// The work tool call held by the file `bytes`, read from `location`, every
+/// member checked. That it is under the name of its call is checked by the
+/// store, which names it.
+pub(super) fn decode_work_tool_call(
+    bytes: &[u8],
+    location: &str,
+) -> Result<WorkToolCall, StoreError> {
+    let dto: WorkToolCallFileDto = parse(bytes, location)?;
+    work_tool_call_from_dto(dto).map_err(|reason| unreadable(location, reason))
+}
+
+fn work_tool_call_from_dto(dto: WorkToolCallFileDto) -> Result<WorkToolCall, String> {
+    adapter_from_dto(dto.adapter)?;
+    Ok(WorkToolCall::new(
+        text_id::<ToolCallId>(&dto.call, "the tool call id")?,
+        text_id::<SessionId>(&dto.session, "the session id")?,
     ))
 }
 
@@ -325,7 +468,7 @@ struct ToolUseFileDto {
     /// The id of the tool call.
     tool_use_id: String,
     /// The tool.
-    tool: ToolDto,
+    tool: ToolDto<NoWorktreeDto>,
     /// The run of the file and what the line says in it.
     run: UseRunDto,
 }
@@ -358,7 +501,7 @@ pub(super) fn encode_tool_use(
         adapter: adapter_to_dto(adapter),
         session_id: used.key().session().as_str().to_owned(),
         tool_use_id: used.key().call().as_str().to_owned(),
-        tool: tool_to_dto(used.tool()),
+        tool: used_tool_to_dto(used.tool()),
         run: match used.run() {
             ToolUseRun::Main { prompt } => UseRunDto::Main {
                 prompt: prompt_to_dto(prompt),
@@ -395,7 +538,7 @@ fn tool_use_from_dto(dto: ToolUseFileDto) -> Result<TranscriptToolUse, String> {
     };
     Ok(TranscriptToolUse::new(
         call_key_from_dto(&dto.session_id, &dto.tool_use_id)?,
-        tool_from_dto(dto.tool)?,
+        used_tool_from_dto(dto.tool)?,
         run,
     ))
 }
@@ -604,6 +747,19 @@ mod tests {
             TiedCall::SubagentMessage {
                 to: Addressee::Unreadable,
             },
+            TiedCall::WorkMark {
+                tool: MarkTool::Start,
+                worktree: CallWorktree::In(WorktreeRef::from_sha256(&[7; 32])),
+            },
+            TiedCall::WorkMark {
+                tool: MarkTool::Continue,
+                worktree: CallWorktree::NotInWorktree,
+            },
+            TiedCall::WorkMark {
+                tool: MarkTool::Stop,
+                worktree: CallWorktree::Unreadable,
+            },
+            TiedCall::WorkSay,
         ];
         let prompts = [
             CarriedPrompt::NotCarried,
@@ -622,6 +778,143 @@ mod tests {
                 assert_eq!(decode_tie(&bytes, "here").expect("read"), tie);
             }
         }
+    }
+
+    #[test]
+    fn the_tools_of_tokenprobe_are_written_in_their_words() {
+        let words: Vec<String> = [
+            TiedCall::WorkMark {
+                tool: MarkTool::Start,
+                worktree: CallWorktree::In(WorktreeRef::from_sha256(&[0xab; 32])),
+            },
+            TiedCall::WorkMark {
+                tool: MarkTool::Continue,
+                worktree: CallWorktree::NotInWorktree,
+            },
+            TiedCall::WorkMark {
+                tool: MarkTool::Stop,
+                worktree: CallWorktree::Unreadable,
+            },
+            TiedCall::WorkSay,
+        ]
+        .into_iter()
+        .map(|tool| {
+            let tie = ToolCallTie::new(key(), SeenPlace::Main, tool, CarriedPrompt::NotCarried);
+            let text = text_of(encode_tie(&tie, &hook()).expect("encoded"));
+            let at = text.find(r#""tool":"#).expect("the member") + r#""tool":"#.len();
+            let end = text.find(r#","prompt":"#).expect("the next member");
+            text[at..end].to_owned()
+        })
+        .collect();
+        assert_eq!(
+            words,
+            [
+                format!(
+                    r#"{{"work_mark":{{"tool":"start","worktree":{{"in":"{}"}}}}}}"#,
+                    "ab".repeat(32)
+                ),
+                r#"{"work_mark":{"tool":"continue","worktree":"not_in_worktree"}}"#.to_owned(),
+                r#"{"work_mark":{"tool":"stop","worktree":"unreadable"}}"#.to_owned(),
+                r#""work_say""#.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tie_names_a_worktree_and_a_tool_use_names_none() {
+        // A tie whose worktree is the tool use's word is refused.
+        let tie = ToolCallTie::new(
+            key(),
+            SeenPlace::Main,
+            TiedCall::WorkMark {
+                tool: MarkTool::Stop,
+                worktree: CallWorktree::NotInWorktree,
+            },
+            CarriedPrompt::NotCarried,
+        );
+        let good = text_of(encode_tie(&tie, &hook()).expect("encoded"));
+        let bad = good.replace(r#""not_in_worktree""#, r#""not_carried""#);
+        assert_ne!(bad, good);
+        assert!(matches!(
+            decode_tie(bad.as_bytes(), "here"),
+            Err(StoreError::Unreadable { .. })
+        ));
+
+        // A tool use of a marking tool keeps the tool, and names no worktree.
+        let used = TranscriptToolUse::new(
+            key(),
+            TiedCall::WorkMark {
+                tool: MarkTool::Continue,
+                worktree: NoWorktree,
+            },
+            ToolUseRun::Main {
+                prompt: CarriedPrompt::NotCarried,
+            },
+        );
+        let bytes = encode_tool_use(&used, &adapter()).expect("encoded");
+        let good = text_of(bytes.clone());
+        assert!(
+            good.contains(r#""tool":{"work_mark":{"tool":"continue","worktree":"not_carried"}}"#),
+            "{good}"
+        );
+        assert_eq!(decode_tool_use(&bytes, "here").expect("read"), used);
+        let bad = good.replace(r#""not_carried""#, r#""not_in_worktree""#);
+        assert_ne!(bad, good);
+        assert!(matches!(
+            decode_tool_use(bad.as_bytes(), "here"),
+            Err(StoreError::Unreadable { .. })
+        ));
+    }
+
+    #[test]
+    fn a_work_tool_call_is_written_and_read_back_and_a_bad_one_refused() {
+        let call = WorkToolCall::new(ToolCallId::try_from("toolu_01").expect("valid"), session());
+        let bytes = encode_work_tool_call(&call, &hook()).expect("encoded");
+        let good = text_of(bytes.clone());
+        assert_eq!(
+            good,
+            r#"{"v":1,"adapter":{"name":"claude-code-hook","version":"1.0.0"},"call":"toolu_01","session":"sess_01"}"#
+        );
+        assert_eq!(decode_work_tool_call(&bytes, "here").expect("read"), call);
+        let cases = [
+            ("no session", good.replace(r#","session":"sess_01""#, "")),
+            ("an empty call id", good.replace("toolu_01", "")),
+            (
+                "an extra member",
+                good.replace(r#""session":"sess_01""#, r#""session":"sess_01","cwd":"x""#),
+            ),
+            ("another version", good.replace(r#""v":1"#, r#""v":2"#)),
+        ];
+        for (name, text) in cases {
+            assert_ne!(text, good, "{name}: the case changes the file");
+            assert!(
+                matches!(
+                    decode_work_tool_call(text.as_bytes(), "here"),
+                    Err(StoreError::Unreadable { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worktree_that_is_not_64_hex_characters_is_refused() {
+        let tie = ToolCallTie::new(
+            key(),
+            SeenPlace::Main,
+            TiedCall::WorkMark {
+                tool: MarkTool::Start,
+                worktree: CallWorktree::In(WorktreeRef::from_sha256(&[0xab; 32])),
+            },
+            CarriedPrompt::NotCarried,
+        );
+        let good = text_of(encode_tie(&tie, &hook()).expect("encoded"));
+        let bad = good.replace(&"ab".repeat(32), "abc");
+        assert_ne!(bad, good);
+        assert!(matches!(
+            decode_tie(bad.as_bytes(), "here"),
+            Err(StoreError::Unreadable { .. })
+        ));
     }
 
     #[test]

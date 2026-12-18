@@ -10,6 +10,38 @@ and this project adheres to
 
 ### Added
 
+- An agent marks work inside the prompt it is working in (ADR-112).
+  `tokenprobe mcp` is a server of the Model Context Protocol over standard
+  input and output with the tools `work_start`, `work_continue`, `work_stop`,
+  `work_status` and `work_say`, whose words and checks are those of the
+  `work` commands; a mark's scope is its session unless `scope` `worktree` is
+  asked. The hook of `PreToolUse` also runs before the three tools that mark
+  and `work_say` (`mcp__tokenprobe__<tool>`): it keeps the call's tie with the
+  tool `work_mark` (and the worktree of the call's working directory, asked of
+  git once) or `work_say`, and, named by the id of the tool call alone, the
+  session it was made in, a new kind of the ledger (`work_tool_calls`, with
+  `work_tool_call_disputes`). The server takes the id of the tool call from
+  the call's `_meta`, reads those records, and writes nothing, with the
+  reason, when they are missing, disputed, unreadable or of another tool. A
+  mark or a statement a tool makes carries `tool_call` (its id and run) in
+  the ledger and in the `--json` output of the `work` commands; one without
+  it is a command's. A mark a
+  tool makes is in its scope's chain, and also puts in its work, as a whole,
+  the prompt its tool call reaches by the route of ADR-109: every call of
+  that prompt, those before the mark and those of its subagents included.
+  When the stamp and the marks of tools name different work the prompt is
+  outside with `marks_disagree` (or `sources_disagree` for a stamp that
+  disagrees); when the stamp did not decide, the prompt keeps its reason and
+  `report --by work` lists the work the marks named in `findings.held_back`.
+  A line writes `work.by` `tool_mark` and the marks that reach its prompt in
+  `placed.marks`; a group's `record.by` gains `tool_mark`; each item of
+  `findings.disagreements` gains `reason`, and a source `tool_mark` with the
+  keys of the marks in `marks`; `findings.tool_marks_unplaced` counts the
+  marks whose tool call reached no prompt, per reason, of the whole ledger. A
+  tool's mark found under the name another writer's mark took is refused as
+  recorded at once, and the agent calls the tool again. `setup --print` adds
+  the registration of the server under the name `tokenprobe` and the four
+  tools to the matcher of `PreToolUse`.
 - What came of a piece of work (ADR-111). A linked commit is placed in the
   piece of work of the tool calls that made it: the claims of its link as
   strong as the link that rest on an entry added in the call's span. A commit
@@ -291,6 +323,10 @@ and this project adheres to
 
 ### Changed
 
+- `place_damaged_files` also counts the work mark files that could not be
+  read, since whether a tool made one cannot be read (ADR-112); the marks of
+  tools are read each file by itself, so a chain of marks that is not one
+  still stops no line.
 - `tokenprobe report --by work` writes the calls, figures and findings of each
   piece of work in two ties that are never added into one figure (ADR-110;
   REQ-4, REQ-11): `record`, the calls the stamp and the route put in it, or a

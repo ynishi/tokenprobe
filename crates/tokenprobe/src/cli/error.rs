@@ -498,6 +498,10 @@ pub(crate) enum CliError {
     /// with it: it is one line on standard error.
     #[error("the hook input could not be taken in")]
     Hook(#[source] HookError),
+    /// `mcp` could not read standard input. The server stops with it; a line
+    /// that is read but is not a message is answered, never this.
+    #[error("the messages of mcp cannot be read from standard input")]
+    McpInput(#[source] io::Error),
     /// The output could not be made.
     #[error("the output cannot be made")]
     Json(#[source] serde_json::Error),

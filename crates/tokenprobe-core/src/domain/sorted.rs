@@ -271,6 +271,7 @@ mod tests {
             RunStarts::default(),
             CallInstructions::default(),
             Placements::default(),
+            crate::domain::place::ToolMarks::default(),
             Damaged::default(),
         )
     }

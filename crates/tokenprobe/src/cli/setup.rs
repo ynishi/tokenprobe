@@ -8,8 +8,12 @@
 //!                                 └─ endpoint(port) from listen  │
 //! Environment::executable ──> command_of ─> `<absolute path> HOOK`        │
 //!   (none: `PROGRAM HOOK` and a notice)                                    │
-//!                            hook_settings(command, timeout) ──────────────┘
+//!                            hook_settings(command, timeout) ──────────────┤
 //!                                 └─ the adapter's: the words of Claude Code's settings
+//!                                    (the matcher before a tool names tokenprobe's tools)
+//! Environment::executable ──> server_of ─> {"mcpServers":{"tokenprobe":     │
+//!                               {"command":<path>,"args":["mcp"]}}}         │
+//!                               and `claude mcp add … -- <path> mcp` ───────┘
 //! ```
 //!
 //! Invariants:
@@ -45,12 +49,14 @@
 
 use std::path::Path;
 
+use serde_json::json;
 use tokenprobe::infra::claude_code::hook_settings;
+use tokenprobe::infra::work_tools::SERVER;
 
-use super::args::{HOOK, PROGRAM};
+use super::args::{HOOK, MCP, PROGRAM};
 use super::error::CliError;
 use super::listen::endpoint;
-use super::output::SetupOutput;
+use super::output::{McpServerSettings, SetupOutput};
 
 /// How long Claude Code lets a hook run, in seconds. Left to its default, a hook
 /// that stops would hold the agent for ten minutes (ADR-80).
@@ -97,17 +103,33 @@ fn command_of(executable: Option<&Path>) -> (String, Option<&'static str>) {
     }
 }
 
+/// How the server of `mcp` is registered: the same program as the hook's
+/// command, `mcp` as its argument, under the name [`SERVER`] the hooks' matcher
+/// and the tools' names are made from (ADR-112). A file of servers names a
+/// program and its arguments apart, so the path is written as it is there, and
+/// as one word of a shell in the command of the agent.
+fn server_of(executable: Option<&Path>) -> McpServerSettings {
+    let program = executable.and_then(Path::to_str).unwrap_or(PROGRAM);
+    McpServerSettings {
+        settings: json!({"mcpServers": {SERVER: {"command": program, "args": [MCP]}}}),
+        add_command: format!(
+            "claude mcp add --scope user {SERVER} -- {} {MCP}",
+            shell_word(program)
+        ),
+    }
+}
+
 /// What `setup --print` shows for `port`, and the notices it has: the hook
-/// command is written with the absolute path of `executable`, the running
-/// program, or, when it is not known, with its bare name and a notice that says
-/// so.
+/// command, and the command of the server of `mcp`, are written with the
+/// absolute path of `executable`, the running program, or, when it is not
+/// known, with its bare name and a notice that says so.
 pub(super) fn run(
     port: u16,
     executable: Option<&Path>,
 ) -> Result<(SetupOutput, Vec<String>), CliError> {
     let (command, notice) = command_of(executable);
     let settings = hook_settings(&command, HOOK_TIMEOUT_SECONDS);
-    let output = SetupOutput::new(variables(port), settings, command)?;
+    let output = SetupOutput::new(variables(port), settings, command, server_of(executable))?;
     Ok((output, notice.map(str::to_owned).into_iter().collect()))
 }
 
@@ -167,6 +189,42 @@ mod tests {
         );
         assert_eq!(notices, vec![BARE_NAME_NOTICE.to_owned()]);
         assert!(BARE_NAME_NOTICE.contains("could not be worked out"));
+    }
+
+    #[test]
+    fn the_server_is_registered_with_the_program_of_the_hook_and_the_argument_mcp() {
+        let executable = Path::new("/opt/tools/bin/tokenprobe");
+        let server = server_of(Some(executable));
+        assert_eq!(
+            server.settings,
+            json!({"mcpServers": {"tokenprobe": {"command": "/opt/tools/bin/tokenprobe", "args": ["mcp"]}}})
+        );
+        assert_eq!(
+            server.add_command,
+            "claude mcp add --scope user tokenprobe -- /opt/tools/bin/tokenprobe mcp"
+        );
+        // The hook's command runs the same program.
+        let (command, _) = command_of(Some(executable));
+        assert!(command.starts_with("/opt/tools/bin/tokenprobe "));
+        // Without the path, the bare name, as for the hook.
+        assert_eq!(
+            server_of(None).settings["mcpServers"]["tokenprobe"]["command"],
+            json!("tokenprobe")
+        );
+    }
+
+    #[test]
+    fn the_matcher_of_the_hook_before_a_tool_names_tokenprobe_s_four_tools() {
+        let (output, _) = run(4318, Some(Path::new("/opt/tools/bin/tokenprobe"))).expect("made");
+        for name in [
+            "mcp__tokenprobe__work_start",
+            "mcp__tokenprobe__work_continue",
+            "mcp__tokenprobe__work_stop",
+            "mcp__tokenprobe__work_say",
+        ] {
+            assert!(output.text().contains(name), "{name}: {}", output.text());
+        }
+        assert!(!output.text().contains("mcp__tokenprobe__work_status"));
     }
 
     #[test]

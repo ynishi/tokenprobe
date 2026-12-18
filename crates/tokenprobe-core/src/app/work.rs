@@ -5,28 +5,47 @@
 //! mark(asked, scope, made_in)                    stamp(prompt, dir)
 //!   scope_of ──────> WorkScope                     read_marks ── Err ─> Undecided
 //!     a directory in no worktree ─> NoWorktree     worktree_of(dir) ─ Err ─> Undecided
-//!   read_marks ────> WorkMarks::new(store.marks())  process.work()
-//!   clock.now() once ─> made_at                    Stamped::decide(..)
-//!   CheckedMark::of(asked, scope, .., marks)        put_stamp
-//!     Err(refused) ─> WorkError::Refused              Created ─> Receipt::Stored
-//!     Ok(checked)                                     Exists(first)
-//!       put_mark  Created ─> read back ─> Kept::New     ─> Receipt::Found(first.compare)
+//!   keep_mark(.., Command { made_in })              process.work()
+//!                                                  Stamped::decide(..)
+//! mark_by_tool(asked, scope, call id)  (ADR-112)    put_stamp
+//!   tool_call_of(call id, Mark(tool))                 Created ─> Receipt::Stored
+//!     (tool: start | continue | stop, as `asked` is)
+//!     work_tool_call(id) ─> session ─ tie_of(session, id) ─> run, tool, worktree
+//!     not kept | disputed | unread (the file named) | another tool, another
+//!     marking tool among them ─> WorkError::ToolCall: nothing written
+//!   Session ─> the call's session; Worktree ─> the tie's In(worktree), else WorktreeNotTied
+//!   keep_mark(.., Tool { call, run })               Exists(first)
+//!                                                     ─> Receipt::Found(first.compare)
+//! keep_mark(asked, scope, by)   the one place a mark is kept
+//!   read_marks ────> WorkMarks::new(store.marks())
+//!   a tool's: marks.made_by_call(call) ─ Some ─> Kept::Already, nothing written
+//!   clock.now() once ─> made_at
+//!   CheckedMark::of(asked, scope, by, .., marks)
+//!     Err(refused) ─> WorkError::Refused
+//!     Ok(checked)
+//!       put_mark  Created ─> read back ─> Kept::New
 //!                 Exists(kept) ─ checked.against(&kept)
-//!                    Ok ──> Kept::Already
+//!                    Ok ──> Kept::Already  (a tool's: its own mark, sent again)
 //!                    Err ─> WorkError::Refused(RecordedAtOnce)
+//!                           (says otherwise, or a tool's mark and another writer's kept)
 //!
 //! read_place_facts ── submissions, stamps, tool call records, run starts,
-//!                      instructions, placements (no marks, no declarations)
+//!                      instructions, placements, and the marks read each file
+//!                      by itself: ToolMarks::of (no chain, no declarations)
 //!                      ─> PlaceFacts: the lines of the calls (export, the
-//!                      sorted entries)
+//!                      sorted entries); an unreadable mark file is a file of
+//!                      the place
 //!   read_placements(KnownSubjects::subjects: every call of the ledger by its
 //!                   request id and the prompt it carries, the submissions' and
 //!                   stamps' prompts, the prompts the tool call records and the
 //!                   instructions name)
 //!     an unread file under a subject's name ─> that subject broken (Unread)
 //!     every unread placement file ─> the damaged files of the place
-//! read_work_facts ─── read_place_facts, read_marks, read_declarations ─> WorkFacts
-//!                      report --by work; damaged: place, marks, declarations
+//! read_work_facts ─── store.marks() once ─> the place facts (as read_place_facts)
+//!                      and the chains (the cut left out: FOLLOWS_UNREAD, or
+//!                      FOLLOWS_UNREAD_TOOL for a tool's), read_declarations
+//!                      ─> WorkFacts: report --by work
+//!                      damaged: place (unreadable marks among them), cut, declarations
 //! read_statements ─── the statements (ADR-111), one chain per piece of work
 //!                      an unread file under a known work's name ─> that work broken
 //!
@@ -46,12 +65,18 @@
 //! declare(work, label)  (work declare; ADR-110)
 //!   CheckedDeclaration::of ─ Already ─> the declaration kept
 //!                          └ New ─> put_declaration ─> keep_once (against)
-//! say(work, says)  (work say; ADR-111)
+//! say(work, says, made_in)  (work say; ADR-111) ─> keep_statement(.., Command)
+//! say_by_tool(work, says, call id)  (ADR-112)
+//!   tool_call_of(call id, Say) ─ refused ─> SayError::ToolCall: nothing written
+//!   keep_statement(.., Tool { call, run }) ─> SaidByTool { wrote: this call's? }
+//! keep_statement(work, says, by)
 //!   read_marks, read_declarations ─> DeclaredWork (the work known)
 //!   read_statements(the work known) ─> WorkStatements    clock.now() once
+//!   a tool's: statements.made_by_call(work, call) ─ Some ─> Already, nothing written
 //!   CheckedStatement::of ─ Err ─> SayError::Refused: nothing written
 //!                        ├ Already(last) ─> the last statement, nothing written
-//!                        └ New ─> put_statement ─> keep_once (against)
+//!                        └ New ─> put_statement ─> keep_once (against: the
+//!                                 work, says and after; never the writer)
 //! ```
 //!
 //! Invariants:
@@ -61,6 +86,11 @@
 //!   is `WorkMarks::new`, and what a prompt is stamped with is `Stamped::decide`.
 //!   The store never compares (ADR-38).
 //! - Nothing is written for a mark that is refused. A mark written stays.
+//! - Whether the records of a tool call let one of tokenprobe's tools write is
+//!   `tool_call_of` alone, for a mark and for a statement; the session, the run
+//!   and the worktree come from those records and never from the server's
+//!   environment or directory (ADR-112). A tool call keeps at most one mark
+//!   and one statement of a piece of work.
 //! - A stamp is written for every prompt the hook takes, whatever could be read:
 //!   what could not be read is the stamp's own value (`Undecided`), so a hook
 //!   that ran and could not decide is told apart from no hook.
@@ -78,7 +108,10 @@
 //! fails with [`StoreError`] alone; [`read_work_facts`] with [`ReadWorkError`].
 //! [`say`] fails with [`SayError`]: `Refused` (the message says why and what to
 //! do; nothing was written), and `KeptUnread` and `Lost` after the statement
-//! was written ([`SayError::was_written`]).
+//! was written ([`SayError::was_written`]). [`mark_by_tool`] and
+//! [`say_by_tool`] fail as [`mark`] and [`say`] do, and with `ToolCall`
+//! ([`ToolCallRefused`]) when the records the hook kept before the call do not
+//! let the tool write: nothing was written.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,25 +121,29 @@ use crate::app::kept::{KeepOutcome, Kept, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
 use crate::app::ports::placement::PlacementStore;
 use crate::app::ports::statement::StatementStore;
-use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
+use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{AdapterId, Clock, ClockError, PutOutcome, StoreError, SubmissionStore};
 use crate::domain::call::Calls;
-use crate::domain::ids::{BatchId, SessionId, WriterName};
+use crate::domain::ids::{BatchId, SessionId, ToolCallId, WriterName};
+use crate::domain::link::sighting::CallKey;
 use crate::domain::nonempty::NonEmpty;
-use crate::domain::place::PlaceFacts;
+use crate::domain::observation::SeenPlace;
+use crate::domain::place::{PlaceFacts, ToolMarks};
 use crate::domain::placement::{
     Checked, CheckedBatch, CheckedDeclaration, CheckedPlacement, DeclarationChecked, DeclaredWork,
     KnownSubjects, LineResult, PlacementAsked, PlacementKey, PlacementSubject, Placements, SentKey,
     WorkDeclaration, WorkDeclarations, Written,
 };
 use crate::domain::prompt::{PromptRef, Submissions};
+use crate::domain::tie::{CarriedPrompt, MarkTool, NoCallWorktree, TiedCall, ToolCallTie};
 use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 use crate::domain::work::WorkLabel;
 use crate::domain::work::{
-    BrokenWorkMarks, CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, PromptStamp,
-    StampField, Stamped, Stamps, StatementChecked, StatementRefused, StatementsOf, Undecided,
-    WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorkStated, WorkStatements, WorktreeSeen,
+    BrokenWorkMarks, CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, MadeBy,
+    PromptStamp, StampField, Stamped, Stamps, StatementChecked, StatementRefused, StatementsOf,
+    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorkStated, WorkStatements,
+    WorktreeSeen,
 };
 
 /// The ports a work mark is kept through, and the adapter it is kept as.
@@ -197,6 +234,10 @@ pub enum WorkError {
     /// The mark is not accepted.
     #[error(transparent)]
     Refused(#[from] WorkRefused),
+    /// The records of the tool call do not let one of tokenprobe's tools write
+    /// (ADR-112): nothing was written.
+    #[error(transparent)]
+    ToolCall(#[from] ToolCallRefused),
     /// The mark was written, and the marks could not be read again to find it.
     #[error("the work marks cannot be read again after the mark was written")]
     KeptUnread(#[source] ReadMarksError),
@@ -210,6 +251,126 @@ impl WorkError {
     pub fn was_written(&self) -> bool {
         matches!(self, Self::KeptUnread(_) | Self::Lost)
     }
+}
+
+/// Why the records the hook kept before a call of one of tokenprobe's tools do
+/// not let the tool write (ADR-112). Nothing is written for any of them.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ToolCallRefused {
+    /// No work tool call or no tie is kept for the call: the hook did not take
+    /// tokenprobe's tool.
+    #[error(
+        "the hook kept no record of this call of tokenprobe's tool, so it is tied to no prompt; \
+         install the settings `tokenprobe setup --print` prints, register the server under the \
+         name `tokenprobe`, and call the tool again"
+    )]
+    NotTied,
+    /// The id of the call was kept for two sessions: its session cannot be
+    /// told.
+    #[error(
+        "the id of this tool call was kept for two sessions, so the session it was made in cannot \
+         be told; nothing was written"
+    )]
+    CallIdInSessions,
+    /// Two different ties were kept for the call: its run cannot be told.
+    #[error(
+        "two different records were kept for this tool call, so the run it was made in cannot be \
+         told; nothing was written"
+    )]
+    TieDisputed,
+    /// A file that may hold the records of the call cannot be read: the
+    /// record of the call itself, or a dispute file of its kind, which may be
+    /// of this call (whose call a damaged dispute is of cannot be told, so it
+    /// is not guessed). The file is named, below the ledger.
+    #[error(
+        "a file that may hold the record of this tool call cannot be read: {}; restore it from a \
+         backup, or move it out of the ledger, and call the tool again",
+        .0.location()
+    )]
+    TieUnread(DamagedFile),
+    /// The tie of the call is of another tool than the one called.
+    #[error("the record of this tool call is of another tool; nothing was written")]
+    OtherTool,
+    /// A mark of the worktree was asked, and the tie names no worktree.
+    #[error(
+        "the hook found no worktree for the directory of this call; mark the session instead, or \
+         call the tool from inside a repository"
+    )]
+    WorktreeNotTied(NoCallWorktree),
+}
+
+/// Which of tokenprobe's tools the records of a call must be of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WantedTool {
+    /// This tool that marks work.
+    Mark(MarkTool),
+    /// The tool that states work done or dropped.
+    Say,
+}
+
+/// Why the records of a tool call could not be read for a tool.
+enum ToolCallError {
+    Store(StoreError),
+    Refused(ToolCallRefused),
+}
+
+impl From<StoreError> for ToolCallError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<ToolCallError> for WorkError {
+    fn from(error: ToolCallError) -> Self {
+        match error {
+            ToolCallError::Store(error) => Self::Store(error),
+            ToolCallError::Refused(refused) => Self::ToolCall(refused),
+        }
+    }
+}
+
+impl From<ToolCallError> for SayError {
+    fn from(error: ToolCallError) -> Self {
+        match error {
+            ToolCallError::Store(error) => Self::Store(error),
+            ToolCallError::Refused(refused) => Self::ToolCall(refused),
+        }
+    }
+}
+
+/// The one place that reads a tool call's records for one of tokenprobe's
+/// tools (ADR-112): the work tool call of `call`, which gives its session, then
+/// the tie of the session and the id, which must be of `wanted`. The tie gives
+/// the run, the tool (with the worktree, for a marking tool) and the prompt id
+/// the hook's input carried. Nothing of the server's environment is read.
+fn tool_call_of(
+    call: &ToolCallId,
+    wanted: WantedTool,
+    store: &dyn ToolCallStore,
+) -> Result<ToolCallTie, ToolCallError> {
+    let refused = |why| Err(ToolCallError::Refused(why));
+    let session = match store.work_tool_call(call)? {
+        Lookup::Kept(kept) => kept.session().clone(),
+        Lookup::Disputed => return refused(ToolCallRefused::CallIdInSessions),
+        Lookup::NotSeen => return refused(ToolCallRefused::NotTied),
+        Lookup::Damaged(file) => return refused(ToolCallRefused::TieUnread(file)),
+    };
+    let key = CallKey::new(session, call.clone());
+    let tie = match store.tie_of(&key)? {
+        Lookup::Kept(tie) => tie,
+        Lookup::Disputed => return refused(ToolCallRefused::TieDisputed),
+        Lookup::NotSeen => return refused(ToolCallRefused::NotTied),
+        Lookup::Damaged(file) => return refused(ToolCallRefused::TieUnread(file)),
+    };
+    let fits = match (wanted, tie.tool()) {
+        (WantedTool::Mark(wanted), TiedCall::WorkMark { tool, .. }) => wanted == *tool,
+        (WantedTool::Say, TiedCall::WorkSay) => true,
+        _ => false,
+    };
+    if !fits {
+        return refused(ToolCallRefused::OtherTool);
+    }
+    Ok(tie)
 }
 
 /// What keeping a work mark came to.
@@ -237,11 +398,20 @@ impl Marked {
 const FOLLOWS_UNREAD: &str =
     "it follows a work mark that cannot be read, so it is left out with that one";
 
+/// The reason given for a mark of one of tokenprobe's tools left out of its
+/// chain because one before it cannot be read: it still places the prompt its
+/// tool call reaches, which reads no chain (ADR-112).
+const FOLLOWS_UNREAD_TOOL: &str = "it follows a work mark that cannot be read, so it is left out of \
+                                   its scope's chain with that one; as a mark of one of \
+                                   tokenprobe's tools it still places the prompt its tool call \
+                                   reaches";
+
 /// Every work mark kept, put in one chain for each scope, and the files that
 /// could not be read (ADR-85).
 ///
 /// A mark that cannot be read costs itself and every mark that follows it in
-/// its chain: each of those is left out and counted with it as a damaged file.
+/// its chain: each of those is left out of the chain and counted with it as a
+/// damaged file.
 ///
 /// # Errors
 ///
@@ -249,7 +419,20 @@ const FOLLOWS_UNREAD: &str =
 /// chain.
 pub fn read_marks(store: &dyn WorkStore) -> Result<(WorkMarks, Damaged), ReadMarksError> {
     let (kept, mut damaged) = store.marks()?.into_parts();
-    let unread: BTreeSet<String> = damaged
+    let (marks, cut) = chain_marks(kept, &damaged, store)?;
+    damaged.absorb(cut);
+    Ok((marks, damaged))
+}
+
+/// The marks `kept` put in one chain for each scope, and the readable marks
+/// left out because one before them, among the files of `unread`, cannot be
+/// read (the cut), each with its reason.
+fn chain_marks(
+    kept: Vec<KeptWorkMark>,
+    unread: &Damaged,
+    store: &dyn WorkStore,
+) -> Result<(WorkMarks, Damaged), BrokenWorkMarks> {
+    let unread: BTreeSet<String> = unread
         .files()
         .iter()
         .map(|file| file.location().to_owned())
@@ -260,10 +443,15 @@ pub fn read_marks(store: &dyn WorkStore) -> Result<(WorkMarks, Damaged), ReadMar
         |item| item.mark().after(),
         |key| unread.contains(&store.mark_location(key)),
     );
+    let mut damaged = Damaged::default();
     for item in cut {
+        let reason = match item.mark().by() {
+            MadeBy::Command { .. } => FOLLOWS_UNREAD,
+            MadeBy::Tool { .. } => FOLLOWS_UNREAD_TOOL,
+        };
         damaged.push(DamagedFile::new(
             store.mark_location(item.key()),
-            FOLLOWS_UNREAD.to_owned(),
+            reason.to_owned(),
         ));
     }
     Ok((WorkMarks::new(standing)?, damaged))
@@ -296,12 +484,16 @@ pub enum ReadWorkError {
 
 /// Reads what a place on the axis of work is decided from: the prompt
 /// submissions, the prompt stamps, the records of tool calls, the starts of
-/// subagents' runs, the instructions their calls answer and the work
-/// placements, of the whole ledger, with the files of those kinds that could
-/// not be read. The work marks and the work declarations are not read, so
-/// marks that are not one chain do not stop the lines of the calls, and a
-/// declaration file that cannot be read changes no place (ADR-110). A ledger
-/// with none of the records of runs or of the placements gives empty ones.
+/// subagents' runs, the instructions their calls answer, the work placements
+/// and the marks of tokenprobe's tools, of the whole ledger, with the files of
+/// those kinds that could not be read (ADR-112). The marks are read each file
+/// by itself: whether the marks of a scope make one chain is not checked, so
+/// marks that are not one chain do not stop the lines of the calls (ADR-108).
+/// A work mark file that cannot be read is among the files of the place,
+/// since whether a tool made it cannot be read. The work declarations are not
+/// read, so a declaration file that cannot be read changes no place (ADR-110).
+/// A ledger with none of the records of runs or of the placements gives empty
+/// ones.
 ///
 /// A placement file that cannot be read is counted with the others, and the
 /// subject whose name it is filed under is broken (ADR-110). `calls` are every
@@ -326,6 +518,34 @@ pub fn read_place_facts(
     instructions: &dyn InstructionStore,
     placements: &dyn PlacementStore,
 ) -> Result<PlaceFacts, StoreError> {
+    let (marks, unread_marks) = work.marks()?.into_parts();
+    place_facts_from(
+        calls,
+        submissions,
+        work,
+        records,
+        starts,
+        instructions,
+        placements,
+        ToolMarks::of(marks),
+        unread_marks,
+    )
+}
+
+/// [`read_place_facts`], over the marks of tools and the unreadable mark files
+/// a read of the marks gave, so that [`read_work_facts`] reads the marks once.
+#[allow(clippy::too_many_arguments)]
+fn place_facts_from(
+    calls: &Calls,
+    submissions: &dyn SubmissionStore,
+    work: &dyn WorkStore,
+    records: &dyn ToolCallStore,
+    starts: &dyn RunStartStore,
+    instructions: &dyn InstructionStore,
+    placements: &dyn PlacementStore,
+    tool_marks: ToolMarks,
+    unread_marks: Damaged,
+) -> Result<PlaceFacts, StoreError> {
     let (kept, mut damaged) = submissions.submissions()?.into_parts();
     let (stamped, damaged_stamps) = work.stamps()?.into_parts();
     damaged.absorb(damaged_stamps);
@@ -347,6 +567,10 @@ pub fn read_place_facts(
     // the files of the place (ADR-110).
     let (placements, damaged_placements) = read_placements(placements, known)?;
     damaged.absorb(damaged_placements);
+    // A mark of a tool decides a place, and whether an unreadable mark file was
+    // a tool's cannot be read, so every such file is among those of the place
+    // (ADR-112).
+    damaged.absorb(unread_marks);
     Ok(PlaceFacts::new(
         submissions,
         stamps,
@@ -354,6 +578,7 @@ pub fn read_place_facts(
         starts,
         instructions,
         placements,
+        tool_marks,
         damaged,
     ))
 }
@@ -361,8 +586,9 @@ pub fn read_place_facts(
 /// What a ledger holds about work, read once: the facts a call is placed by
 /// ([`PlaceFacts`]), the work marks and the work declarations. Each file that
 /// could not be read is held once: a file of the place facts in them (the
-/// placement files among them), a mark file beside the marks, a declaration
-/// file beside the declarations.
+/// placement files and the work mark files that cannot be read among them), a
+/// readable mark left out of its chain (the cut) beside the marks, a
+/// declaration file beside the declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkFacts {
     placed: PlaceFacts,
@@ -389,11 +615,12 @@ impl WorkFacts {
         &self.declarations
     }
 
-    /// The files of the place facts (the placement files among them), the work
-    /// mark files and the work declaration files of the whole ledger that could
-    /// not be read: those of `placed`, then the mark files, then the
-    /// declaration files. A declaration decides no place, so its files are here
-    /// and not among those of `placed` (ADR-110).
+    /// The files of the place facts (the placement files and the work mark
+    /// files among them), the readable marks left out of their chain and the
+    /// work declaration files of the whole ledger that could not be read: those
+    /// of `placed`, then the marks left out, then the declaration files; each
+    /// once. A declaration decides no place, so its files are here and not
+    /// among those of `placed` (ADR-110).
     pub fn damaged(&self) -> impl Iterator<Item = &DamagedFile> + '_ {
         self.placed
             .damaged()
@@ -419,7 +646,12 @@ pub fn read_work_facts(
     instructions: &dyn InstructionStore,
     placements: &dyn PlacementStore,
 ) -> Result<WorkFacts, ReadWorkError> {
-    let placed = read_place_facts(
+    // The marks are read once: the place takes the marks of tools and the
+    // unreadable files, the chain takes the marks and leaves out the cut.
+    let (kept, unread_marks) = work.marks()?.into_parts();
+    let (marks, mark_damaged) =
+        chain_marks(kept.clone(), &unread_marks, work).map_err(ReadMarksError::from)?;
+    let placed = place_facts_from(
         calls,
         submissions,
         work,
@@ -427,8 +659,9 @@ pub fn read_work_facts(
         starts,
         instructions,
         placements,
+        ToolMarks::of(kept),
+        unread_marks,
     )?;
-    let (marks, mark_damaged) = read_marks(work)?;
     let (declarations, declaration_damaged) = read_declarations(placements)?;
     Ok(WorkFacts {
         placed,
@@ -455,9 +688,10 @@ pub fn scope_of(asked: ScopeAsked, worktrees: &dyn Worktrees) -> Result<WorkScop
     }
 }
 
-/// Keeps the mark `asked` makes in `scope`, after the scope's last mark, or says
-/// why it is not accepted. `made_in` is the session the agent's environment
-/// names for the command, if any: data of the mark.
+/// Keeps the mark a command `asked` makes in `scope`, after the scope's last
+/// mark, or says why it is not accepted. `made_in` is the session the agent's
+/// environment names for the command, if any: data of the mark, kept as
+/// [`MadeBy::Command`].
 ///
 /// # Errors
 ///
@@ -469,6 +703,124 @@ pub fn mark(
     ports: &WorkPorts<'_>,
 ) -> Result<Marked, WorkError> {
     let scope = scope_of(scope, ports.worktrees)?;
+    keep_mark(asked, scope, MadeBy::Command { made_in }, ports)
+}
+
+/// The scope one of tokenprobe's marking tools is asked for: the session of
+/// the tool call, or the worktree the hook found for its directory (ADR-112).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolScope {
+    /// The session the tool call was made in.
+    Session,
+    /// The worktree of the call's directory, as the call's tie names it.
+    Worktree,
+}
+
+/// The ports a mark of one of tokenprobe's tools is kept through: those of a
+/// mark, and the records the hook kept before the call.
+pub struct ToolMarkPorts<'a> {
+    /// The ports of a mark.
+    pub work: WorkPorts<'a>,
+    /// The work tool calls and the ties.
+    pub tool_calls: &'a dyn ToolCallStore,
+}
+
+/// What a mark of one of tokenprobe's tools came to: the mark, and the tool
+/// call it is tied to (its session and id, and its run), with the prompt id
+/// the hook's input carried. `marked` is `Kept::Already` with no closed work
+/// when this tool call's mark was kept before (a call sent again changes
+/// nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedByTool {
+    marked: Marked,
+    call: CallKey,
+    run: SeenPlace,
+    carried: CarriedPrompt,
+}
+
+impl MarkedByTool {
+    /// What keeping the mark came to.
+    pub fn marked(&self) -> &Marked {
+        &self.marked
+    }
+
+    /// The tool call the mark is tied to.
+    pub fn call(&self) -> &CallKey {
+        &self.call
+    }
+
+    /// The run the tool call was made in, as its tie says.
+    pub fn run(&self) -> &SeenPlace {
+        &self.run
+    }
+
+    /// What the hook's input said of the prompt the call was made in: data of
+    /// the answer, read by no placement (the route decides the prompt).
+    pub fn carried(&self) -> &CarriedPrompt {
+        &self.carried
+    }
+}
+
+/// Keeps the mark `asked` makes for one of tokenprobe's tools, tied to the
+/// tool call `call` (ADR-112). The session, the run and the worktree are read
+/// from the records the hook kept before the call ([`ToolCallRefused`] when
+/// they do not let the tool write); never from the server's environment or
+/// directory.
+///
+/// # Errors
+///
+/// [`WorkError`], each variant as its doc says; `ToolCall` and `Refused`
+/// write nothing.
+pub fn mark_by_tool(
+    asked: WorkAsked,
+    scope: ToolScope,
+    call: ToolCallId,
+    ports: &ToolMarkPorts<'_>,
+) -> Result<MarkedByTool, WorkError> {
+    let tool = match &asked {
+        WorkAsked::Start { .. } => MarkTool::Start,
+        WorkAsked::Continue(_) => MarkTool::Continue,
+        WorkAsked::Stop => MarkTool::Stop,
+    };
+    let tie = tool_call_of(&call, WantedTool::Mark(tool), ports.tool_calls)?;
+    let scope = match (scope, tie.tool()) {
+        (ToolScope::Session, _) => WorkScope::Session(tie.key().session().clone()),
+        (ToolScope::Worktree, TiedCall::WorkMark { worktree, .. }) => WorkScope::Worktree(
+            worktree
+                .worktree()
+                .map_err(ToolCallRefused::WorktreeNotTied)?,
+        ),
+        // `tool_call_of` gave a tie of a marking tool.
+        (ToolScope::Worktree, _) => return Err(ToolCallRefused::OtherTool.into()),
+    };
+    let by = MadeBy::Tool {
+        call: tie.key().clone(),
+        run: tie.run().clone(),
+    };
+    let marked = keep_mark(asked, scope, by, &ports.work)?;
+    Ok(MarkedByTool {
+        marked,
+        call: tie.key().clone(),
+        run: tie.run().clone(),
+        carried: tie.prompt().clone(),
+    })
+}
+
+/// The one place a mark is kept, for a command and for a tool: after the
+/// scope's last mark, or found kept.
+///
+/// For a tool's mark, the mark this tool call made, when one is kept, is the
+/// answer and nothing is written (a call sent again, even after the head of
+/// the chain moved on). The mark found under the name the new one would take
+/// is judged by [`CheckedMark::against`]: for a tool's mark it is the same only
+/// when the same tool call made it, so another writer's mark there refuses it
+/// as recorded at once; a command's mark compares what it says alone (ADR-94).
+fn keep_mark(
+    asked: WorkAsked,
+    scope: WorkScope,
+    by: MadeBy,
+    ports: &WorkPorts<'_>,
+) -> Result<Marked, WorkError> {
     let (marks, damaged) = read_marks(ports.store)?;
     if let Some(first) = damaged.files().first() {
         return Err(WorkError::DamagedMarks {
@@ -476,10 +828,19 @@ pub fn mark(
             first: first.location().to_owned(),
         });
     }
+    if let Some(call) = by.tool_call()
+        && let Some(found) = marks.made_by_call(call)
+    {
+        return Ok(Marked {
+            kept: KeepOutcome::of(Kept::Already, found.clone()),
+            closed: None,
+        });
+    }
     // A declaration file that cannot be read is a work not declared (ADR-110).
     let (declarations, _) = read_declarations(ports.declarations)?;
     let made_at = ports.clock.now()?;
-    let checked = CheckedMark::of(asked, scope, made_in, made_at, &marks, &declarations)?;
+    let by_tool = by.tool_call().is_some();
+    let checked = CheckedMark::of(asked, scope, by, made_at, &marks, &declarations)?;
     let put = ports.store.put_mark(&checked, ports.adapter)?;
     let kept = keep_once(
         put,
@@ -494,10 +855,13 @@ pub fn mark(
         },
         |found| checked.against(found).map_err(WorkError::from),
     )?;
-    Ok(Marked {
-        kept,
-        closed: checked.closed().cloned(),
-    })
+    // A tool's mark found kept was made by this tool call (any other writer's
+    // is refused): the call was sent again, and it closed nothing.
+    let closed = match kept.kept() {
+        Kept::Already if by_tool => None,
+        Kept::New | Kept::Already => checked.closed().cloned(),
+    };
+    Ok(Marked { kept, closed })
 }
 
 /// Every work declaration kept, and the declaration files that could not be
@@ -989,6 +1353,10 @@ pub enum SayError {
     /// The statement is not accepted.
     #[error(transparent)]
     Refused(#[from] StatementRefused),
+    /// The records of the tool call do not let tokenprobe's tool write
+    /// (ADR-112): nothing was written.
+    #[error(transparent)]
+    ToolCall(#[from] ToolCallRefused),
     /// The statement was written, and the statements could not be read again
     /// to find it.
     #[error("the work statements cannot be read again after the statement was written")]
@@ -1021,6 +1389,105 @@ pub fn say(
     made_in: Option<SessionId>,
     ports: &SayPorts<'_>,
 ) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
+    keep_statement(work, says, MadeBy::Command { made_in }, ports)
+}
+
+/// The ports a statement of tokenprobe's tool is kept through: those of a
+/// statement, and the records the hook kept before the call.
+pub struct ToolSayPorts<'a> {
+    /// The ports of a statement.
+    pub say: SayPorts<'a>,
+    /// The work tool calls and the ties.
+    pub tool_calls: &'a dyn ToolCallStore,
+}
+
+/// What a statement of tokenprobe's tool came to: the statement as the ledger
+/// holds it, how it was kept, and the tool call it is tied to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaidByTool {
+    kept: KeepOutcome<KeptWorkStatement>,
+    call: CallKey,
+    run: SeenPlace,
+}
+
+impl SaidByTool {
+    /// The statement as the ledger holds it, and how it was kept.
+    pub fn kept(&self) -> &KeepOutcome<KeptWorkStatement> {
+        &self.kept
+    }
+
+    /// The tool call the statement is tied to.
+    pub fn call(&self) -> &CallKey {
+        &self.call
+    }
+
+    /// The run the tool call was made in, as its tie says.
+    pub fn run(&self) -> &SeenPlace {
+        &self.run
+    }
+
+    /// Whether the statement the ledger holds was written by this tool call:
+    /// written now, or kept before by this same call (a call sent again). A
+    /// statement that says the same and was written by another writer (another
+    /// tool call or a command) is already kept, and this call wrote nothing;
+    /// [`SaidByTool::written_by`] says who wrote it.
+    pub fn wrote(&self) -> bool {
+        match self.kept.kept() {
+            Kept::New => true,
+            Kept::Already => self.written_by().same_tool_call(&MadeBy::Tool {
+                call: self.call.clone(),
+                run: self.run.clone(),
+            }),
+        }
+    }
+
+    /// The writer of the statement the ledger holds.
+    pub fn written_by(&self) -> &MadeBy {
+        self.kept.record().statement().by()
+    }
+}
+
+/// Keeps the statement that `work` is `says` for tokenprobe's tool, tied to the
+/// tool call `call` (ADR-112): the statement carries the session, the id and
+/// the run of the call, read from the records the hook kept before the call,
+/// and none is kept when they are missing. The writer is not compared: a
+/// statement that says the same, whoever wrote it, is already kept
+/// ([`SaidByTool::wrote`]).
+///
+/// # Errors
+///
+/// [`SayError`], each variant as its doc says; `ToolCall` and `Refused` write
+/// nothing.
+pub fn say_by_tool(
+    work: WorkId,
+    says: WorkStated,
+    call: ToolCallId,
+    ports: &ToolSayPorts<'_>,
+) -> Result<SaidByTool, SayError> {
+    let tie = tool_call_of(&call, WantedTool::Say, ports.tool_calls)?;
+    let by = MadeBy::Tool {
+        call: tie.key().clone(),
+        run: tie.run().clone(),
+    };
+    let kept = keep_statement(work, says, by, &ports.say)?;
+    Ok(SaidByTool {
+        kept,
+        call: tie.key().clone(),
+        run: tie.run().clone(),
+    })
+}
+
+/// The one place a statement is kept, for a command and for a tool. For a
+/// tool's statement, the statement this tool call made of the work, when one is
+/// kept, is the answer and nothing is written (a call sent again). Otherwise
+/// the rules are those of a command's: what the statement says is compared,
+/// never its writer (ADR-111, ADR-94).
+fn keep_statement(
+    work: WorkId,
+    says: WorkStated,
+    by: MadeBy,
+    ports: &SayPorts<'_>,
+) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
     let (marks, _) = read_marks(ports.work)?;
     let (declarations, _) = read_declarations(ports.placements)?;
     let known = DeclaredWork::of(&marks, &declarations);
@@ -1028,8 +1495,13 @@ pub fn say(
     // A statement file that cannot be read, under the name of known work,
     // breaks that work's chain, so nothing is put after it.
     let (statements, _) = read_statements(ports.statements, known_work)?;
+    if let Some(call) = by.tool_call()
+        && let Some(found) = statements.made_by_call(&work, call)
+    {
+        return Ok(KeepOutcome::of(Kept::Already, found.clone()));
+    }
     let at = ports.clock.now()?;
-    match CheckedStatement::of(work.clone(), says, at, made_in, &known, &statements)? {
+    match CheckedStatement::of(work.clone(), says, at, by, &known, &statements)? {
         StatementChecked::Already(last) => Ok(KeepOutcome::of(Kept::Already, last)),
         StatementChecked::New(checked) => {
             let put = ports.statements.put_statement(&checked, ports.adapter)?;
@@ -1944,5 +2416,636 @@ mod tests {
         );
         let (stamps, _) = read_stamps(&rig.store).expect("read");
         assert!(stamps.of(&prompt("s1", "p3")).is_some());
+    }
+
+    // ---- tokenprobe's tools (ADR-112) ----
+
+    use crate::app::fakes::FakeStatementStore;
+    use crate::domain::tie::{CallWorktree, WorkToolCall};
+    use crate::domain::work::{WorkMark, WorkMarkKey, WorkSays, WorkStatement};
+
+    fn call_id(text: &str) -> ToolCallId {
+        ToolCallId::try_from(text).expect("valid")
+    }
+
+    fn call_key(session_text: &str, call: &str) -> CallKey {
+        CallKey::new(session(session_text), call_id(call))
+    }
+
+    fn by_tool(session_text: &str, call: &str) -> MadeBy {
+        MadeBy::Tool {
+            call: call_key(session_text, call),
+            run: SeenPlace::Main,
+        }
+    }
+
+    fn worktree_x() -> WorktreeRef {
+        WorktreeRef::from_sha256(&[0x58; 32])
+    }
+
+    impl Rig {
+        /// The records the hook keeps before the call `call` of `session_text`
+        /// in the main run, of `tool`.
+        fn hooked(&self, session_text: &str, call: &str, tool: TiedCall) {
+            let key = call_key(session_text, call);
+            self.records
+                .put_tie(
+                    &ToolCallTie::new(key, SeenPlace::Main, tool, CarriedPrompt::NotCarried),
+                    &self.adapter,
+                )
+                .expect("kept");
+            self.records
+                .put_work_tool_call(
+                    &WorkToolCall::new(call_id(call), session(session_text)),
+                    &self.adapter,
+                )
+                .expect("kept");
+        }
+
+        fn ports(&self) -> WorkPorts<'_> {
+            WorkPorts {
+                store: &self.store,
+                declarations: &self.placements,
+                worktrees: &self.worktrees,
+                clock: &self.clock,
+                adapter: &self.adapter,
+            }
+        }
+
+        fn mark_by_tool(
+            &self,
+            asked: WorkAsked,
+            scope: ToolScope,
+            call: &str,
+        ) -> Result<MarkedByTool, WorkError> {
+            mark_by_tool(
+                asked,
+                scope,
+                call_id(call),
+                &ToolMarkPorts {
+                    work: self.ports(),
+                    tool_calls: &self.records,
+                },
+            )
+        }
+
+        fn say_ports<'a>(&'a self, statements: &'a FakeStatementStore) -> SayPorts<'a> {
+            SayPorts {
+                statements,
+                placements: &self.placements,
+                work: &self.store,
+                clock: &self.clock,
+                adapter: &self.adapter,
+            }
+        }
+
+        fn say_by_tool(
+            &self,
+            statements: &FakeStatementStore,
+            says: WorkStated,
+            call: &str,
+        ) -> Result<SaidByTool, SayError> {
+            say_by_tool(
+                work("a"),
+                says,
+                call_id(call),
+                &ToolSayPorts {
+                    say: self.say_ports(statements),
+                    tool_calls: &self.records,
+                },
+            )
+        }
+    }
+
+    fn marking(tool: MarkTool, worktree: CallWorktree) -> TiedCall {
+        TiedCall::WorkMark { tool, worktree }
+    }
+
+    /// The tie of a call of `work_start` whose directory is in no worktree.
+    fn starting() -> TiedCall {
+        marking(MarkTool::Start, CallWorktree::NotInWorktree)
+    }
+
+    /// The tie of a call of `work_stop` whose directory is in no worktree.
+    fn stopping() -> TiedCall {
+        marking(MarkTool::Stop, CallWorktree::NotInWorktree)
+    }
+
+    fn in_x() -> CallWorktree {
+        CallWorktree::In(worktree_x())
+    }
+
+    /// A mark another writer keeps under the name of the first mark of the
+    /// session `s2`.
+    fn first_of_s2(says: WorkSays, by: MadeBy) -> KeptWorkMark {
+        KeptWorkMark::new(
+            WorkMarkKey::from_sha256(&[0xA0; 32]),
+            WorkMark::new(
+                WorkScope::Session(session("s2")),
+                None,
+                says,
+                Timestamp::from_unix_nanos(1),
+                by,
+            ),
+        )
+    }
+
+    fn says_start(id: &str) -> WorkSays {
+        WorkSays::Start {
+            work: work(id),
+            label: None,
+        }
+    }
+
+    #[test]
+    fn a_tools_mark_takes_its_session_and_worktree_from_the_records_of_the_call() {
+        // The rig's directory is in `tree()`; the tie says `worktree_x()`.
+        let rig = Rig::new();
+        rig.hooked("s2", "t1", marking(MarkTool::Start, in_x()));
+        rig.hooked("s2", "t2", marking(MarkTool::Start, in_x()));
+
+        let by_session = rig
+            .mark_by_tool(start("a"), ToolScope::Session, "t1")
+            .expect("kept");
+        let mark = by_session.marked().kept().record().mark();
+        assert_eq!(mark.scope(), &WorkScope::Session(session("s2")));
+        assert_eq!(mark.by(), &by_tool("s2", "t1"));
+        assert_eq!(mark.made_in(), Some(&session("s2")));
+        assert_eq!(by_session.call(), &call_key("s2", "t1"));
+        assert_eq!(by_session.run(), &SeenPlace::Main);
+
+        let by_worktree = rig
+            .mark_by_tool(start("b"), ToolScope::Worktree, "t2")
+            .expect("kept");
+        assert_eq!(
+            by_worktree.marked().kept().record().mark().scope(),
+            &WorkScope::Worktree(worktree_x())
+        );
+    }
+
+    #[test]
+    fn a_tool_writes_nothing_when_the_records_of_its_call_do_not_let_it() {
+        type Case = (&'static str, fn(&Rig), ToolScope, ToolCallRefused);
+        let cases: [Case; 7] = [
+            (
+                "no record",
+                |_| {},
+                ToolScope::Session,
+                ToolCallRefused::NotTied,
+            ),
+            (
+                "no tie",
+                |rig| {
+                    rig.records
+                        .put_work_tool_call(
+                            &WorkToolCall::new(call_id("t1"), session("s1")),
+                            &rig.adapter,
+                        )
+                        .expect("kept");
+                },
+                ToolScope::Session,
+                ToolCallRefused::NotTied,
+            ),
+            (
+                "the id in two sessions",
+                |rig| {
+                    rig.hooked("s1", "t1", starting());
+                    rig.records
+                        .put_work_tool_call(
+                            &WorkToolCall::new(call_id("t1"), session("s9")),
+                            &rig.adapter,
+                        )
+                        .expect("kept");
+                },
+                ToolScope::Session,
+                ToolCallRefused::CallIdInSessions,
+            ),
+            (
+                "a disputed tie",
+                |rig| {
+                    rig.hooked("s1", "t1", starting());
+                    rig.records
+                        .put_tie(
+                            &ToolCallTie::new(
+                                call_key("s1", "t1"),
+                                SeenPlace::Main,
+                                TiedCall::WorkSay,
+                                CarriedPrompt::NotCarried,
+                            ),
+                            &rig.adapter,
+                        )
+                        .expect("kept");
+                },
+                ToolScope::Session,
+                ToolCallRefused::TieDisputed,
+            ),
+            (
+                "a tie of Bash",
+                |rig| rig.hooked("s1", "t1", TiedCall::Bash),
+                ToolScope::Session,
+                ToolCallRefused::OtherTool,
+            ),
+            (
+                "a worktree asked and none tied",
+                |rig| rig.hooked("s1", "t1", starting()),
+                ToolScope::Worktree,
+                ToolCallRefused::WorktreeNotTied(NoCallWorktree::NotInWorktree),
+            ),
+            (
+                "a tie of another marking tool (ADR-112: the tie is not of the tool called)",
+                |rig| rig.hooked("s1", "t1", stopping()),
+                ToolScope::Session,
+                ToolCallRefused::OtherTool,
+            ),
+        ];
+        for (name, given, scope, expected) in cases {
+            let rig = Rig::new();
+            given(&rig);
+            let refused = rig.mark_by_tool(start("a"), scope, "t1").expect_err(name);
+            assert!(
+                matches!(&refused, WorkError::ToolCall(why) if why == &expected),
+                "{name}: {refused:?}"
+            );
+            assert!(!refused.was_written(), "{name}");
+            assert!(rig.store.marks_kept().is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tie_that_cannot_be_read_writes_nothing() {
+        let mut rig = Rig::new();
+        rig.records = FakeRecordStore::default().with_unread_tie(call_key("s1", "t1"));
+        rig.hooked("s1", "t1", starting());
+        let refused = rig
+            .mark_by_tool(start("a"), ToolScope::Session, "t1")
+            .expect_err("refused");
+        let file = DamagedFile::new("tool_call_ties/t1.json".to_owned(), "cut short".to_owned());
+        assert!(
+            matches!(
+                &refused,
+                WorkError::ToolCall(ToolCallRefused::TieUnread(unread)) if unread == &file
+            ),
+            "{refused:?}"
+        );
+        // The message names the file to restore or move.
+        assert!(
+            refused.to_string().contains("tool_call_ties/t1.json"),
+            "{refused}"
+        );
+        assert!(rig.store.marks_kept().is_empty());
+    }
+
+    #[test]
+    fn a_worktree_that_could_not_be_read_still_lets_the_session_be_marked() {
+        let rig = Rig::new();
+        let unreadable = marking(MarkTool::Start, CallWorktree::Unreadable);
+        rig.hooked("s1", "t1", unreadable);
+        let refused = rig
+            .mark_by_tool(start("a"), ToolScope::Worktree, "t1")
+            .expect_err("refused");
+        assert!(matches!(
+            refused,
+            WorkError::ToolCall(ToolCallRefused::WorktreeNotTied(NoCallWorktree::Unreadable))
+        ));
+        rig.mark_by_tool(start("a"), ToolScope::Session, "t1")
+            .expect("kept");
+        assert_eq!(rig.store.marks_kept().len(), 1);
+    }
+
+    #[test]
+    fn a_tool_call_sent_again_writes_no_second_mark_and_closes_nothing() {
+        let rig = Rig::new();
+        rig.hooked("s1", "t0", starting());
+        rig.hooked("s1", "t1", stopping());
+        rig.mark_by_tool(start("a"), ToolScope::Session, "t0")
+            .expect("kept");
+        let first = rig
+            .mark_by_tool(WorkAsked::Stop, ToolScope::Session, "t1")
+            .expect("kept");
+        assert_eq!(first.marked().closed(), Some(&work("a")));
+        // Sent again after the head of the chain is its own mark.
+        let again = rig
+            .mark_by_tool(WorkAsked::Stop, ToolScope::Session, "t1")
+            .expect("already");
+        assert_eq!(again.marked().kept().kept(), Kept::Already);
+        assert_eq!(again.marked().closed(), None);
+        assert_eq!(
+            again.marked().kept().record(),
+            first.marked().kept().record()
+        );
+        assert_eq!(again.call(), &call_key("s1", "t1"));
+        assert_eq!(rig.store.marks_kept().len(), 2);
+    }
+
+    #[test]
+    fn a_tool_call_and_its_own_mark_put_at_once_is_already_kept() {
+        let mut rig = Rig::new();
+        rig.store = FakeWorkStore::default()
+            .racing(vec![first_of_s2(says_start("a"), by_tool("s2", "t1"))]);
+        rig.hooked("s2", "t1", starting());
+        let marked = rig
+            .mark_by_tool(start("a"), ToolScope::Session, "t1")
+            .expect("already");
+        assert_eq!(marked.marked().kept().kept(), Kept::Already);
+        assert_eq!(marked.marked().closed(), None);
+        assert_eq!(rig.store.marks_kept().len(), 1);
+    }
+
+    #[test]
+    fn another_writers_same_mark_put_first_refuses_a_tools_mark() {
+        // CheckedMark::against, the rows of a tool's mark (r5 #1): another tool
+        // call, and a command, each put between the check and the put.
+        for (name, first) in [
+            ("another tool call", by_tool("s2", "t2")),
+            (
+                "a command",
+                MadeBy::Command {
+                    made_in: Some(session("s2")),
+                },
+            ),
+        ] {
+            let mut rig = Rig::new();
+            rig.store =
+                FakeWorkStore::default().racing(vec![first_of_s2(says_start("a"), first.clone())]);
+            rig.hooked("s2", "t1", starting());
+            let refused = rig
+                .mark_by_tool(start("a"), ToolScope::Session, "t1")
+                .expect_err(name);
+            assert!(
+                matches!(refused, WorkError::Refused(WorkRefused::RecordedAtOnce)),
+                "{name}: {refused:?}"
+            );
+            let kept = rig.store.marks_kept();
+            assert_eq!(kept.len(), 1, "{name}");
+            assert_eq!(kept[0].mark().by(), &first, "{name}");
+            // Called again (a new tool call), the mark follows the one kept.
+            rig.hooked("s2", "t3", starting());
+            let again = rig
+                .mark_by_tool(start("b"), ToolScope::Session, "t3")
+                .expect(name);
+            assert_eq!(
+                again.marked().kept().record().mark().after(),
+                Some(kept[0].key()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_commands_mark_finding_a_tools_same_mark_is_already_kept() {
+        // ADR-94 for a command's mark, whoever wrote the one found (r5 #1).
+        let mut rig = Rig::new();
+        let tools = first_of_s2(says_start("a"), by_tool("s2", "t1"));
+        rig.store = FakeWorkStore::default().racing(vec![tools.clone()]);
+        let marked = rig
+            .mark(start("a"), ScopeAsked::Session(session("s2")))
+            .expect("already");
+        assert_eq!(marked.kept().kept(), Kept::Already);
+        assert_eq!(marked.kept().record(), &tools);
+        assert_eq!(rig.store.marks_kept(), vec![tools]);
+    }
+
+    #[test]
+    fn a_mark_that_says_otherwise_put_first_refuses_either_writer() {
+        let mut rig = Rig::new();
+        rig.store = FakeWorkStore::default()
+            .racing(vec![first_of_s2(says_start("z"), by_tool("s2", "t1"))]);
+        let refused = rig
+            .mark(start("a"), ScopeAsked::Session(session("s2")))
+            .expect_err("refused");
+        assert!(matches!(
+            refused,
+            WorkError::Refused(WorkRefused::RecordedAtOnce)
+        ));
+    }
+
+    // ---- work_say ----
+
+    fn statement_of(says: WorkStated, by: MadeBy) -> KeptWorkStatement {
+        use crate::domain::work::StatementKey;
+        KeptWorkStatement::new(
+            StatementKey::from_sha256(&[0xB0; 32]),
+            WorkStatement::new(work("a"), says, None, Timestamp::from_unix_nanos(1), by),
+        )
+    }
+
+    /// A rig in which the work `a` is known (started in `s1`) and `t` is a call
+    /// of `work_say` of `s2`.
+    fn say_rig(call: &str) -> Rig {
+        let rig = Rig::new();
+        rig.mark(start("a"), ScopeAsked::Session(session("s1")))
+            .expect("kept");
+        rig.hooked("s2", call, TiedCall::WorkSay);
+        rig
+    }
+
+    #[test]
+    fn a_tools_statement_carries_the_session_and_the_tool_call_of_its_records() {
+        let rig = say_rig("t1");
+        let statements = FakeStatementStore::default();
+        let said = rig
+            .say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect("kept");
+        assert!(said.wrote());
+        let statement = said.kept().record().statement();
+        assert_eq!(statement.by(), &by_tool("s2", "t1"));
+        assert_eq!(statement.by().made_in(), Some(&session("s2")));
+        // Sent again: already kept, and this call wrote it.
+        let again = rig
+            .say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect("already");
+        assert_eq!(again.kept().kept(), Kept::Already);
+        assert!(again.wrote());
+        assert_eq!(statements.statements_kept().len(), 1);
+    }
+
+    #[test]
+    fn work_say_writes_nothing_without_its_records_or_for_a_tie_of_a_mark() {
+        let rig = Rig::new();
+        rig.mark(start("a"), ScopeAsked::Session(session("s1")))
+            .expect("kept");
+        let statements = FakeStatementStore::default();
+        let refused = rig
+            .say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect_err("refused");
+        assert!(matches!(
+            refused,
+            SayError::ToolCall(ToolCallRefused::NotTied)
+        ));
+        rig.hooked("s2", "t1", starting());
+        let refused = rig
+            .say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect_err("refused");
+        assert!(matches!(
+            refused,
+            SayError::ToolCall(ToolCallRefused::OtherTool)
+        ));
+        assert!(statements.statements_kept().is_empty());
+    }
+
+    #[test]
+    fn another_writers_same_statement_is_already_kept_at_once_or_in_turn() {
+        // r5 #2: the writer is not compared, so a race and a sequence give one
+        // answer.
+        let command = MadeBy::Command {
+            made_in: Some(session("s1")),
+        };
+        for (name, first) in [
+            ("a command", command),
+            ("another tool call", by_tool("s2", "t2")),
+        ] {
+            let kept = statement_of(WorkStated::Done, first.clone());
+            let at_once = FakeStatementStore::default().racing(vec![kept.clone()]);
+            let in_turn = FakeStatementStore::holding(vec![kept.clone()], Vec::new());
+            for (how, statements) in [("at once", at_once), ("in turn", in_turn)] {
+                let rig = say_rig("t1");
+                let said = rig
+                    .say_by_tool(&statements, WorkStated::Done, "t1")
+                    .expect("already");
+                assert_eq!(said.kept().kept(), Kept::Already, "{name} {how}");
+                assert!(!said.wrote(), "{name} {how}");
+                assert_eq!(said.written_by(), &first, "{name} {how}");
+                assert_eq!(
+                    statements.statements_kept(),
+                    vec![kept.clone()],
+                    "{name} {how}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_statement_that_says_otherwise_put_first_still_refuses() {
+        let rig = say_rig("t1");
+        let statements = FakeStatementStore::default()
+            .racing(vec![statement_of(WorkStated::Dropped, by_tool("s2", "t2"))]);
+        let refused = rig
+            .say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect_err("refused");
+        assert!(matches!(refused, SayError::Refused(_)), "{refused:?}");
+        assert_eq!(statements.statements_kept().len(), 1);
+    }
+
+    #[test]
+    fn a_commands_statement_after_a_tools_same_one_is_already_kept() {
+        let rig = say_rig("t1");
+        let statements = FakeStatementStore::default();
+        rig.say_by_tool(&statements, WorkStated::Done, "t1")
+            .expect("kept");
+        let said = say(
+            work("a"),
+            WorkStated::Done,
+            Some(session("s1")),
+            &rig.say_ports(&statements),
+        )
+        .expect("already");
+        assert_eq!(said.kept(), Kept::Already);
+        assert_eq!(said.record().statement().by(), &by_tool("s2", "t1"));
+    }
+
+    // ---- the place reads the marks of tools ----
+
+    fn no_calls() -> Calls {
+        Calls::from_evidence(Vec::new(), Vec::new()).expect("no calls")
+    }
+
+    fn read_place(rig: &Rig) -> Result<PlaceFacts, StoreError> {
+        read_place_facts(
+            &no_calls(),
+            &rig.submissions,
+            &rig.store,
+            &rig.records,
+            &rig.records,
+            &rig.records,
+            &rig.placements,
+        )
+    }
+
+    fn read_work(rig: &Rig) -> Result<WorkFacts, ReadWorkError> {
+        read_work_facts(
+            &no_calls(),
+            &rig.submissions,
+            &rig.store,
+            &rig.records,
+            &rig.records,
+            &rig.records,
+            &rig.placements,
+        )
+    }
+
+    #[test]
+    fn the_place_is_read_when_the_marks_branch_and_the_work_is_not() {
+        let scope = WorkScope::Session(session("s1"));
+        let mark = |byte: u8, says: WorkSays, by: MadeBy| {
+            KeptWorkMark::new(
+                WorkMarkKey::from_sha256(&[byte; 32]),
+                WorkMark::new(scope.clone(), None, says, Timestamp::from_unix_nanos(1), by),
+            )
+        };
+        let mut rig = Rig::new();
+        // Two marks follow the same (no) mark: the chain branches.
+        rig.store = FakeWorkStore::holding_unread(
+            vec![
+                mark(1, says_start("a"), by_tool("s1", "t1")),
+                mark(2, says_start("b"), MadeBy::Command { made_in: None }),
+            ],
+            Vec::new(),
+        );
+        assert!(read_place(&rig).is_ok());
+        assert!(matches!(
+            read_work(&rig),
+            Err(ReadWorkError::Marks(ReadMarksError::Broken(_)))
+        ));
+    }
+
+    #[test]
+    fn an_unread_mark_file_is_of_the_place_and_a_tools_mark_cut_after_it_says_so() {
+        let scope = WorkScope::Session(session("s1"));
+        let m1 = KeptWorkMark::new(
+            WorkMarkKey::from_sha256(&[1; 32]),
+            WorkMark::new(
+                scope.clone(),
+                None,
+                says_start("a"),
+                Timestamp::from_unix_nanos(1),
+                MadeBy::Command { made_in: None },
+            ),
+        );
+        let m2 = KeptWorkMark::new(
+            WorkMarkKey::from_sha256(&[2; 32]),
+            WorkMark::new(
+                scope,
+                Some(*m1.key()),
+                says_start("b"),
+                Timestamp::from_unix_nanos(2),
+                by_tool("s1", "t1"),
+            ),
+        );
+        let mut rig = Rig::new();
+        rig.store = FakeWorkStore::holding_unread(vec![m1.clone(), m2.clone()], vec![m1.clone()]);
+
+        let place = read_place(&rig).expect("read");
+        let of_place: Vec<&str> = place
+            .damaged()
+            .files()
+            .iter()
+            .map(DamagedFile::location)
+            .collect();
+        let m1_file = rig.store.mark_location(m1.key());
+        let m2_file = rig.store.mark_location(m2.key());
+        assert_eq!(of_place, [m1_file.as_str()]);
+
+        let facts = read_work(&rig).expect("read");
+        let of_work: Vec<(&str, &str)> = facts
+            .damaged()
+            .map(|file| (file.location(), file.reason()))
+            .collect();
+        assert_eq!(
+            of_work,
+            [
+                (m1_file.as_str(), "cut short"),
+                (m2_file.as_str(), FOLLOWS_UNREAD_TOOL),
+            ]
+        );
     }
 }

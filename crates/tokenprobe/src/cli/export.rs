@@ -183,14 +183,16 @@ pub(super) fn damaged_notice(number: u64) -> Option<String> {
 
 /// The sentence that says how many files of the ledger a place is decided from
 /// could not be read (`place_damaged_files`: the prompt and stamp files, the
-/// files of the records a subagent's route reads (ADR-109) and the work
-/// placement files (ADR-110)), and what that does to the work of the calls;
+/// files of the records a subagent's route reads (ADR-109), the work
+/// placement files (ADR-110) and the work mark files, since whether one of
+/// tokenprobe's tools made a mark cannot be read (ADR-112)), and what that
+/// does to the work of the calls;
 /// none when none is damaged. A call whose route needs a fact such a file held
 /// is written outside any work, under the reason of that fact: `stamp_missing`
 /// or `submission_not_seen` for a stamp, the reason of a record not seen for a
 /// record of a route, `placement_broken` for a placement. A prompt file that
 /// cannot be read changes only a prompt with no readable stamp (the core's
-/// `Stamps::work_of` reads the stamp first). It is apart from
+/// `PlaceFacts::place_of_prompt` reads the stamp first). It is apart from
 /// [`damaged_notice`]: these calls are in the output. `classes --sorted` and
 /// `outcomes --sorted` say it the same way ([`super::sorted`]).
 pub(super) fn place_damaged_notice(number: u64) -> Option<String> {

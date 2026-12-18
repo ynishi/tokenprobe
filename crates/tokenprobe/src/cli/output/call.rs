@@ -37,7 +37,9 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::domain::call::Call;
 use tokenprobe::domain::observation::Parent;
-use tokenprobe::domain::place::{CallPlace, End, InstructionStop, LateOf, RunStop, Step, Stop};
+use tokenprobe::domain::place::{
+    CallPlace, End, InstructionStop, LateOf, RunStop, Step, Stop, ToolMark,
+};
 use tokenprobe::domain::placement::{Basis, ChainBreakage, SubjectKind};
 use tokenprobe::domain::price::CallCost;
 use tokenprobe::domain::prompt::OutsidePrompt;
@@ -187,7 +189,11 @@ impl CallPrompt {
 ///  "reached_through":"<id>"|null,       end = tool_call: that tool call of the main run
 ///  "prompt_from":"hook"|"transcript"|"both"|null,   end = tool_call: its records that named it
 ///  "instructed_by":["<id>",…]|null,     end = instruction: the main run's tool calls that sent it
-///  "stopped_at":{"at":"start"|"tool_call"|"instruction","id":"<id>"}|null}
+///  "stopped_at":{"at":"start"|"tool_call"|"instruction","id":"<id>"}|null,
+///  "marks":[{"call":"<id>","says":"start"|"continue"|"stop","work":"<id>"|null},…],
+///                                       the marks of tokenprobe's tools that reach the
+///                                       prompt (ADR-112); [] when the route reached none
+///  "late":…}
 /// ```
 ///
 /// `<parent>` is written as the `parent` of a line's `run`. `stopped_at.id` is
@@ -208,7 +214,32 @@ pub(super) struct PlacedOutput {
     prompt_from: Option<&'static str>,
     instructed_by: Option<Vec<String>>,
     stopped_at: Option<StoppedAtOutput>,
+    marks: Vec<ToolMarkOutput>,
     late: Option<LateOutput>,
+}
+
+/// A mark of one of tokenprobe's tools that reaches the prompt the route
+/// reached, as an item of `placed.marks` (ADR-112): the id of the tool call
+/// that made it, what it says, and the work it names (null for a stop).
+///
+/// ```text
+/// {"call":"<tool call id>","says":"start"|"continue"|"stop","work":"<id>"|null}
+/// ```
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ToolMarkOutput {
+    call: String,
+    says: &'static str,
+    work: Option<String>,
+}
+
+impl ToolMarkOutput {
+    fn of(mark: &ToolMark) -> Self {
+        Self {
+            call: mark.call().call().as_str().to_owned(),
+            says: wire_names::work_says(mark.says()),
+            work: mark.says().opens().map(|work| work.as_str().to_owned()),
+        }
+    }
 }
 
 impl PlacedOutput {
@@ -223,6 +254,11 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            marks: place
+                .marks()
+                .iter()
+                .map(|mark| ToolMarkOutput::of(mark))
+                .collect(),
             late: LateOutput::of(place),
         };
         match end {
@@ -253,6 +289,7 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            marks: Vec::new(),
             late: None,
         }
     }
@@ -267,6 +304,7 @@ impl PlacedOutput {
             prompt_from: None,
             instructed_by: None,
             stopped_at: None,
+            marks: Vec::new(),
             late: None,
         }
     }
@@ -379,6 +417,7 @@ impl StoppedAtOutput {
 ///
 /// ```text
 /// {"part":"groups","work":"<work id>","tie":"record","by":"stamp"}
+/// {"part":"groups","work":"<work id>","tie":"record","by":"tool_mark"}
 /// {"part":"groups","work":"<work id>","tie":"record"|"estimate","by":"placement","basis":"<basis>"}
 /// {"part":"outside","reason":"<wire_names::outside_work>"}
 /// {"part":"outside","reason":"<wire_names::run_stop>"}
@@ -462,7 +501,7 @@ impl Serialize for WorkPlaceOutput {
                 map.serialize_entry("tie", wire_names::tie(by.tie()))?;
                 map.serialize_entry("by", wire_names::placed_by(&by))?;
                 match by {
-                    PlacedBy::Stamp => {}
+                    PlacedBy::Stamp | PlacedBy::ToolMark => {}
                     PlacedBy::Placement(basis) => {
                         map.serialize_entry("basis", wire_names::placement_basis(basis))?;
                     }

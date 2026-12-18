@@ -106,14 +106,15 @@ use crate::app::ports::{
 };
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
-    DeclareError, DeclarePorts, Marked, PlaceAsked, PlaceError, PlaceOutcome, PlacePorts,
-    ReadMarksError, ReadWorkError, SayError, SayPorts, ScopeAsked, WorkError, WorkFacts, WorkPorts,
-    declare, mark, place, read_declarations, read_marks, read_place_facts, read_statements,
-    read_work_facts, say, scope_of,
+    DeclareError, DeclarePorts, Marked, MarkedByTool, PlaceAsked, PlaceError, PlaceOutcome,
+    PlacePorts, ReadMarksError, ReadWorkError, SaidByTool, SayError, SayPorts, ScopeAsked,
+    ToolMarkPorts, ToolSayPorts, ToolScope, WorkError, WorkFacts, WorkPorts, declare, mark,
+    mark_by_tool, place, read_declarations, read_marks, read_place_facts, read_statements,
+    read_work_facts, say, say_by_tool, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
-use crate::domain::ids::SessionId;
+use crate::domain::ids::{SessionId, ToolCallId};
 use crate::domain::label::{KeptLabel, LabelText, Labels};
 use crate::domain::link::correction::{KeptCorrection, Proposal};
 use crate::domain::link::links::EvidencePolicy;
@@ -537,6 +538,59 @@ impl Ledger {
                 worktrees: &self.git,
                 clock: &self.clock,
                 adapter: &self.work_adapter,
+            },
+        )
+    }
+
+    /// Keeps the work mark `asked` makes for one of tokenprobe's tools, tied to
+    /// the tool call `call` (ADR-112): the session, the run and the worktree
+    /// are those the hook kept for the call, never the caller's environment or
+    /// directory.
+    pub fn work_mark_by_tool(
+        &self,
+        asked: WorkAsked,
+        scope: ToolScope,
+        call: ToolCallId,
+    ) -> Result<MarkedByTool, WorkError> {
+        mark_by_tool(
+            asked,
+            scope,
+            call,
+            &ToolMarkPorts {
+                work: WorkPorts {
+                    store: &self.files,
+                    declarations: &self.files,
+                    worktrees: &self.git,
+                    clock: &self.clock,
+                    adapter: &self.work_adapter,
+                },
+                tool_calls: &self.files,
+            },
+        )
+    }
+
+    /// Keeps the statement that `work` is `says` for tokenprobe's tool, tied
+    /// to the tool call `call` (ADR-112), after the work's last statement,
+    /// once.
+    pub fn work_say_by_tool(
+        &self,
+        work: WorkId,
+        says: WorkStated,
+        call: ToolCallId,
+    ) -> Result<SaidByTool, SayError> {
+        say_by_tool(
+            work,
+            says,
+            call,
+            &ToolSayPorts {
+                say: SayPorts {
+                    statements: &self.files,
+                    placements: &self.files,
+                    work: &self.files,
+                    clock: &self.clock,
+                    adapter: &self.work_adapter,
+                },
+                tool_calls: &self.files,
             },
         )
     }

@@ -33,6 +33,7 @@ use crate::domain::instruction::Answers;
 use crate::domain::link::sighting::CallKey;
 use crate::domain::observation::{Parent, SeenPlace};
 use crate::domain::prompt::PromptRef;
+use crate::domain::work::WorktreeRef;
 
 /// What a record of a tool call says of the prompt the call was made in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,8 +58,13 @@ impl CarriedPrompt {
 
 /// The tools tokenprobe keeps a record of before their calls. One table of the
 /// adapter of the agent maps the agent's names of tools to these.
+///
+/// `W` is what the record says of the worktree of a call of a marking tool: a
+/// hook's tie holds a [`CallWorktree`], and a transcript's tool use, which
+/// names none, holds [`NoWorktree`] ([`UsedTool`]). So a tie that names no
+/// worktree cannot be made.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TiedCall {
+pub enum TiedCall<W = CallWorktree> {
     /// The tool that runs a shell command.
     Bash,
     /// The tool that starts a subagent.
@@ -68,6 +74,101 @@ pub enum TiedCall {
         /// The addressee.
         to: Addressee,
     },
+    /// One of tokenprobe's tools that mark work (ADR-112): which one, and what
+    /// the record says of the worktree of the call's working directory.
+    WorkMark {
+        /// The tool: start, continue or stop.
+        tool: MarkTool,
+        /// The worktree the record names.
+        worktree: W,
+    },
+    /// tokenprobe's tool that states work done or dropped (ADR-112).
+    WorkSay,
+}
+
+/// The tool of a transcript's tool use: a transcript names no worktree.
+pub type UsedTool = TiedCall<NoWorktree>;
+
+/// That a record names no worktree: a transcript's tool use of a marking tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoWorktree;
+
+/// Which of tokenprobe's tools that mark work a call is of (ADR-112).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarkTool {
+    /// The tool that starts a piece of work.
+    Start,
+    /// The tool that continues a piece of work.
+    Continue,
+    /// The tool that stops the work open.
+    Stop,
+}
+
+/// The worktree a hook's tie of a call of one of tokenprobe's marking tools
+/// names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CallWorktree {
+    /// The worktree of the call's working directory, named as a stamp names it.
+    In(WorktreeRef),
+    /// The directory is in no worktree.
+    NotInWorktree,
+    /// The hook's input held no directory, or git could not be asked.
+    Unreadable,
+}
+
+/// Why a tie of a marking tool names no worktree: a [`CallWorktree`] other than
+/// [`CallWorktree::In`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoCallWorktree {
+    /// The directory is in no worktree.
+    NotInWorktree,
+    /// The hook's input held no directory, or git could not be asked.
+    Unreadable,
+}
+
+impl CallWorktree {
+    /// The worktree named, or why none is.
+    ///
+    /// # Errors
+    ///
+    /// [`NoCallWorktree`]: the tie names no worktree, and why.
+    pub fn worktree(&self) -> Result<WorktreeRef, NoCallWorktree> {
+        match self {
+            Self::In(worktree) => Ok(*worktree),
+            Self::NotInWorktree => Err(NoCallWorktree::NotInWorktree),
+            Self::Unreadable => Err(NoCallWorktree::Unreadable),
+        }
+    }
+}
+
+/// The session a call of one of tokenprobe's tools was made in, named by the
+/// id of the call alone, written once by the hook before the call (ADR-112).
+///
+/// The server of tokenprobe's tools is given the id of the call and nothing
+/// else: this record lets it find the call's tie, which is named by the session
+/// and the id. A second record of the same id that names another session is a
+/// dispute, and the tools write nothing for that id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkToolCall {
+    call: ToolCallId,
+    session: SessionId,
+}
+
+impl WorkToolCall {
+    /// The record that the tool call `call` was made in `session`.
+    pub fn new(call: ToolCallId, session: SessionId) -> Self {
+        Self { call, session }
+    }
+
+    /// The id of the tool call.
+    pub fn call(&self) -> &ToolCallId {
+        &self.call
+    }
+
+    /// The session the call was made in.
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
 }
 
 /// The agent a message is addressed to, as a record says.
@@ -159,13 +260,13 @@ impl ToolUseRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptToolUse {
     key: CallKey,
-    tool: TiedCall,
+    tool: UsedTool,
     run: ToolUseRun,
 }
 
 impl TranscriptToolUse {
     /// The line of the tool call `key`, of `tool`, in the file of `run`.
-    pub fn new(key: CallKey, tool: TiedCall, run: ToolUseRun) -> Self {
+    pub fn new(key: CallKey, tool: UsedTool, run: ToolUseRun) -> Self {
         Self { key, tool, run }
     }
 
@@ -175,7 +276,7 @@ impl TranscriptToolUse {
     }
 
     /// The tool.
-    pub fn tool(&self) -> &TiedCall {
+    pub fn tool(&self) -> &UsedTool {
         &self.tool
     }
 
@@ -442,16 +543,18 @@ impl ToolCallRecords {
     /// Whether the records of the tool call `key` say, without a dispute and
     /// with one voice, that the main run sent it as a message to `agent`.
     fn sends_to(&self, key: &CallKey, agent: &AgentId) -> bool {
-        let to_agent = |tool: &TiedCall| matches!(tool, TiedCall::SubagentMessage { to: Addressee::Agent(to) } if to == agent);
+        fn to_agent<W>(tool: &TiedCall<W>, agent: &AgentId) -> bool {
+            matches!(tool, TiedCall::SubagentMessage { to: Addressee::Agent(to) } if to == agent)
+        }
         let tie = match self.tie(key) {
             Read::Disputed => return false,
             Read::NotSeen => None,
-            Read::Kept(tie) => Some(tie.run() == &SeenPlace::Main && to_agent(tie.tool())),
+            Read::Kept(tie) => Some(tie.run() == &SeenPlace::Main && to_agent(tie.tool(), agent)),
         };
         let used = match self.transcript_use(key, &SeenPlace::Main) {
             Read::Disputed => return false,
             Read::NotSeen => None,
-            Read::Kept(used) => Some(to_agent(used.tool())),
+            Read::Kept(used) => Some(to_agent(used.tool(), agent)),
         };
         match (tie, used) {
             (None, None) => false,
@@ -566,7 +669,7 @@ mod tests {
         CallKey::new(session("s1"), call(text))
     }
 
-    fn message_to(to: &str) -> TiedCall {
+    fn message_to<W>(to: &str) -> TiedCall<W> {
         TiedCall::SubagentMessage {
             to: Addressee::Agent(agent(to)),
         }
@@ -576,7 +679,7 @@ mod tests {
         ToolCallTie::new(key(id), run, tool, CarriedPrompt::Carried(prompt("p1")))
     }
 
-    fn main_use(id: &str, tool: TiedCall) -> TranscriptToolUse {
+    fn main_use(id: &str, tool: UsedTool) -> TranscriptToolUse {
         TranscriptToolUse::new(
             key(id),
             tool,

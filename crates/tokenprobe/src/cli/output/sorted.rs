@@ -402,9 +402,10 @@ impl SortedEnd {
     /// The end of a document of `entries` entries, read with `unreadable` beside
     /// them: the records of unreadable input, and the files that could not be
     /// read, whose calls are not among the entries. `place_damaged` is the
-    /// prompt files and the stamp files of the whole ledger that could not be
-    /// read (the core's `PlaceFacts::damaged`): the calls of their prompts are
-    /// among the entries. Those of a prompt whose stamp file is one are outside
+    /// files of the whole ledger a place is decided from that could not be
+    /// read (the core's `PlaceFacts::damaged`: the prompt and stamp files, the
+    /// records of tool calls and runs, the work placements and the work marks,
+    /// ADR-112): the calls of their prompts are among the entries. Those of a prompt whose stamp file is one are outside
     /// any work; a prompt file that is one changes only a prompt with no
     /// readable stamp, from `stamp_missing` to `submission_not_seen`.
     pub(crate) fn new(entries: u64, unreadable: Unreadable<'_>, place_damaged: &Damaged) -> Self {
@@ -686,7 +687,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"work_outcome":null,"tokens":"#
             ),
             "{text}"
         );
@@ -698,7 +699,7 @@ mod tests {
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
             r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"#,
             r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
@@ -725,7 +726,7 @@ mod tests {
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
             r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"#,
             r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
-            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"late":null},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
@@ -975,9 +976,17 @@ mod tests {
             }),
             json!({ "part": "groups", "work": "issue-151", "tie": "record", "by": "stamp" })
         );
+        assert_eq!(
+            place(CallWork::In {
+                work: &id,
+                by: PlacedBy::ToolMark,
+            }),
+            json!({ "part": "groups", "work": "issue-151", "tie": "record", "by": "tool_mark" })
+        );
         for (reason, word) in [
             (OutsideWork::StampedNone, "stamped_none"),
             (OutsideWork::SourcesDisagree, "sources_disagree"),
+            (OutsideWork::MarksDisagree, "marks_disagree"),
             (OutsideWork::StampUndecided, "stamp_undecided"),
             (OutsideWork::StampMissing, "stamp_missing"),
             (OutsideWork::SubmissionNotSeen, "submission_not_seen"),

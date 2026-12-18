@@ -3,7 +3,8 @@
 //! the ledger.
 //!
 //! Each record is named by the digest of its key and written by [`write_once`];
-//! all four are kinds of the ledger's format 2, with a kind of disputes each:
+//! all five (the work tool calls of ADR-112 among them, named by the id of the
+//! call alone) are kinds of the ledger's format 2, with a kind of disputes each:
 //! the first write raises the marker of the ledger before the file is made (see
 //! [`FileLedger::raise_format`]). The layout, the rules and an example of each
 //! file are in the module doc of [`super`].
@@ -19,6 +20,9 @@
 //!                          gives ─> the records by key
 //!            <disputes>/v1/ ─> each file read, and checked to be under the name its
 //!                          key and its bytes give ─> the keys disputed
+//! lookup     (tie_of, work_tool_call: one record by its name; ADR-112)
+//!            <disputes>/v1/ walked: one of the name ─> Disputed ; one unreadable ─> Damaged
+//!            <kind>/v1/<hh>/<name>.json  none ─> NotSeen ; read ─> Kept ; else ─> Damaged
 //! ```
 //!
 //! Invariants:
@@ -37,24 +41,26 @@
 //!   of format 1 has none of these directories, and no record.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
+use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::{AdapterId, Gathered, PutOutcome, StoreError};
 use crate::domain::hex::lower_hex;
+use crate::domain::ids::ToolCallId;
 use crate::domain::instruction::{CallInstruction, CallInstructions};
 use crate::domain::link::sighting::CallKey;
 use crate::domain::observation::SeenPlace;
 use crate::domain::tie::{
-    Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse,
+    Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse, WorkToolCall,
 };
-use crate::domain::uncounted::Damaged;
+use crate::domain::uncounted::{Damaged, DamagedFile};
 
 use super::dto::Kind;
 use super::work::slot_under;
-use super::{EntryKind, FileLedger, Level, Linked, io_at, list, tie_dto, write_once};
+use super::{EntryKind, FileLedger, Level, Linked, io_at, list, reason_of, tie_dto, write_once};
 
 /// What the text of the name of a dispute begins with.
 const DISPUTE_PREFIX: &str = "dispute\n";
@@ -103,6 +109,19 @@ fn tool_use_shape() -> Shape<TranscriptToolUse> {
         encode: tie_dto::encode_tool_use,
         decode: tie_dto::decode_tool_use,
         name: |used| tool_use_name(used.key(), &used.run().place()),
+    }
+}
+
+fn work_tool_call_shape() -> Shape<WorkToolCall> {
+    Shape {
+        kind: Kind::WorkToolCalls,
+        kept: "work_tool_calls",
+        disputes: "work_tool_call_disputes",
+        file: "work tool call file",
+        dispute_file: "work tool call dispute file",
+        encode: tie_dto::encode_work_tool_call,
+        decode: tie_dto::decode_work_tool_call,
+        name: |kept| work_tool_call_name(kept.call()),
     }
 }
 
@@ -168,6 +187,22 @@ impl ToolCallStore for FileLedger {
         let (uses, use_disputes) = self.gather(&tool_use_shape(), &mut damaged)?;
         let records = ToolCallRecords::new(ties, tie_disputes, uses, use_disputes);
         Ok(Gathered::new(records, damaged))
+    }
+
+    fn tie_of(&self, key: &CallKey) -> Result<Lookup<ToolCallTie>, StoreError> {
+        self.lookup(&tie_shape(), &tie_name(key))
+    }
+
+    fn put_work_tool_call(
+        &self,
+        call: &WorkToolCall,
+        adapter: &AdapterId,
+    ) -> Result<PutOutcome<WorkToolCall>, StoreError> {
+        self.put_record(&work_tool_call_shape(), call, adapter)
+    }
+
+    fn work_tool_call(&self, call: &ToolCallId) -> Result<Lookup<WorkToolCall>, StoreError> {
+        self.lookup(&work_tool_call_shape(), &work_tool_call_name(call))
     }
 }
 
@@ -276,6 +311,45 @@ impl FileLedger {
         Ok((kept, disputes))
     }
 
+    /// The record named `name`, read by its name alone (ADR-112): disputed when
+    /// a dispute of the name is kept, not seen when no file is under the name,
+    /// damaged when the file under it, or a dispute file, cannot be read. A
+    /// dispute's name is made from its bytes, so the disputes of the kind are
+    /// walked (they are few); one that cannot be read may be of this name, so
+    /// the record is then damaged rather than taken.
+    fn lookup<T>(&self, shape: &Shape<T>, name: &str) -> Result<Lookup<T>, StoreError> {
+        for directory in list(&self.kind_root(shape.disputes), Level::Directories)? {
+            for entry in list(&directory.path, Level::Files)? {
+                if entry.kind != EntryKind::Document {
+                    continue;
+                }
+                match self.read_dispute(shape, &entry.path) {
+                    Ok(value) if (shape.name)(&value) == name => return Ok(Lookup::Disputed),
+                    Ok(_) => {}
+                    Err(error) => {
+                        return Ok(Lookup::Damaged(DamagedFile::new(
+                            self.relative(&entry.path),
+                            reason_of(error),
+                        )));
+                    }
+                }
+            }
+        }
+        let slot = slot_under(&self.kind_root(shape.kept), name);
+        match fs::symlink_metadata(&slot.file) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Lookup::NotSeen),
+            Err(error) => return Err(io_at("reading a record file", &slot.file)(error)),
+            Ok(_) => {}
+        }
+        Ok(match self.read_record(shape, &slot.file) {
+            Ok(value) => Lookup::Kept(value),
+            Err(error) => Lookup::Damaged(DamagedFile::new(
+                self.relative(&slot.file),
+                reason_of(error),
+            )),
+        })
+    }
+
     /// Reads the record file at `path` and checks that it is under the name its
     /// key gives.
     fn read_record<T>(&self, shape: &Shape<T>, path: &Path) -> Result<T, StoreError> {
@@ -324,6 +398,13 @@ fn tie_name(key: &CallKey) -> String {
         key.session().as_str(),
         key.call().as_str()
     ))
+}
+
+/// The name of the work tool call of the id `call`: the text `work_tool_call`
+/// and the id of the call, one to a line (ADR-112). The session is not in it:
+/// the server that reads it knows the id alone.
+fn work_tool_call_name(call: &ToolCallId) -> String {
+    digest_of(&format!("work_tool_call\n{}", call.as_str()))
 }
 
 /// The name of the tool use of the tool call `key` in the file of `run`: the
@@ -383,6 +464,10 @@ mod tests {
             "one tool call in two runs' files is two records"
         );
         assert_ne!(tie_name(&key()), tool_use_name(&key(), &SeenPlace::Main));
+        assert_eq!(
+            work_tool_call_name(key().call()),
+            digest_of("work_tool_call\ntoolu_01")
+        );
     }
 
     #[test]
@@ -406,12 +491,14 @@ mod tests {
             Kind::RunStartDisputes,
             Kind::CallInstructions,
             Kind::CallInstructionDisputes,
+            Kind::WorkToolCalls,
+            Kind::WorkToolCallDisputes,
         ];
         for kind in added {
             assert_eq!(kind.format(), 2, "{kind:?}");
             assert!(Kind::ALL.contains(&kind), "{kind:?}");
         }
-        assert_eq!(Kind::ALL.len(), 22);
+        assert_eq!(Kind::ALL.len(), 24);
         assert_eq!(super::super::dto::KNOWN, 2);
     }
 }

@@ -24,6 +24,10 @@
 //!     Bash         cwd, needed and not empty ────────────────> BeforeTool::Bash
 //!     Agent        nothing more ─────────────────────────────> BeforeTool::SubagentStart
 //!     SendMessage  tool_input.to, as prompt_id is read ──────> BeforeTool::SubagentMessage
+//!     mcp__tokenprobe__work_start|continue|stop  (ADR-112)
+//!                  cwd, when it is a text that is not empty ─> BeforeTool::WorkMark { dir }
+//!     mcp__tokenprobe__work_say  nothing more ───────────────> BeforeTool::WorkSay
+//!                  (no member of tool_input is read for tokenprobe's tools)
 //!   PostToolUse   tool_response an object ──> short hashes ──> After(Succeeded)
 //!                 tool_response a text ───────────────────────> After(Failed)
 //!   PostToolUseFailure ──────────────────────────────────────> After(Failed)
@@ -57,7 +61,8 @@
 //!   both take them from there, and the settings take from there which event has
 //!   a matcher.
 //! - Of `tool_input`, only `to` is read, and only of `SendMessage`: the command
-//!   of a Bash call and the prompt of a subagent are never read.
+//!   of a Bash call, the prompt of a subagent and the arguments of tokenprobe's
+//!   tools are never read.
 //! - The text of a prompt is never read: the structure has no member for `prompt`,
 //!   and a prompt submitted is read for its two ids only (ADR-101).
 //! - The name of a member is written once, as the field of its structure
@@ -495,6 +500,19 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
             Tied::SubagentMessage => BeforeTool::SubagentMessage {
                 to: addressee(bytes),
             },
+            // The directory finds the worktree the mark's tie keeps, as for a
+            // prompt submitted, and is not needed: one that is missing, empty or
+            // not a text is none, which the tie keeps as unreadable. No member
+            // of `tool_input` is read (ADR-112).
+            Tied::WorkMark(tool) => BeforeTool::WorkMark {
+                tool,
+                dir: match cwd {
+                    Member::Is(dir) if !dir.is_empty() => Some(WorkingDir::new(PathBuf::from(dir))),
+                    Member::Is(_) | Member::Missing | Member::Wrong => None,
+                },
+            },
+            // Neither the directory nor `tool_input` is read (ADR-112).
+            Tied::WorkSay => BeforeTool::WorkSay,
         };
         return Ok(HookRead::Before(BeforeInput::new(
             session,
@@ -691,6 +709,7 @@ mod tests {
     use super::*;
     use crate::app::ports::UnreadableInput;
     use crate::domain::commit::ShortHash;
+    use crate::domain::tie::MarkTool;
 
     /// A value that must be found in no reason.
     const MARKER: &str = "marker-secret-7f3a";
@@ -961,6 +980,94 @@ mod tests {
         // What the read holds has no word of the input.
         let held = format!("{:?}", read_value(&tool_input("SendMessage")));
         assert!(!held.contains(MARKER), "{held}");
+    }
+
+    // ---- tokenprobe's tools (ADR-112) ----
+
+    fn before_tool(prompt: CarriedPrompt, tool: BeforeTool) -> HookRead {
+        HookRead::Before(BeforeInput::new(
+            session(),
+            call(),
+            BeforeRun::Seen(SeenPlace::Main),
+            prompt,
+            tool,
+        ))
+    }
+
+    #[test]
+    fn the_hook_before_a_marking_tool_reads_the_directory_and_nothing_of_its_input() {
+        for (name, tool) in [
+            ("mcp__tokenprobe__work_start", MarkTool::Start),
+            ("mcp__tokenprobe__work_continue", MarkTool::Continue),
+            ("mcp__tokenprobe__work_stop", MarkTool::Stop),
+        ] {
+            let mut value = tool_input(name);
+            value["prompt_id"] = json!("p-1");
+            assert_eq!(
+                read_value(&value),
+                before_tool(
+                    CarriedPrompt::Carried(prompt()),
+                    BeforeTool::WorkMark {
+                        tool,
+                        dir: Some(dir())
+                    }
+                ),
+                "{name}"
+            );
+            // A directory that is missing, empty or not a text is none: the tie
+            // keeps the worktree as unreadable, and the input is read.
+            for wrong in [Value::Null, json!(""), json!(7)] {
+                value["cwd"] = wrong.clone();
+                assert_eq!(
+                    read_value(&value),
+                    before_tool(
+                        CarriedPrompt::Carried(prompt()),
+                        BeforeTool::WorkMark { tool, dir: None }
+                    ),
+                    "{name} {wrong}"
+                );
+            }
+            value.as_object_mut().expect("an object").remove("cwd");
+            assert_eq!(
+                read_value(&value),
+                before_tool(
+                    CarriedPrompt::Carried(prompt()),
+                    BeforeTool::WorkMark { tool, dir: None }
+                ),
+                "{name}"
+            );
+            // What the read holds has no word of the tool's input.
+            let held = format!("{:?}", read_value(&tool_input(name)));
+            assert!(!held.contains(MARKER), "{held}");
+        }
+    }
+
+    #[test]
+    fn the_hook_before_work_say_reads_neither_the_directory_nor_its_input() {
+        let value = tool_input("mcp__tokenprobe__work_say");
+        assert_eq!(
+            read_value(&value),
+            before_tool(CarriedPrompt::NotCarried, BeforeTool::WorkSay)
+        );
+        let held = format!("{:?}", read_value(&value));
+        assert!(!held.contains(MARKER), "{held}");
+        assert!(!held.contains("\"/work\""), "no directory is held: {held}");
+    }
+
+    #[test]
+    fn work_status_and_the_tools_of_other_servers_are_not_taken() {
+        for name in [
+            "mcp__tokenprobe__work_status",
+            "mcp__other__work_start",
+            "mcp__tokenprobe__work_place",
+        ] {
+            assert_eq!(read_value(&tool_input(name)), HookRead::NotTaken, "{name}");
+        }
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            let mut value = input(event);
+            value["tool_name"] = json!("mcp__tokenprobe__work_start");
+            assert_eq!(read_value(&value), HookRead::NotTaken, "{event}");
+        }
     }
 
     #[test]
@@ -1663,7 +1770,9 @@ mod tests {
         }]);
         // Before a call, every tool whose calls are tied.
         let before_entry = json!([{
-            "matcher": "Bash|Agent|SendMessage",
+            "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|\
+                        mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|\
+                        mcp__tokenprobe__work_say",
             "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
         }]);
         // The event of a prompt is of no tool: its entry has no matcher.
@@ -1699,8 +1808,12 @@ mod tests {
         }
         assert_eq!(text.matches("\"matcher\":\"Bash\"").count(), 2);
         assert_eq!(
-            text.matches("\"matcher\":\"Bash|Agent|SendMessage\"")
-                .count(),
+            text.matches(
+                "\"matcher\":\"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|\
+                 mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|\
+                 mcp__tokenprobe__work_say\""
+            )
+            .count(),
             1
         );
     }

@@ -232,14 +232,17 @@ mod tests {
         for outcome in [
             HookOutcome::Before {
                 tie: TieOutcome::Stored,
+                work_tool: None,
                 mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
             },
             HookOutcome::Before {
                 tie: TieOutcome::NoCallId,
+                work_tool: None,
                 mark: Some(MarkOutcome::NoCallId),
             },
             HookOutcome::Before {
                 tie: TieOutcome::Disputed,
+                work_tool: None,
                 mark: None,
             },
             HookOutcome::Submitted {

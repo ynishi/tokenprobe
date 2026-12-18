@@ -22,6 +22,9 @@ pub(crate) const PROGRAM: &str = env!("CARGO_BIN_NAME");
 /// The name of the command that takes in a hook's input.
 pub(crate) const HOOK: &str = "hook";
 
+/// The name of the command that serves tokenprobe's tools to an agent.
+pub(crate) const MCP: &str = "mcp";
+
 /// Reads the session records of coding agents into a ledger of what they
 /// spent, and reports what the ledger holds. Nothing is sent anywhere, but
 /// to GitHub by `outcomes --github` and `measure --github`.
@@ -254,8 +257,10 @@ pub(crate) enum Command {
     /// prompt, when it is submitted, with the work open in its scopes, and a
     /// call is in the work its prompt was stamped with. A mark reaches the
     /// prompts submitted after it; a prompt already submitted keeps its stamp.
-    /// The variable TOKENPROBE_WORK in the agent's environment names work as
-    /// well. The ledger must exist; import creates it.
+    /// An agent that marks work through the tools of `mcp` also puts the prompt
+    /// it is working in in that work, as a whole. The variable TOKENPROBE_WORK
+    /// in the agent's environment names work as well. The ledger must exist;
+    /// import creates it.
     Work {
         #[command(subcommand)]
         action: WorkAction,
@@ -357,6 +362,17 @@ pub(crate) enum Command {
     /// settings that make Claude Code run it.
     #[command(name = HOOK)]
     Hook,
+    /// Serve the tools an agent marks work with, over the Model Context
+    /// Protocol on standard input and output: work_start, work_continue,
+    /// work_stop, work_status and work_say. A mark made through them puts the
+    /// prompt the agent is working in in the work, as a whole, besides the
+    /// prompts submitted after it. It needs the hook of `setup --print`, which
+    /// keeps the record of each call of the tools, and the server registered
+    /// under the name `tokenprobe`. It writes only messages of the protocol on
+    /// standard output and runs until standard input ends. The ledger must
+    /// exist; import creates it.
+    #[command(name = MCP)]
+    Mcp,
     /// Show what to set so that Claude Code sends its events to `listen`, and
     /// the hooks for `hook`. It changes nothing: setting it is up to you.
     Setup {

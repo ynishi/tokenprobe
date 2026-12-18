@@ -58,6 +58,10 @@
 //!   work_declarations/v1/<hh>/<name>.json        one declaration of a piece of work, written once
 //!   work_statements/v1/<work>/<key>.json         one statement that a piece of work is done
 //!                                                or dropped, written once
+//!   work_tool_calls/v1/<hh>/<name>.json          the session of a call of tokenprobe's tools,
+//!                                                named by the id of the call alone (ADR-112)
+//!   work_tool_call_disputes/v1/<hh>/<dispute>.json
+//!                                                a later one of the id that is not equal
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -649,7 +653,13 @@
 //!   its top directory, which the adapter of the repository makes: no path is
 //!   kept. Neither file holds the text of a prompt.
 //! - What may be absent is a form of its own and never `null`: `"first"`,
-//!   `"no_label"`, `"no_session"`, `"no_work"`.
+//!   `"no_label"`, `"no_session"`, `"no_work"`. The one exception is the member
+//!   `tool_call` of a work mark (ADR-112):
+//!   `{"call":"<tool call id>","run":"main" | {"agent":"<id>"}}` for one of
+//!   tokenprobe's tools, whose `made_in` is then the session of the call (a
+//!   file whose two disagree is damaged). A mark a command made is written
+//!   without the member, byte for byte as before it was added, and a file
+//!   without it is a command's.
 //!
 //! A mark that starts the work `issue-12`, labelled `fix`, in a worktree, and
 //! the stamp of a prompt that two sources put in it:
@@ -680,8 +690,15 @@
 //!   `main` or `agent` and the agent id of the file's run, so one tool call in
 //!   two runs' files is two records. A run start: `run start`, the session id
 //!   and the agent id. A call instruction: `call instruction`, the session id,
-//!   the agent id and the request id of the call. An id has no line break, so a
-//!   text cannot be read two ways. The adapter is not in it.
+//!   the agent id and the request id of the call. A work tool call (ADR-112),
+//!   the session of a call of tokenprobe's tools kept under the id of the call
+//!   alone, in `work_tool_calls/v1` with its disputes in
+//!   `work_tool_call_disputes/v1`: `work_tool_call` and the tool call id. An id
+//!   has no line break, so a text cannot be read two ways. The adapter is not in
+//!   it. A tie and a work tool call are also looked for by their name alone
+//!   (the server of tokenprobe's tools reads one of each): the disputes of the
+//!   kind are walked for one of the name, and one that cannot be read makes the
+//!   look damaged.
 //! - A second record of a name that is equal to the one kept (by the value, not
 //!   by its bytes: the adapter is not compared) is the one kept. One that is not
 //!   equal is a dispute: it is kept whole, in the shape of the record, under
@@ -705,9 +722,16 @@
 //!              "run"         {"kind":"main"} | {"kind":"agent","id":"…"}
 //!              "tool"        "bash" | "subagent_start"
 //!                            | {"subagent_message":{"to":<addressee>}}
+//!                            | {"work_mark":{"tool":<mark tool>,"worktree":<worktree>}}
+//!                            | "work_say"
 //!              "prompt"      {"carried":"…"} | "not_carried" | "unreadable"
 //!              <addressee>   {"agent":"…"} | "not_carried" | "unreadable"
-//! tool use     "v", "adapter", "session_id", "tool_use_id", "tool",
+//!              <mark tool>   "start" | "continue" | "stop"
+//!              <worktree>    {"in":"<64 hex>"} | "not_in_worktree" | "unreadable"
+//! work tool call  "v", "adapter", "call", "session"
+//! tool use     "v", "adapter", "session_id", "tool_use_id",
+//!              "tool"        as a tie's, but a marking tool's "worktree" is
+//!                            "not_carried" and nothing else
 //!              "run"         {"kind":"main","prompt":<prompt>}
 //!                            | {"kind":"agent","id":"…","answers":<answers>}
 //! run start    "v", "adapter", "session_id", "agent_id",
@@ -818,6 +842,11 @@
 //!              "after"       "<the key of the statement it follows>" | null
 //!              "made_at"     <i64>, when it was received
 //!              "made_in"     "<session id>" | null
+//!              "tool_call"   {"call":"<tool call id>","run":"main" | {"agent":"<id>"}}
+//!                            (ADR-112; only in a statement of tokenprobe's tool,
+//!                            whose "made_in" is the session of the call. A
+//!                            command's statement is written without it, and a
+//!                            file without it is a command's)
 //! ```
 //!
 //! A placement of a prompt, received from a reader that estimated it, which

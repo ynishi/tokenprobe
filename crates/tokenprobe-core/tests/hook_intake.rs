@@ -432,6 +432,7 @@ fn an_agent_id_that_is_not_an_id_before_a_bash_call_keeps_the_mark_and_no_tie() 
             before,
             HookOutcome::Before {
                 tie: TieOutcome::RunUnreadable,
+                work_tool: None,
                 mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
             }
         ),

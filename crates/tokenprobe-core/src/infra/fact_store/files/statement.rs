@@ -40,7 +40,10 @@
 //!   and the walk goes on (ADR-85); a temporary file is skipped. A ledger of
 //!   format 1 has no directory of statements, and no statement.
 //! - Every member is written; one that may be absent is `null` when it is, and
-//!   a file that leaves it out is refused, so nothing is filled in. A time is
+//!   a file that leaves it out is refused, so nothing is filled in. The one
+//!   exception is `tool_call` (ADR-112): only a tool's statement writes it,
+//!   and a file without it is a command's, as every file before it was. A
+//!   command's statement is written without it, byte for byte as before. A time is
 //!   data: it is neither the name of the file nor compared. No file holds a
 //!   path: ids and words only.
 
@@ -64,6 +67,7 @@ use super::dto::{
     AdapterDto, Kind, VERSION, adapter_from_dto, adapter_to_dto, parse, serialize, text_id,
     unreadable,
 };
+use super::work_dto::{ToolCallDto, made_by_from_dto, tool_call_to_dto};
 use super::{
     DOCUMENT_SUFFIX, EntryKind, FileLedger, Level, Linked, Slot, io_at, list, reason_of, write_once,
 };
@@ -239,9 +243,15 @@ struct StatementFileDto {
     after: Option<String>,
     /// When it was received, in nanoseconds since the Unix epoch.
     made_at: i64,
-    /// The session the command ran in, or `null`.
+    /// The session the command ran in, or `null`; for a tool, the session of
+    /// its call.
     #[serde(deserialize_with = "present_or_null")]
     made_in: Option<String>,
+    /// The tool call that made the statement (ADR-112). A command's statement
+    /// is written without the member, so its bytes are as before ADR-112, and
+    /// a file without it is a command's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call: Option<ToolCallDto>,
 }
 
 /// The bytes of the file that holds `statement`, received by `adapter`.
@@ -256,6 +266,7 @@ fn encode_statement(statement: &WorkStatement, adapter: &AdapterId) -> Result<Ve
         made_in: statement
             .made_in()
             .map(|session| session.as_str().to_owned()),
+        tool_call: tool_call_to_dto(statement.by()),
     };
     serialize(&dto, "serializing a work statement file")
 }
@@ -280,12 +291,13 @@ fn statement_from_dto(dto: StatementFileDto) -> Result<WorkStatement, String> {
         .made_in
         .map(|text| text_id::<SessionId>(&text, "the session the statement was made in"))
         .transpose()?;
+    let by = made_by_from_dto(made_in, dto.tool_call)?;
     Ok(WorkStatement::new(
         text_id::<WorkId>(&dto.work, "the work id")?,
         stated_from_dto(dto.says),
         after,
         Timestamp::from_unix_nanos(dto.made_at),
-        made_in,
+        by,
     ))
 }
 
@@ -294,8 +306,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::domain::ids::{AgentId, ToolCallId};
+    use crate::domain::link::sighting::CallKey;
+    use crate::domain::observation::SeenPlace;
     use crate::domain::placement::ChainBreakage;
-    use crate::domain::work::{StatementsOf, WorkStatements};
+    use crate::domain::work::{MadeBy, StatementsOf, WorkStatements};
 
     /// A ledger in a directory of its own, opened to write, and removed when
     /// the test ends.
@@ -337,7 +352,9 @@ mod tests {
             says,
             after,
             Timestamp::from_unix_nanos(1_700_000_000_000_000_000),
-            Some(SessionId::try_from("sess_01").expect("valid")),
+            MadeBy::Command {
+                made_in: Some(SessionId::try_from("sess_01").expect("valid")),
+            },
         )
     }
 
@@ -387,10 +404,46 @@ mod tests {
             WorkStated::Dropped,
             Some(StatementKey::from_sha256(&[0xab; 32])),
             Timestamp::from_unix_nanos(2),
-            None,
+            MadeBy::Command { made_in: None },
         );
         let bytes = encode_statement(&next, &adapter()).expect("encoded");
         assert_eq!(decode_statement(&bytes, "here").expect("read"), next);
+
+        // A file written before the member was added is a command's.
+        let before = r#"{"v":1,"adapter":{"name":"tokenprobe-work","version":"1.0.0"},"work":"issue-12","says":"done","after":null,"made_at":1700000000000000000,"made_in":"sess_01"}"#;
+        assert_eq!(
+            decode_statement(before.as_bytes(), "here").expect("read"),
+            first
+        );
+
+        let by_tool = WorkStatement::new(
+            work("issue-12"),
+            WorkStated::Done,
+            None,
+            Timestamp::from_unix_nanos(3),
+            MadeBy::Tool {
+                call: CallKey::new(
+                    SessionId::try_from("sess_01").expect("valid"),
+                    ToolCallId::try_from("toolu_01").expect("valid"),
+                ),
+                run: SeenPlace::Agent(AgentId::try_from("agent_01").expect("valid")),
+            },
+        );
+        let bytes = encode_statement(&by_tool, &adapter()).expect("encoded");
+        let text = String::from_utf8(bytes.clone()).expect("text");
+        assert!(
+            text.ends_with(
+                r#""made_in":"sess_01","tool_call":{"call":"toolu_01","run":{"agent":"agent_01"}}}"#
+            ),
+            "{text}"
+        );
+        assert_eq!(decode_statement(&bytes, "here").expect("read"), by_tool);
+        // A tool call with no session it was made in is refused.
+        let no_session = text.replace(r#""made_in":"sess_01""#, r#""made_in":null"#);
+        assert!(matches!(
+            decode_statement(no_session.as_bytes(), "here"),
+            Err(StoreError::Unreadable { .. })
+        ));
     }
 
     #[test]

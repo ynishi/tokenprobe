@@ -153,8 +153,9 @@ pub(super) fn run_outcomes(
 
 /// Writes the end line, which counts the `entries` written and says what could
 /// not be read, flushes `out`, and gives the notice of the damaged files and
-/// that of the prompt and stamp files that could not be read
-/// (`place_damaged`).
+/// that of the files a place is decided from that could not be read
+/// (`place_damaged`: the prompt, stamp, record, placement and work mark
+/// files).
 fn finish(
     out: &mut dyn Write,
     entries: usize,

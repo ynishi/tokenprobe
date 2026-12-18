@@ -499,13 +499,29 @@
 //! never used for its place: it is the last prompt of the main session when the
 //! line was written, not the one that instructed the run. No time is compared,
 //! so a call is never put in a piece of work because of when it happened, and a
-//! mark never reaches a prompt submitted before it. The route of each call is on
-//! its line (`placed`, see `export`).
+//! mark of the `work` command never reaches a prompt submitted before it. The
+//! route of each call is on its line (`placed`, see `export`).
+//!
+//! A mark an agent makes through the tools of `tokenprobe mcp` (see below;
+//! ADR-112) is also tied to the prompt it is working in, by the id of its tool
+//! call: the hook keeps the record of that tool call, and the mark reaches, as
+//! a whole, the prompt the tool call's route reaches, the same route a call
+//! takes. Every call of that prompt is in the work, those made before the mark
+//! and those of the subagents the prompt started included, by `tool_mark`;
+//! a stop names no work. The prompt's place without placements is decided once
+//! from its stamp and the marks of tools that reach it: one piece of work
+//! named, the prompt is in it (`stamp` when the stamp alone named it,
+//! `tool_mark` otherwise); different work named, it is in none, for
+//! `marks_disagree`, or `sources_disagree` when the stamp itself disagrees; a
+//! stamp that did not decide, or none, keeps its reason, and the work the marks
+//! named is held back (`findings.held_back`), since a source that was not read
+//! may have named other work. The stamp is never changed.
 //!
 //! A prompt or a call can also be put in a piece of work afterwards, or in
 //! none, by a work placement (`work place`, see below; ADR-110). The place of a
 //! call is the last placement of the call, else the last placement of the
-//! prompt its route reached, else that prompt's stamp; the stamp and the route
+//! prompt its route reached, else that prompt's place by its stamp and the
+//! marks of tools that reach it; the stamp, the marks and the route
 //! are not changed, and the line writes the place without placements beside
 //! the one that holds (`placed.late.base`). A placement made by comparing times
 //! has the basis `estimate`, and is never added into one figure with the
@@ -522,17 +538,18 @@
 //! damaged files a place or a piece of work is read from: 0, of the whole ledger
 //! by work: 1 piece of work with calls
 //! work issue-12 "fix"  prompts: 1  sessions: 1  first call: 2026-12-02T04:00:01Z
-//!   by record (stamp, stated, test): calls: 2
+//!   by record (stamp, tool_mark, stated, test): calls: 2
 //!     tokens input: 11
 //!     …
 //!     stamp: calls: 2
+//!     tool_mark: calls: 0
 //!     stated: calls: 0
 //!     test: calls: 0
 //!   by estimate, never added to the record: calls: 0
 //!     tokens input: 0
 //!     …
-//! outside any work: calls by reason: stamped_none 2, sources_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
-//!   prompts by reason: stamped_none 1, sources_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
+//! outside any work: calls by reason: stamped_none 2, sources_disagree 0, marks_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
+//!   prompts by reason: stamped_none 1, sources_disagree 0, marks_disagree 0, stamp_undecided 0, stamp_missing 0, submission_not_seen 0
 //!   calls of a subagent's run whose route reached no prompt, by reason: run_start_not_seen 1, run_start_not_carried 0, …, instruction_opening_not_unique 0
 //!   runs by reason: run_start_not_seen 1, run_start_not_carried 0, …, instruction_opening_not_unique 0
 //!   placed in no work by a work placement, by basis: calls: estimate 0, stated 0, test 0; prompts: estimate 0, stated 0, test 0; runs: estimate 0, stated 0, test 0
@@ -543,6 +560,8 @@
 //!   calls: 2
 //!   …
 //! prompts whose sources disagree: 0
+//! prompts whose stamp did not decide, with work a tool's mark named held back: 0
+//! marks of tokenprobe's tools whose tool call reached no prompt, of the whole ledger, by reason: run_start_not_seen 0, …, instruction_opening_not_unique 0
 //! work open now, of the whole ledger: 0
 //! work started or declared with no call in range: 0
 //! ```
@@ -552,13 +571,15 @@
 //!
 //! | member | meaning |
 //! |--------|---------|
-//! | `work.groups` | each piece of work that has a call in the range, ordered by `first_call_at` (one with no time last), then by `work`. An entry has `work` (the id), `label` (`null` when no start and no declaration gave one), `open` (whether a scope has it open now), `prompts` (how many prompts the routes of its calls in the range reached: a subagent's call counts the prompt its route reached, not the one it carries, and a call whose route reached no prompt, placed by a placement of the call, adds none), `sessions` (their session ids: a piece of work may span sessions), `first_call_at`, and its calls and figures in two ties that are never added into one figure (REQ-4, REQ-11; ADR-110): `record`, the calls the stamp and the route put in it, or a placement of basis `stated` or `test`, with `calls`, its figures, its `findings`, and `by`, the same for each of `stamp`, `stated` and `test`, which add up to `record`; and `estimate`, the calls a placement of basis `estimate` put in it, with `calls`, its figures and its `findings`. Both are always written, a tie with no call included. There is no member that adds the two: a reader that adds them knows the sum holds an estimate. A placement of basis `test` is summed in `record`, and is read apart in `record.by.test`. A prompt part of whose calls are placed in another piece of work, or outside, is among the `prompts` of each part it has a call in, so the prompts of groups are not added up, across groups or with `outside`; the calls and figures are |
-//! | `work.outside` | the calls outside any piece of work, with one set of figures for all of them. `reasons` counts the calls whose route reached a prompt that is in no piece of work, and `prompts` those prompts, each with a member for every reason, `0` included: `stamped_none` (the stamp found no work open and no variable), `sources_disagree` (the sources named different work: the prompt is in none, and no source is ranked above another), `stamp_undecided` (the hook took the prompt and could not read the work marks, the worktree or the variable), `stamp_missing` (the submission was kept and no readable stamp names the prompt) and `submission_not_seen` (no hook ran for the prompt, or what it wrote cannot be read: not seen is not saying that it had no work). `run_reasons` counts the calls of a subagent's run whose route reached no prompt, and `runs` their runs (a session and an agent id), each with a member for every reason of the route, `0` included (ADR-109): at the start of a run, `run_start_not_seen` (no start of the run was read: its transcript was not imported, or a nested run's parent was not), `run_start_not_carried` (the run's metadata names no tool call), `run_start_disputed` (starts that differ were read), `run_start_loops` (the starts lead back to a run already passed); at a tool call, `tool_call_not_seen` (no record of the tool call), `tie_disputed` and `tool_use_disputed` (records of it that differ), `tool_call_run_disagrees` (a record of it names another run), `tool_call_prompt_not_carried` and `tool_call_prompt_unreadable` (its records name no prompt, or one that is not an id), `tool_call_prompts_disagree` (its two records name different prompts, and neither is chosen); at an instruction, `instruction_not_seen` (the run's start was read and the call's instruction was not), `instruction_disputed`, `instruction_prompt_not_carried` (a later instruction of the main run whose line carries no prompt id), `instruction_not_confirmed` (no tool call of the main run made in that prompt sent a message to the run), `instruction_from_run` (a message from another subagent: the run that sent it is on the line), `instruction_not_reached` (the parent links end before an instruction: at a compact summary, a line with no parent, a parent not in the file, an origin of a kind not known, or an origin of an instruction's kind on a line not of its shape) and `instruction_opening_not_unique` (the file holds more than one line of the shape of the run's opening instruction, and none is chosen). `placed_none` counts the calls a work placement put in no piece of work, per basis (`estimate`, `stated`, `test`), and `placement_broken` the calls whose place the work placements of a subject would decide and that are not one chain, per kind of subject (`prompt`, `call`): the placements branch, one follows a placement that is not there, or a file under the subject's name cannot be read (ADR-110). Each has `calls`, `prompts`, the prompts the routes of those calls reached, and `runs`, the runs (a session and an agent id, or the main run) of those calls whose route reached no prompt, counted in place of a prompt, every word present, `0` included. The calls of `reasons`, `run_reasons`, `placed_none.calls` and `placement_broken.calls` add up to `calls`; their prompts and runs are not added up, since the calls of one prompt can be in several of them |
+//! | `work.groups` | each piece of work that has a call in the range, ordered by `first_call_at` (one with no time last), then by `work`. An entry has `work` (the id), `label` (`null` when no start and no declaration gave one), `open` (whether a scope has it open now), `prompts` (how many prompts the routes of its calls in the range reached: a subagent's call counts the prompt its route reached, not the one it carries, and a call whose route reached no prompt, placed by a placement of the call, adds none), `sessions` (their session ids: a piece of work may span sessions), `first_call_at`, and its calls and figures in two ties that are never added into one figure (REQ-4, REQ-11; ADR-110): `record`, the calls the stamp and the route, a mark of tokenprobe's tools (ADR-112), or a placement of basis `stated` or `test` put in it, with `calls`, its figures, its `findings`, and `by`, the same for each of `stamp`, `tool_mark`, `stated` and `test`, which add up to `record`; and `estimate`, the calls a placement of basis `estimate` put in it, with `calls`, its figures and its `findings`. Both are always written, a tie with no call included. There is no member that adds the two: a reader that adds them knows the sum holds an estimate. A placement of basis `test` is summed in `record`, and is read apart in `record.by.test`. A prompt part of whose calls are placed in another piece of work, or outside, is among the `prompts` of each part it has a call in, so the prompts of groups are not added up, across groups or with `outside`; the calls and figures are |
+//! | `work.outside` | the calls outside any piece of work, with one set of figures for all of them. `reasons` counts the calls whose route reached a prompt that is in no piece of work, and `prompts` those prompts, each with a member for every reason, `0` included: `stamped_none` (the stamp found no work open and no variable), `sources_disagree` (the sources named different work: the prompt is in none, and no source is ranked above another), `marks_disagree` (the stamp and the marks of tokenprobe's tools that reach the prompt named different work, or the marks did among themselves: the prompt is in none, whole, ADR-112), `stamp_undecided` (the hook took the prompt and could not read the work marks, the worktree or the variable), `stamp_missing` (the submission was kept and no readable stamp names the prompt) and `submission_not_seen` (no hook ran for the prompt, or what it wrote cannot be read: not seen is not saying that it had no work). `run_reasons` counts the calls of a subagent's run whose route reached no prompt, and `runs` their runs (a session and an agent id), each with a member for every reason of the route, `0` included (ADR-109): at the start of a run, `run_start_not_seen` (no start of the run was read: its transcript was not imported, or a nested run's parent was not), `run_start_not_carried` (the run's metadata names no tool call), `run_start_disputed` (starts that differ were read), `run_start_loops` (the starts lead back to a run already passed); at a tool call, `tool_call_not_seen` (no record of the tool call), `tie_disputed` and `tool_use_disputed` (records of it that differ), `tool_call_run_disagrees` (a record of it names another run), `tool_call_prompt_not_carried` and `tool_call_prompt_unreadable` (its records name no prompt, or one that is not an id), `tool_call_prompts_disagree` (its two records name different prompts, and neither is chosen); at an instruction, `instruction_not_seen` (the run's start was read and the call's instruction was not), `instruction_disputed`, `instruction_prompt_not_carried` (a later instruction of the main run whose line carries no prompt id), `instruction_not_confirmed` (no tool call of the main run made in that prompt sent a message to the run), `instruction_from_run` (a message from another subagent: the run that sent it is on the line), `instruction_not_reached` (the parent links end before an instruction: at a compact summary, a line with no parent, a parent not in the file, an origin of a kind not known, or an origin of an instruction's kind on a line not of its shape) and `instruction_opening_not_unique` (the file holds more than one line of the shape of the run's opening instruction, and none is chosen). `placed_none` counts the calls a work placement put in no piece of work, per basis (`estimate`, `stated`, `test`), and `placement_broken` the calls whose place the work placements of a subject would decide and that are not one chain, per kind of subject (`prompt`, `call`): the placements branch, one follows a placement that is not there, or a file under the subject's name cannot be read (ADR-110). Each has `calls`, `prompts`, the prompts the routes of those calls reached, and `runs`, the runs (a session and an agent id, or the main run) of those calls whose route reached no prompt, counted in place of a prompt, every word present, `0` included. The calls of `reasons`, `run_reasons`, `placed_none.calls` and `placement_broken.calls` add up to `calls`; their prompts and runs are not added up, since the calls of one prompt can be in several of them |
 //! | `work.no_prompt` | the calls placed as calls of a main run that carry no prompt id (among those `prompts.outside` counts under `--by prompt`, which counts a subagent's call with no prompt id as well): a call of a main run, or a response of a main run copied into a subagent's file, whose `placed.steps` hold `copied` and whose place is that of the main run's call. Their prompt is not known, so their work is not observed. They are never put in a piece of work by their time or their session. Another call of a subagent's run is never here: its place does not read the prompt id it carries |
-//! | `work.findings.disagreements` | the prompts with a call in the range whose sources named different work: `session`, `prompt`, and `named`, each piece of work with the sources that named it (`variable`, `session_scope`, `worktree_scope`) |
+//! | `work.findings.disagreements` | the prompts a call of the range outside any work reached, whose sources named different work: `session`, `prompt`, `reason` (`sources_disagree` or `marks_disagree`), and `named`, each piece of work with what named it in `from` (`variable`, `session_scope`, `worktree_scope`, and `tool_mark` for a mark of tokenprobe's tools) and, when a mark of a tool named it, the keys of those marks in `marks`. A prompt a work placement put in work, or that no call of the range reached, is not listed, so the list and `outside.prompts` speak of the same prompts |
+//! | `work.findings.held_back` | the prompts a call of the range outside any work reached, whose stamp did not decide (`stamp_undecided`, `stamp_missing`, `submission_not_seen`) while a mark of tokenprobe's tools that reaches them named work: written as `disagreements` are. The prompt keeps the stamp's reason, since a source that was not read may have named other work (ADR-112) |
+//! | `work.findings.tool_marks_unplaced` | the marks of tokenprobe's tools, of the whole ledger, whose tool call's route reached no prompt, counted per reason of the route, every reason present, `0` included (the words of `outside.run_reasons`). A mark is not a call, so the range does not narrow it. A mark made inside a subagent reaches its prompt once the subagent's transcript is imported, and is `tool_call_not_seen` until then |
 //! | `work.findings.open_work` | every scope of the whole ledger that has work open now: `scope` (`kind` `session` or `worktree`, and `id`: the session id, or the 64 characters that name the worktree), `work` and `label` |
 //! | `work.findings.work_without_calls` | the work a start or a work declaration of the whole ledger declared that has no call in the range. It is never a group: work with no call is not work of cost 0 |
-//! | `work.damaged_files` | the files of the whole ledger that could not be read, `count` and `files` of `path` and `reason`: first those a place is decided from, as `place_damaged_files` of an export names them (the prompt files, the stamp files, the files of the records of the route, and the work placement files), then the work mark files, then the work declaration files. A work declaration file that cannot be read leaves its work undeclared: it has no label from it and is not among `work_without_calls`, and a placement into it is refused, until the file is restored; it changes no line's place. A prompt whose stamp is in one is counted under `stamp_missing`, or `submission_not_seen` when its submission cannot be read either; a submission in one changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`, and a prompt whose stamp is read stays where the stamp puts it: when this count is not 0, those two reasons may be a file to restore and not a hook to install. A work mark file that cannot be read leaves every later stamp `stamp_undecided`, and `work` adds no mark, until it is restored or moved out |
+//! | `work.damaged_files` | the files of the whole ledger that could not be read, `count` and `files` of `path` and `reason`: first those a place is decided from, as `place_damaged_files` of an export names them (the prompt files, the stamp files, the files of the records of the route, the work placement files and the work mark files, since whether one of tokenprobe's tools made a mark cannot be read: ADR-112), then the work mark files left out of their scope's chain because they follow one that cannot be read, then the work declaration files. A work declaration file that cannot be read leaves its work undeclared: it has no label from it and is not among `work_without_calls`, and a placement into it is refused, until the file is restored; it changes no line's place. A prompt whose stamp is in one is counted under `stamp_missing`, or `submission_not_seen` when its submission cannot be read either; a submission in one changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`, and a prompt whose stamp is read stays where the stamp puts it: when this count is not 0, those two reasons may be a file to restore and not a hook to install. A work mark file that cannot be read leaves every later stamp `stamp_undecided`, and `work` adds no mark, until it is restored or moved out |
 //!
 //! The two ties of the groups, the calls outside and the calls with no prompt id
 //! add up to the report in every figure, `computed_cost` included: the three
@@ -1408,9 +1429,14 @@
 //!   `setup --print` stamps each prompt, when it is submitted, with the work
 //!   open in the scope of its session and in the scope of its worktree, and with
 //!   the work the variable `TOKENPROBE_WORK` of the agent's environment names.
-//!   A prompt already submitted keeps its stamp: a mark made while a prompt runs
-//!   starts with the next one. Without the hook no prompt is stamped, and every
-//!   call is outside any work, as `submission_not_seen`.
+//!   A prompt already submitted keeps its stamp: a mark this command makes
+//!   while a prompt runs starts with the next one, even when the agent runs it
+//!   through its shell. Without the hook no prompt is stamped, and every call is
+//!   outside any work, as `submission_not_seen`.
+//! - **An agent marks the prompt it is working in through the tools of
+//!   `tokenprobe mcp`** (below; ADR-112), not through this command: a mark a
+//!   tool makes is in the same chain of its scope, and also reaches, as a
+//!   whole, the prompt the tool call was made in.
 //! - When the sources name different work for one prompt (the worktree has one
 //!   open and the session another, say), the prompt is in neither, and
 //!   `report --by work` lists it. No source is ranked above another.
@@ -1422,7 +1448,7 @@
 //!   writes nothing and exits with 2.
 //! - A prompt already submitted, or a call whose route reached no prompt, is
 //!   put in a piece of work afterwards with `work place` (below), never by a
-//!   mark.
+//!   mark of this command.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger work start issue-12 --label fix
@@ -1436,10 +1462,13 @@
 //! With `--json` the output of `start`, `continue` and `stop` is one document,
 //! `WorkOutput` in `src/cli/output/work.rs`: `{"v":1,"ledger":…,"kept":"new" |
 //! "already","conventions":{"time":…},"mark":{"key","scope":{"kind","id"},
-//! "says":"start" | "continue" | "stop","work","label","made_at","made_in"},
-//! "closed","reaches":"prompts_submitted_after"}`. `work` is `null` for a stop,
-//! `label` when the start gave none, `made_in` when the environment named no
-//! session, and `closed` when the mark closed no work. A worktree is written as
+//! "says":"start" | "continue" | "stop","work","label","made_at","made_in",
+//! "tool_call"},"closed","reaches":"prompts_submitted_after"}`. `work` is
+//! `null` for a stop, `label` when the start gave none, `made_in` when the
+//! environment named no session, `tool_call` for a mark of the `work` command
+//! (for a mark of one of `tokenprobe mcp`'s tools it is `{"call","run"}`, the
+//! id of the tool call and `"main"` or `{"agent":<id>}`, and `made_in` is that
+//! call's session), and `closed` when the mark closed no work. A worktree is written as
 //! the 64 characters of the SHA-256 of the path of its top directory; the path
 //! is not kept. `status` writes `WorkStatusOutput`: `{"v":1,"ledger":…,"scope",
 //! "open","last_stopped","stated","marks","open_scopes":[{"scope","work","label"}],
@@ -1605,10 +1634,12 @@
 //! nothing and exits with 2, the message saying why. With `--json` the output
 //! is `WorkSayOutput`: `{"v":1,"ledger":…,"kept":"new" | "already",
 //! "conventions":{"time":…},"statement":{"key","work","says":"done" |
-//! "dropped","after","made_at","made_in"}}`, `after` being the key of the
-//! statement it follows (`null` for the first) and `made_in` the session the
-//! agent's environment named (`null` when it named none); for `already` it is
-//! the last statement, which says the same.
+//! "dropped","after","made_at","made_in","tool_call"}}`, `after` being the key
+//! of the statement it follows (`null` for the first), `made_in` the session
+//! the agent's environment named (`null` when it named none), and `tool_call`
+//! `null`, or, for a statement the tool `work_say` kept, the tool call that
+//! made it, written as a mark's is, with `made_in` its session; for `already`
+//! it is the last statement, which says the same, whoever made it.
 //!
 //! ```text
 //! $ tokenprobe --ledger ledger work say issue-12 done
@@ -1695,8 +1726,8 @@
 //! | `works`, `commits` (end) | how many lines of each kind the document holds |
 //! | `commits_by_place` (end) | `groups`, the commits placed in a piece of work by tie (`record`, `estimate`), and `outside`, those in none by reason; they add up to `commits` |
 //! | `damaged_files` (end) | the files of the calls, the commit sightings and the corrections that could not be read, as in `report` |
-//! | `place_damaged_files` (end) | the files a place is decided from that could not be read, as `place_damaged_files` of an export names them (see `--format json`). The work mark, declaration and statement files are not among them: a declaration and a statement decide no place (ADR-110) |
-//! | `work_damaged_files` (end) | the files a piece of work is read from that could not be read, as `work.damaged_files` of `report --by work` names them: those of `place_damaged_files` first, then the work mark files, the work declaration files and, read here too, the work statement files. A statement file that cannot be read breaks the chain of the work it is filed under (`stated` is `"broken"`) |
+//! | `place_damaged_files` (end) | the files a place is decided from that could not be read, as `place_damaged_files` of an export names them (see `--format json`), the work mark files among them (ADR-112). The work declaration and statement files are not among them: a declaration and a statement decide no place (ADR-110) |
+//! | `work_damaged_files` (end) | the files a piece of work is read from that could not be read, as `work.damaged_files` of `report --by work` names them: those of `place_damaged_files` first, the work mark files that cannot be read among them, then the work mark files left out of their scope's chain after one that cannot be read, the work declaration files and, read here too, the work statement files. A statement file that cannot be read breaks the chain of the work it is filed under (`stated` is `"broken"`) |
 //!
 //! A reader that finds no end line was given a cut document. The command says
 //! on standard error how many files were damaged, when any were; the exit code
@@ -1838,7 +1869,7 @@
 //!  "run":{"kind":"main"},"agent_types":[],
 //!  "prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-12","tie":"record","by":"stamp"},
 //!  "placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,
-//!            "instructed_by":null,"stopped_at":null,"late":null},
+//!            "instructed_by":null,"stopped_at":null,"marks":[],"late":null},
 //!  "model":"example-model-small",
 //!  "occurred_at":{"value":"2026-12-13T10:00:00Z","absent_reason":null},"presence":"both",
 //!  "class":{"kind":"fix","kind_row":1,"share":"direct","share_row":3,"run_kind":"fix"},
@@ -1849,7 +1880,7 @@
 //!  "prompt":{"value":"p2","absent_reason":null},"work":{"part":"groups","work":"issue-12","tie":"record","by":"stamp"},
 //!  "placed":{"steps":[{"step":"start","run":"a1","started_by":"toolu_ex01","started_in":{"kind":"main"}}],
 //!            "end":"tool_call","prompt":"p1","reached_through":"toolu_ex01","prompt_from":"both",
-//!            "instructed_by":null,"stopped_at":null,"late":null},
+//!            "instructed_by":null,"stopped_at":null,"marks":[],"late":null},
 //!  "model":"example-model-other",
 //!  "occurred_at":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only",
 //!  "class":{"kind":"research","kind_row":8,"share":"not_observed","share_row":null,"run_kind":"mixed"},
@@ -1886,7 +1917,7 @@
 //! | `work_outcome` | from `outcomes` only, after `outcome` (ADR-111): `null` under a definition of unit `run`; under the unit `work`, what came of the piece of work the call's place is in, `{"part":<the part of that piece of work>,"tie":<"record" or "estimate">}` (`yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link`, `not_observed`; see "Under the unit `work`" of `outcomes`), or, for a call in no piece of work, `{"part":"outside","reason"}` or `{"part":"no_prompt","reason"}`, with the reason of that place. The place is the one the judgement read, under the definition's `estimates`; the line's `work` is read with every placement acting, so under `excluded` the two can differ (an estimate's placement moves `work` and not `work_outcome`). The lines of a part of work, each `work_outcome.tie` apart, add up to that part of `work.parts` of `outcomes`, and the lines of a reason to its `<scope>` there |
 //! | `entries` (end) | how many lines of calls the document holds, as the core counts the calls |
 //! | `unreadable_records`, `damaged_files` (end) | what could not be read, as in `report`: a reader that finds no end line was given a cut document, and one that finds a damaged file knows the calls it held are not among the lines. The command also says on standard error how many files were damaged, when any were; the exit code is 0 as without them |
-//! | `place_damaged_files` (end) | the files of the whole ledger a place is decided from that could not be read, as in an export (see `--format json`): the prompt files and the stamp files, and the files of the tool call ties, the transcript's tool uses, the run starts, the calls' instructions and the disputes of each of those four (ADR-109), and the work placement files (ADR-110). The calls of their prompts are among the lines; those of a prompt whose stamp file is one are outside any work, a prompt file changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`, a route that needed a record of the other kinds that cannot be read stops with the reason of a record not seen (`tool_call_not_seen`, `run_start_not_seen`, `instruction_not_seen`), and the calls of the subject a work placement file is filed under are outside any work under `placement_broken`. The work declaration files are not among them: a declaration decides no place |
+//! | `place_damaged_files` (end) | the files of the whole ledger a place is decided from that could not be read, as in an export (see `--format json`): the prompt files and the stamp files, and the files of the tool call ties, the transcript's tool uses, the run starts, the calls' instructions and the disputes of each of those four (ADR-109), the work placement files (ADR-110), and the work mark files and the work tool call files with their disputes (ADR-112). The calls of their prompts are among the lines; those of a prompt whose stamp file is one are outside any work, a prompt file changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`, a route that needed a record of the other kinds that cannot be read stops with the reason of a record not seen (`tool_call_not_seen`, `run_start_not_seen`, `instruction_not_seen`), and the calls of the subject a work placement file is filed under are outside any work under `placement_broken`. The work declaration files are not among them: a declaration decides no place |
 //!
 //! The lines hold no path of the ledger or of a repository, and no text of a
 //! prompt or of a message: a prompt is its id, and a piece of work its id, as in
@@ -2018,7 +2049,7 @@
 //!  "occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},
 //!  "prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-12","tie":"record","by":"stamp"},
 //!  "placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,
-//!            "instructed_by":null,"stopped_at":null,"late":null},
+//!            "instructed_by":null,"stopped_at":null,"marks":[],"late":null},
 //!  "presence":"both",
 //!  "tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},
 //!  "cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},
@@ -2061,14 +2092,14 @@
 //! | `request_id`, `session`, `model` | the call's request id, its session and the model it used |
 //! | `run` | the call's run, written as the `run` of an entry of the `runs` of `report`: `kind` `main`, or `agent` with its `id` and its `parent` |
 //! | `occurred_at`, `prompt`, `tokens`, `cache_write_split`, `reported_cost` | a value of the call that may be absent, written as a pair: `value` and `absent_reason`. When the value is there, `absent_reason` is `null`. When it is not, `value` is `null` and `absent_reason` says why (`not_carried`, or `ambiguous_transcript` when several transcript observations disagree and no event chose between them); it is never written as 0 or left out. `occurred_at` is the time, RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), as `conventions.time` of the header says, and the text `classes --sorted` and `outcomes --sorted` write for the same call; the fraction, of up to 9 digits and written only when there is one, holds every nanosecond the ledger has, and a time is read as a moment and not ordered as text, since two times whose fractions differ in length do not sort as their texts do (`…:00Z` sorts after `…:00.5Z`); `tokens` and `cache_write_split` are written as in `report` (`tokens` with its `total`) and `reported_cost` as there, from the provider's report only |
-//! | `work` | the piece of work the call is placed in, or why it is in none (REQ-40, ADR-101, ADR-106, ADR-108, ADR-109, ADR-110): the last work placement of the call, else the last work placement of the prompt its route reached, else the stamp of that prompt; a call of the main run reaches its prompt by its own prompt id, a call of a subagent's run by the instruction it answers, and a response of the main run copied into a subagent's file as the main run's call (see `report --by work`). `part` is the part of `report --by work` the call is summed in, by the name of that part. `groups`, with `work`, the id of the piece of work (the `work` of an entry of `work.groups`), `tie`, the tie of the group the call is summed in (`record` or `estimate`), `by`, what put it there (`stamp`, the stamp and the route, or `placement`), and for a placement its `basis` (`estimate`, summed in `estimate`; `stated` or `test`, summed in `record`): `{"part":"groups","work":"issue-12","tie":"record","by":"stamp"}`, `{"part":"groups","work":"issue-12","tie":"estimate","by":"placement","basis":"estimate"}`; `outside`, with `reason`, why the prompt its route reached is in no piece of work, one of the `reasons` of `work.outside` (`stamped_none`, `sources_disagree`, `stamp_undecided`, `stamp_missing`, `submission_not_seen`), or why the route of a call of a subagent's run reached no prompt, one of its `run_reasons` (`run_start_not_seen`, …, `instruction_opening_not_unique`), or `placed_none` with the `basis` of the placement that put the call in no work, or `placement_broken` with the `subject` (`prompt` or `call`) whose placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (a call of the main run, or a copied response of the main run, whose `placed.steps` hold `copied`), with `reason`, the path that carried no prompt id (`event_carried_none`, `transcript_carried_none`, `event_carried_none_transcript_not_read`, as `report --by prompt` names them): the work of such a call is not observed, and it is never put in a piece of work by its time or its session. The place is decided from the prompt submissions, the prompt stamps, the records of tool calls, the starts of runs, the instructions of calls and the work placements of the whole ledger, whatever `--session` says, and not from the work marks or the work declarations, so marks and declarations that cannot be read do not stop an export, and neither do placements that are not one chain. It is the place `report --by work` sums: for the same ledger and `--session`, the lines of each part, and of each tie of a group, add up to that part, in every figure. A line writes the id of the work and how its place was decided, never its label, its scope or a path; `report --by work` and `work status` write those |
-//! | `placed` | the route the call was placed through (ADR-109), read from the same place as `work`. `steps`, the runs the route went up from the call's own run: `{"step":"start","run","started_by","started_in"}` when the run answered its opening instruction (the tool call that started it and the run that tool call was made in, written as `run.parent` is), or `{"step":"copied","run","starter"}` when the call is a response of the starting run copied into the run's file; empty for a call of the main run. `end`, where the route ended: `own_prompt` (a call placed as a call of the main run, by its prompt id: a call of the main run, or a response of the main run copied into a subagent's file, whose `steps` hold `copied`), `no_prompt` (such a call with none), `tool_call` (the tool call of the main run `reached_through`, whose records named the prompt: `prompt_from` `hook`, `transcript` or `both`), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`: `at` `start`, `tool_call` or `instruction`, and `id`, the agent id of the run or the id of the tool call the route stopped at, or for `instruction_from_run` the agent id of the run that sent the message; the reason is `work.reason`, or `late.base.reason` when a work placement holds). `prompt`, the prompt the route reached; for a subagent's call it may differ from the line's `prompt`, the id the call carried. `late`, the work placements that hold over the place (ADR-110), `null` when none does: `{"subject","method","writer","batch","key","placed_at","base"}` for the placement that holds, `subject` being `call` when the call's own placement holds and `prompt` when the placement of the prompt its route reached does, `placed_at` the time it was received, and `method`, `batch` and `key` `null` when it has none; or `{"subject","broken","base"}` when the placements of that subject are not one chain, `broken` saying how: `branch` (two follow one placement), `unreached` (one follows a placement that is not there) or `unread` (a file under the subject's name cannot be read). `base` is the place without placements, written as `work` is: a call put in a piece of work afterwards still says why it was outside, and one moved from the work of its stamp still says that work. A member that does not apply to the `end` is `null`. From a line you go from the `work` to the `session`, to `placed.prompt`, to the tool call (`placed.reached_through` or `placed.instructed_by`), to the runs of `placed.steps`, to the `run` and its `request_id`, and to its tokens and cost |
+//! | `work` | the piece of work the call is placed in, or why it is in none (REQ-40, ADR-101, ADR-106, ADR-108, ADR-109, ADR-110, ADR-112): the last work placement of the call, else the last work placement of the prompt its route reached, else that prompt's place by its stamp and the marks of tokenprobe's tools that reach it; a call of the main run reaches its prompt by its own prompt id, a call of a subagent's run by the instruction it answers, and a response of the main run copied into a subagent's file as the main run's call (see `report --by work`). `part` is the part of `report --by work` the call is summed in, by the name of that part. `groups`, with `work`, the id of the piece of work (the `work` of an entry of `work.groups`), `tie`, the tie of the group the call is summed in (`record` or `estimate`), `by`, what put it there (`stamp`, the stamp and the route; `tool_mark`, a mark of tokenprobe's tools that reaches the prompt, the stamp naming the same work or none; or `placement`), and for a placement its `basis` (`estimate`, summed in `estimate`; `stated` or `test`, summed in `record`): `{"part":"groups","work":"issue-12","tie":"record","by":"stamp"}`, `{"part":"groups","work":"issue-12","tie":"estimate","by":"placement","basis":"estimate"}`; `outside`, with `reason`, why the prompt its route reached is in no piece of work, one of the `reasons` of `work.outside` (`stamped_none`, `sources_disagree`, `marks_disagree`, `stamp_undecided`, `stamp_missing`, `submission_not_seen`), or why the route of a call of a subagent's run reached no prompt, one of its `run_reasons` (`run_start_not_seen`, …, `instruction_opening_not_unique`), or `placed_none` with the `basis` of the placement that put the call in no work, or `placement_broken` with the `subject` (`prompt` or `call`) whose placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (a call of the main run, or a copied response of the main run, whose `placed.steps` hold `copied`), with `reason`, the path that carried no prompt id (`event_carried_none`, `transcript_carried_none`, `event_carried_none_transcript_not_read`, as `report --by prompt` names them): the work of such a call is not observed, and it is never put in a piece of work by its time or its session. The place is decided from the prompt submissions, the prompt stamps, the records of tool calls, the starts of runs, the instructions of calls, the work placements and the marks of tokenprobe's tools of the whole ledger, each mark file read by itself, whatever `--session` says, and not from whether the work marks make one chain nor from the work declarations, so a chain of marks that is not one and declarations that cannot be read do not stop an export, and neither do placements that are not one chain. It is the place `report --by work` sums: for the same ledger and `--session`, the lines of each part, and of each tie of a group, add up to that part, in every figure. A line writes the id of the work and how its place was decided, never its label, its scope or a path; `report --by work` and `work status` write those |
+//! | `placed` | the route the call was placed through (ADR-109), read from the same place as `work`. `steps`, the runs the route went up from the call's own run: `{"step":"start","run","started_by","started_in"}` when the run answered its opening instruction (the tool call that started it and the run that tool call was made in, written as `run.parent` is), or `{"step":"copied","run","starter"}` when the call is a response of the starting run copied into the run's file; empty for a call of the main run. `end`, where the route ended: `own_prompt` (a call placed as a call of the main run, by its prompt id: a call of the main run, or a response of the main run copied into a subagent's file, whose `steps` hold `copied`), `no_prompt` (such a call with none), `tool_call` (the tool call of the main run `reached_through`, whose records named the prompt: `prompt_from` `hook`, `transcript` or `both`), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`: `at` `start`, `tool_call` or `instruction`, and `id`, the agent id of the run or the id of the tool call the route stopped at, or for `instruction_from_run` the agent id of the run that sent the message; the reason is `work.reason`, or `late.base.reason` when a work placement holds). `prompt`, the prompt the route reached; for a subagent's call it may differ from the line's `prompt`, the id the call carried. `marks`, the marks of tokenprobe's tools that reach that prompt (ADR-112), each `{"call","says","work"}`: the id of the tool call that made it, `start`, `continue` or `stop`, and the work it names (`null` for a stop); `[]` when none does or the route reached no prompt. `late`, the work placements that hold over the place (ADR-110), `null` when none does: `{"subject","method","writer","batch","key","placed_at","base"}` for the placement that holds, `subject` being `call` when the call's own placement holds and `prompt` when the placement of the prompt its route reached does, `placed_at` the time it was received, and `method`, `batch` and `key` `null` when it has none; or `{"subject","broken","base"}` when the placements of that subject are not one chain, `broken` saying how: `branch` (two follow one placement), `unreached` (one follows a placement that is not there) or `unread` (a file under the subject's name cannot be read). `base` is the place without placements, written as `work` is: a call put in a piece of work afterwards still says why it was outside, and one moved from the work of its stamp still says that work. A member that does not apply to the `end` is `null`. From a line you go from the `work` to the `session`, to `placed.prompt`, to the tool call (`placed.reached_through` or `placed.instructed_by`), to the runs of `placed.steps`, to the `run` and its `request_id`, and to its tokens and cost |
 //! | `presence` | which paths observed the call: `event_only`, `transcript_only` or `both` |
 //! | `computed_cost` | what the price table made of the call; see below |
 //! | `marks` | what was found about the call, in the order of the kinds: a list of the same form as the `reasons` of an entry of `reconcile` (each with its `kind` and the values the finding carries, both paths' values included); empty when nothing was found. It is not the `findings` of `report`, which counts calls by kind. A mark marks a value of the call and never removes one. A response written in the records of several sessions is one call, with the mark `copied` and its `direction` and `sessions` (see `reconcile`); a mark that is only a note does not mean the call's values are not sure |
 //! | `calls` (end) | how many lines of calls the document holds, as the core counts the calls |
 //! | `damaged_files` (end) | the files of the ledger that could not be read, as in `report` (see "Damaged files"): the facts they held are not among the calls. It is in the end line, which a reader checks, and `export` also says on standard error how many files were damaged, when any were, for both formats, and the exit code is 0 as without them |
-//! | `place_damaged_files` (end) | the files of the whole ledger a place is decided from that could not be read, whatever `--session` says, `count` and `files` of `path` and `reason`, as `work.damaged_files` of `report --by work` names them without the work mark files and the work declaration files: the prompt files and the stamp files, the files of the tool call ties, the transcript's tool uses, the run starts, the calls' instructions and the disputes of each of those four (ADR-109), and the work placement files (ADR-110). A work placement file is filed under the name of its subject, so the subject whose file cannot be read is known: its placements are not one chain, and the calls it would place are outside any work under `placement_broken`, a prompt the ledger knows only as the end of a route included. A record of those four kinds that cannot be read is not seen, so a route that needed it stops with the reason of a record not seen (`tool_call_not_seen`, `run_start_not_seen`, `instruction_not_seen`). Unlike the files of `damaged_files`, the calls of their prompts are among the lines. A stamp file that cannot be read leaves its prompt with no stamp: the calls of that prompt are outside any work, under `stamp_missing`, or `submission_not_seen` when the prompt's file cannot be read either. A prompt file that cannot be read changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`: a prompt whose stamp is read stays where the stamp puts it, in a piece of work or outside. They are not added to `damaged_files`. `export --format json` says on standard error how many there were, when any were, in a notice of its own; the exit code is 0 as without them |
+//! | `place_damaged_files` (end) | the files of the whole ledger a place is decided from that could not be read, whatever `--session` says, `count` and `files` of `path` and `reason`, as `work.damaged_files` of `report --by work` names them without the work mark files left out of their chain and the work declaration files: the prompt files and the stamp files, the files of the tool call ties, the transcript's tool uses, the run starts, the calls' instructions and the disputes of each of those four (ADR-109), the work placement files (ADR-110), and the work mark files and the work tool call files with their disputes (ADR-112). A work mark file that cannot be read is counted here because whether one of tokenprobe's tools made it cannot be read; the readable marks of tools still place their prompts. A work placement file is filed under the name of its subject, so the subject whose file cannot be read is known: its placements are not one chain, and the calls it would place are outside any work under `placement_broken`, a prompt the ledger knows only as the end of a route included. A record of those four kinds that cannot be read is not seen, so a route that needed it stops with the reason of a record not seen (`tool_call_not_seen`, `run_start_not_seen`, `instruction_not_seen`). Unlike the files of `damaged_files`, the calls of their prompts are among the lines. A stamp file that cannot be read leaves its prompt with no stamp: the calls of that prompt are outside any work, under `stamp_missing`, or `submission_not_seen` when the prompt's file cannot be read either. A prompt file that cannot be read changes only a prompt with no readable stamp, from `stamp_missing` to `submission_not_seen`: a prompt whose stamp is read stays where the stamp puts it, in a piece of work or outside. They are not added to `damaged_files`. `export --format json` says on standard error how many there were, when any were, in a notice of its own; the exit code is 0 as without them |
 //!
 //! `computed_cost` has a `state`, and the members that go with it:
 //!
@@ -2312,6 +2343,20 @@
 //! through it the calls of the subagent it started or instructed, in the prompt it
 //! was made in. Before a Bash call it also keeps a mark of where the journals of
 //! `HEAD` are; before the other two it opens no repository and runs no git.
+//! Before a call of the three tools of `tokenprobe mcp` that mark work
+//! (`mcp__tokenprobe__work_start`, `…work_continue`, `…work_stop`) and of
+//! `mcp__tokenprobe__work_say`, it keeps the tool call's tie in the same way,
+//! with the tool `work_mark`, which names the one of the three called
+//! (`start`, `continue` or `stop`), or `work_say`, and, named by the id of the tool
+//! call alone, the session it was made in (the work tool call), which is how the
+//! server finds the tie (ADR-112). Before the three that mark it asks git once
+//! for the top of the worktree of the working directory, as for a prompt
+//! submitted, and keeps it on the tie as a stamp names it (`in`), or that the
+//! directory is in no worktree, or that it could not be told (no `cwd`, or git
+//! missing or refusing); before `work_say` it opens no repository. It reads no
+//! argument of these tools and keeps no path; a work tool call received again
+//! is the one kept, and a second of the same id that names another session is
+//! a dispute, after which the tools write nothing for that id.
 //! After a Bash call it keeps a commit sighting when the call named a short hash, added an
 //! entry to a journal, or left something that could hide a commit (ADR-75); when a
 //! prompt is submitted (`UserPromptSubmit`) it keeps that prompt's session id and
@@ -2391,6 +2436,81 @@
 //! What `hook` reads of the input and what it keeps is under Security, and the
 //! names of the members and of the events are those of `infra::claude_code`.
 //!
+//! ## `mcp`
+//!
+//! ```text
+//! tokenprobe [--ledger <DIR>] mcp
+//! ```
+//!
+//! A server of the Model Context Protocol over standard input and output that
+//! gives an agent tokenprobe's tools to mark work with (REQ-40, ADR-112). It is
+//! started by the agent, as `setup --print` registers it, and is not a command
+//! for a person. It reads one JSON-RPC message a line, answers each request
+//! with one line on standard output, and writes nothing else there; it runs
+//! until standard input ends. It answers `initialize` (with the version of the
+//! protocol the client asks when it speaks it — 2025-11-25, 2025-06-18,
+//! 2025-03-26 or 2024-11-05 — and 2025-11-25 otherwise), `ping`, `tools/list`
+//! and `tools/call`; a notification and a response the client sends are not
+//! answered, another method is the error `-32601`, a line that is not JSON
+//! `-32700`, and parameters of the wrong form `-32602`, an argument a tool
+//! does not take (one the table below does not name for it) among them. The ledger is opened for each call of a tool, as the
+//! `work` commands open it: it must exist.
+//!
+//! | tool | arguments | what it does |
+//! |------|-----------|--------------|
+//! | `work_start` | `id`, `label` (optional), `scope` (`session`, the default, or `worktree`) | starts work, as `work start` does |
+//! | `work_continue` | `id` (optional), `scope` | continues work, as `work continue` does |
+//! | `work_stop` | `scope` | stops work, as `work stop` does |
+//! | `work_status` | none | the work open now in every scope, with the scope's name; writes nothing |
+//! | `work_say` | `id`, `says` (`done` or `dropped`) | keeps a statement, as `work say` does |
+//!
+//! A mark or a statement a tool makes is tied to its tool call. The server
+//! takes the id of the tool call from the call's `_meta`
+//! (`claudecode/toolUseId`), and nothing else from the agent: the session, the
+//! run and, for `scope` `worktree`, the worktree are those the hook kept
+//! before the call (see `hook`). It reads neither its environment nor its
+//! working directory, so a server that outlives a session, or was started in
+//! another directory, marks the session and the worktree of the call. A mark
+//! of a tool is in its scope's chain like a mark of `work`, so it reaches the
+//! prompts submitted after it; it also puts in its work, as a whole, the prompt
+//! the tool call was made in (by the route of `report --by work`): every call
+//! of that prompt, those before the mark and those of the subagents it
+//! started included. A tool called inside a subagent reaches the prompt of the
+//! main run that instructed the subagent.
+//!
+//! The answer is the text of the `work` command, with the tool call it is tied
+//! to, and for a call of the main run the prompt id its tie carried. What the
+//! tool could not do is a result with `isError` and a sentence that begins
+//! with its word, and writes nothing:
+//!
+//! - `no_tool_call`: the call carried no id of its tool call.
+//! - `work_id`, `work_label`: the id of the work, or the label, is not one
+//!   the `work` commands take.
+//! - `not_tied`: the hook kept no record of the tool call. The hook of
+//!   `setup --print` is not installed, or the server is registered under
+//!   another name than `tokenprobe`, or the hook had not ended when the server
+//!   received the call, or the hook's input named a run whose agent id is not
+//!   an id, for which the hook keeps neither the tie nor the record of the call.
+//! - `call_id_in_sessions`: records of the same id name two sessions.
+//! - `tie_disputed`: the tie of the tool call differs from a second one.
+//! - `tie_unread`: a file that may hold the record of the tool call cannot be
+//!   read: its work tool call or its tie, or a dispute file of their kinds,
+//!   which may be of this call. The sentence names the file, below the
+//!   ledger: restore it, or move it out of the ledger, and call the tool
+//!   again.
+//! - `other_tool`: the tie is of another tool than the one called; a tie of
+//!   `work_start` does not let `work_stop` or `work_continue` write.
+//! - `worktree_not_tied`: `scope` `worktree` was asked and the hook found no
+//!   worktree for the call (`not_in_worktree`, `unreadable`).
+//! - `recorded_at_once`: another writer (another tool call, or a `work`
+//!   command) wrote a mark in the same place first. Call the tool again: the
+//!   new call follows that mark. A tool call whose mark is kept writes none
+//!   again, and is answered `already`.
+//! - What the `work` commands refuse, in their words.
+//!
+//! A statement found that says the same is `already`, whoever wrote it, and the
+//! answer says whether this tool call wrote it and who did.
+//!
 //! ## `setup --print [--port <PORT>]`
 //!
 //! Shows what to set so that Claude Code sends its events to `listen` and runs
@@ -2404,8 +2524,9 @@
 //! does not change the settings of the hooks.
 //!
 //! The settings name four events: the hook before a tool call (`PreToolUse`),
-//! with the matcher `Bash|Agent|SendMessage` (a Bash call, the tool that starts a
-//! subagent and the tool that sends a message to one), the two hooks after a Bash
+//! with a matcher of seven names (a Bash call, the tool that starts a subagent,
+//! the tool that sends a message to one, and the four tools of `tokenprobe mcp`
+//! whose calls it keeps), the two hooks after a Bash
 //! call (`PostToolUse` and `PostToolUseFailure`), each with the matcher `Bash`,
 //! and the hook of a prompt submitted (`UserPromptSubmit`), which is of no tool
 //! and has no matcher. Each has the command `<path> hook` and a timeout of 10 seconds, so that
@@ -2435,12 +2556,12 @@
 //! unset OTEL_LOGS_EXPORTER
 //! unset OTEL_EXPORTER_OTLP_PROTOCOL
 //! unset OTEL_EXPORTER_OTLP_ENDPOINT
-//! # To let `/usr/local/bin/tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent and SendMessage was made in, merge this into a Claude Code settings file: under "hooks", add each event's entry to the list of that event, beside the entries already there.
+//! # To let `/usr/local/bin/tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent, SendMessage and tokenprobe's tools was made in, merge this into a Claude Code settings file: under "hooks", add each event's entry to the list of that event, beside the entries already there.
 //! {
 //!   "hooks": {
 //!     "PreToolUse": [
 //!       {
-//!         "matcher": "Bash|Agent|SendMessage",
+//!         "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
 //!         "hooks": [
 //!           {
 //!             "type": "command",
@@ -2466,6 +2587,18 @@
 //!   }
 //! }
 //! # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under "hooks" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others.
+//! # To let an agent mark work inside the prompt it is working in, register the server of `tokenprobe mcp` under the name `tokenprobe`, as a server of its own and not inside a plugin, so that its tools have the names the hooks above match: merge this into the `.mcp.json` of a project, beside the servers already there, or run the command after it.
+//! {
+//!   "mcpServers": {
+//!     "tokenprobe": {
+//!       "args": [
+//!         "mcp"
+//!       ],
+//!       "command": "/usr/local/bin/tokenprobe"
+//!     }
+//!   }
+//! }
+//! claude mcp add --scope user tokenprobe -- /usr/local/bin/tokenprobe mcp
 //! # For another ledger than the default, make the command `/usr/local/bin/tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
 //! # When you change from an earlier tokenprobe: first replace every tokenprobe that reads the ledger, then these settings, then import the transcripts again.
 //! ```
@@ -2478,9 +2611,22 @@
 //!  "export":["export CLAUDE_CODE_ENABLE_TELEMETRY=1",…],
 //!  "unset":["unset CLAUDE_CODE_ENABLE_TELEMETRY",…],
 //!  "notice":"This command changes nothing: …restore its earlier value instead of using unset.",
-//!  "hook_settings":{"hooks":{"PreToolUse":[{"matcher":"Bash|Agent|SendMessage","hooks":[{"type":"command","command":"/usr/local/bin/tokenprobe hook","timeout":10}]}],…}},
-//!  "remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others."}
+//!  "hook_settings":{"hooks":{"PreToolUse":[{"matcher":"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|…|mcp__tokenprobe__work_say","hooks":[{"type":"command","command":"/usr/local/bin/tokenprobe hook","timeout":10}]}],…}},
+//!  "remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `/usr/local/bin/tokenprobe hook`, and keep the others.",
+//!  "mcp_servers":{"mcpServers":{"tokenprobe":{"args":["mcp"],"command":"/usr/local/bin/tokenprobe"}}},
+//!  "mcp_add":"claude mcp add --scope user tokenprobe -- /usr/local/bin/tokenprobe mcp"}
 //! ```
+//!
+//! `mcp_servers` registers the server of `tokenprobe mcp` (below): the same
+//! program as the hook's command, with the argument `mcp`, under the name
+//! `tokenprobe`, from which the names of its tools are made
+//! (`mcp__tokenprobe__<tool>`), the names the matcher of `PreToolUse` holds.
+//! In a file of servers the program and its arguments are apart, so the path is
+//! written as it is; `mcp_add` is the command of Claude Code that registers the
+//! same server for every project of the user. A server registered under another
+//! name, or bundled in a plugin (whose tools are named after the plugin), has
+//! tools the matcher does not hold: the hook does not keep their calls, and the
+//! tools refuse to write (`not_tied`).
 //!
 //! `variables` are the settings in order, each with its `name` and `value`;
 //! `export` and `unset` are the shell lines made from them. Only the settings
@@ -2693,6 +2839,21 @@
 //! of a group being under `record`, and `tie`, `by` and `late` on the lines.
 //! `work place` and `work declare` are new commands.
 //!
+//! With the tools of `tokenprobe mcp` (ADR-112), none of which was in a
+//! release and none of which raises `v` (ADR-93): a line's `placed` gains
+//! `marks` before `late`, and `work.by` the word `tool_mark`; a group's
+//! `record.by` gains `tool_mark`; `work.outside.reasons` and `prompts` gain
+//! `marks_disagree`; each item of `work.findings.disagreements` gains `reason`,
+//! and its `named` the word `tool_mark` in `from` with the keys in `marks`;
+//! `work.findings` gains `held_back` and `tool_marks_unplaced`; a mark and a
+//! statement gain `tool_call`; `place_damaged_files` counts the work mark files
+//! that cannot be read. The ledger gains the kinds `work_tool_calls` and
+//! `work_tool_call_disputes` of format 2, and a tie the tools `work_mark`
+//! (with the one of `start`, `continue` and `stop` called) and `work_say`; a
+//! mark or a statement file without `tool_call` is a command's, as every one
+//! written before is. A ledger in which no tool marked writes what
+//! it wrote before, but for those members.
+//!
 //! What came of a piece of work (ADR-111) adds members and raises no `v`
 //! (ADR-93). `outcomes` gains `unit` in `definition`, `work` after `runs`, and
 //! `work` and `counted` on each commit; the lines of `outcomes --sorted` gain
@@ -2875,14 +3036,32 @@
 //!   in a placement itself. That a piece of work made no commit is never said:
 //!   a Bash call that saw nothing keeps nothing, so such work is `not_observed`.
 //!   A statement of `work say` is kept as said and checked against nothing.
-//! - A work mark reaches only the prompts submitted after it, and only where the
-//!   hook runs: a mark made while a prompt runs, by a person or by the agent
-//!   through its shell, starts with the next prompt, and a mark places no prompt
-//!   that was submitted before. A prompt already submitted, or one call, is
-//!   placed afterwards only by `work place`, with its basis (ADR-110). A work
-//!   has an id and a label and nothing more:
-//!   no attributes, no parent, and no time stated for a mark. The agent has no
-//!   tool of its own to mark work. These are open in ADR-107.
+//! - A mark of the `work` command reaches only the prompts submitted after it,
+//!   and only where the hook runs: a mark it makes while a prompt runs, by a
+//!   person or by the agent through its shell, starts with the next prompt, and
+//!   places no prompt that was submitted before. Only a mark of the tools of
+//!   `tokenprobe mcp` reaches the prompt it was made in (ADR-112). A prompt
+//!   submitted before, or one call, is placed afterwards only by `work place`,
+//!   with its basis (ADR-110). A work has an id and a label and nothing more:
+//!   no attributes, no parent, and no time stated for a mark. These are open in
+//!   ADR-107.
+//! - A mark of a tool reaches its prompt as a whole: when one prompt marks two
+//!   pieces of work (a switch inside it, or two subagents it started that mark
+//!   different work), the whole prompt is outside, `marks_disagree`; its calls
+//!   are placed one by one afterwards with `work place`. A mark made inside a
+//!   subagent reaches its prompt only once the subagent's transcript is imported
+//!   (until then `tool_marks_unplaced` counts it, `tool_call_not_seen`). When
+//!   the stamp of the prompt did not decide, a mark of a tool does not place it
+//!   (`findings.held_back`).
+//! - A mark of a tool needs the hook's record of its tool call. When the hook
+//!   is not installed, the server is not registered as `tokenprobe`, or the
+//!   hook had not ended when the server received the call, the tool writes
+//!   nothing and says so (`not_tied`). Two writers that mark the same scope at
+//!   once: a tool's mark is refused (`recorded_at_once`) and the agent calls the
+//!   tool again; nothing is written again for it on its behalf. Not observed:
+//!   the interactive mode of Claude Code, a call of the tools inside a subagent,
+//!   whether the id of a tool call is unique across sessions, and that the hook
+//!   ends before the server receives the call (ADR-112).
 //! - A worktree is named by the path git gives for its top directory, so a
 //!   worktree that is moved is another scope: work open in it stays open under
 //!   the old name, which `report --by work` lists as open, and reaches no prompt

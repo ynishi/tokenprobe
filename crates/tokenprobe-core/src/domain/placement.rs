@@ -1710,7 +1710,7 @@ impl<'a> DeclaredWork<'a> {
 mod tests {
     use super::*;
     use crate::domain::ids::PromptId;
-    use crate::domain::work::{KeptWorkMark, WorkMark, WorkMarkKey, WorkSays, WorkScope};
+    use crate::domain::work::{KeptWorkMark, MadeBy, WorkMark, WorkMarkKey, WorkSays, WorkScope};
 
     fn session() -> SessionId {
         SessionId::try_from("sess_01").expect("valid")
@@ -1997,7 +1997,7 @@ mod tests {
                     label: Some(label("fix")),
                 },
                 Timestamp::from_unix_nanos(1),
-                None,
+                MadeBy::Command { made_in: None },
             ),
         )])
         .expect("one chain");
@@ -2654,7 +2654,7 @@ mod tests {
                     label: Some(label("fix")),
                 },
                 Timestamp::from_unix_nanos(1),
-                None,
+                MadeBy::Command { made_in: None },
             ),
         )])
         .expect("one chain");
