@@ -19,7 +19,8 @@
 //!                ──> app::ingest::ingest(files, files, ids, clock, adapter, facts)
 //!              Ledger::import_transcripts(path)
 //!                ──> app::import::import(TranscriptFiles(path), files, files, files,
-//!                                        ids, clock, the adapter's id)
+//!                                        RecordStores(files ×3), ids, clock,
+//!                                        the adapter's id)
 //!              Ledger::receive_events(body)
 //!                ──> claude_code::decode(body) ──> EventBatch
 //!                ──> app::receive::receive(batch, files, files, files,
@@ -91,7 +92,7 @@ use crate::app::classed_outcomes::{
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
-use crate::app::import::{ImportError, ImportReport, import};
+use crate::app::import::{ImportError, ImportReport, RecordStores, import};
 use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::kept::KeepOutcome;
 use crate::app::label::{LabelError, LabelPorts, ReadLabelsError, label, read_labels};
@@ -106,7 +107,7 @@ use crate::app::ports::{
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
     Marked, ReadMarksError, ReadWorkError, ScopeAsked, WorkError, WorkFacts, WorkPorts, mark,
-    read_marks, read_stamp_facts, read_work_facts, scope_of,
+    read_marks, read_place_facts, read_work_facts, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
@@ -116,10 +117,11 @@ use crate::domain::link::correction::{KeptCorrection, Proposal};
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
 use crate::domain::outcome::Definition;
+use crate::domain::place::PlaceFacts;
 use crate::domain::price::Pricing;
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
-use crate::domain::work::{StampFacts, VariableSeen, WorkAsked, WorkId, WorkMarks, WorkScope};
+use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkMarks, WorkScope};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -270,6 +272,11 @@ impl Ledger {
             &self.files,
             &self.files,
             &self.files,
+            &RecordStores {
+                tool_calls: &self.files,
+                starts: &self.files,
+                instructions: &self.files,
+            },
             &self.ids,
             &self.clock,
             &self.transcript_adapter,
@@ -303,6 +310,7 @@ impl Ledger {
             &HookPorts {
                 repositories: &self.git,
                 marks: &self.files,
+                tool_calls: &self.files,
                 sightings: &self.files,
                 submissions: &self.files,
                 work: &self.files,
@@ -538,20 +546,34 @@ impl Ledger {
     }
 
     /// What each call's place on the axis of work is decided from: the prompt
-    /// submissions and the prompt stamps of every session, with the files of the
-    /// two kinds that could not be read (ADR-85). The work marks are not read. A
-    /// ledger of format 1 holds none of them, and every call with a prompt id is
-    /// then outside any work, its submission not seen.
-    pub fn stamp_facts(&self) -> Result<StampFacts, StoreError> {
-        read_stamp_facts(&self.files, &self.files)
+    /// submissions, the prompt stamps, the records of tool calls, the starts of
+    /// subagents' runs and the instructions their calls answer, of every
+    /// session, with the files of those kinds that could not be read (ADR-85).
+    /// The work marks are not read. A ledger of format 1 holds none of them:
+    /// every call of a main run with a prompt id is then outside any work, its
+    /// submission not seen, and every call of a subagent's run is outside, its
+    /// run's start not seen.
+    pub fn place_facts(&self) -> Result<PlaceFacts, StoreError> {
+        read_place_facts(
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+        )
     }
 
-    /// What the ledger holds about work, read once: the prompt submissions, the
-    /// prompt stamps and the work marks of every session, with the files of the
-    /// three kinds that could not be read (ADR-85). A ledger of format 1 holds
-    /// none of them.
+    /// What the ledger holds about work, read once: [`Ledger::place_facts`] and
+    /// the work marks of every session, with the files that could not be read
+    /// (ADR-85). A ledger of format 1 holds none of them.
     pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
-        read_work_facts(&self.files, &self.files)
+        read_work_facts(
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+            &self.files,
+        )
     }
 
     /// The calls of `scope` classified under `rules`, priced as `pricing` says,

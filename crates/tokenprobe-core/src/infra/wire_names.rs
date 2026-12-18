@@ -39,6 +39,9 @@
 //! unit_kind          UnitKind        made_by            MadeBy
 //! submitted          Submitted       outside_prompt     OutsidePrompt
 //! seen_without_calls SeenWithoutCalls  work_part        WorkSlot
+//! run_stop           RunStop         place_step         Step
+//! place_end          End             prompt_from        PromptFrom
+//! stopped_at         place::Stop
 //! ```
 //!
 //! An output that writes a count for every value of a kind, 0 included, goes
@@ -82,6 +85,9 @@ use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
     Answer, Basis, Condition, ConditionKind, OutcomePart, OutcomeState, PullRequestState,
     RunOutcome, UnknownReason,
+};
+use crate::domain::place::{
+    End, InstructionStopWord, PromptFrom, RunStop, StartStop, Step, Stop as PlaceStop, ToolCallStop,
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
@@ -717,6 +723,80 @@ pub const fn outside_work(reason: OutsideWork) -> &'static str {
         OutsideWork::StampUndecided => "stamp_undecided",
         OutsideWork::StampMissing => "stamp_missing",
         OutsideWork::SubmissionNotSeen => "submission_not_seen",
+    }
+}
+
+/// The name of the reason the path of a call of a subagent's run reached no
+/// prompt (ADR-109): where it stopped, at the start of a run, at a tool call or
+/// at an instruction, and why.
+pub const fn run_stop(reason: RunStop) -> &'static str {
+    match reason {
+        RunStop::Start(why) => match why {
+            StartStop::NotSeen => "run_start_not_seen",
+            StartStop::NotCarried => "run_start_not_carried",
+            StartStop::Disputed => "run_start_disputed",
+            StartStop::Loops => "run_start_loops",
+        },
+        RunStop::ToolCall(why) => match why {
+            ToolCallStop::NotSeen => "tool_call_not_seen",
+            ToolCallStop::TieDisputed => "tie_disputed",
+            ToolCallStop::ToolUseDisputed => "tool_use_disputed",
+            ToolCallStop::RunDisagrees => "tool_call_run_disagrees",
+            ToolCallStop::PromptNotCarried => "tool_call_prompt_not_carried",
+            ToolCallStop::PromptUnreadable => "tool_call_prompt_unreadable",
+            ToolCallStop::PromptsDisagree => "tool_call_prompts_disagree",
+        },
+        RunStop::Instruction(why) => match why {
+            InstructionStopWord::NotSeen => "instruction_not_seen",
+            InstructionStopWord::Disputed => "instruction_disputed",
+            InstructionStopWord::PromptNotCarried => "instruction_prompt_not_carried",
+            InstructionStopWord::NotConfirmed => "instruction_not_confirmed",
+            InstructionStopWord::FromRun => "instruction_from_run",
+            InstructionStopWord::NotReached => "instruction_not_reached",
+            InstructionStopWord::OpeningNotUnique => "instruction_opening_not_unique",
+        },
+    }
+}
+
+/// The name of a run a call's path went up, as the member `step` of an item of
+/// a line's `placed.steps` (ADR-109): `start` when the run answered its opening
+/// instruction, `copied` when the call is a copy of a response of the run that
+/// started it.
+pub const fn place_step(step: &Step<'_>) -> &'static str {
+    match step {
+        Step::Start { .. } => "start",
+        Step::Copied { .. } => "copied",
+    }
+}
+
+/// The name of where a call's path ended, as a line's `placed.end` (ADR-109).
+pub const fn place_end(end: &End<'_>) -> &'static str {
+    match end {
+        End::OwnPrompt { .. } => "own_prompt",
+        End::NoPrompt(_) => "no_prompt",
+        End::ToolCall(_) => "tool_call",
+        End::Instruction { .. } => "instruction",
+        End::Stopped(_) => "stopped",
+    }
+}
+
+/// The name of the records of a tool call of the main run that named its
+/// prompt, as a line's `placed.prompt_from` (R4).
+pub const fn prompt_from(from: PromptFrom) -> &'static str {
+    match from {
+        PromptFrom::Hook => "hook",
+        PromptFrom::Transcript => "transcript",
+        PromptFrom::Both => "both",
+    }
+}
+
+/// The name of where a path stopped, as the member `at` of a line's
+/// `placed.stopped_at`.
+pub const fn stopped_at(stop: &PlaceStop<'_>) -> &'static str {
+    match stop {
+        PlaceStop::Start { .. } => "start",
+        PlaceStop::ToolCall { .. } => "tool_call",
+        PlaceStop::Instruction { .. } => "instruction",
     }
 }
 
@@ -1637,6 +1717,22 @@ mod tests {
             .collect();
         assert!(all_distinct(&all), "{all:?}");
         for entry in all {
+            let in_words = entry
+                .split('_')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
+            assert!(in_words, "{entry} is not snake case");
+        }
+    }
+
+    #[test]
+    fn every_reason_a_path_stops_has_its_own_word_apart_from_the_prompt_reasons() {
+        let stops: Vec<&str> = RunStop::ALL.into_iter().map(run_stop).collect();
+        assert_eq!(stops.len(), 18);
+        assert!(all_distinct(&stops), "{stops:?}");
+        let prompts = OutsideWork::ALL.map(outside_work);
+        let all: Vec<&str> = stops.iter().copied().chain(prompts).collect();
+        assert!(all_distinct(&all), "{all:?}");
+        for entry in stops {
             let in_words = entry
                 .split('_')
                 .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, Receipt, SightingOutcome};
+use tokenprobe_core::app::hook::{HookOutcome, MarkOutcome, Receipt, SightingOutcome, TieOutcome};
 use tokenprobe_core::app::ports::hook::{SightingRecord, SightingStore};
 use tokenprobe_core::domain::compare::Comparison;
 use tokenprobe_core::domain::link::sighting::{CallEnd, CallSpan, SightedCall};
@@ -385,7 +385,10 @@ fn a_call_that_made_a_commit_leaves_one_sighting() {
     assert!(
         matches!(
             before,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+                ..
+            }
         ),
         "{before:?}"
     );
@@ -415,6 +418,30 @@ fn a_call_that_made_a_commit_leaves_one_sighting() {
 }
 
 #[test]
+fn an_agent_id_that_is_not_an_id_before_a_bash_call_keeps_the_mark_and_no_tie() {
+    let Some(case) = Case::new("agent_unreadable") else {
+        return;
+    };
+    let ledger = case.ledger();
+
+    let mut pre = case.pre("toolu_agent");
+    pre["agent_id"] = json!(7);
+    let before = case.take(&ledger, &pre);
+    assert!(
+        matches!(
+            before,
+            HookOutcome::Before {
+                tie: TieOutcome::RunUnreadable,
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+            }
+        ),
+        "{before:?}"
+    );
+    // The input was read: it is no unreadable input.
+    assert_eq!(ledger.unreadable_count().expect("counted"), 0);
+}
+
+#[test]
 fn a_call_that_did_nothing_leaves_no_sighting() {
     let Some(case) = Case::new("did_nothing") else {
         return;
@@ -425,7 +452,10 @@ fn a_call_that_did_nothing_leaves_no_sighting() {
     assert!(
         matches!(
             before,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+                ..
+            }
         ),
         "{before:?}"
     );
@@ -580,7 +610,10 @@ fn the_files_of_the_ledger_hold_nothing_of_the_command_the_output_the_author_or_
     assert!(
         matches!(
             again,
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(_))))
+            HookOutcome::Before {
+                mark: Some(MarkOutcome::Receipt(Receipt::Found(Comparison::Differs(_)))),
+                ..
+            }
         ),
         "{again:?}"
     );

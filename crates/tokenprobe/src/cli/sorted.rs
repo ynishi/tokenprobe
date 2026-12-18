@@ -3,9 +3,9 @@
 //! REQ-26, REQ-35, REQ-39; ADR-88).
 //!
 //! ```text
-//! Ledger::stamp_facts() ─> StampFacts (submissions, stamps; no marks)
-//! classes:  ReadClasses ─ account, StampFacts ─> SortedEntries::of
-//! outcomes: ReadClassedOutcomes ─ classed, StampFacts ─> SortedEntries::of_outcomes
+//! Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs; no marks)
+//! classes:  ReadClasses ─ account, PlaceFacts ─> SortedEntries::of
+//! outcomes: ReadClassedOutcomes ─ classed, PlaceFacts ─> SortedEntries::of_outcomes
 //!
 //!   SortedHeader (the rule that located the ledger, the rules, what the kinds
 //!                 were read with, the definition for outcomes, the pricing)  ─┐
@@ -39,8 +39,9 @@
 //!
 //! # Errors
 //!
-//! Those of `classes` and `outcomes` ([`super::error`]), `StampFacts` when the
-//! prompt submissions or the prompt stamps could not be listed
+//! Those of `classes` and `outcomes` ([`super::error`]), `PlaceFacts` when the
+//! prompt submissions, the prompt stamps or the records of runs could not be
+//! listed
 //! ([`tokenprobe::app::ports::StoreError`]; a file of them that cannot be read
 //! is not an error, but `place_damaged_files` and a notice), `Totals` for a sum or a
 //! computed cost that does not fit, and `Write`: a line could not be written;
@@ -77,7 +78,7 @@ pub(super) fn run_classes(
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
-    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let account = read.account();
     let rules = account.rules();
     let entries = SortedEntries::of(account, &facts);
@@ -111,7 +112,7 @@ pub(super) fn run_outcomes(
     pricing: &Pricing<'_>,
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
-    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
     let classed = read.classed();
     let rules = classed.rules();
     let entries = SortedEntries::of_outcomes(classed, &facts);

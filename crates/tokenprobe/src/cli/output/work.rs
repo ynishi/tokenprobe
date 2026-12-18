@@ -9,6 +9,7 @@
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokenprobe::app::work::Marked;
+use tokenprobe::domain::place::RunStop;
 use tokenprobe::domain::totals::{CallSplit, ScopeView, TotalsError};
 use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
 use tokenprobe::domain::work::{
@@ -258,8 +259,10 @@ impl WorkStatusOutput {
 
 // ---- report --by work ---------------------------------------------------------
 
-/// The calls of `report --by work` bundled by the piece of work their prompt was
-/// stamped with: what the core's [`WorkPlaces`] decided of each call, and the
+/// The calls of `report --by work` bundled by the piece of work the prompt
+/// their route reached was stamped with (a call of the main run by its own
+/// prompt id, a call of a subagent's run by the instruction it answers:
+/// ADR-109): what the core's [`WorkPlaces`] decided of each call, and the
 /// figures of the one [`WorkPlaces::split`].
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkSection {
@@ -323,19 +326,66 @@ impl OutsideReasons {
     }
 }
 
-/// The calls of prompts in no piece of work: how many calls and how many
-/// prompts for each reason, and one set of figures for all of them.
+/// Counts per reason the route of a call of a subagent's run reached no prompt
+/// (ADR-109): one member for each of the 18 reasons, 0 included, in the order
+/// of [`RunStop::ALL`], named by `wire_names::run_stop`.
+#[derive(Debug, PartialEq, Eq)]
+struct RunReasons(Vec<(RunStop, u64)>);
+
+impl Serialize for RunReasons {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (reason, number) in &self.0 {
+            map.serialize_entry(wire_names::run_stop(*reason), number)?;
+        }
+        map.end()
+    }
+}
+
+impl RunReasons {
+    /// Every reason of [`RunStop::ALL`] with its count in `counts`; a reason
+    /// `counts` does not hold is 0.
+    fn of(counts: &std::collections::BTreeMap<RunStop, u64>) -> Self {
+        Self(
+            RunStop::ALL
+                .into_iter()
+                .map(|reason| (reason, counts.get(&reason).copied().unwrap_or(0)))
+                .collect(),
+        )
+    }
+
+    /// `reason count`, joined by a comma.
+    fn words(&self) -> String {
+        self.0
+            .iter()
+            .map(|(reason, number)| format!("{} {number}", wire_names::run_stop(*reason)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The calls outside any piece of work, with one set of figures for all of
+/// them: those whose route reached a prompt that is in no piece of work, with
+/// how many calls (`reasons`) and prompts (`prompts`) for each reason; and
+/// those of a subagent's run whose route reached no prompt, with how many calls
+/// (`run_reasons`) and runs (`runs`, a run being a session and an agent id)
+/// for each reason (ADR-109). The calls of `reasons` and `run_reasons` add up
+/// to `calls`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct OutsideWorkOutput {
     reasons: OutsideReasons,
     prompts: OutsideReasons,
+    run_reasons: RunReasons,
+    runs: RunReasons,
     calls: u64,
     #[serde(flatten)]
     figures: Figures,
     findings: FindingsOutput,
 }
 
-/// The calls that carry no prompt id: their work is not observed.
+/// The calls placed as calls of a main run (a call of a main run, or a response
+/// of one copied into a subagent's file) that carry no prompt id: their work is
+/// not observed.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct NoPromptOutput {
     calls: u64,
@@ -428,9 +478,9 @@ fn work_phrase(number: usize) -> String {
 }
 
 impl WorkSection {
-    /// What `places` and `split` say, with the prompt files, the stamp files
-    /// and the mark files that could not be read (`damaged`, in that order, as
-    /// the app's `WorkFacts::damaged` gives them). `split` must be of the calls
+    /// What `places` and `split` say, with the files of the place facts and
+    /// the mark files that could not be read (`damaged`, in that order, as the
+    /// app's `WorkFacts::damaged` gives them). `split` must be of the calls
     /// `places` was made from.
     pub(crate) fn of<'a, 'd>(
         places: &'a WorkPlaces<'_>,
@@ -453,6 +503,8 @@ impl WorkSection {
             outside: OutsideWorkOutput {
                 reasons: OutsideReasons::of(places.outside_calls()),
                 prompts: OutsideReasons::of(places.outside_prompts()),
+                run_reasons: RunReasons::of(places.run_stopped_calls()),
+                runs: RunReasons::of(places.run_stopped_runs()),
                 calls: outside_totals.calls(),
                 figures: Figures::of(outside)?,
                 findings: FindingsOutput::of(outside_totals.tokens().findings()),
@@ -522,10 +574,18 @@ impl WorkSection {
             "  prompts by reason: {}",
             self.outside.prompts.words()
         ));
+        lines.push(format!(
+            "  calls of a subagent's run whose route reached no prompt, by reason: {}",
+            self.outside.run_reasons.words()
+        ));
+        lines.push(format!("  runs by reason: {}", self.outside.runs.words()));
         lines.push(format!("  calls: {}", self.outside.calls));
         figure_lines(lines, &self.outside.figures, "  ");
         findings_lines(lines, &self.outside.findings);
-        lines.push("no prompt id: the work of these calls is not observed".to_owned());
+        lines.push(
+            "no prompt id: calls placed as calls of a main run; the work of these calls is not observed"
+                .to_owned(),
+        );
         lines.push(format!("  calls: {}", self.no_prompt.calls));
         figure_lines(lines, &self.no_prompt.figures, "  ");
         findings_lines(lines, &self.no_prompt.findings);

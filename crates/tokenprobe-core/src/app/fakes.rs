@@ -11,16 +11,18 @@ use crate::app::ports::hook::{
     MarkStore, Opened, Repositories, Repository, RepositoryError, RepositoryNow, RepositoryStep,
     SightingRecord, SightingStore, WorkingDir,
 };
+use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
     AdapterId, Clock, ClockError, CorrectionStore, DifferingLog, Envelope, FactStore, Found,
-    IdSource, KindReader, KindSource, LabelStore, PutOutcome, RecordOutcome, SourceError,
+    Gathered, IdSource, KindReader, KindSource, LabelStore, PutOutcome, RecordOutcome, SourceError,
     StoreError, SubmissionStore, TraitReader, TranscriptBatch, TranscriptSource, UnreadableInput,
     UnreadableLog,
 };
 use crate::domain::classify::AgentName;
 use crate::domain::commit::{Candidate, ShortHash};
 use crate::domain::ids::{ObservationId, RequestId};
+use crate::domain::instruction::{CallInstruction, CallInstructions};
 use crate::domain::journal::{HeadMarks, JournalId, Tail, TailQuestion};
 use crate::domain::kind::EventKind;
 use crate::domain::label::{AdmittedLabel, KeptLabel, LabelKey};
@@ -29,6 +31,9 @@ use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Fact, FactField, Observation, ObservationKey};
 use crate::domain::prompt::PromptSubmission;
+use crate::domain::tie::{
+    Kept, RunStart, RunStarts, ToolCallRecords, ToolCallTie, TranscriptToolUse,
+};
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
 use crate::domain::work::{
@@ -1317,5 +1322,228 @@ pub(crate) struct FakeProcessWork(pub(crate) VariableSeen);
 impl ProcessWork for FakeProcessWork {
     fn work(&self) -> VariableSeen {
         self.0.clone()
+    }
+}
+
+/// A store of the records of tool calls, run starts and instructions over
+/// lists: a second record of a key that is not equal to the first is kept as a
+/// dispute, as the ledger's files keep it.
+#[derive(Default)]
+pub(crate) struct FakeRecordStore {
+    ties: Mutex<Vec<ToolCallTie>>,
+    tie_disputes: Mutex<Vec<ToolCallTie>>,
+    uses: Mutex<Vec<TranscriptToolUse>>,
+    use_disputes: Mutex<Vec<TranscriptToolUse>>,
+    starts: Mutex<Vec<RunStart>>,
+    start_disputes: Mutex<Vec<RunStart>>,
+    instructions: Mutex<Vec<CallInstruction>>,
+    instruction_disputes: Mutex<Vec<CallInstruction>>,
+}
+
+/// Keeps `value` in `kept` under the key `key_of` gives, or, when the key holds a
+/// value that is not equal, in `disputes`.
+fn put_record<T: Clone + PartialEq, K: PartialEq>(
+    kept: &Mutex<Vec<T>>,
+    disputes: &Mutex<Vec<T>>,
+    value: &T,
+    key_of: impl Fn(&T) -> K,
+) -> PutOutcome<T> {
+    let mut held = locked(kept);
+    let key = key_of(value);
+    match held.iter().find(|one| key_of(one) == key) {
+        None => {
+            held.push(value.clone());
+            PutOutcome::Created
+        }
+        Some(first) if first == value => PutOutcome::Exists(first.clone()),
+        Some(first) => {
+            let mut apart = locked(disputes);
+            if !apart.contains(value) {
+                apart.push(value.clone());
+            }
+            PutOutcome::Disputed(first.clone())
+        }
+    }
+}
+
+impl ToolCallStore for FakeRecordStore {
+    fn put_tie(
+        &self,
+        tie: &ToolCallTie,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<ToolCallTie>, StoreError> {
+        Ok(put_record(&self.ties, &self.tie_disputes, tie, |one| {
+            one.key().clone()
+        }))
+    }
+
+    fn put_tool_use(
+        &self,
+        used: &TranscriptToolUse,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<TranscriptToolUse>, StoreError> {
+        Ok(put_record(
+            &self.uses,
+            &self.use_disputes,
+            used,
+            TranscriptToolUse::kept_key,
+        ))
+    }
+
+    fn tool_call_records(&self) -> Result<Gathered<ToolCallRecords>, StoreError> {
+        let records = ToolCallRecords::new(
+            locked(&self.ties).clone(),
+            locked(&self.tie_disputes).clone(),
+            locked(&self.uses).clone(),
+            locked(&self.use_disputes).clone(),
+        );
+        Ok(Gathered::new(records, Damaged::default()))
+    }
+}
+
+impl RunStartStore for FakeRecordStore {
+    fn put_run_start(
+        &self,
+        start: &RunStart,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<RunStart>, StoreError> {
+        Ok(put_record(
+            &self.starts,
+            &self.start_disputes,
+            start,
+            RunStart::kept_key,
+        ))
+    }
+
+    fn run_starts(&self) -> Result<Gathered<RunStarts>, StoreError> {
+        let kept = Kept::new(
+            locked(&self.starts)
+                .iter()
+                .map(|start| (start.kept_key(), start.by().clone())),
+            locked(&self.start_disputes).iter().map(RunStart::kept_key),
+        );
+        Ok(Gathered::new(RunStarts::new(kept), Damaged::default()))
+    }
+}
+
+impl InstructionStore for FakeRecordStore {
+    fn put_instruction(
+        &self,
+        given: &CallInstruction,
+        _adapter: &AdapterId,
+    ) -> Result<PutOutcome<CallInstruction>, StoreError> {
+        Ok(put_record(
+            &self.instructions,
+            &self.instruction_disputes,
+            given,
+            CallInstruction::kept_key,
+        ))
+    }
+
+    fn call_instructions(&self) -> Result<Gathered<CallInstructions>, StoreError> {
+        let kept = Kept::new(
+            locked(&self.instructions)
+                .iter()
+                .map(|given| (given.kept_key(), given.answers().clone())),
+            locked(&self.instruction_disputes)
+                .iter()
+                .map(CallInstruction::kept_key),
+        );
+        Ok(Gathered::new(
+            CallInstructions::new(kept),
+            Damaged::default(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
+    use crate::domain::instruction::Answers;
+    use crate::domain::observation::{Parent, SeenPlace};
+    use crate::domain::tie::{CarriedPrompt, Read, StartedBy, TiedCall, ToolUseRun};
+
+    fn adapter() -> AdapterId {
+        AdapterId::new("fake", "1").expect("valid")
+    }
+
+    fn session() -> SessionId {
+        SessionId::try_from("s1").expect("valid")
+    }
+
+    fn agent() -> AgentId {
+        AgentId::try_from("a1").expect("valid")
+    }
+
+    #[test]
+    fn the_record_store_keeps_the_first_and_a_dispute() {
+        let store = FakeRecordStore::default();
+        let key = CallKey::new(session(), ToolCallId::try_from("t1").expect("valid"));
+        let tie = |prompt: &str| {
+            ToolCallTie::new(
+                key.clone(),
+                SeenPlace::Main,
+                TiedCall::SubagentStart,
+                CarriedPrompt::Carried(PromptId::try_from(prompt).expect("valid")),
+            )
+        };
+        assert_eq!(
+            store.put_tie(&tie("p1"), &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+        assert_eq!(
+            store.put_tie(&tie("p1"), &adapter()).expect("kept"),
+            PutOutcome::Exists(tie("p1"))
+        );
+        assert_eq!(
+            store.put_tie(&tie("p2"), &adapter()).expect("kept"),
+            PutOutcome::Disputed(tie("p1"))
+        );
+        let records = store.tool_call_records().expect("read");
+        assert_eq!(records.value().tie(&key), Read::Disputed);
+
+        let start = |tool: &str| {
+            RunStart::new(
+                session(),
+                agent(),
+                StartedBy::ToolCall {
+                    tool_call: ToolCallId::try_from(tool).expect("valid"),
+                    parent: Parent::Main,
+                },
+            )
+        };
+        store.put_run_start(&start("t1"), &adapter()).expect("kept");
+        let starts = store.run_starts().expect("read");
+        assert_eq!(
+            starts.value().of(&session(), &agent()),
+            Read::Kept(start("t1").by())
+        );
+        store.put_run_start(&start("t2"), &adapter()).expect("kept");
+        let starts = store.run_starts().expect("read");
+        assert_eq!(starts.value().of(&session(), &agent()), Read::Disputed);
+
+        let request = RequestId::try_from("r1").expect("valid");
+        let given = CallInstruction::new(session(), agent(), request.clone(), Answers::Opening);
+        store.put_instruction(&given, &adapter()).expect("kept");
+        let instructions = store.call_instructions().expect("read");
+        assert_eq!(
+            instructions.value().of(&session(), &agent(), &request),
+            Read::Kept(&Answers::Opening)
+        );
+
+        let used = TranscriptToolUse::new(
+            key.clone(),
+            TiedCall::SubagentStart,
+            ToolUseRun::Main {
+                prompt: CarriedPrompt::NotCarried,
+            },
+        );
+        store.put_tool_use(&used, &adapter()).expect("kept");
+        let records = store.tool_call_records().expect("read");
+        assert_eq!(
+            records.value().transcript_use(&key, &SeenPlace::Main),
+            Read::Kept(&used)
+        );
     }
 }

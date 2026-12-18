@@ -152,7 +152,7 @@ pub(crate) fn drain(input: &mut dyn Read) {
 /// What the outcome of a hook leaves to say: none, or one line.
 fn notices_of(outcome: &HookOutcome) -> Vec<String> {
     match outcome {
-        HookOutcome::Before(_) | HookOutcome::Submitted { .. } | HookOutcome::NotTaken => {
+        HookOutcome::Before { .. } | HookOutcome::Submitted { .. } | HookOutcome::NotTaken => {
             Vec::new()
         }
         HookOutcome::After { problems, .. } => match problems.split_first() {
@@ -207,7 +207,7 @@ mod tests {
     use std::io::{self, Cursor};
 
     use clap::Parser;
-    use tokenprobe::app::hook::{MarkOutcome, Receipt, SightingOutcome};
+    use tokenprobe::app::hook::{MarkOutcome, Receipt, SightingOutcome, TieOutcome};
     use tokenprobe::app::ports::hook::{RepositoryError, RepositoryStep};
 
     use super::super::args::Args;
@@ -230,8 +230,18 @@ mod tests {
     #[test]
     fn an_outcome_that_went_well_has_nothing_to_say() {
         for outcome in [
-            HookOutcome::Before(MarkOutcome::Receipt(Receipt::Stored)),
-            HookOutcome::Before(MarkOutcome::NoCallId),
+            HookOutcome::Before {
+                tie: TieOutcome::Stored,
+                mark: Some(MarkOutcome::Receipt(Receipt::Stored)),
+            },
+            HookOutcome::Before {
+                tie: TieOutcome::NoCallId,
+                mark: Some(MarkOutcome::NoCallId),
+            },
+            HookOutcome::Before {
+                tie: TieOutcome::Disputed,
+                mark: None,
+            },
             HookOutcome::Submitted {
                 submission: Receipt::Stored,
                 stamp: Receipt::Stored,

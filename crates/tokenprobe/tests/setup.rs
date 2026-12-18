@@ -111,12 +111,17 @@ fn hook_command() -> String {
 /// The removal sentence names the four events, in the order the settings list them.
 const EVENTS: &str = "PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit";
 
-/// The four events: the three of a Bash call, each with the matcher `Bash` and the
-/// one entry that runs the command, and `UserPromptSubmit`, which is of no tool and
-/// has the same entry without a matcher.
+/// The four events: the one before a tool call, with the matcher of every tool
+/// whose calls are tied, the two after a Bash call, each with the matcher `Bash`,
+/// each with the one entry that runs the command, and `UserPromptSubmit`, which is
+/// of no tool and has the same entry without a matcher.
 fn expected_settings() -> Value {
     let entry = json!([{
         "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
+    }]);
+    let before_entry = json!([{
+        "matcher": "Bash|Agent|SendMessage",
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     let prompt_entry = json!([{
@@ -124,7 +129,7 @@ fn expected_settings() -> Value {
     }]);
     json!({
         "hooks": {
-            "PreToolUse": entry,
+            "PreToolUse": before_entry,
             "PostToolUse": entry,
             "PostToolUseFailure": entry,
             "UserPromptSubmit": prompt_entry
@@ -146,10 +151,19 @@ fn the_text_has_the_settings_of_the_hooks_as_json_and_how_to_remove_them() {
         .position(|line| {
             line.starts_with(&format!(
                 "# To let `{command}` see the commits of Bash calls and keep the ids of each \
-                 prompt submitted, merge this into"
+                 prompt submitted and of the prompt each call of Bash, Agent and SendMessage \
+                 was made in, merge this into"
             ))
         })
         .expect("the explanation of the settings");
+    // The order of a change from an earlier tokenprobe.
+    assert_eq!(
+        lines.last().copied(),
+        Some(
+            "# When you change from an earlier tokenprobe: first replace every tokenprobe \
+             that reads the ledger, then these settings, then import the transcripts again."
+        )
+    );
     let end = lines
         .iter()
         .position(|line| line.starts_with("# To remove them"))

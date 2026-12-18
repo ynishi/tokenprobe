@@ -129,29 +129,33 @@ pub fn ingest(
                 // One step per received fact: the count cannot reach `u64::MAX`.
                 report.created = report.created.saturating_add(1);
             }
-            PutOutcome::Exists(stored) => match stored.fact().compare(observation.fact()) {
-                Comparison::Same => {
-                    report.same = report.same.saturating_add(1);
-                }
-                Comparison::Differs(fields) => {
-                    match differing.record(
-                        &observation,
-                        &envelope,
-                        *stored.id(),
-                        fields.fields(),
-                    )? {
-                        RecordOutcome::New => {
-                            report.differing = report.differing.saturating_add(1);
-                        }
-                        // The same difference was kept by an earlier receipt (a
-                        // forked session imported again): it is a fact received
-                        // before and already told, so it is the same (ADR-85, ADR-97).
-                        RecordOutcome::AlreadyThere => {
-                            report.same = report.same.saturating_add(1);
+            // A fact store never answers `Disputed`; were one to, the fact is
+            // compared as for `Exists`, and the domain decides.
+            PutOutcome::Exists(stored) | PutOutcome::Disputed(stored) => {
+                match stored.fact().compare(observation.fact()) {
+                    Comparison::Same => {
+                        report.same = report.same.saturating_add(1);
+                    }
+                    Comparison::Differs(fields) => {
+                        match differing.record(
+                            &observation,
+                            &envelope,
+                            *stored.id(),
+                            fields.fields(),
+                        )? {
+                            RecordOutcome::New => {
+                                report.differing = report.differing.saturating_add(1);
+                            }
+                            // The same difference was kept by an earlier receipt (a
+                            // forked session imported again): it is a fact received
+                            // before and already told, so it is the same (ADR-85, ADR-97).
+                            RecordOutcome::AlreadyThere => {
+                                report.same = report.same.saturating_add(1);
+                            }
                         }
                     }
                 }
-            },
+            }
         }
     }
     Ok(report)

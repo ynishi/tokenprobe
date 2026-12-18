@@ -15,9 +15,10 @@
 //!                    Ok ──> Kept::Already
 //!                    Err ─> WorkError::Refused(RecordedAtOnce)
 //!
-//! read_stamp_facts ── submissions, stamps (no marks) ─> StampFacts
+//! read_place_facts ── submissions, stamps, tool call records, run starts,
+//!                      instructions (no marks) ─> PlaceFacts
 //!                      the lines of the calls (export, the sorted entries)
-//! read_work_facts ─── read_stamp_facts, then read_marks ─> WorkFacts
+//! read_work_facts ─── read_place_facts, then read_marks ─> WorkFacts
 //!                      report --by work
 //! ```
 //!
@@ -41,7 +42,7 @@
 //! asked), `NoWorktree` (the directory is in none), `Refused` (the message says
 //! why and what to do; nothing was written), and `KeptUnread` and `Lost`, after
 //! the mark was written ([`WorkError::was_written`]). [`stamp`] fails only with
-//! [`StoreError`], when the stamp itself cannot be written. [`read_stamp_facts`]
+//! [`StoreError`], when the stamp itself cannot be written. [`read_place_facts`]
 //! fails with [`StoreError`] alone; [`read_work_facts`] with [`ReadWorkError`].
 
 use std::collections::BTreeSet;
@@ -49,15 +50,17 @@ use std::collections::BTreeSet;
 use crate::app::hook::{Receipt, receive_once};
 use crate::app::kept::{KeepOutcome, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
+use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{AdapterId, Clock, ClockError, StoreError, SubmissionStore};
 use crate::domain::ids::SessionId;
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::place::PlaceFacts;
 use crate::domain::prompt::{PromptRef, Submissions};
 use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 use crate::domain::work::{
-    BrokenWorkMarks, CheckedMark, KeptWorkMark, PromptStamp, StampFacts, StampField, Stamped,
-    Stamps, Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
+    BrokenWorkMarks, CheckedMark, KeptWorkMark, PromptStamp, StampField, Stamped, Stamps,
+    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
 };
 
 /// The ports a work mark is kept through, and the adapter it is kept as.
@@ -239,41 +242,56 @@ pub enum ReadWorkError {
     Marks(#[from] ReadMarksError),
 }
 
-/// Reads what a call's place on the axis of work is decided from: the prompt
-/// submissions and the prompt stamps of the whole ledger, with the files of the
-/// two kinds that could not be read. The work marks are not read, so marks that
-/// are not one chain do not stop the lines of the calls.
+/// Reads what a place on the axis of work is decided from: the prompt
+/// submissions, the prompt stamps, the records of tool calls, the starts of
+/// subagents' runs and the instructions their calls answer, of the whole
+/// ledger, with the files of those kinds that could not be read. The work marks
+/// are not read, so marks that are not one chain do not stop the lines of the
+/// calls. A ledger with none of the records of runs gives empty ones.
 ///
 /// # Errors
 ///
-/// [`StoreError`]: the submissions or the stamps could not be listed.
-pub fn read_stamp_facts(
+/// [`StoreError`]: one of the kinds could not be listed.
+pub fn read_place_facts(
     submissions: &dyn SubmissionStore,
     work: &dyn WorkStore,
-) -> Result<StampFacts, StoreError> {
+    records: &dyn ToolCallStore,
+    starts: &dyn RunStartStore,
+    instructions: &dyn InstructionStore,
+) -> Result<PlaceFacts, StoreError> {
     let (kept, mut damaged) = submissions.submissions()?.into_parts();
     let (stamps, damaged_stamps) = read_stamps(work)?;
-    for file in damaged_stamps.files() {
-        damaged.push(file.clone());
-    }
-    Ok(StampFacts::new(Submissions::new(kept), stamps, damaged))
+    damaged.absorb(damaged_stamps);
+    let (records, damaged_records) = records.tool_call_records()?.into_parts();
+    damaged.absorb(damaged_records);
+    let (starts, damaged_starts) = starts.run_starts()?.into_parts();
+    damaged.absorb(damaged_starts);
+    let (instructions, damaged_instructions) = instructions.call_instructions()?.into_parts();
+    damaged.absorb(damaged_instructions);
+    Ok(PlaceFacts::new(
+        Submissions::new(kept),
+        stamps,
+        records,
+        starts,
+        instructions,
+        damaged,
+    ))
 }
 
 /// What a ledger holds about work, read once: the facts a call is placed by
-/// ([`StampFacts`]) and the work marks. Each file that could not be read is
-/// held once: a prompt or stamp file in the stamp facts, a mark file beside the
-/// marks.
+/// ([`PlaceFacts`]) and the work marks. Each file that could not be read is
+/// held once: a file of the place facts in them, a mark file beside the marks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkFacts {
-    stamped: StampFacts,
+    placed: PlaceFacts,
     marks: WorkMarks,
     mark_damaged: Damaged,
 }
 
 impl WorkFacts {
-    /// The facts a call is placed by; [`StampFacts::work_of`] says where.
-    pub fn stamped(&self) -> &StampFacts {
-        &self.stamped
+    /// The facts a call is placed by; [`PlaceFacts::place_of`] says where.
+    pub fn placed(&self) -> &PlaceFacts {
+        &self.placed
     }
 
     /// The work marks.
@@ -281,10 +299,10 @@ impl WorkFacts {
         &self.marks
     }
 
-    /// The prompt files, the stamp files and the work mark files of the whole
-    /// ledger that could not be read: those of `stamped`, then the mark files.
+    /// The files of the place facts and the work mark files of the whole
+    /// ledger that could not be read: those of `placed`, then the mark files.
     pub fn damaged(&self) -> impl Iterator<Item = &DamagedFile> + '_ {
-        self.stamped
+        self.placed
             .damaged()
             .files()
             .iter()
@@ -292,7 +310,7 @@ impl WorkFacts {
     }
 }
 
-/// Reads what the ledger holds about work: [`read_stamp_facts`], then the marks.
+/// Reads what the ledger holds about work: [`read_place_facts`], then the marks.
 ///
 /// # Errors
 ///
@@ -300,11 +318,14 @@ impl WorkFacts {
 pub fn read_work_facts(
     submissions: &dyn SubmissionStore,
     work: &dyn WorkStore,
+    records: &dyn ToolCallStore,
+    starts: &dyn RunStartStore,
+    instructions: &dyn InstructionStore,
 ) -> Result<WorkFacts, ReadWorkError> {
-    let stamped = read_stamp_facts(submissions, work)?;
+    let placed = read_place_facts(submissions, work, records, starts, instructions)?;
     let (marks, mark_damaged) = read_marks(work)?;
     Ok(WorkFacts {
-        stamped,
+        placed,
         marks,
         mark_damaged,
     })

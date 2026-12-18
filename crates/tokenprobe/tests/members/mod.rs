@@ -19,7 +19,7 @@ type Group = &'static [&'static str];
 // The five parts both lines share, in the order inside each part.
 const IDENTITY: Group = &["request_id", "session", "run"];
 const ORIGIN: Group = &["model", "occurred_at"];
-const PROMPT: Group = &["prompt", "work"];
+const PROMPT: Group = &["prompt", "work", "placed"];
 const PRESENCE: Group = &["presence"];
 const MEASURES: Group = &[
     "tokens",
@@ -82,7 +82,7 @@ pub fn outcomes_members() -> Vec<&'static str> {
     flat(OUTCOMES)
 }
 
-/// The 12 members both lines of a call write, each with the same bytes.
+/// The 13 members both lines of a call write, each with the same bytes.
 pub fn shared_members() -> Vec<&'static str> {
     flat(SHARED)
 }

@@ -1837,9 +1837,14 @@ fn a_prompt_submitted_with_no_call_is_named_and_has_no_figures() {
 }
 
 #[test]
-fn a_ledger_of_format_1_shows_prompts_with_their_submission_not_seen_and_says_not_observed() {
+fn a_ledger_with_no_submission_shows_prompts_with_their_submission_not_seen_and_says_not_observed()
+{
     let ledger = two_prompts_ledger("by_prompt_format_1");
-    assert_eq!(marker_of(&ledger), r#"{"v":1}"#);
+    // The import of the subagent's transcript wrote the start of its run and the
+    // instruction its call answers, kinds of format 2 (ADR-109); no submission
+    // was written.
+    assert_eq!(marker_of(&ledger), r#"{"v":2}"#);
+    assert!(!ledger.join("prompts").exists());
 
     let report = by_prompt(&ledger, &[]);
     assert_eq!(report["prompts"]["submissions"]["in_range"], 0);
@@ -1872,9 +1877,8 @@ fn a_ledger_of_format_1_shows_prompts_with_their_submission_not_seen_and_says_no
         "{text}"
     );
 
-    // Reading it changed nothing: it is still a ledger of format 1, with no
-    // prompt files.
-    assert_eq!(marker_of(&ledger), r#"{"v":1}"#);
+    // Reading it changed nothing: the marker is the same, with no prompt files.
+    assert_eq!(marker_of(&ledger), r#"{"v":2}"#);
     assert!(!ledger.join("prompts").exists());
 }
 
@@ -2126,6 +2130,7 @@ fn a_prompt_submission_without_a_prompt_id_adds_one_unreadable_record_and_its_pr
     let ledger = two_prompts_ledger("by_prompt_unreadable");
     let before = by_prompt(&ledger, &[]);
     assert_eq!(before["unreadable_records"], 0);
+    let marker = marker_of(&ledger);
 
     let input = json!({
         "hook_event_name": "UserPromptSubmit",
@@ -2136,8 +2141,8 @@ fn a_prompt_submission_without_a_prompt_id_adds_one_unreadable_record_and_its_pr
     assert!(matches!(outcome, HookOutcome::Unreadable), "{outcome:?}");
 
     // One record more of unreadable input, in both groupings, and nothing else
-    // changed: no submission was kept, no prompt was seen, and the ledger is
-    // still of format 1.
+    // changed: no submission was kept, no prompt was seen, and the marker of the
+    // ledger is what it was.
     let after = by_prompt(&ledger, &[]);
     assert_eq!(after["unreadable_records"], 1);
     assert_eq!(report(&ledger, &[])["unreadable_records"], 1);
@@ -2153,11 +2158,11 @@ fn a_prompt_submission_without_a_prompt_id_adds_one_unreadable_record_and_its_pr
         after["prompts"]["seen_without_calls"]["state"],
         "not_observed"
     );
-    assert_eq!(marker_of(&ledger), r#"{"v":1}"#);
+    assert_eq!(marker_of(&ledger), marker);
     assert!(!ledger.join("prompts").exists());
 
-    // A submission that does name its prompt is seen, and raises the format; the
-    // record of unreadable input stays one.
+    // A submission that does name its prompt is seen; the record of unreadable
+    // input stays one.
     submitted(&ledger, TWO_PROMPTS_SESSION, FIRST_PROMPT);
     let later = by_prompt(&ledger, &[]);
     assert_eq!(later["unreadable_records"], 1);

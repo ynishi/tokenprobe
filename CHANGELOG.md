@@ -10,6 +10,36 @@ and this project adheres to
 
 ### Added
 
+- A call of a subagent's run is placed in the piece of work of the instruction
+  it answers (ADR-109): the prompt of the tool call that started its run, or of
+  the main run's tool call that sent it a later instruction, found by ids alone.
+  `tokenprobe import` reads from a subagent's transcript the tool call that
+  started its run (`toolUseId` and `parentAgentId` of its metadata), the
+  instruction each call answers (by the parent links within the file), and the
+  line of each call of `Agent` and `SendMessage`; `tokenprobe hook` keeps, before
+  a call of Bash, `Agent` or `SendMessage`, the tool call's tie: its run, the
+  tool, the addressee of a message and the prompt id its input carries. These
+  are eight new kinds of fact of the ledger's format 2: the tool call tie, the
+  transcript's tool use, the run start and the call's instruction, each with
+  its dispute.
+- The line of each call of `tokenprobe export --format json`,
+  `tokenprobe classes --sorted` and `tokenprobe outcomes --sorted` writes, after
+  `work`, `placed`: the runs its route went up (`start`, with the tool call that
+  started the run, or `copied`), where the route ended (`own_prompt`,
+  `no_prompt`, `tool_call`, `instruction` or `stopped`), the prompt it reached,
+  and the tool call that named that prompt, the tool calls that sent the
+  instruction, or where the route stopped. The headers say so in
+  `conventions.placed`. `place_damaged_files` counts the files of the new kinds
+  that could not be read as well. No `v` is raised.
+- `tokenprobe report --by work`: `work.outside` gains `run_reasons` and `runs`,
+  the calls of a subagent's run whose route reached no prompt and their runs, for
+  each of 18 reasons (`run_start_not_seen`, …, `instruction_opening_not_unique`),
+  0 included; with `reasons` they add up to the calls outside any work.
+- The ledger's format is documented with the kinds of each format, the order of
+  a change (replace the tokenprobe that reads the ledger first, since the first
+  fact of format 2 raises the ledger to it; then the hook's settings; then
+  import the transcripts again), and the rule that a later format that changes
+  the form of a kind comes with a migration script.
 - `tokenprobe export --format json`, `tokenprobe classes --sorted` and
   `tokenprobe outcomes --sorted` write, on the line of each call after `prompt`,
   `work`: the part of `report --by work` the call is summed in (`groups` with
@@ -164,6 +194,26 @@ and this project adheres to
 
 ### Changed
 
+- Where a call of a subagent's run is placed on the axis of work (ADR-109): it
+  is never placed by the prompt id it carries, which is the last prompt of the
+  main session when its line was written. A call after the result of a tool,
+  with no new instruction, moves to the work of the prompt of the tool call
+  that started its run; a call that answers a later instruction of the main run
+  is in the work of the prompt that sent it; a call that answers a message from
+  another subagent, or follows a compact summary of its transcript, is outside
+  any work (`instruction_from_run`, `instruction_not_reached`); a call whose
+  run's start was not read, as every subagent's call of a ledger whose
+  transcripts were not imported, is outside any work (`run_start_not_seen`):
+  import the transcripts again to place them. A subagent's call with no prompt
+  id leaves `no_prompt`, which holds only calls placed as calls of a main run
+  (a call of a main run, or a response of a main run copied into a subagent's
+  transcript, whose `placed.steps` hold `copied`), and a response of a starting
+  run copied into a subagent's transcript is placed as the starting run's call.
+- `tokenprobe setup --print`: the matcher of `PreToolUse` is
+  `Bash|Agent|SendMessage`, so the hook also runs before the tools that start a
+  subagent and send a message to one; it runs no git for them. Its text says so,
+  and the order of the change: replace tokenprobe, then the hook's settings,
+  then import the transcripts again.
 - The format of the ledger rises to 2 when the first prompt submission is kept
   in it (`ledger.json` holds `{"v":2}` from then on). A ledger that no
   submission was written into stays at 1, and every build reads it; a ledger of

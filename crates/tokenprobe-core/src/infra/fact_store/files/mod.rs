@@ -10,7 +10,12 @@
 //! [`SubmissionStore`](crate::app::ports::SubmissionStore), over a directory
 //! that holds nothing else of the ledger's: the observations are the record, and
 //! everything worked out from them can be rebuilt (REQ-7, REQ-34, ADR-38,
-//! ADR-40). Nothing is sent anywhere (REQ-35).
+//! ADR-40). Nothing is sent anywhere (REQ-35). It implements the ports of work
+//! ([`WorkStore`](crate::app::ports::work::WorkStore)) and of the records of tool
+//! calls, run starts and instructions
+//! ([`ToolCallStore`](crate::app::ports::tie::ToolCallStore),
+//! [`RunStartStore`](crate::app::ports::tie::RunStartStore),
+//! [`InstructionStore`](crate::app::ports::tie::InstructionStore)) as well.
 //!
 //! # Layout
 //!
@@ -36,6 +41,15 @@
 //!   prompts/v1/<hh>/<name>.json                  one prompt submission, written once
 //!   stamps/v1/<hh>/<name>.json                   one prompt stamp, written once
 //!   work_marks/v1/<hh>/<key>.json                one work mark of a scope, written once
+//!   tool_call_ties/v1/<hh>/<name>.json           the hook's tie of a tool call, written once
+//!   tie_disputes/v1/<hh>/<dispute>.json          a later tie of the key that is not equal
+//!   transcript_tool_uses/v1/<hh>/<name>.json     a transcript's line of a tool call
+//!   tool_use_disputes/v1/<hh>/<dispute>.json     a later one of the key that is not equal
+//!   run_starts/v1/<hh>/<name>.json               the start of a subagent's run
+//!   run_start_disputes/v1/<hh>/<dispute>.json    a later one of the key that is not equal
+//!   call_instructions/v1/<hh>/<name>.json        the instruction a call answers
+//!   call_instruction_disputes/v1/<hh>/<dispute>.json
+//!                                                a later one of the key that is not equal
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -49,8 +63,11 @@
 //!
 //! The digests of a mark and of a sighting are defined under
 //! [Marks and sightings](#marks-and-sightings), the key of a correction under
-//! [Corrections](#corrections), the key of a label under [Labels](#labels), and
-//! the name of a prompt submission under [Prompt submissions](#prompt-submissions).
+//! [Corrections](#corrections), the key of a label under [Labels](#labels), the
+//! name of a prompt submission under [Prompt submissions](#prompt-submissions),
+//! and the names of the records of tool calls, run starts and instructions and
+//! of their disputes under
+//! [Records of tool calls, run starts and instructions](#records-of-tool-calls-run-starts-and-instructions).
 //!
 //! `ledger.json` is the marker of the ledger. It holds the format of the ledger
 //! and nothing else (see [Format](#format) and [Opening](#opening)); a directory
@@ -157,6 +174,10 @@
 //! labels()    walk labels/v1 ──> read, map and check EVERY label, in the same way
 //! submissions() walk prompts/v1 ──> read, map and check EVERY submission, in the same
 //!                           way; a ledger of format 1 has none
+//! tool_call_records(), run_starts(), call_instructions()
+//!             walk the records and their disputes ──> read, map and check EVERY
+//!                           file ──> the records by key, the keys disputed, and the
+//!                               damaged files beside; a ledger of format 1 has none
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -621,6 +642,91 @@
 #![doc = include_str!("../../../../tests/golden/prompt-stamp-work-v1.json")]
 #![doc = "```"]
 //!
+//! # Records of tool calls, run starts and instructions
+//!
+//! A tool call tie is what the hook keeps before a tool call: its run, its tool,
+//! the addressee of a message, and what its input said of the prompt. A
+//! transcript tool use is what the transcript import keeps of the line that
+//! holds a tool call's `tool_use`, in the file of one run. A run start is what a
+//! subagent transcript's metadata says of the tool call that started the run
+//! (REQ-9). A call instruction is the instruction a call of a subagent's run
+//! answers, read by parent links in its file. All four are kinds of format 2,
+//! walked as `labels/v1` is, each with a kind of its disputes, and their rules
+//! are the rules of the labels' files, with the names made as follows.
+//!
+//! - The name of a record is the SHA-256 of a text: the word of its kind and the
+//!   ids of its key, one to a line. A tie: `tool call tie`, the session id and the
+//!   tool call id. A tool use: `tool use`, the session id, the tool call id, and
+//!   `main` or `agent` and the agent id of the file's run, so one tool call in
+//!   two runs' files is two records. A run start: `run start`, the session id
+//!   and the agent id. A call instruction: `call instruction`, the session id,
+//!   the agent id and the request id of the call. An id has no line break, so a
+//!   text cannot be read two ways. The adapter is not in it.
+//! - A second record of a name that is equal to the one kept (by the value, not
+//!   by its bytes: the adapter is not compared) is the one kept. One that is not
+//!   equal is a dispute: it is kept whole, in the shape of the record, under
+//!   `<disputes>/v1/<hh>/<dispute>.json`, where `<dispute>` is the SHA-256 of
+//!   `dispute`, the name of the record and the lowercase hexadecimal SHA-256 of
+//!   the dispute's bytes, one to a line, so the same dispute received again is
+//!   one file. The record kept is never changed. A key with a dispute is read as
+//!   disputed, and no record of it is chosen (ADR-43). A dispute file is accepted
+//!   only under the name its own key and bytes give; one that cannot be read is
+//!   a damaged file.
+//! - What may be absent is a form of its own: `"not_carried"`, `"unreadable"`.
+//!   The one `null` is the prompt id of a later instruction of the main run whose
+//!   line carried none: `{"main_run":null}`.
+//! - No file holds a time, a path, the text of a prompt or of a line, or a tool's
+//!   input other than the addressee of a message: ids and words only.
+//!
+//! The members, in this order:
+//!
+//! ```text
+//! tie          "v", "adapter", "session_id", "tool_use_id",
+//!              "run"         {"kind":"main"} | {"kind":"agent","id":"…"}
+//!              "tool"        "bash" | "subagent_start"
+//!                            | {"subagent_message":{"to":<addressee>}}
+//!              "prompt"      {"carried":"…"} | "not_carried" | "unreadable"
+//!              <addressee>   {"agent":"…"} | "not_carried" | "unreadable"
+//! tool use     "v", "adapter", "session_id", "tool_use_id", "tool",
+//!              "run"         {"kind":"main","prompt":<prompt>}
+//!                            | {"kind":"agent","id":"…","answers":<answers>}
+//! run start    "v", "adapter", "session_id", "agent_id",
+//!              "started_by"  {"tool_call":{"id":"…","parent":{"kind":"main"}}}
+//!                            | {"tool_call":{"id":"…","parent":{"kind":"agent","id":"…"}}}
+//!                            | "not_carried"
+//! instruction  "v", "adapter", "session_id", "agent_id", "request_id",
+//!              "answers"     "opening" | "opening_not_unique"
+//!                            | {"main_run":"…"} | {"main_run":null}
+//!                            | {"other_run":"<agent id>"} | "copied"
+//!                            | {"not_reached":"compact_summary" | "unknown_origin"
+//!                                            | "no_parent" | "parent_not_in_file"}
+//! ```
+//!
+//! A tie of a message to `agent_01`, made in the main run; the line of a tool call
+//! that starts a subagent in the main run's file and in a subagent's file; a run
+//! started by a tool call of another subagent; and the instruction of a call that
+//! answers a later instruction of the main run whose line carried no prompt id:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/tool-call-tie-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/transcript-tool-use-main-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/transcript-tool-use-agent-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/run-start-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/call-instruction-v1.json")]
+#![doc = "```"]
+//!
 //! # Opening
 //!
 //! There are two ways in (ADR-85).
@@ -643,7 +749,7 @@
 //! a command that is given a wrong directory leaves it as it was and says that
 //! it is not a ledger, and a ledger that is only read is never written to. The
 //! directories of marks, of sightings, of
-//! corrections, of labels and of prompts are made by the first write that needs
+//! corrections, of labels, of prompts and of every kind of format 2 are made by the first write that needs
 //! them, and a reader that finds one missing finds nothing in it. Opening
 //! removes nothing and never raises the marker. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
@@ -664,15 +770,21 @@
 //! least at the format of every kind it holds a fact of. The kinds of the
 //! first format are the observations, the differing records, the unreadable
 //! inputs, the marks, the sightings, the corrections and the labels; the prompt
-//! submissions are the second. The highest format among the kinds is the highest
+//! submissions, the prompt stamps, the work marks, the tool call ties, the
+//! transcript tool uses, the run starts and the call instructions, and the
+//! disputes of the last four, are the second. The highest format among the kinds is the highest
 //! marker this build reads, worked out from them and written nowhere else.
 //!
 //! ```text
 //! marker          meaning
-//!   1             no fact of a later format was written (import, listen, label,
-//!                 correct and the hooks before and after a tool call write only
-//!                 these)
-//!   2             a prompt submission was written
+//!   1             no fact of a later format was written (listen, label, correct
+//!                 and the hook after a tool call write only these; an import
+//!                 does too, of a transcript that holds no subagent's record and
+//!                 no line of a tool call of TIED_TOOLS)
+//!   2             a fact of the second format was written: a prompt submission,
+//!                 a tie by the hook before a tool call (every call that carries
+//!                 the id of the tool call), or a run start, a tool use or a call
+//!                 instruction by an import
 //!   later         refused: NewerLedger, nothing read or written
 //! ```
 //!
@@ -759,6 +871,8 @@ mod label;
 mod label_dto;
 mod prompt;
 mod prompt_dto;
+mod tie;
+mod tie_dto;
 mod work;
 mod work_dto;
 

@@ -508,15 +508,15 @@ fn report(
             )?)
         }
         ReportBy::Work => {
-            // The stamps, the submissions and the marks of the whole ledger: a
-            // call finds its stamp by its own session and prompt id, and
-            // `WorkPlaces` holds the calls its split sums, each in the place
-            // the stamp facts say, as the lines of `export` write it.
-            // A prompt whose file cannot be read is counted outside as not seen
-            // or without a stamp, so the facts carry every file of the three
-            // kinds that could not be read, shown beside those counts.
+            // The stamps, the submissions, the records of runs and the marks of
+            // the whole ledger: a call finds the stamp of the prompt its place
+            // reaches in its own session, and `WorkPlaces` holds the calls its
+            // split sums, each in the place the place facts say, as the lines
+            // of `export` write it. A file that cannot be read costs what it
+            // held, so the facts carry every file of those kinds that could not
+            // be read, shown beside the counts.
             let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
-            let places = WorkPlaces::of(read.calls(), facts.stamped(), facts.marks());
+            let places = WorkPlaces::of(read.calls(), facts.placed(), facts.marks());
             let split = places.split(pricing)?;
             let section = WorkSection::of(&places, &split, facts.marks(), facts.damaged())?;
             Ok(ReportOutput::by_work(

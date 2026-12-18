@@ -5,14 +5,15 @@
 //! REQ-26, REQ-31; ADR-88, ADR-91, TERM-26).
 //!
 //! ```text
-//! SortedEntries::of(&ClassAccount, &StampFacts)
+//! SortedEntries::of(&ClassAccount, &PlaceFacts)
 //!   the account's calls, in the order of Calls::iter (request id), each with
 //!     Classified::placed(call)    its Classification (the places and the rows),
 //!                                 the agent names it was read with, and the kind
 //!                                 of its run
-//!     work = StampFacts::work_of(call)    its place on the axis of work
+//!     work = PlaceFacts::place_of(call).work()    its place on the axis of work
+//!     place() = PlaceFacts::place_of(call)        the path it was placed through
 //!     outcome = ()
-//! SortedEntries::of_outcomes(&ClassedOutcomes, &StampFacts)
+//! SortedEntries::of_outcomes(&ClassedOutcomes, &PlaceFacts)
 //!   the calls of the range the outcomes chose, each with the same, and
 //!     outcome = OutcomeAccount::outcome_of_call(call)     a RunOutcome: the
 //!                                 commits of the run, and its part
@@ -22,7 +23,7 @@
 //! outcome of a run is read from the value the account already holds, the one
 //! that the totals of the same account are made from. A line therefore cannot
 //! disagree with a total. The place on the axis of work is read from the one
-//! place that says it ([`StampFacts::work_of`]), which `report --by work` sums.
+//! place that says it ([`PlaceFacts::place_of`]), which `report --by work` sums.
 //!
 //! Invariants:
 //!
@@ -43,7 +44,8 @@ use crate::domain::call::{Call, Calls};
 use crate::domain::classed::ClassedOutcomes;
 use crate::domain::classify::{AgentName, ClassAccount, Classification, Classified, RunKind};
 use crate::domain::outcome::RunOutcome;
-use crate::domain::work::{CallWork, StampFacts};
+use crate::domain::place::{CallPlace, PlaceFacts};
+use crate::domain::work::CallWork;
 
 /// One call as it was sorted (TERM-26). `O` is what the account it came from
 /// adds: `()` from `classes`, what became of the run ([`RunOutcome`]) from
@@ -55,6 +57,7 @@ pub struct SortedEntry<'a, O> {
     class: Classification,
     run_kind: RunKind,
     work: CallWork<'a>,
+    facts: &'a PlaceFacts,
     outcome: O,
 }
 
@@ -85,6 +88,13 @@ impl<'a, O: Copy> SortedEntry<'a, O> {
         self.work
     }
 
+    /// The path the call was placed through (ADR-109): the one
+    /// [`PlaceFacts::place_of`] gives, whose [`CallPlace::work`] is
+    /// [`Self::work`].
+    pub fn place(&self) -> CallPlace<'a> {
+        self.facts.place_of(self.call)
+    }
+
     /// What the account adds: what became of the call's run, or nothing.
     pub fn outcome(&self) -> O {
         self.outcome
@@ -106,7 +116,7 @@ impl<'a, O: Copy> SortedEntries<'a, O> {
     fn read(
         calls: &'a Calls,
         classified: &'a Classified,
-        facts: &'a StampFacts,
+        facts: &'a PlaceFacts,
         outcome_of: impl Fn(&Call) -> O,
     ) -> Self {
         let entries: Vec<SortedEntry<'a, O>> = calls
@@ -118,7 +128,8 @@ impl<'a, O: Copy> SortedEntries<'a, O> {
                     agents,
                     class,
                     run_kind,
-                    work: facts.work_of(call),
+                    work: facts.place_of(call).work(),
+                    facts,
                     outcome: outcome_of(call),
                 })
             })
@@ -132,7 +143,7 @@ impl<'a, O: Copy> SortedEntries<'a, O> {
 impl<'a> SortedEntries<'a, ()> {
     /// The entries of the calls `classes` sorted, each placed on the axis of
     /// work by `facts`, the ledger's.
-    pub fn of(account: &'a ClassAccount, facts: &'a StampFacts) -> Self {
+    pub fn of(account: &'a ClassAccount, facts: &'a PlaceFacts) -> Self {
         Self::read(account.calls(), account.classified(), facts, |_| ())
     }
 }
@@ -141,7 +152,7 @@ impl<'a> SortedEntries<'a, RunOutcome<'a>> {
     /// The entries of the calls of the range the outcomes chose, each with what
     /// became of its run: the commits it is linked to and its outcome part; and
     /// each placed on the axis of work by `facts`, the ledger's.
-    pub fn of_outcomes(account: &'a ClassedOutcomes, facts: &'a StampFacts) -> Self {
+    pub fn of_outcomes(account: &'a ClassedOutcomes, facts: &'a PlaceFacts) -> Self {
         let outcomes = account.outcomes();
         Self::read(
             outcomes.range_calls(),
@@ -176,6 +187,7 @@ mod tests {
     };
     use crate::domain::commit::CommitHash;
     use crate::domain::commit::fixtures::{commit, made};
+    use crate::domain::instruction::CallInstructions;
     use crate::domain::kind::{EventKind, KindLabel};
     use crate::domain::label::{KeptLabel, LabelKey, LabelText, Labels, SessionLabel};
     use crate::domain::link::correction::Corrections;
@@ -195,6 +207,7 @@ mod tests {
     };
     use crate::domain::price::{Pricing, TableDate};
     use crate::domain::prompt::Submissions;
+    use crate::domain::tie::{RunStarts, ToolCallRecords};
     use crate::domain::time::Timestamp;
     use crate::domain::tokens::TokenCounts;
     use crate::domain::totals::ScopeView;
@@ -247,9 +260,17 @@ mod tests {
         }
     }
 
-    /// The facts of a ledger with no submission and no stamp.
-    fn no_stamps() -> StampFacts {
-        StampFacts::new(Submissions::new([]), Stamps::default(), Damaged::default())
+    /// The facts of a ledger with no submission, no stamp and no record of a
+    /// run.
+    fn no_stamps() -> PlaceFacts {
+        PlaceFacts::new(
+            Submissions::new([]),
+            Stamps::default(),
+            ToolCallRecords::default(),
+            RunStarts::default(),
+            CallInstructions::default(),
+            Damaged::default(),
+        )
     }
 
     fn reference() -> RulesRef {

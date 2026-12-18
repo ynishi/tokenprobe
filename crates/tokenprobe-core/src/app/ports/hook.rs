@@ -12,7 +12,10 @@
 //!                               | Submitted(SubmissionInput)
 //!                               | NotTaken | Unreadable(UnreadableInput)
 //!
-//!   before ──open────────> Repositories   the repository of the directory, or none
+//!   before ──put_tie─────> ToolCallStore  keeps the tie of the tool call, once per key
+//!     │                                   (declared in `app::ports::tie`)
+//!     │    Bash only:
+//!     │    ──open────────> Repositories   the repository of the directory, or none
 //!     │    ──marks───────> Repository     the mark of every journal of HEAD
 //!     └    ──put_mark────> MarkStore      keeps the mark, once per key
 //!
@@ -48,8 +51,11 @@
 //!   [`FactStore::put`](super::FactStore::put) does, and the use case compares
 //!   with [`HeadMark::compare`] and
 //!   [`SightingContent::compare`](crate::domain::link::sighting::SightingContent::compare).
-//! - A [`BeforeInput`] holds no agent id: a [`HeadMark`] has no run to keep it
-//!   in, and the run is named by the hook after the call.
+//! - The run and the prompt of a [`BeforeInput`] go to the tie of the tool call
+//!   only: a [`HeadMark`] has no run to keep them in, so a run that could not be
+//!   read ([`BeforeRun::Unreadable`]) costs the tie and not the mark. Only a
+//!   [`BeforeTool::Bash`] holds a directory, so the hook of another tool cannot
+//!   open a repository.
 //!
 //! # Errors
 //!
@@ -73,6 +79,8 @@ use crate::domain::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use crate::domain::journal::{HeadMarks, JournalId, JournalsNow, Tail, TailQuestion};
 use crate::domain::link::sighting::{CallKey, CommitSighting, HeadMark, MarkField, SightingField};
 use crate::domain::nonempty::NonEmpty;
+use crate::domain::observation::SeenPlace;
+use crate::domain::tie::{Addressee, CarriedPrompt, TiedCall, ToolCallTie};
 
 /// The directory the hook ran in, as the agent gave it.
 ///
@@ -96,7 +104,7 @@ impl WorkingDir {
 /// What a reader made of one hook input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookRead {
-    /// The hook before a tool call (PreToolUse of Bash).
+    /// The hook before a tool call (PreToolUse of a tool whose calls are tied).
     Before(BeforeInput),
     /// The hook after it (PostToolUse or PostToolUseFailure of Bash).
     After(AfterInput),
@@ -156,21 +164,91 @@ impl SubmissionInput {
 }
 
 /// What the hook before a tool call was given: the session, the id of the tool
-/// call when the agent passed one, and the directory it ran in.
+/// call when the agent passed one, the run the agent id names, what the input
+/// said of the prompt, and the tool, with what each tool needs.
 ///
-/// It has no agent id: the mark it makes holds a key and the marks of the
-/// journals, and no run (ADR-61).
+/// The run and the prompt go to the tie of the tool call (ADR-109) and never
+/// to the mark: a [`HeadMark`] holds a key and the marks of the journals, and no
+/// run (ADR-61). So a run that could not be read costs the tie only, and the
+/// mark of a Bash call is taken all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeforeInput {
     session: SessionId,
     call: Option<ToolCallId>,
-    dir: WorkingDir,
+    run: BeforeRun,
+    prompt: CarriedPrompt,
+    tool: BeforeTool,
+}
+
+/// The run a hook before a tool call was made in, as the input's agent id tells
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeRun {
+    /// The agent id was an id (that agent's run) or was not there (the main
+    /// run).
+    Seen(SeenPlace),
+    /// The input held an agent id that is not an id: the run is not known. No
+    /// tie is kept, for a tie whose run is not known is not a fact (ADR-109);
+    /// the input is read all the same, as for a prompt id that is not an id.
+    Unreadable,
+}
+
+/// Why no tie is kept for a hook before a tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untied {
+    /// The input had no id of the tool call: the tie is named by it (ADR-61).
+    NoCallId,
+    /// The input's agent id is not an id: the run of the tie is not known.
+    RunUnreadable,
+}
+
+/// The tool of a hook before a tool call, and what the hook needs of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeTool {
+    /// The Bash tool: the hook reads the repositories under `dir` and writes the
+    /// head mark (ADR-61).
+    Bash {
+        /// The directory the hook ran in.
+        dir: WorkingDir,
+    },
+    /// The tool that starts a subagent: no repository is opened, no git is run.
+    SubagentStart,
+    /// The tool that sends a message to a running agent: no repository is
+    /// opened, no git is run.
+    SubagentMessage {
+        /// The agent the input names as the addressee.
+        to: Addressee,
+    },
+}
+
+impl BeforeTool {
+    /// The tool, as the tie of the call keeps it.
+    pub fn tied(&self) -> TiedCall {
+        match self {
+            Self::Bash { .. } => TiedCall::Bash,
+            Self::SubagentStart => TiedCall::SubagentStart,
+            Self::SubagentMessage { to } => TiedCall::SubagentMessage { to: to.clone() },
+        }
+    }
 }
 
 impl BeforeInput {
-    /// The input of the hook before the call `call` of `session`, run in `dir`.
-    pub fn new(session: SessionId, call: Option<ToolCallId>, dir: WorkingDir) -> Self {
-        Self { session, call, dir }
+    /// The input of the hook before the call `call` of `session`, made in `run`,
+    /// with what the input said of the prompt, of `tool`.
+    pub fn new(
+        session: SessionId,
+        call: Option<ToolCallId>,
+        run: BeforeRun,
+        prompt: CarriedPrompt,
+        tool: BeforeTool,
+    ) -> Self {
+        Self {
+            session,
+            call,
+            run,
+            prompt,
+            tool,
+        }
     }
 
     /// The session of the call.
@@ -183,9 +261,39 @@ impl BeforeInput {
         self.call.as_ref()
     }
 
-    /// The directory the hook ran in.
-    pub fn dir(&self) -> &WorkingDir {
-        &self.dir
+    /// The run the call was made in, as the input's agent id tells it.
+    pub fn run(&self) -> &BeforeRun {
+        &self.run
+    }
+
+    /// What the input said of the prompt the call was made in.
+    pub fn prompt(&self) -> &CarriedPrompt {
+        &self.prompt
+    }
+
+    /// The tool, and what the hook needs of it.
+    pub fn tool(&self) -> &BeforeTool {
+        &self.tool
+    }
+
+    /// The tie of the call, or why there is none: the tie is named by the id of
+    /// the tool call (ADR-61), so without it none is kept, and it holds the run,
+    /// so with a run that is not known none is kept either.
+    ///
+    /// # Errors
+    ///
+    /// [`Untied`]: the input had no id of the call, or its agent id is not an id.
+    pub fn tie(&self) -> Result<ToolCallTie, Untied> {
+        let call = self.call.as_ref().ok_or(Untied::NoCallId)?;
+        let BeforeRun::Seen(run) = &self.run else {
+            return Err(Untied::RunUnreadable);
+        };
+        Ok(ToolCallTie::new(
+            CallKey::new(self.session.clone(), call.clone()),
+            run.clone(),
+            self.tool.tied(),
+            self.prompt.clone(),
+        ))
     }
 }
 

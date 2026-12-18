@@ -188,7 +188,7 @@ impl FileLedger {
 
 /// The slot of the file named `name` below `root`: in the directory of its first
 /// two characters.
-fn slot_under(root: &Path, name: &str) -> Slot {
+pub(super) fn slot_under(root: &Path, name: &str) -> Slot {
     let prefix: String = name.chars().take(2).collect();
     let dir = root.join(prefix);
     let file = dir.join(format!("{name}{DOCUMENT_SUFFIX}"));

@@ -74,6 +74,13 @@
 //!                                  continue and stop one in a scope, the stamp a
 //!                                  prompt takes when it is submitted, and the
 //!                                  place of each call on the axis of work
+//! ids observation link
+//!  `-- tie                         the records of a tool call (the hook's tie,
+//!                                  the transcript's tool use) and of the start
+//!                                  of a subagent's run, by their keys
+//! ids tie
+//!  `-- instruction                 the instruction a call of a subagent's run
+//!                                  answers, read by the transcript import
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -160,6 +167,7 @@ pub mod compare;
 pub mod cost;
 pub mod hex;
 pub mod ids;
+pub mod instruction;
 pub mod journal;
 pub mod kind;
 pub mod label;
@@ -170,10 +178,12 @@ pub mod measured;
 pub mod nonempty;
 pub mod observation;
 pub mod outcome;
+pub mod place;
 pub mod price;
 pub mod prompt;
 pub mod reconcile;
 pub mod sorted;
+pub mod tie;
 pub mod time;
 pub mod tokens;
 pub mod totals;

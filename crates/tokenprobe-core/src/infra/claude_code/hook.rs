@@ -13,9 +13,17 @@
 //!                      either missing, or not an id ─────────> Unreadable
 //!                      cwd, when it is a text that is not empty: the directory
 //!                      (no tool and no text of the prompt is read)
-//!   tool not Bash ───────────────────────────────────────────> NotTaken
+//!   PreToolUse, tool not in TIED_TOOLS ──────────────────────> NotTaken
+//!   PostToolUse(Failure), tool not Bash ─────────────────────> NotTaken
 //!   a member that is needed missing or of another type ──────> Unreadable
 //!   PreToolUse ──────────────────────────────────────────────> Before
+//!     agent_id   an id ─> Seen(Agent) ; missing ─> Seen(Main) ; else ─> Unreadable
+//!     prompt_id  an id ─> Carried ; missing ─> NotCarried ; else ─> Unreadable
+//!                (the input is read all the same for either: the tie is keyed
+//!                by the call, and the mark holds no run and no prompt)
+//!     Bash         cwd, needed and not empty ────────────────> BeforeTool::Bash
+//!     Agent        nothing more ─────────────────────────────> BeforeTool::SubagentStart
+//!     SendMessage  tool_input.to, as prompt_id is read ──────> BeforeTool::SubagentMessage
 //!   PostToolUse   tool_response an object ──> short hashes ──> After(Succeeded)
 //!                 tool_response a text ───────────────────────> After(Failed)
 //!   PostToolUseFailure ──────────────────────────────────────> After(Failed)
@@ -40,11 +48,16 @@
 //!   is never read into a value, and one the reader does not know is not refused:
 //!   the provider adds members between versions. One structure serves every
 //!   event; a prompt submitted is read again through a structure of its own
-//!   that holds its two ids, so `prompt_id` is read for that event only and an
-//!   input of any other event is read as it was before that event was taken.
-//! - The names of the events and of the tool are written once, in `HookEvent` and
-//!   `TOOL`; the reader and the settings both take them from there, and the
-//!   settings take from there which event has a matcher.
+//!   that holds its two ids, and the hook before a tool call reads `prompt_id`
+//!   and `tool_input.to` through structures of their own, so `prompt_id` is
+//!   read for a prompt submitted and before a tool call, and nowhere else, and
+//!   one of them that cannot be read is that member unreadable, not the input.
+//! - The names of the events are written once, in `HookEvent`, and those of the
+//!   tools once, in `TIED_TOOLS` (`super::tied`); the reader and the settings
+//!   both take them from there, and the settings take from there which event has
+//!   a matcher.
+//! - Of `tool_input`, only `to` is read, and only of `SendMessage`: the command
+//!   of a Bash call and the prompt of a subagent are never read.
 //! - The text of a prompt is never read: the structure has no member for `prompt`,
 //!   and a prompt submitted is read for its two ids only (ADR-101).
 //! - The name of a member is written once, as the field of its structure
@@ -72,11 +85,14 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::shape::{Digesting, Member, opens_an_object, unreadable_of};
+use super::tied::{Tied, matcher as tied_matcher, name_of, tied};
 use crate::app::ports::hook::{
-    AfterEnd, AfterInput, BeforeInput, HookRead, SubmissionInput, WorkingDir,
+    AfterEnd, AfterInput, BeforeInput, BeforeRun, BeforeTool, HookRead, SubmissionInput, WorkingDir,
 };
 use crate::app::ports::{AdapterId, AdapterIdError};
 use crate::domain::ids::{AgentId, IdError, PromptId, SessionId, ToolCallId};
+use crate::domain::observation::SeenPlace;
+use crate::domain::tie::{Addressee, CarriedPrompt};
 use crate::infra::git::summary::short_hashes;
 use crate::infra::object::Obj;
 
@@ -99,8 +115,9 @@ const MAX_HOOK_INPUT: usize = 16 * 1024 * 1024;
 // ---- the events and the tool ------------------------------------------------
 
 /// The hooks that are taken, with the names the provider gives them: the one
-/// place those names are written. Three are of a Bash call; one is of a prompt
-/// submitted, which is of no tool.
+/// place those names are written. One is before a call of a tool of
+/// `TIED_TOOLS`, two are after a Bash call; one is of a prompt submitted, which
+/// is of no tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookEvent {
     /// Before the call.
@@ -132,11 +149,13 @@ impl HookEvent {
         }
     }
 
-    /// The matcher of the event's entry in the settings: the tool of the events of
-    /// a call, and none for the event of a prompt, which is of no tool.
-    fn matcher(self) -> Option<&'static str> {
+    /// The matcher of the event's entry in the settings: every tool of
+    /// `TIED_TOOLS` before a call, Bash after one, and none for the event of a
+    /// prompt, which is of no tool.
+    fn matcher(self) -> Option<String> {
         match self {
-            Self::Before | Self::After | Self::AfterFailure => Some(TOOL),
+            Self::Before => Some(tied_matcher()),
+            Self::After | Self::AfterFailure => Some(name_of(Tied::Bash).to_owned()),
             Self::PromptSubmitted => None,
         }
     }
@@ -146,10 +165,6 @@ impl HookEvent {
         Self::ALL.into_iter().find(|event| event.name() == name)
     }
 }
-
-/// The one tool whose calls are taken, as the provider names it, and as a
-/// matcher of the settings names it.
-const TOOL: &str = "Bash";
 
 // ---- the structure of an input ----------------------------------------------
 
@@ -193,13 +208,76 @@ members! {
 
 members! {
     /// The members of the input of a prompt submitted that are read, and no
-    /// other: not the text of the prompt. It is read for that event only, so
-    /// `prompt_id` is read nowhere else.
+    /// other: not the text of the prompt. It is read for that event only;
+    /// `prompt_id` is read for a prompt submitted and before a tool call
+    /// (`BeforePrompt`), and nowhere else.
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Submission {
         session_id: Member<String> => SESSION_ID,
         prompt_id: Member<String> => PROMPT_ID,
+    }
+}
+
+// The three structures below are read for what they say, never for a reason: a
+// member of them that cannot be read is kept as the word `unreadable`, so none of
+// their names is written into a reason, and they are not declared by `members!`.
+
+/// The member of the input before a tool call that names the prompt, read apart
+/// so that one that cannot be read is the prompt unreadable, and not the input.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BeforePrompt {
+    prompt_id: Member<String>,
+}
+
+/// The member of the input before a call of `SendMessage` that holds what the
+/// call was given; of it, only the addressee is read.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MessageInput {
+    tool_input: Member<Obj<Addressed>>,
+}
+
+/// What a message is given, of which only the addressee is read: not the text of
+/// the message.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Addressed {
+    to: Member<String>,
+}
+
+/// What the input before a tool call says of the prompt: an id, none, or a
+/// member that cannot be read as one, which is kept as such and does not make
+/// the input unreadable (the tie is named by the call, not the prompt).
+fn carried_prompt(bytes: &[u8]) -> CarriedPrompt {
+    match parse::<BeforePrompt>(bytes).map(|read| read.prompt_id) {
+        Ok(Member::Missing) => CarriedPrompt::NotCarried,
+        Ok(Member::Is(text)) => match PromptId::try_from(text.as_str()) {
+            Ok(prompt) => CarriedPrompt::Carried(prompt),
+            Err(_) => CarriedPrompt::Unreadable,
+        },
+        Ok(Member::Wrong) | Err(_) => CarriedPrompt::Unreadable,
+    }
+}
+
+/// The addressee the input before a call of `SendMessage` names, read as the
+/// prompt is: an agent id, none, or one that cannot be read.
+fn addressee(bytes: &[u8]) -> Addressee {
+    match parse::<MessageInput>(bytes).map(|read| read.tool_input) {
+        Ok(Member::Missing) => Addressee::NotCarried,
+        Ok(Member::Is(Obj(Addressed {
+            to: Member::Missing,
+        }))) => Addressee::NotCarried,
+        Ok(Member::Is(Obj(Addressed {
+            to: Member::Is(text),
+        }))) => match AgentId::try_from(text.as_str()) {
+            Ok(agent) => Addressee::Agent(agent),
+            Err(_) => Addressee::Unreadable,
+        },
+        Ok(Member::Wrong | Member::Is(Obj(Addressed { to: Member::Wrong }))) | Err(_) => {
+            Addressee::Unreadable
+        }
     }
 }
 
@@ -394,19 +472,40 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
             Member::Is(_) | Member::Missing | Member::Wrong => input,
         }));
     }
-    if needed_text(tool_name, Input::TOOL_NAME)? != TOOL {
-        return Ok(HookRead::NotTaken);
-    }
+    // Before a call every tool of the table is taken; after one, Bash only.
+    let tool = match tied(&needed_text(tool_name, Input::TOOL_NAME)?) {
+        Some(tool) if event == HookEvent::Before || tool == Tied::Bash => tool,
+        Some(_) | None => return Ok(HookRead::NotTaken),
+    };
     let session = needed_id::<SessionId>(session_id, Input::SESSION_ID)?;
-    let dir = needed_text(cwd, Input::CWD)?;
-    if dir.is_empty() {
-        return Err(reason(&Flaw::Empty(Input::CWD)));
-    }
-    let dir = WorkingDir::new(PathBuf::from(dir));
-    let call = optional_id::<ToolCallId>(tool_use_id, Input::TOOL_USE_ID)?;
     if event == HookEvent::Before {
-        return Ok(HookRead::Before(BeforeInput::new(session, call, dir)));
+        let call = optional_id::<ToolCallId>(tool_use_id, Input::TOOL_USE_ID)?;
+        // The run goes to the tie only, as the prompt does: one that cannot be
+        // read costs the tie, not the input, so the mark of a Bash call, which
+        // holds no run, is taken all the same (ADR-61).
+        let run = match optional_id::<AgentId>(agent_id, Input::AGENT_ID) {
+            Ok(agent) => BeforeRun::Seen(SeenPlace::from_agent(agent)),
+            Err(_) => BeforeRun::Unreadable,
+        };
+        let before = match tool {
+            Tied::Bash => BeforeTool::Bash {
+                dir: working_dir(cwd)?,
+            },
+            Tied::SubagentStart => BeforeTool::SubagentStart,
+            Tied::SubagentMessage => BeforeTool::SubagentMessage {
+                to: addressee(bytes),
+            },
+        };
+        return Ok(HookRead::Before(BeforeInput::new(
+            session,
+            call,
+            run,
+            carried_prompt(bytes),
+            before,
+        )));
     }
+    let dir = working_dir(cwd)?;
+    let call = optional_id::<ToolCallId>(tool_use_id, Input::TOOL_USE_ID)?;
     let agent = optional_id::<AgentId>(agent_id, Input::AGENT_ID)?;
     // A PostToolUse ends the call as its response says; the other event after a
     // call, PostToolUseFailure, ends it as failed and its response is not read.
@@ -418,6 +517,15 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
     Ok(HookRead::After(AfterInput::new(
         session, agent, call, dir, end,
     )))
+}
+
+/// The directory a hook of a Bash call ran in: needed, a text, and not empty.
+fn working_dir(cwd: Member<String>) -> Result<WorkingDir, String> {
+    let dir = needed_text(cwd, Input::CWD)?;
+    if dir.is_empty() {
+        return Err(reason(&Flaw::Empty(Input::CWD)));
+    }
+    Ok(WorkingDir::new(PathBuf::from(dir)))
 }
 
 /// Reads one hook input that is held whole.
@@ -499,7 +607,7 @@ pub fn read_hook_from(input: &mut dyn Read) -> HookRead {
 
 // ---- the settings -----------------------------------------------------------
 
-/// The part of a Claude Code settings file that makes the hooks of a Bash call and
+/// The part of a Claude Code settings file that makes the hooks of a tool call and
 /// the hook of a prompt submitted run a command: the whole `{"hooks": {…}}`, to be
 /// merged into the file.
 ///
@@ -527,7 +635,7 @@ struct Events(Vec<(HookEvent, Vec<Matcher>)>);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Matcher {
     #[serde(skip_serializing_if = "Option::is_none")]
-    matcher: Option<&'static str>,
+    matcher: Option<String>,
     hooks: Vec<Handler>,
 }
 
@@ -550,8 +658,9 @@ impl Serialize for Events {
     }
 }
 
-/// The settings that make the three hooks of a Bash call, each with the matcher of
-/// the tool, and the hook of a prompt submitted, with no matcher, run `command`,
+/// The settings that make the hook before a tool call, with the matcher of every
+/// tool of `TIED_TOOLS`, the two hooks after a Bash call, with the matcher of
+/// Bash, and the hook of a prompt submitted, with no matcher, run `command`,
 /// each ending after `timeout_seconds` at most.
 pub fn hook_settings(command: &str, timeout_seconds: u32) -> HookSettings {
     let events = HookEvent::ALL
@@ -691,11 +800,41 @@ mod tests {
 
     // ---- the hook before a call ----
 
+    /// The hook before the Bash call `call` of the main run, with what its input
+    /// said of the prompt.
+    fn before_bash(call: Option<ToolCallId>, prompt: CarriedPrompt) -> HookRead {
+        HookRead::Before(BeforeInput::new(
+            session(),
+            call,
+            BeforeRun::Seen(SeenPlace::Main),
+            prompt,
+            BeforeTool::Bash { dir: dir() },
+        ))
+    }
+
+    fn prompt() -> PromptId {
+        PromptId::try_from("p-1").expect("an id")
+    }
+
+    /// The input before a call of the tool `name`, with members that are not
+    /// read, its `tool_input` holding the marker.
+    fn tool_input(name: &str) -> Value {
+        let mut value = input("PreToolUse");
+        value["tool_name"] = json!(name);
+        value["tool_input"] = json!({
+            "prompt": format!("do {MARKER}"),
+            "description": MARKER,
+            "message": MARKER,
+            "to": "agent-1"
+        });
+        value
+    }
+
     #[test]
     fn the_hook_before_a_call_gives_the_session_the_call_and_the_directory() {
         assert_eq!(
             read_value(&input("PreToolUse")),
-            HookRead::Before(BeforeInput::new(session(), call(), dir()))
+            before_bash(call(), CarriedPrompt::NotCarried)
         );
     }
 
@@ -708,26 +847,131 @@ mod tests {
             .remove("tool_use_id");
         assert_eq!(
             read_value(&value),
-            HookRead::Before(BeforeInput::new(session(), None, dir()))
+            before_bash(None, CarriedPrompt::NotCarried)
         );
         value["tool_use_id"] = Value::Null;
         assert_eq!(
             read_value(&value),
-            HookRead::Before(BeforeInput::new(session(), None, dir()))
+            before_bash(None, CarriedPrompt::NotCarried)
         );
     }
 
     #[test]
-    fn the_hook_before_a_call_does_not_look_at_the_agent() {
+    fn the_hook_before_a_call_reads_the_agent_as_the_run() {
         let mut value = input("PreToolUse");
         value["agent_id"] = json!("agent-1");
-        let with = read_value(&value);
-        value["agent_id"] = json!(7);
-        assert_eq!(read_value(&value), with);
+        let before = |run: BeforeRun| {
+            HookRead::Before(BeforeInput::new(
+                session(),
+                call(),
+                run,
+                CarriedPrompt::NotCarried,
+                BeforeTool::Bash { dir: dir() },
+            ))
+        };
         assert_eq!(
-            with,
-            HookRead::Before(BeforeInput::new(session(), call(), dir()))
+            read_value(&value),
+            before(BeforeRun::Seen(SeenPlace::Agent(agent())))
         );
+        // An agent id that cannot be read leaves the input readable (the run goes
+        // to the tie only, and the mark holds none) and is kept as such.
+        for wrong in [json!(7), json!(""), json!({ "id": MARKER })] {
+            value["agent_id"] = wrong.clone();
+            assert_eq!(read_value(&value), before(BeforeRun::Unreadable), "{wrong}");
+        }
+        value["agent_id"] = Value::Null;
+        assert_eq!(read_value(&value), before(BeforeRun::Seen(SeenPlace::Main)));
+    }
+
+    #[test]
+    fn the_hook_before_a_call_reads_the_prompt_and_keeps_one_that_is_not_an_id_as_such() {
+        let mut value = input("PreToolUse");
+        value["prompt_id"] = json!("p-1");
+        assert_eq!(
+            read_value(&value),
+            before_bash(call(), CarriedPrompt::Carried(prompt()))
+        );
+        // A prompt id that cannot be read leaves the input readable (the tie is
+        // named by the call) and is kept as the word `unreadable`.
+        for wrong in [json!(7), json!(""), json!({ "id": MARKER })] {
+            value["prompt_id"] = wrong.clone();
+            assert_eq!(
+                read_value(&value),
+                before_bash(call(), CarriedPrompt::Unreadable),
+                "{wrong}"
+            );
+        }
+        value["prompt_id"] = Value::Null;
+        assert_eq!(
+            read_value(&value),
+            before_bash(call(), CarriedPrompt::NotCarried)
+        );
+    }
+
+    #[test]
+    fn the_hook_before_a_call_that_starts_a_subagent_needs_no_directory() {
+        let mut value = tool_input("Agent");
+        value["prompt_id"] = json!("p-1");
+        value.as_object_mut().expect("an object").remove("cwd");
+        assert_eq!(
+            read_value(&value),
+            HookRead::Before(BeforeInput::new(
+                session(),
+                call(),
+                BeforeRun::Seen(SeenPlace::Main),
+                CarriedPrompt::Carried(prompt()),
+                BeforeTool::SubagentStart,
+            ))
+        );
+    }
+
+    #[test]
+    fn the_hook_before_a_message_reads_the_addressee_and_nothing_else_of_the_input() {
+        let message = |to: Addressee| {
+            HookRead::Before(BeforeInput::new(
+                session(),
+                call(),
+                BeforeRun::Seen(SeenPlace::Main),
+                CarriedPrompt::NotCarried,
+                BeforeTool::SubagentMessage { to },
+            ))
+        };
+        let mut value = tool_input("SendMessage");
+        assert_eq!(read_value(&value), message(Addressee::Agent(agent())));
+        for (to, expected) in [
+            (json!(7), Addressee::Unreadable),
+            (json!(""), Addressee::Unreadable),
+            (Value::Null, Addressee::NotCarried),
+        ] {
+            value["tool_input"]["to"] = to.clone();
+            assert_eq!(read_value(&value), message(expected), "{to}");
+        }
+        value["tool_input"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("to");
+        assert_eq!(read_value(&value), message(Addressee::NotCarried));
+        value["tool_input"] = json!(MARKER);
+        assert_eq!(read_value(&value), message(Addressee::Unreadable));
+        value
+            .as_object_mut()
+            .expect("an object")
+            .remove("tool_input");
+        assert_eq!(read_value(&value), message(Addressee::NotCarried));
+        // What the read holds has no word of the input.
+        let held = format!("{:?}", read_value(&tool_input("SendMessage")));
+        assert!(!held.contains(MARKER), "{held}");
+    }
+
+    #[test]
+    fn the_hooks_after_a_call_take_bash_only() {
+        for name in ["Agent", "SendMessage"] {
+            for event in ["PostToolUse", "PostToolUseFailure"] {
+                let mut value = input(event);
+                value["tool_name"] = json!(name);
+                assert_eq!(read_value(&value), HookRead::NotTaken, "{name} {event}");
+            }
+        }
     }
 
     // ---- the hook after a call ----
@@ -1105,9 +1349,11 @@ mod tests {
         let mut edit = input("PreToolUse");
         edit["tool_name"] = json!("Edit");
         let cases = [
+            // Before a call `prompt_id` is read: twice, it cannot be read, and is
+            // kept as such; the input is read all the same.
             (
                 input("PreToolUse"),
-                HookRead::Before(BeforeInput::new(session(), call(), dir())),
+                before_bash(call(), CarriedPrompt::Unreadable),
             ),
             (
                 input("PostToolUse"),
@@ -1415,13 +1661,18 @@ mod tests {
             "matcher": "Bash",
             "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
         }]);
+        // Before a call, every tool whose calls are tied.
+        let before_entry = json!([{
+            "matcher": "Bash|Agent|SendMessage",
+            "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
+        }]);
         // The event of a prompt is of no tool: its entry has no matcher.
         let prompt_entry = json!([{
             "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
         }]);
         let expected = json!({
             "hooks": {
-                "PreToolUse": entry,
+                "PreToolUse": before_entry,
                 "PostToolUse": entry,
                 "PostToolUseFailure": entry,
                 "UserPromptSubmit": prompt_entry
@@ -1446,6 +1697,11 @@ mod tests {
             from += at + key.len();
             assert_eq!(text.matches(&key).count(), 1, "{text}");
         }
-        assert_eq!(text.matches("\"matcher\":\"Bash\"").count(), 3);
+        assert_eq!(text.matches("\"matcher\":\"Bash\"").count(), 2);
+        assert_eq!(
+            text.matches("\"matcher\":\"Bash|Agent|SendMessage\"")
+                .count(),
+            1
+        );
     }
 }

@@ -86,11 +86,27 @@ pub(super) enum Kind {
     Stamps,
     /// `work_marks/v1`.
     WorkMarks,
+    /// `tool_call_ties/v1`.
+    ToolCallTies,
+    /// `tie_disputes/v1`.
+    TieDisputes,
+    /// `transcript_tool_uses/v1`.
+    TranscriptToolUses,
+    /// `tool_use_disputes/v1`.
+    ToolUseDisputes,
+    /// `run_starts/v1`.
+    RunStarts,
+    /// `run_start_disputes/v1`.
+    RunStartDisputes,
+    /// `call_instructions/v1`.
+    CallInstructions,
+    /// `call_instruction_disputes/v1`.
+    CallInstructionDisputes,
 }
 
 impl Kind {
     /// Every kind.
-    pub(super) const ALL: [Kind; 10] = [
+    pub(super) const ALL: [Kind; 18] = [
         Kind::Facts,
         Kind::Differing,
         Kind::Unreadable,
@@ -101,6 +117,14 @@ impl Kind {
         Kind::Prompts,
         Kind::Stamps,
         Kind::WorkMarks,
+        Kind::ToolCallTies,
+        Kind::TieDisputes,
+        Kind::TranscriptToolUses,
+        Kind::ToolUseDisputes,
+        Kind::RunStarts,
+        Kind::RunStartDisputes,
+        Kind::CallInstructions,
+        Kind::CallInstructionDisputes,
     ];
 
     /// The format a ledger is at once a fact of this kind is in it: the number the
@@ -115,8 +139,20 @@ impl Kind {
             | Kind::Corrections
             | Kind::Labels => FIRST_FORMAT,
             // The kinds of format 2 came in one release: a ledger that holds any
-            // of them is refused by a build that reads format 1 alone.
-            Kind::Prompts | Kind::Stamps | Kind::WorkMarks => 2,
+            // of them is refused by a build that reads format 1 alone. No release
+            // wrote format 2 before the records of tool calls, run starts and
+            // instructions were added to it.
+            Kind::Prompts
+            | Kind::Stamps
+            | Kind::WorkMarks
+            | Kind::ToolCallTies
+            | Kind::TieDisputes
+            | Kind::TranscriptToolUses
+            | Kind::ToolUseDisputes
+            | Kind::RunStarts
+            | Kind::RunStartDisputes
+            | Kind::CallInstructions
+            | Kind::CallInstructionDisputes => 2,
         }
     }
 }

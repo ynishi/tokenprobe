@@ -9,10 +9,14 @@
 //! of events.
 //!
 //! ```text
-//! source.read() ──> TranscriptBatch { facts, unreadable, ignored }
+//! source.read() ──> TranscriptBatch { facts, unreadable, ignored, records }
 //!                          │
 //!    unreadable ── clock.now() once ──> Envelope ──> unreadable_log.record (each)
 //!    facts      ───────────────────────────────────> ingest(...) ──> IngestReport
+//!    records    (after the facts, ADR-109)
+//!      run starts ───> RunStartStore::put_run_start      (each)
+//!      tool uses  ───> ToolCallStore::put_tool_use       (each)
+//!      instructions ─> InstructionStore::put_instruction (each)
 //!    ignored    ──────────────────────────────┐
 //!                                             v
 //!                         ImportReport { ingest, unreadable, ignored }
@@ -38,6 +42,12 @@
 //!   prompt id is absent (ADR-44), so the gap is reported and not hidden.
 //! - Nothing is recorded when the source fails: it is read before anything is
 //!   written.
+//! - The records of the batch (the starts of runs, the lines of tool calls and
+//!   the instructions of calls) are each kept once under its key by its store,
+//!   which keeps a second one that differs as a dispute (ADR-43); nothing here
+//!   compares them. A record kept already is the same, so importing a source
+//!   again adds none, and importing an older source adds the ones it was read
+//!   before without.
 //! - The time of receipt of the unreadable records is one reading of the clock;
 //!   [`ingest`](super::ingest::ingest) reads the clock for each fact itself and its signature takes no
 //!   time, so the times of receipt of one import can differ between the
@@ -55,10 +65,21 @@
 
 use crate::app::ingest::{IngestError, IngestReport};
 use crate::app::intake::{IntakeError, Ports, take_in};
+use crate::app::ports::tie::{InstructionStore, RunStartStore, ToolCallStore};
 use crate::app::ports::{
     AdapterId, Clock, ClockError, DifferingLog, FactStore, IdSource, IgnoredLines, Skipped,
-    SourceError, StoreError, TranscriptSource, UnreadableLog,
+    SourceError, StoreError, TranscriptRecords, TranscriptSource, UnreadableLog,
 };
+
+/// The stores of the records an import reads beside the facts (ADR-109).
+pub struct RecordStores<'a> {
+    /// Keeps the lines of tool calls.
+    pub tool_calls: &'a dyn ToolCallStore,
+    /// Keeps the starts of subagents' runs.
+    pub starts: &'a dyn RunStartStore,
+    /// Keeps the instructions the calls of subagents' runs answer.
+    pub instructions: &'a dyn InstructionStore,
+}
 
 /// How a run of [`import`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,21 +155,29 @@ pub enum ImportError {
     Clock(#[from] ClockError),
 }
 
-/// Reads `source` and receives what it holds into the ledger, as `adapter`.
+/// Reads `source` and receives what it holds into the ledger, as `adapter`:
+/// the facts, the inputs it could not read, and the records that place the
+/// calls of a subagent's run, into `records`.
 ///
 /// The ports are passed in, so the use case holds no state and runs the same
 /// over any implementation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a port or a value the one entrance of the import takes; grouping them would only move the list"
+)]
 pub fn import(
     source: &dyn TranscriptSource,
     store: &dyn FactStore,
     differing: &dyn DifferingLog,
     unreadable: &dyn UnreadableLog,
+    records: &RecordStores<'_>,
     ids: &dyn IdSource,
     clock: &dyn Clock,
     adapter: &AdapterId,
 ) -> Result<ImportReport, ImportError> {
-    let batch = source.read()?;
+    let mut batch = source.read()?;
     let skipped = batch.skipped();
+    let read = batch.take_records();
     let (facts, inputs, ignored) = batch.into_parts();
     let ports = Ports {
         store,
@@ -159,6 +188,7 @@ pub fn import(
         adapter,
     };
     let taken = take_in(facts, inputs, &ports)?;
+    keep_records(&read, records, adapter)?;
     Ok(ImportReport {
         ingest: taken.ingest,
         unreadable: taken.unreadable,
@@ -166,6 +196,26 @@ pub fn import(
         skipped,
         without_prompt: taken.without_prompt,
     })
+}
+
+/// Keeps each record read, once under its key. What the store answers (kept,
+/// the same, or a dispute it kept apart) is the store's: a dispute is read back
+/// as such by the place, so nothing is chosen here.
+fn keep_records(
+    read: &TranscriptRecords,
+    stores: &RecordStores<'_>,
+    adapter: &AdapterId,
+) -> Result<(), StoreError> {
+    for start in read.run_starts() {
+        stores.starts.put_run_start(start, adapter)?;
+    }
+    for used in read.tool_uses() {
+        stores.tool_calls.put_tool_use(used, adapter)?;
+    }
+    for given in read.instructions() {
+        stores.instructions.put_instruction(given, adapter)?;
+    }
+    Ok(())
 }
 
 impl From<IntakeError> for ImportError {
@@ -182,15 +232,93 @@ impl From<IntakeError> for ImportError {
 mod tests {
     use super::*;
     use crate::app::fakes::{
-        CounterIds, FakeDiffering, FakeSource, FakeStore, FakeUnreadable, FixedClock,
+        CounterIds, FakeDiffering, FakeRecordStore, FakeSource, FakeStore, FakeUnreadable,
+        FixedClock,
     };
     use crate::app::ports::{InputDigest, TranscriptBatch, UnreadableInput};
+    use crate::domain::ids::{AgentId, RequestId, SessionId, ToolCallId};
+    use crate::domain::instruction::{Answers, CallInstruction};
+    use crate::domain::link::sighting::CallKey;
     use crate::domain::measured::Measured;
     use crate::domain::observation::fixtures::FactSpec;
+    use crate::domain::observation::{Parent, SeenPlace};
+    use crate::domain::tie::{
+        CarriedPrompt, Read, RunStart, StartedBy, TiedCall, ToolUseRun, TranscriptToolUse,
+    };
     use crate::domain::time::Timestamp;
 
     fn adapter() -> AdapterId {
         AdapterId::new("test-adapter", "1").expect("valid")
+    }
+
+    /// The stores of records, all over `store`.
+    fn records_into(store: &FakeRecordStore) -> RecordStores<'_> {
+        RecordStores {
+            tool_calls: store,
+            starts: store,
+            instructions: store,
+        }
+    }
+
+    #[test]
+    fn the_records_read_beside_the_facts_are_kept_once_each() {
+        let session = SessionId::try_from("s1").expect("valid");
+        let agent = AgentId::try_from("a1").expect("valid");
+        let call = ToolCallId::try_from("t1").expect("valid");
+        let start = RunStart::new(
+            session.clone(),
+            agent.clone(),
+            StartedBy::ToolCall {
+                tool_call: call.clone(),
+                parent: Parent::Main,
+            },
+        );
+        let used = TranscriptToolUse::new(
+            CallKey::new(session.clone(), call),
+            TiedCall::SubagentStart,
+            ToolUseRun::Main {
+                prompt: CarriedPrompt::NotCarried,
+            },
+        );
+        let given = CallInstruction::new(
+            session.clone(),
+            agent.clone(),
+            RequestId::try_from("r1").expect("valid"),
+            Answers::Opening,
+        );
+        let batch = TranscriptBatch::new(Vec::new(), Vec::new(), IgnoredLines::default())
+            .with_records(TranscriptRecords::new(
+                vec![start.clone()],
+                vec![used.clone(), used.clone()],
+                vec![given.clone()],
+            ));
+        let store = FakeRecordStore::default();
+        for _ in 0..2 {
+            import(
+                &FakeSource::of(batch.clone()),
+                &FakeStore::default(),
+                &FakeDiffering::default(),
+                &FakeUnreadable::default(),
+                &records_into(&store),
+                &CounterIds::default(),
+                &clock(),
+                &adapter(),
+            )
+            .expect("imported");
+        }
+        // Read again, the same records are the same, and no key is disputed.
+        let (starts, _) = store.run_starts().expect("read").into_parts();
+        assert_eq!(starts.of(&session, &agent), Read::Kept(start.by()));
+        let (tool_calls, _) = store.tool_call_records().expect("read").into_parts();
+        assert_eq!(
+            tool_calls.transcript_use(used.key(), &SeenPlace::Main),
+            Read::Kept(&used)
+        );
+        let (instructions, _) = store.call_instructions().expect("read").into_parts();
+        assert_eq!(
+            instructions.of(&session, &agent, given.request()),
+            Read::Kept(given.answers())
+        );
     }
 
     fn clock() -> FixedClock {
@@ -215,6 +343,7 @@ mod tests {
             &FakeStore::default(),
             &FakeDiffering::default(),
             &log,
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -248,6 +377,7 @@ mod tests {
             &FakeStore::default(),
             &FakeDiffering::default(),
             &log,
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -275,6 +405,7 @@ mod tests {
             &FakeStore::default(),
             &FakeDiffering::default(),
             &FakeUnreadable::default(),
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -304,6 +435,7 @@ mod tests {
             &store,
             &differing,
             &log,
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -333,6 +465,7 @@ mod tests {
             &FakeStore::default(),
             &FakeDiffering::default(),
             &FakeUnreadable::default(),
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &FixedClock(Err(ClockError::BeforeEpoch)),
             &adapter(),
@@ -353,6 +486,7 @@ mod tests {
             &store,
             &FakeDiffering::default(),
             &log,
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -377,6 +511,7 @@ mod tests {
             &FakeStore::default(),
             &FakeDiffering::default(),
             &FakeUnreadable::default(),
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &FixedClock(Err(ClockError::OutOfRange)),
             &adapter(),
@@ -400,6 +535,7 @@ mod tests {
             &store,
             &FakeDiffering::default(),
             &FakeUnreadable::failing(),
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),
@@ -420,6 +556,7 @@ mod tests {
             &FakeStore::failing_on_put(1),
             &FakeDiffering::default(),
             &FakeUnreadable::default(),
+            &records_into(&FakeRecordStore::default()),
             &CounterIds::default(),
             &clock(),
             &adapter(),

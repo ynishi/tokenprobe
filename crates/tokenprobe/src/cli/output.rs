@@ -109,8 +109,8 @@
 //!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
 //!   parts, so the two documents write the same bytes for the same call. A line
 //!   lists no member of a call again. Its `work` is the place the core's
-//!   `StampFacts::work_of` says, the one `report --by work` sums, named by
-//!   `wire_names::{work_part, outside_work, outside_prompt}`.
+//!   `PlaceFacts::place_of` says, the one `report --by work` sums, named by
+//!   `wire_names::{work_part, outside_work, run_stop, outside_prompt}`.
 //! - The end line of `export` and of the sorted entries keeps `damaged_files`
 //!   for the files whose facts are not among the lines, and writes the prompt
 //!   and stamp files of the whole ledger that could not be read apart, in
@@ -157,6 +157,7 @@ use tokenprobe::domain::kind::{CallKind, EventKind, KindLabel};
 use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
+use tokenprobe::domain::place::CallPlace;
 use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
 use tokenprobe::domain::prompt::{
     OutsidePrompt, PromptGroup, PromptRef, PromptSlot, Prompts, SeenWithoutCalls, Submitted,
@@ -168,7 +169,6 @@ use tokenprobe::domain::totals::{
     CallSplit, ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
 };
 use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
-use tokenprobe::domain::work::CallWork;
 use tokenprobe::infra::claude_code::HookSettings;
 use tokenprobe::infra::rfc3339::{date_text, time_text};
 use tokenprobe::infra::wire_names;
@@ -1937,18 +1937,23 @@ impl TimeConvention {
 
 /// What the `work` of every call's line says: its part is the part of
 /// `report --by work` the call is summed in.
-const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work";
+const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the prompt the call's route reached was stamped with; `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique); or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work";
+
+/// What the `placed` of every call's line says: the route the call was placed
+/// through (ADR-109). The sentence holds no "path": the headers write no path.
+const PLACED_CONVENTION: &str = "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; a member that does not apply is null";
 
 /// What the tokens, the time and the work of every call mean: the conventions
 /// an export's header states, and the sorted entries' header states as well
-/// (flattened into theirs). The names `input` and `work` and their sentences
-/// are written here; the `time` member is [`TimeConvention`]'s.
+/// (flattened into theirs). The names `input`, `work` and `placed` and their
+/// sentences are written here; the `time` member is [`TimeConvention`]'s.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Conventions {
     input: &'static str,
     #[serde(flatten)]
     times: TimeConvention,
     work: &'static str,
+    placed: &'static str,
 }
 
 impl Conventions {
@@ -1958,6 +1963,7 @@ impl Conventions {
             input: INPUT_CONVENTION,
             times: TimeConvention::new(),
             work: WORK_CONVENTION,
+            placed: PLACED_CONVENTION,
         }
     }
 }
@@ -2153,15 +2159,15 @@ impl ExportCall {
     /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
     /// written as RFC 3339 in UTC, the form the header's `conventions.time`
     /// states and the text the sorted entries write for the same call
-    /// (`time_observed`); every nanosecond of it is in the fraction. `work` is
-    /// the call's place on the axis of work, which the core's
-    /// `StampFacts::work_of` says.
+    /// (`time_observed`); every nanosecond of it is in the fraction. `place` is
+    /// the call's place on the axis of work and the path to it, which the
+    /// core's `PlaceFacts::place_of` says.
     pub(crate) fn of(
         call: &Call,
         cost: &CallCost<'_>,
-        work: CallWork<'_>,
+        place: &CallPlace<'_>,
     ) -> Result<Self, TotalsError> {
-        Ok(Self::assemble(CallValues::of(call, cost, work)?))
+        Ok(Self::assemble(CallValues::of(call, cost, place)?))
     }
 
     /// The line of an export holding `values`: the one place the parts go into
@@ -2199,7 +2205,7 @@ impl ExportEnd {
     /// The end of an export of `calls` calls, read with `damaged` files that
     /// could not be read: their facts are not among the calls. `place_damaged`
     /// is the prompt files and the stamp files of the whole ledger that could
-    /// not be read (the core's `StampFacts::damaged`): the calls of their
+    /// not be read (the core's `PlaceFacts::damaged`): the calls of their
     /// prompts are among the lines. Those of a prompt whose stamp file is one
     /// are outside any work; a prompt file that is one changes only a prompt
     /// with no readable stamp, from `stamp_missing` to `submission_not_seen`.
@@ -2408,8 +2414,9 @@ impl SetupOutput {
         lines.extend(self.unset.iter().cloned());
         lines.push(format!(
             "# To let `{command}` see the commits of Bash calls and keep the ids of each prompt \
-submitted, merge this into a Claude Code settings file: under \"hooks\", add each event's entry \
-to the list of that event, beside the entries already there."
+submitted and of the prompt each call of Bash, Agent and SendMessage was made in, merge this into \
+a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, \
+beside the entries already there."
         ));
         lines.push(self.settings_text.clone());
         lines.push(format!("# {}", self.remove_hooks));
@@ -2418,6 +2425,11 @@ to the list of that event, beside the entries already there."
 <absolute path>`, with the option after `{HOOK}`, or set TOKENPROBE_LEDGER where Claude Code \
 starts."
         ));
+        lines.push(
+            "# When you change from an earlier tokenprobe: first replace every tokenprobe that \
+reads the ledger, then these settings, then import the transcripts again."
+                .to_owned(),
+        );
         lines.join("\n")
     }
 }
@@ -2429,10 +2441,10 @@ mod tests {
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::price::PriceTable;
     use tokenprobe::domain::uncounted::DamagedFile;
-    use tokenprobe::domain::work::WorkId;
+    use tokenprobe::domain::work::{CallWork, WorkId};
     use tokenprobe::infra::claude_code::hook_settings;
 
-    use super::call::WorkPlaceOutput;
+    use super::call::{PlacedOutput, WorkPlaceOutput};
 
     use super::*;
 
@@ -3637,6 +3649,7 @@ open connections: cut short";
                 WorkPlaceOutput::of(CallWork::In(
                     &WorkId::try_from("issue-151").expect("valid work id"),
                 )),
+                PlacedOutput::own_prompt("p1"),
             ),
             presence: CallPresence::new(PresenceName(ObservedBy::Both)),
             measures: CallMeasures::new(
@@ -3669,6 +3682,7 @@ open connections: cut short";
             prompt: CallPrompt::new(
                 missing(AbsentReason::NotCarried),
                 WorkPlaceOutput::of(CallWork::NoPrompt(OutsidePrompt::TranscriptCarriedNone)),
+                PlacedOutput::no_prompt(),
             ),
             presence: CallPresence::new(PresenceName(ObservedBy::TranscriptOnly)),
             measures: CallMeasures::new(
@@ -3683,33 +3697,37 @@ open connections: cut short";
 
     #[test]
     fn the_header_of_an_export_says_the_version_the_form_the_tokens_the_times_and_the_cost() {
+        let conventions = concat!(
+            r#""conventions":{"input":"excludes cache reads and cache writes","#,
+            r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
+            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the prompt the call's route reached was stamped with; `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique); or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work","#,
+            r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; a member that does not apply is null"},"#,
+        );
         let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
         assert_eq!(
             serde_json::to_string(&without).expect("serializes"),
-            concat!(
+            [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"argument"},"session":null,"#,
-                r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-                r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work"},"#,
+                conventions,
                 r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
-            )
+            ]
+            .concat()
         );
         let table = price_table();
         let session = SessionId::try_from("s1").expect("valid session id");
         let with = ExportHeader::new(Source::Environment, Some(&session), &Pricing::Table(&table));
         assert_eq!(
             serde_json::to_string(&with).expect("serializes"),
-            concat!(
+            [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"environment"},"session":"s1","#,
-                r#""conventions":{"input":"excludes cache reads and cache writes","#,
-                r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-                r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's prompt was stamped with; `outside`, with the `reason` its prompt is in none (stamped_none, sources_disagree, stamp_undecided, stamp_missing, submission_not_seen); or `no_prompt`, with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part add up to that part of report --by work"},"#,
+                conventions,
                 r#""cost":{"computed":{"state":"computed"},"#,
                 r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
-            )
+            ]
+            .concat()
         );
     }
 
@@ -3720,7 +3738,9 @@ open connections: cut short";
             r#""model":"example-model-small","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"#,
             r#""prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"presence":"both","#,
+            r#""work":{"part":"groups","work":"issue-151"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""presence":"both","#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
@@ -3743,6 +3763,7 @@ open connections: cut short";
             r#""occurred_at":{"value":null,"absent_reason":"not_carried"},"#,
             r#""prompt":{"value":null,"absent_reason":"not_carried"},"#,
             r#""work":{"part":"no_prompt","reason":"transcript_carried_none"},"#,
+            r#""placed":{"steps":[],"end":"no_prompt","prompt":null,"reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
             r#""presence":"transcript_only","#,
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
@@ -3808,14 +3829,25 @@ open connections: cut short";
 
     #[test]
     fn the_time_of_a_call_of_an_export_is_rfc_3339_with_every_nanosecond_it_has() {
+        use tokenprobe::domain::instruction::CallInstructions;
+        use tokenprobe::domain::place::PlaceFacts;
+        use tokenprobe::domain::prompt::Submissions;
+        use tokenprobe::domain::tie::{RunStarts, ToolCallRecords};
+        use tokenprobe::domain::uncounted::Damaged;
+        use tokenprobe::domain::work::Stamps;
+        let facts = PlaceFacts::new(
+            Submissions::new(Vec::new()),
+            Stamps::new(Vec::new()),
+            ToolCallRecords::default(),
+            RunStarts::default(),
+            CallInstructions::default(),
+            Damaged::default(),
+        );
         let line = |nanos| {
+            let call = a_call_at(nanos);
             serde_json::to_value(
-                ExportCall::of(
-                    &a_call_at(nanos),
-                    &CallCost::NotComputed,
-                    CallWork::NoPrompt(OutsidePrompt::EventCarriedNone),
-                )
-                .expect("a line"),
+                ExportCall::of(&call, &CallCost::NotComputed, &facts.place_of(&call))
+                    .expect("a line"),
             )
             .expect("serializes")
         };
@@ -3935,6 +3967,20 @@ open connections: cut short";
             "tokenprobe hook".to_owned(),
         )
         .expect("made");
+        // Before a tool call the hook also ties the tools that start a subagent
+        // and send it a message (ADR-109); after one, only Bash.
+        let before_entry = r#"[
+      {
+        "matcher": "Bash|Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tokenprobe hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]"#;
         let entry = r#"[
       {
         "matcher": "Bash",
@@ -3968,19 +4014,21 @@ export B=x/y
 # To undo it, run these in the same shell:
 unset A
 unset B
-# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
+# To let `tokenprobe hook` see the commits of Bash calls and keep the ids of each prompt submitted and of the prompt each call of Bash, Agent and SendMessage was made in, merge this into a Claude Code settings file: under \"hooks\", add each event's entry to the list of that event, beside the entries already there.
 {{
   \"hooks\": {{
-    \"PreToolUse\": {entry},
+    \"PreToolUse\": {before_entry},
     \"PostToolUse\": {entry},
     \"PostToolUseFailure\": {entry},
     \"UserPromptSubmit\": {prompt_entry}
   }}
 }}
 # To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others.
-# For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts."
+# For another ledger than the default, make the command `tokenprobe hook --ledger <absolute path>`, with the option after `hook`, or set TOKENPROBE_LEDGER where Claude Code starts.
+# When you change from an earlier tokenprobe: first replace every tokenprobe that reads the ledger, then these settings, then import the transcripts again."
         );
         assert_eq!(output.text(), expected);
+        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let prompt_compact =
             r#"[{"hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
@@ -3991,9 +4039,10 @@ unset B
                     r#"{{"v":1,"variables":[{{"name":"A","value":"1"}},{{"name":"B","value":"x/y"}}],"#,
                     r#""export":["export A=1","export B=x/y"],"unset":["unset A","unset B"],"#,
                     r#""notice":"This command changes nothing: setting these is up to you. If you had set any of them before, restore its earlier value instead of using unset.","#,
-                    r#""hook_settings":{{"hooks":{{"PreToolUse":{compact},"PostToolUse":{compact},"PostToolUseFailure":{compact},"UserPromptSubmit":{prompt_compact}}}}},"#,
+                    r#""hook_settings":{{"hooks":{{"PreToolUse":{before_compact},"PostToolUse":{compact},"PostToolUseFailure":{compact},"UserPromptSubmit":{prompt_compact}}}}},"#,
                     r#""remove_hooks":"To remove them, delete from each of the lists of the events (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit) under \"hooks\" the entry whose command is `tokenprobe hook`, and keep the others."}}"#,
                 ),
+                before_compact = before_compact,
                 compact = compact,
                 prompt_compact = prompt_compact
             )

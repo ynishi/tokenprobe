@@ -337,7 +337,7 @@ impl<O> SortedEntryLine<O> {
             .collect();
         let class = ClassPlaces::of(entry.class(), entry.run_kind(), rules);
         Ok(Self::assemble(
-            CallValues::of(entry.call(), cost, entry.work())?,
+            CallValues::of(entry.call(), cost, &entry.place())?,
             agent_types,
             class,
             outcome,
@@ -389,7 +389,7 @@ impl SortedEnd {
     /// them: the records of unreadable input, and the files that could not be
     /// read, whose calls are not among the entries. `place_damaged` is the
     /// prompt files and the stamp files of the whole ledger that could not be
-    /// read (the core's `StampFacts::damaged`): the calls of their prompts are
+    /// read (the core's `PlaceFacts::damaged`): the calls of their prompts are
     /// among the entries. Those of a prompt whose stamp file is one are outside
     /// any work; a prompt file that is one changes only a prompt with no
     /// readable stamp, from `stamp_missing` to `submission_not_seen`.
@@ -423,10 +423,11 @@ mod tests {
     use tokenprobe::domain::work::{CallWork, OutsideWork, WorkId};
     use tokenprobe::infra::classes::{rules_of, template};
 
-    use super::super::call::WorkPlaceOutput;
+    use super::super::call::{PlacedOutput, WorkPlaceOutput};
     use super::super::{
-        AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PresenceName, RunName,
-        SplitValue, TableRefOutput, TokenValue, WORK_CONVENTION, time_observed,
+        AbsentName, CallCostOutput, CostValue, FindingOutput, Observed, PLACED_CONVENTION,
+        PresenceName, RunName, SplitValue, TableRefOutput, TokenValue, WORK_CONVENTION,
+        time_observed,
     };
     use super::*;
 
@@ -522,6 +523,7 @@ mod tests {
                 WorkPlaceOutput::of(CallWork::In(
                     &WorkId::try_from("issue-151").expect("valid work id"),
                 )),
+                PlacedOutput::own_prompt("p1"),
             ),
             presence: CallPresence::new(PresenceName::of(
                 tokenprobe::domain::call::ObservedBy::Both,
@@ -667,7 +669,7 @@ mod tests {
             .expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151"},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"outcome":{"part":"no_link","links":{"kind":"no_link"}},"tokens":"#
             ),
             "{text}"
         );
@@ -678,7 +680,9 @@ mod tests {
         let expected = concat!(
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"#,
             r#""agent_types":[],"prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"model":"m","#,
+            r#""work":{"part":"groups","work":"issue-151"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
             r#""tokens":{"value":null,"absent_reason":"not_carried"},"#,
@@ -703,7 +707,9 @@ mod tests {
             r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","#,
             r#""run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"#,
             r#""agent_types":["Explore","Plan"],"prompt":{"value":"p1","absent_reason":null},"#,
-            r#""work":{"part":"groups","work":"issue-151"},"model":"m","#,
+            r#""work":{"part":"groups","work":"issue-151"},"#,
+            r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null},"#,
+            r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
             r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null,"run_kind":"not_observed"},"#,
             r#""outcome":{"part":"no_link","links":{"kind":"no_link"}},"#,
@@ -763,7 +769,7 @@ mod tests {
         let conventions = &value["conventions"];
         assert_eq!(
             names(conventions),
-            set(["input", "time", "work", "not_observed", "links"])
+            set(["input", "time", "work", "placed", "not_observed", "links"])
         );
         assert_eq!(
             conventions["input"],
@@ -796,7 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn the_conventions_are_written_input_then_time_then_work_then_not_observed_then_links() {
+    fn the_conventions_are_written_input_then_time_then_work_then_placed_then_not_observed_then_links()
+     {
         let text = serde_json::to_string(&classes_header()).expect("text");
         let at = text.find(r#""conventions":"#).expect("conventions");
         let conventions = &text[at..];
@@ -804,10 +811,11 @@ mod tests {
             concat!(
                 r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-                r#""work":"{work}","#,
+                r#""work":"{work}","placed":"{placed}","#,
                 r#""not_observed":"{not_observed}","links":"{links}"}},"#,
             ),
             work = WORK_CONVENTION,
+            placed = PLACED_CONVENTION,
             not_observed = NOT_OBSERVED_CONVENTION,
             links = LINKS_CONVENTION,
         );

@@ -1865,6 +1865,9 @@ fn one_created_and_the_rest_found<T: PartialEq + std::fmt::Debug>(
         match outcome.expect("no put failed") {
             PutOutcome::Created => created += 1,
             PutOutcome::Exists(found) => assert_eq!(&found, stored),
+            PutOutcome::Disputed(found) => {
+                panic!("a store of marks or sightings answered a dispute: {found:?}")
+            }
         }
     }
     assert_eq!(created, 1);

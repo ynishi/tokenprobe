@@ -7,10 +7,11 @@
 //! Ledger::read_calls(scope) ─> ReadCalls { calls, damaged }
 //!
 //! --format json
-//!   Ledger::stamp_facts() ─> StampFacts (submissions, stamps; no marks)
+//!   Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs;
+//!                                        no marks)
 //!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
-//!       Pricing::price(call), StampFacts::work_of(call)              │
+//!       Pricing::price(call), PlaceFacts::place_of(call)             │
 //!         ─> ExportCall::of                                          │
 //!   ExportEnd (Calls::len, the damaged files,                        │
 //!              the prompt and stamp files not read)                 ─┘
@@ -37,10 +38,10 @@
 //! - The calls are written in the order of [`tokenprobe::domain::call::Calls::iter`],
 //!   and the last line of the `json` form holds `Calls::len`.
 //! - The `work` of a line of the `json` form is the place
-//!   [`tokenprobe::domain::work::StampFacts::work_of`] says, read from the
-//!   submissions and the stamps of the whole ledger, whatever `--session`
-//!   says; the work marks are not read. `otel-genai` writes no work: it keeps
-//!   the form OTLP gives it.
+//!   [`tokenprobe::domain::place::PlaceFacts::place_of`] says, read from the
+//!   submissions, the stamps and the records of runs of the whole ledger,
+//!   whatever `--session` says; the work marks are not read. `otel-genai`
+//!   writes no work: it keeps the form OTLP gives it.
 //!
 //! What the lines promise a reader, the order and the last line included, is
 //! the "`export`" part of the crate doc.
@@ -49,10 +50,10 @@
 //!
 //! Those of `report` ([`super::error`]), `GenAi` for `otel-genai`, and `Write`:
 //! a line could not be written; look at where the standard output goes. For
-//! `json`, `StampFacts` too: the prompt submissions or the prompt stamps could
-//! not be listed ([`tokenprobe::app::ports::StoreError`]). A prompt or stamp
-//! file that cannot be read is not an error: it is named in the end line's
-//! `place_damaged_files` and in a notice.
+//! `json`, `PlaceFacts` too: the prompt submissions, the prompt stamps or the
+//! records of runs could not be listed ([`tokenprobe::app::ports::StoreError`]).
+//! A file of them that cannot be read is not an error: it is named in the end
+//! line's `place_damaged_files` and in a notice.
 
 use std::io::Write;
 
@@ -85,14 +86,15 @@ pub(super) fn run(
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     let calls = read.calls();
-    // The submissions and the stamps of the whole ledger: a call finds its stamp
-    // by its own session and prompt id. The work marks are not read.
-    let facts = ledger.stamp_facts().map_err(CliError::StampFacts)?;
+    // The submissions, the stamps and the records of runs of the whole ledger:
+    // a call finds the stamp of the prompt its place reaches in its own
+    // session. The work marks are not read.
+    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
 
     write_line(out, &ExportHeader::new(from, session, pricing))?;
     for call in calls.iter() {
         let cost = priced(pricing, call)?;
-        write_line(out, &ExportCall::of(call, &cost, facts.work_of(call))?)?;
+        write_line(out, &ExportCall::of(call, &cost, &facts.place_of(call))?)?;
     }
     // A count of calls in memory fits a `u64`; the saturation only keeps the
     // conversion total.
