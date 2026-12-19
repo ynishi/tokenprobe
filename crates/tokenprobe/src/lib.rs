@@ -1152,7 +1152,7 @@
 //! | `totals` | a `<scope>` over every call of the range: what `report` gives for the same range and `--prices` |
 //! | `parts` | the calls of each part by the state of their run: `yield`, `loss`, `pending`, `unknown`, `mixed` (a run whose commits differ in state), `no_link` (a run with no linked commit, in a session the ledger holds a commit sighting of) and `not_observed` (a run with no linked commit, in a session the ledger holds no commit sighting of), each a `<scope>`; the seven add up to `totals` |
 //! | `runs` | each run that has a call, in the order of the runs of `report`: its `session`, `run`, the `part` it is in and its `<scope>` members; the runs of a part add up to that part |
-//! | `work` | `null` under the unit `run`; under the unit `work`, what came of each piece of work: `parts`, `works` and `commits_by_place` (below) |
+//! | `work` | `null` under the unit `run`; under the unit `work`, what came of each piece of work: `parts`, `works`, `commits_by_place` and `estimates_passed_over` (below) |
 //! | `kinds` | `null` without `--rules` or `--rules-template`; with one, `rules` (`id`, `version`, `date`, `sha256`), `by_kind` and `calls_by_kind` (below) |
 //! | `unreadable_records` | records of unreadable input the ledger holds, as in `report` |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"); with `--rules` it counts the label files too |
@@ -1259,13 +1259,15 @@
 //!   group in `report --by work` for the same range and `--prices`, and under
 //!   `excluded` they can differ from that group.
 //!
-//! In the JSON, `work` is `{"parts":…,"works":[…],"commits_by_place":…}`:
+//! In the JSON, `work` is `{"parts":…,"works":[…],"commits_by_place":…,
+//! "estimates_passed_over":…}`:
 //!
 //! | member of `work` | meaning |
 //! |------------------|---------|
 //! | `parts` | the calls of each part of work, every part written, `yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link` and `not_observed`, each `{"record":<scope>,"estimate":<scope>}`; then `outside` and `no_prompt`, the calls in no piece of work by the `part` a line's `work` gives them, each an object with a `<scope>` for each reason there is a call of, named by the `reason` a line's `work` writes for the same place (see `--format json`; `{}` when there is none) |
 //! | `works` | each piece of work a call or a commit of the range is placed in, as `parts` reads the places, and each group of `report --by work` for the same range, in the order of the ids: `work`, its id; `part`; and `record` and `estimate`, the `<scope>` of its calls in each tie, counted as `parts` counts them. The rows of a part, each tie apart, add up to that part of `parts` |
 //! | `commits_by_place` | `groups`, how many commits are placed in a piece of work; `outside`, how many its makers put in none, for each reason of the makers there is one of (`{}` when none is); and `placed`, how many their own work placement put in none, never added into `outside`: `placed_none`, by basis (`estimate`, `stated`, `test`, each written, 0 included), and `placement_broken`, those whose own placements are not one chain |
+//! | `estimates_passed_over` | `null` under a definition whose `estimates` is `counted`; under `excluded`, what a work placement of basis `estimate` would have placed otherwise had the definition counted estimates (ADR-117): `{"commits":{"linked":<n>,"unlinked":<m>},"calls":<scope>}`, the linked commits, the commits with no counted link (those a reader of transcripts sends, which are on no line under `excluded`) and the calls of the range whose place, read with estimates counted, is in another piece of work, or in one where the switch leaves it in none, or the reverse. A place that keeps its piece of work, whatever its tie, and one in none under both readings, whatever the reasons, is not counted. Every member is written, 0 included. The counts are beside the judgement: no state, part, tie or count of `commits_by_place` moves for them, and they are added into no figure. A link only an estimate would make is not counted here: `links` names each such commit (`estimate_not_counted`, `correction_not_counted`) |
 //!
 //! The `work` of a commit in `commits` is `{"part":"groups","work":"<id>",
 //! "tie":"record" | "estimate"}`, or `{"part":"outside","reason":"<reason>"}`;
@@ -1277,7 +1279,10 @@
 //! parts (each tie apart, never added into one figure):`, each piece of work
 //! as `work <id>: <part>` with its two ties, and the line `commits placed in a
 //! piece of work: <n>; in none: <reason> <n>, …; by its own work placement:
-//! placed_none (<basis>) <n>, placement_broken (commit) <n>`. Before the
+//! placed_none (<basis>) <n>, placement_broken (commit) <n>`; after it, when
+//! anything was passed over, `passed over by estimates excluded: commits
+//! linked <n>, with no link <m>; calls <k>; a definition with "estimates":
+//! "counted" counts them`, with the figures of those calls under it. Before the
 //! counts of the states, `commits judged: <n> linked, <m> placed with no
 //! link` gives `judged` (under the unit `run`, `commits judged: <n> linked`);
 //! after them, a line `<state> (placed with no link): <n>` for each state
@@ -1717,6 +1722,7 @@
 //!  "counted":true,"state":"yield"}
 //! {"kind":"end","works":1,"commits":1,"commits_by_place":{"groups":{"record":1,"estimate":0},"outside":{},
 //!   "placed":{"placed_none":{"estimate":0,"stated":0,"test":0},"placement_broken":0}},
+//!  "estimates_passed_over":{"commits":{"linked":0,"unlinked":0}},
 //!  "damaged_files":{"count":0,"files":[]},"place_damaged_files":{"count":0,"files":[]},
 //!  "work_damaged_files":{"count":0,"files":[]}}
 //! ```
@@ -1749,6 +1755,7 @@
 //! | `state` | its state (`yield`, `loss`, `pending`, `unknown`), `not_judged` without a definition |
 //! | `works`, `commits` (end) | how many lines of each kind the document holds |
 //! | `commits_by_place` (end) | `groups`, the commits placed in a piece of work by tie (`record`, `estimate`); `outside`, those their makers put in none, by the makers' reason; and `placed`, those their own work placement put in none (`placed_none` by basis, `placement_broken`), never added into `outside`; they add up to `commits` |
+//! | `estimates_passed_over` (end) | `null` without a definition and under one whose `estimates` is `counted`; under `excluded`, `{"commits":{"linked":<n>,"unlinked":<m>}}`, the commits as `work.estimates_passed_over` of `outcomes` counts them (ADR-117). The calls are not written here: a line of a call gives them |
 //! | `damaged_files` (end) | the files of the calls, the commit sightings and the corrections that could not be read, as in `report` |
 //! | `place_damaged_files` (end) | the files a place is decided from that could not be read, as `place_damaged_files` of an export names them (see `--format json`), the work mark files among them (ADR-112). The work declaration and statement files are not among them: a declaration and a statement decide no place (ADR-110) |
 //! | `work_damaged_files` (end) | the files a piece of work is read from that could not be read, as `work.damaged_files` of `report --by work` names them: those of `place_damaged_files` first, the work mark files that cannot be read among them, then the work mark files left out of their scope's chain after one that cannot be read, the work declaration files and, read here too, the work statement files. A statement file that cannot be read breaks the chain of the work it is filed under (`stated` is `"broken"`) |
@@ -2770,6 +2777,10 @@
 //! already, and no member changed. A reader that ignores the member, or meets
 //! a value of it that it does not know, reads `paths_disagree` and its `calls`
 //! as before and stays correct.
+//!
+//! `work` of `outcomes` and the end line of `tokenprobe.works` gained
+//! `estimates_passed_over` without raising `v` (ADR-117): a reader that
+//! ignores it stays correct, since no other member moves for it.
 //!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
 //! as the stream of `export` is, made of all its lines: its version, 2, is the

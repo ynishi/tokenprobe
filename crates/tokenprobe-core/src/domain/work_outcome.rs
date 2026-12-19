@@ -42,6 +42,12 @@
 //!                          and TieSlot::Outside | TieSlot::NoPrompt
 //!   Totals::split_placed(calls, pricing)   parts, and split_ties from the same
 //!                                          reading; each adds up to the range
+//!   with estimates excluded only, what the switch passed over
+//!   (EstimatesPassedOver, ADR-117): each place read again with estimates
+//!   counted, and compared on the axis of work alone (passed_over):
+//!     each linked commit: place_of_linked_commit(.., counted) vs its place
+//!     PlacedOnly::passed_over: own_place(.., counted) vs own_place(.., excluded)
+//!     each call of the range, in the one reading: work() vs work_under(..)
 //! ```
 //!
 //! Invariants:
@@ -94,6 +100,16 @@
 //!   ([`OutcomeAccount::range_calls`]), so they add up to it (REQ-13); a part
 //!   of a piece of work is held in its two ties, never added into one figure
 //!   (ADR-110).
+//! - What a definition that excludes estimates passed over
+//!   ([`EstimatesPassedOver`]) is read on the axis of work alone: a place is
+//!   passed over when, read with estimates counted, it is in another piece of
+//!   work than under the switch, or in one where the switch leaves it in
+//!   none, or the reverse. One comparison (`passed_over`) decides it for the
+//!   linked commits, the commits with no counted link and the calls alike;
+//!   the tie, the basis, what placed it and the reason outside are not part
+//!   of it. The counts are written beside the judgement: no state, part, tie
+//!   or place moves for them, and they are added into no figure (REQ-4,
+//!   REQ-40; ADR-117).
 //! - A work statement is not read here.
 //!
 //! # Errors
@@ -114,7 +130,7 @@ use crate::domain::outcome::{
 };
 use crate::domain::place::{CallOutside, CommitWork, LinkedPlace, OwnPlace, PlaceFacts};
 use crate::domain::price::Pricing;
-use crate::domain::totals::{CallSplit, Totals, TotalsError};
+use crate::domain::totals::{CallSplit, ScopeView, Totals, TotalsError};
 use crate::domain::work::{CallWork, Tie, TieSlot, WorkId};
 
 /// What came of a piece of work, as tokenprobe can tell it (ADR-111).
@@ -235,6 +251,109 @@ impl<'a> PlacedOnly<'a> {
             .find(|(placed, _)| *placed == commit)
             .map(|(_, place)| *place)
     }
+
+    /// How many commits a work placement of `places` names that are not in
+    /// `linked` (the same commits [`PlacedOnly::of`] reads) a definition that
+    /// excludes estimates passed over: their own place read with estimates
+    /// counted and read with them excluded differ on the axis of work
+    /// (`passed_over`). A chain that holds nothing is in no piece of work.
+    fn passed_over(places: &PlaceFacts, linked: &BTreeSet<&CommitHash>) -> u64 {
+        fn own<'p>(
+            places: &'p PlaceFacts,
+            commit: &'p CommitHash,
+            estimates: EvidencePolicy,
+        ) -> OnWork<'p> {
+            places
+                .own_place(commit, estimates)
+                .and_then(|place| commit_on_work(place.work()))
+        }
+        places
+            .placed_commits()
+            .filter(|commit| !linked.contains(*commit))
+            .filter(|commit| {
+                passed_over(
+                    own(places, commit, EvidencePolicy::WithEstimates),
+                    own(places, commit, EvidencePolicy::RecordsOnly),
+                )
+            })
+            .fold(0, |number: u64, _| number.saturating_add(1))
+    }
+}
+
+/// What a definition that excludes estimates passed over under the unit
+/// `work`: the commits and the calls that a work placement of basis
+/// `estimate` would put in another piece of work, in one where the switch
+/// leaves them in none, or in none where the switch puts them in one, had
+/// the definition counted estimates (REQ-11, REQ-40; ADR-117). Made by
+/// [`WorkOutcomes`] alone; nothing it holds is a part of any figure there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EstimatesPassedOver {
+    /// Linked commits (the account's units) passed over.
+    linked: u64,
+    /// Commits a work placement names, with no counted link, passed over:
+    /// the commits a reader of transcripts sends, which are on no line
+    /// under `excluded` (ADR-114).
+    unlinked: u64,
+    /// The calls of the range passed over, summed under one key.
+    calls: CallSplit<()>,
+}
+
+impl EstimatesPassedOver {
+    /// How many linked commits were passed over.
+    pub fn linked(&self) -> u64 {
+        self.linked
+    }
+
+    /// How many commits with no counted link were passed over.
+    pub fn unlinked(&self) -> u64 {
+        self.unlinked
+    }
+
+    /// The figures of the calls passed over.
+    pub fn calls(&self) -> ScopeView<'_> {
+        self.calls.part(())
+    }
+
+    /// Whether anything was passed over: a commit of either kind or a call.
+    pub fn any(&self) -> bool {
+        self.linked > 0 || self.unlinked > 0 || self.calls().totals().calls() > 0
+    }
+}
+
+/// A place on the axis of work alone: the piece of work, or none. The tie,
+/// the basis, what placed it, `late` and the reason outside are not part of
+/// it (ADR-117).
+type OnWork<'a> = Option<&'a WorkId>;
+
+/// A commit's place on the axis of work.
+fn commit_on_work(work: CommitWork<'_>) -> OnWork<'_> {
+    match work {
+        CommitWork::In { work, .. } => Some(work),
+        CommitWork::Outside(_) => None,
+    }
+}
+
+/// A call's place on the axis of work: `In` gives its work, every other
+/// variant none.
+fn call_on_work(work: CallWork<'_>) -> OnWork<'_> {
+    match work {
+        CallWork::In { work, .. } => Some(work),
+        CallWork::Outside(_)
+        | CallWork::RunStopped(_)
+        | CallWork::NoPrompt(_)
+        | CallWork::PlacedNone(_)
+        | CallWork::PlacementBroken(_) => None,
+    }
+}
+
+/// Whether the switch passed a place over: read with estimates counted
+/// (`counted`) it is in another piece of work than under the switch
+/// (`under`), or in one where the switch leaves it in none, or the reverse.
+/// Two places outside, for any reasons, are not passed over. The one
+/// comparison of the linked commits, the commits with no counted link and the
+/// calls.
+fn passed_over(counted: OnWork<'_>, under: OnWork<'_>) -> bool {
+    counted != under
 }
 
 /// A commit and its place on the axis of work: what a judged commit and a
@@ -455,6 +574,9 @@ pub struct WorkOutcomes<'a> {
     /// The pieces of work a call of the range is in, read as `parts` reads
     /// them.
     called: BTreeSet<&'a WorkId>,
+    /// What the switch passed over; none when the definition counts
+    /// estimates.
+    passed_over: Option<EstimatesPassedOver>,
 }
 
 /// The states of the commits placed in one piece of work: the first, and
@@ -488,9 +610,24 @@ impl<'a> WorkOutcomes<'a> {
         pricing: &Pricing<'_>,
     ) -> Result<Self, TotalsError> {
         let policy = account.estimates();
+        let excluded = policy == EvidencePolicy::RecordsOnly;
         let mut commits = Vec::new();
+        let mut linked_passed: u64 = 0;
         for unit in account.units() {
             let (link, makers, place) = linked_place(unit.commit(), &unit.made(), places, policy);
+            // With estimates excluded, the same commit with the same makers
+            // (its link is the switch's, not counted here) read with
+            // estimates counted.
+            if excluded {
+                let counted = places.place_of_linked_commit(
+                    unit.commit(),
+                    &makers,
+                    EvidencePolicy::WithEstimates,
+                );
+                if passed_over(commit_on_work(counted.work()), commit_on_work(place.work())) {
+                    linked_passed = linked_passed.saturating_add(1);
+                }
+            }
             commits.push(JudgedCommit::Linked {
                 unit,
                 link,
@@ -501,7 +638,8 @@ impl<'a> WorkOutcomes<'a> {
         // The commits placed with no link, judged by `judge_placed` from the
         // same entrance (PlacedOnly); each holds its own place under the
         // switch.
-        let only = PlacedOnly::of(places, &account.linked(), policy);
+        let linked = account.linked();
+        let only = PlacedOnly::of(places, &linked, policy);
         for judged in account
             .placed()
             .map(PlacedCommits::units)
@@ -544,12 +682,19 @@ impl<'a> WorkOutcomes<'a> {
         let sighted = sighted_works(places, sightings, policy);
         // The place of each call of the range, read once under the switch: the
         // parts, the ties of each piece of work and the pieces of work with a
-        // call are all summed from this one reading.
-        let sides: Vec<(&'a Call, CallSide<'a>)> = account
-            .range_calls()
-            .iter()
-            .map(|call| (call, side_of(places, policy, call)))
-            .collect();
+        // call are all summed from this one reading. With estimates excluded
+        // the same place is also read with them counted, to tell the calls
+        // the switch passed over.
+        let mut sides: Vec<(&'a Call, CallSide<'a>)> = Vec::new();
+        let mut calls_passed: Vec<&'a Call> = Vec::new();
+        for call in account.range_calls().iter() {
+            let place = places.place_of(call);
+            let under = place.work_under(policy);
+            if excluded && passed_over(call_on_work(place.work()), call_on_work(under)) {
+                calls_passed.push(call);
+            }
+            sides.push((call, CallOutside::in_or_out(under)));
+        }
         let parts = Totals::split_placed(
             sides
                 .iter()
@@ -564,6 +709,18 @@ impl<'a> WorkOutcomes<'a> {
             .iter()
             .filter_map(|(_, side)| (*side).ok().map(|(work, _)| work))
             .collect();
+        let passed_over = if excluded {
+            Some(EstimatesPassedOver {
+                linked: linked_passed,
+                unlinked: PlacedOnly::passed_over(places, &linked),
+                calls: Totals::split_placed(
+                    calls_passed.into_iter().map(|call| (call, ())),
+                    pricing,
+                )?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             places,
             estimates: policy,
@@ -573,7 +730,14 @@ impl<'a> WorkOutcomes<'a> {
             parts,
             ties,
             called,
+            passed_over,
         })
+    }
+
+    /// What the definition's switch passed over; `None` when the definition
+    /// counts estimates, since nothing is passed over then.
+    pub fn passed_over(&self) -> Option<&EstimatesPassedOver> {
+        self.passed_over.as_ref()
     }
 
     /// The part of `work`: also of a piece of work no commit and no call of the
@@ -814,7 +978,7 @@ mod tests {
     /// prompts stamped with work, the hook's ties of the main run's tool
     /// calls, the tool uses of a subagent's file, the starts of subagents'
     /// runs and the work placements of prompts.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Facts {
         stamps: Vec<(&'static str, &'static str)>,
         ties: Vec<ToolCallTie>,
@@ -942,6 +1106,24 @@ mod tests {
                 ),
             ));
             self
+        }
+
+        /// The same facts with every placement of basis estimate dropped: the
+        /// others kept in their order, each after the last one kept of its
+        /// subject, so a chain stays one.
+        fn without_estimates(mut self) -> Self {
+            let placements = std::mem::take(&mut self.placements);
+            placements
+                .iter()
+                .map(KeptPlacement::placement)
+                .filter(|placement| placement.basis() != PlacementBasis::Estimate)
+                .fold(self, |facts, placement| {
+                    facts.placed_subject(
+                        placement.subject().clone(),
+                        placement.says().clone(),
+                        placement.basis(),
+                    )
+                })
         }
 
         fn build(self) -> PlaceFacts {
@@ -2589,5 +2771,294 @@ mod tests {
         assert_eq!(only.commits().collect::<Vec<_>>(), [&commit(8)]);
         let every = places.placed_commits().cloned().collect::<Vec<_>>();
         assert_eq!(every, [commit(3), commit(7), commit(8)]);
+    }
+
+    /// ADR-117: two places differ on the axis of work when they are in two
+    /// pieces of work, or one is in a piece of work and the other in none;
+    /// two places outside never do.
+    #[test]
+    fn a_place_is_passed_over_only_when_its_piece_of_work_changes() {
+        let w = work("W");
+        let v = work("V");
+        for (counted, under, expected) in [
+            (Some(&w), Some(&w), false),
+            (Some(&w), Some(&v), true),
+            (Some(&w), None, true),
+            (None, Some(&w), true),
+            (None, None, false),
+        ] {
+            assert_eq!(
+                passed_over(counted, under),
+                expected,
+                "{counted:?} {under:?}"
+            );
+        }
+    }
+
+    /// What `outcomes` passed over, as (linked, unlinked, calls).
+    fn passed(outcomes: &WorkOutcomes<'_>) -> (u64, u64, u64) {
+        let over = outcomes
+            .passed_over()
+            .expect("a definition that excludes estimates");
+        (
+            over.linked(),
+            over.unlinked(),
+            over.calls().totals().calls(),
+        )
+    }
+
+    /// Each judged commit with its place on its line, in order.
+    fn commit_places<'a>(outcomes: &WorkOutcomes<'a>) -> Vec<(&'a CommitHash, CommitWork<'a>)> {
+        outcomes
+            .commits()
+            .map(|judged| (judged.commit(), judged.work()))
+            .collect()
+    }
+
+    /// ADR-117: under `excluded`, the commits and the calls a placement of
+    /// basis `estimate` would have put in another piece of work, or in or out
+    /// of one, are counted; one that keeps its piece of work, whatever its
+    /// tie, and one outside under both readings, whatever the reasons, are
+    /// not. What is counted moves no part, tie or place of a commit: each is
+    /// that of the same ledger with no placement of basis estimate. Under
+    /// `counted` nothing is passed over.
+    #[test]
+    fn what_a_definition_that_excludes_estimates_passed_over_is_counted_on_the_axis_of_work() {
+        use PlacementBasis::{Estimate, Stated};
+        use PlacementSays::NoWork;
+        let to = |text: &str| PlacementSays::Work(work(text));
+        let one = || kept_sightings(vec![recorded("t1", 3)]);
+        // Calls: r1 in p1 (stamped A), r2 in p2 (stamped B), r3 in p9, which
+        // no hook saw.
+        // A case: its name, its facts, its sightings, and the commits linked,
+        // the commits with no link and the calls it passes over.
+        type Case<'a> = (&'a str, Facts, KeptSightings, (u64, u64, u64));
+        let cases: Vec<Case<'_>> = vec![
+            // (a) a linked commit its maker puts outside, its own placement an
+            // estimate's in W.
+            (
+                "a",
+                two_works()
+                    .bash("t1", "p9")
+                    .commit_placed(3, to("W"), Estimate),
+                one(),
+                (1, 0, 0),
+            ),
+            // (b) its maker in A by record, its own estimate in A agrees.
+            (
+                "b",
+                two_works()
+                    .bash("t1", "p1")
+                    .commit_placed(3, to("A"), Estimate),
+                one(),
+                (0, 0, 0),
+            ),
+            // (c) an estimate, then a stated placement of the commit.
+            (
+                "c",
+                two_works()
+                    .bash("t1", "p9")
+                    .commit_placed(3, to("A"), Estimate)
+                    .commit_placed(3, to("B"), Stated),
+                one(),
+                (0, 0, 0),
+            ),
+            // (d) a commit with no link, placed by an estimate alone: the
+            // reader of transcripts.
+            (
+                "d",
+                two_works().commit_placed(7, to("W"), Estimate),
+                kept_sightings(vec![]),
+                (0, 1, 0),
+            ),
+            // (e) a call of a prompt no hook saw, put in W by an estimate.
+            (
+                "e",
+                two_works().estimate("p9", "W"),
+                kept_sightings(vec![]),
+                (0, 0, 1),
+            ),
+            // (k) a call stamped A, put in B by an estimate.
+            (
+                "k",
+                two_works().estimate("p1", "B"),
+                kept_sightings(vec![]),
+                (0, 0, 1),
+            ),
+            // (f) stated W, then an estimate of W: of a prompt and of a
+            // commit with no link.
+            (
+                "f",
+                two_works()
+                    .placed("p1", to("W"), Stated)
+                    .estimate("p1", "W")
+                    .commit_placed(7, to("W"), Stated)
+                    .commit_placed(7, to("W"), Estimate),
+                kept_sightings(vec![]),
+                (0, 0, 0),
+            ),
+            // (g) a call stamped A, put in A by an estimate.
+            (
+                "g",
+                two_works().estimate("p1", "A"),
+                kept_sightings(vec![]),
+                (0, 0, 0),
+            ),
+            // (h) one maker, its prompt's chain stated W, then an estimate
+            // of W.
+            (
+                "h",
+                two_works()
+                    .bash("t1", "p1")
+                    .placed("p1", to("W"), Stated)
+                    .estimate("p1", "W"),
+                one(),
+                (0, 0, 0),
+            ),
+            // Two makers, one stated in W, the other in W by an estimate
+            // alone and at its stamp B without it: counted, both are in W;
+            // excluded, they disagree. Its call is passed over too.
+            (
+                "h, two makers",
+                two_works()
+                    .bash("t1", "p1")
+                    .bash("t2", "p2")
+                    .placed("p1", to("W"), Stated)
+                    .estimate("p2", "W"),
+                kept_sightings(vec![recorded("t1", 3), recorded_in("t2", 3, 2)]),
+                (1, 0, 1),
+            ),
+            // (i) a call outside, put in none by an estimate.
+            (
+                "i",
+                two_works().placed("p9", NoWork, Estimate),
+                kept_sightings(vec![]),
+                (0, 0, 0),
+            ),
+            // (j) a commit with no link, put in none by an estimate alone.
+            (
+                "j",
+                two_works().commit_placed(7, NoWork, Estimate),
+                kept_sightings(vec![]),
+                (0, 0, 0),
+            ),
+            // A commit an estimate alone links, with no placement: a link is
+            // not counted here (`links` names it).
+            (
+                "link by estimate",
+                two_works().bash("t1", "p1"),
+                kept_sightings(vec![printed_only("t1", 3)]),
+                (0, 0, 0),
+            ),
+        ];
+        for (name, facts, sightings, expected) in cases {
+            // The same ledger with no placement of basis estimate: what the
+            // judgement under `excluded` is when nothing is there to pass
+            // over (ADR-111).
+            let without = facts.clone().without_estimates().build();
+            let places = facts.build();
+            let mut excluded = account(
+                main_calls(),
+                &sightings,
+                &Corrections::default(),
+                EvidencePolicy::RecordsOnly,
+                &[],
+            );
+            let outcomes = outcomes_with_placed(
+                &mut excluded,
+                &places,
+                &sightings,
+                EvidencePolicy::RecordsOnly,
+            );
+            assert_eq!(passed(&outcomes), expected, "{name}");
+            // What is passed over moves nothing (R3): the parts, the ties and
+            // each commit's place are those of the ledger with no estimate.
+            let mut without_account = account(
+                main_calls(),
+                &sightings,
+                &Corrections::default(),
+                EvidencePolicy::RecordsOnly,
+                &[],
+            );
+            let reference = outcomes_with_placed(
+                &mut without_account,
+                &without,
+                &sightings,
+                EvidencePolicy::RecordsOnly,
+            );
+            assert_eq!(passed(&reference), (0, 0, 0), "{name}");
+            assert_eq!(
+                (
+                    outcomes.parts(),
+                    outcomes.split_ties(),
+                    commit_places(&outcomes)
+                ),
+                (
+                    reference.parts(),
+                    reference.split_ties(),
+                    commit_places(&reference)
+                ),
+                "{name}"
+            );
+            // A commit with no link that an estimate alone places is on no
+            // line, as before: it is only counted.
+            if name == "d" {
+                assert!(find(&outcomes, 7).is_none());
+            }
+            let mut counted = account(
+                main_calls(),
+                &sightings,
+                &Corrections::default(),
+                EvidencePolicy::WithEstimates,
+                &[],
+            );
+            let outcomes = outcomes_with_placed(
+                &mut counted,
+                &places,
+                &sightings,
+                EvidencePolicy::WithEstimates,
+            );
+            assert!(outcomes.passed_over().is_none(), "{name}");
+        }
+    }
+
+    /// ADR-117: the calls passed over are summed with their figures, apart
+    /// from the parts, which still add up to the range.
+    #[test]
+    fn the_calls_passed_over_are_summed_beside_the_parts() {
+        let sightings = kept_sightings(vec![]);
+        let places = two_works().estimate("p1", "B").estimate("p9", "B").build();
+        let mut excluded = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut excluded,
+            &places,
+            &sightings,
+            EvidencePolicy::RecordsOnly,
+        );
+        let over = outcomes.passed_over().expect("excluded");
+        assert_eq!(over.calls().totals().calls(), 2);
+        assert!(over.any());
+        assert_eq!(outcomes.parts().all().totals().calls(), 3);
+        let nothing = two_works().build();
+        let mut excluded = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut excluded,
+            &nothing,
+            &sightings,
+            EvidencePolicy::RecordsOnly,
+        );
+        assert!(!outcomes.passed_over().expect("excluded").any());
     }
 }

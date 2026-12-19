@@ -65,7 +65,7 @@
 //! | `id` | the name of the definition across its writings; the rules of an id: not empty, at most 256 bytes, no control character |
 //! | `version` | the name of this writing, with the rules of an id |
 //! | `date` | the day it was written, `YYYY-MM-DD` |
-//! | `estimates` | `excluded` (records only) or `counted`: the one switch of estimates for the links, the replacements followed and the evidence of outcomes, and, under the unit `work`, for the work placements of basis `estimate` that put a commit in a piece of work: under `excluded` such a commit is placed and not counted. Always written |
+//! | `estimates` | `excluded` (records only) or `counted`: the one switch of estimates for the links, the replacements followed and the evidence of outcomes, and, under the unit `work`, for the work placements of basis `estimate` that put a commit in a piece of work: under `excluded` such a placement decides no place, and the commit is placed only by what else holds (its makers, or the last placement of another basis in its chain), or is on no line when it has no counted link and nothing else holds. Under `excluded`, how many commits and calls it passed over is said by `outcomes` (`work.estimates_passed_over`) and `work export` (`estimates_passed_over` of its end line) (ADR-117). Always written |
 //! | `rules` | one row or more, read in the order of the file; the first that holds gives the state |
 //! | `otherwise` | the state when no row holds |
 //!

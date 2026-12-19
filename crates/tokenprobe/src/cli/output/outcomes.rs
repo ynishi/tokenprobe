@@ -40,7 +40,7 @@ use tokenprobe::domain::placement::{Basis as PlacementBasis, Late, SubjectKind};
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::domain::work::{Tie, TieSlot, WorkGroup, WorkId, WorkPlaces};
 use tokenprobe::domain::work_outcome::{
-    ByWorkSlot, JudgedCommit, JudgedWork, WorkOutcomes, WorkPart,
+    ByWorkSlot, EstimatesPassedOver, JudgedCommit, JudgedWork, WorkOutcomes, WorkPart,
 };
 use tokenprobe::infra::rfc3339::date_text;
 use tokenprobe::infra::wire_names;
@@ -1068,6 +1068,52 @@ struct WorkOutcomesOutput {
     parts: WorkPartsOutput,
     works: Vec<WorkRowOutput>,
     commits_by_place: CommitsByPlace,
+    /// What the definition's switch passed over (ADR-117); `null` when it
+    /// counts estimates.
+    estimates_passed_over: Option<PassedOverOutput>,
+}
+
+/// The commits a definition that excludes estimates passed over, as
+/// [`EstimatesPassedOver`] counts them: the linked and those with no counted
+/// link apart, never added into one figure (ADR-117).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct PassedCommitsOutput {
+    linked: u64,
+    unlinked: u64,
+}
+
+impl PassedCommitsOutput {
+    pub(super) fn of(over: &EstimatesPassedOver) -> Self {
+        Self {
+            linked: over.linked(),
+            unlinked: over.unlinked(),
+        }
+    }
+}
+
+/// `work.estimates_passed_over` of `outcomes`: the commits and the calls a
+/// definition that excludes estimates passed over (ADR-117).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PassedOverOutput {
+    commits: PassedCommitsOutput,
+    calls: ScopeOutput,
+    /// How many calls were passed over, for the text.
+    #[serde(skip)]
+    call_count: u64,
+    /// Whether anything was passed over: the text writes its line only then.
+    #[serde(skip)]
+    any: bool,
+}
+
+impl PassedOverOutput {
+    fn of(over: &EstimatesPassedOver) -> Result<Self, TotalsError> {
+        Ok(Self {
+            commits: PassedCommitsOutput::of(over),
+            calls: ScopeOutput::of(over.calls())?,
+            call_count: over.calls().totals().calls(),
+            any: over.any(),
+        })
+    }
 }
 
 /// What `outcomes` under the unit `work` writes beside the account: what came
@@ -1156,6 +1202,11 @@ impl WorkOutcomesOutput {
             parts: WorkPartsOutput { parts, outside },
             works,
             commits_by_place,
+            estimates_passed_over: by
+                .outcomes
+                .passed_over()
+                .map(PassedOverOutput::of)
+                .transpose()?,
         })
     }
 
@@ -1194,6 +1245,18 @@ impl WorkOutcomesOutput {
             self.commits_by_place.groups,
             self.commits_by_place.outside.words()
         ));
+        // What the switch passed over, only when anything was, with how to
+        // count it (ADR-117).
+        if let Some(over) = &self.estimates_passed_over
+            && over.any
+        {
+            lines.push(format!(
+                "passed over by estimates excluded: commits linked {}, with no link {}; \
+                 calls {}; a definition with \"estimates\": \"counted\" counts them",
+                over.commits.linked, over.commits.unlinked, over.call_count
+            ));
+            over.calls.lines(lines, "  ");
+        }
     }
 }
 

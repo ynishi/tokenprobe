@@ -13,9 +13,10 @@
 //!              its place (CommitPlaceOutput, as outcomes writes
 //!              commits[].work: by, over, beside, late), its makers, whether
 //!              it counts and its state
-//! WorksEnd     how many works and commits, the commits by place, the files
-//!              that could not be read: of the calls, of a place, of
-//!              a piece of work                                       last line
+//! WorksEnd     how many works and commits, the commits by place, the commits
+//!              a definition that excludes estimates passed over (ADR-117),
+//!              the files that could not be read: of the calls, of a place,
+//!              of a piece of work                                    last line
 //! ```
 //!
 //! It writes what the core holds and decides nothing: the place of a linked
@@ -45,11 +46,11 @@ use tokenprobe::domain::uncounted::DamagedFile;
 use tokenprobe::domain::work::{
     KeptWorkMark, StatementsOf, Tie, WorkId, WorkLabel, WorkMarks, WorkScope, WorkStatements,
 };
-use tokenprobe::domain::work_outcome::WorkPart;
+use tokenprobe::domain::work_outcome::{EstimatesPassedOver, WorkPart};
 use tokenprobe::infra::wire_names;
 
 use super::links::PlaceName;
-use super::outcomes::{CommitPlaceOutput, CommitsOutside, DefinitionOutput};
+use super::outcomes::{CommitPlaceOutput, CommitsOutside, DefinitionOutput, PassedCommitsOutput};
 use super::work::{LastStatement, ScopeOutput};
 use super::{
     DamagedFilesOutput, END_KIND, EstimatesName, HEADER_KIND, LedgerRule, Moment, Source,
@@ -481,15 +482,26 @@ impl Serialize for DecidedCounts {
     }
 }
 
+/// The commits a definition that excludes estimates passed over (ADR-117):
+/// the calls are not written here, since a line of a call gives them.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct WorksPassedOver {
+    commits: PassedCommitsOutput,
+}
+
 /// The last line: how many lines of each kind were written, the commits by
-/// place, and the files that could not be read. A reader that did not get it
-/// was given a cut document.
+/// place, what a definition that excludes estimates passed over, and the
+/// files that could not be read. A reader that did not get it was given a
+/// cut document.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WorksEnd {
     kind: &'static str,
     works: u64,
     commits: u64,
     commits_by_place: CommitsByPlace,
+    /// The commits the definition's switch passed over; `null` without a
+    /// definition or under one that counts estimates.
+    estimates_passed_over: Option<WorksPassedOver>,
     /// The files of the calls, the sightings and the corrections that could
     /// not be read.
     damaged_files: DamagedFilesOutput,
@@ -512,6 +524,7 @@ impl WorksEnd {
         works: u64,
         commits: u64,
         commits_by_place: CommitsByPlace,
+        passed_over: Option<&EstimatesPassedOver>,
         damaged: impl IntoIterator<Item = &'d DamagedFile>,
         place_damaged: impl IntoIterator<Item = &'d DamagedFile>,
         work_damaged: impl IntoIterator<Item = &'d DamagedFile>,
@@ -521,6 +534,9 @@ impl WorksEnd {
             works,
             commits,
             commits_by_place,
+            estimates_passed_over: passed_over.map(|over| WorksPassedOver {
+                commits: PassedCommitsOutput::of(over),
+            }),
             damaged_files: DamagedFilesOutput::of_files(damaged),
             place_damaged_files: DamagedFilesOutput::of_files(place_damaged),
             work_damaged_files: DamagedFilesOutput::of_files(work_damaged),
