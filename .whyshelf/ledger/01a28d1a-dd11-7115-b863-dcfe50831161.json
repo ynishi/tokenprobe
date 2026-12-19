@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797663677633,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f0e19a94b93da36871f4ef26228020c8a5364dd5",
+      "hash": "sha256:1441116b09e9396d0a5a70fceb32b5a6a8d73883b6517a27974db11958782a10",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "e73d780a65962824e49fe04f318d7a4b093c63f4",
+      "hash": "sha256:2eee9c6d8444d8a93af6f5c4a6352cc7af01327bc2248b82d92553bcc3d31c1d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a28d1a-dd11-7115-b863-dcfe50831161",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides that the reason that the paths disagree also says when the events hold no call of the range, in a member added without raising the version (ADR-93); it amends no approved document, and ADR-59 and ADR-82 are read as before. The maintainer approved the order of work on 2026-12-18 (\"おk\") and that a design given is approved (\"if I said the design should be so, that is already the approval\"). The design was reviewed in two rounds and the code in one; the whole test run passes.",
+  "revision": "2543eb97b4ac07c5b2f7fd25dd3b810764801a0f",
+  "seen": "sha256:b86267b9be53e839699f456c559ba7a964398b3f87a1ff1a01358c0a05c53d3c",
+  "seen_address": "09dc76536824a5521761e0435337ca7abe007138",
+  "subject": "01a28d12-2952-74de-b9ae-db43f895361e",
+  "v": 1,
+  "verb": "approve"
+}
