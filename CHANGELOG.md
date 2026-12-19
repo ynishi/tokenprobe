@@ -20,6 +20,13 @@ and this project adheres to
   reason that differs alone is not counted. No state, part, tie or share
   moves, and the member is null under `counted`.
 
+- The top of the text of `outcomes` says when a definition that excludes
+  estimates passed anything over (ADR-118): right after `estimates: excluded
+  (records only)`, one line with no figure names the line of the section of
+  work that counts it and `work.estimates_passed_over`. The counts stay where
+  they were; the JSON, the section of work, `counted`, the unit `run` and a
+  ledger with nothing passed over read as before.
+
 - `measure` says when the events hold no call of the range (ADR-115): the
   reason `paths_disagree` then has `events: "none_received"`, and its text
   says that no call of the range was received as an event (none was listened

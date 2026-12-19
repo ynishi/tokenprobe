@@ -1282,7 +1282,12 @@
 //! placed_none (<basis>) <n>, placement_broken (commit) <n>`; after it, when
 //! anything was passed over, `passed over by estimates excluded: commits
 //! linked <n>, with no link <m>; calls <k>; a definition with "estimates":
-//! "counted" counts them`, with the figures of those calls under it. Before the
+//! "counted" counts them`, with the figures of those calls under it. The top
+//! of the text also says so, right after `estimates: excluded (records only)`,
+//! with no figure: `estimates passed over: counted on the line "passed over by
+//! estimates excluded" below the work parts (work.estimates_passed_over)`
+//! (ADR-118); under `counted`, under the unit
+//! `run`, and when nothing was passed over, the top has no such line. Before the
 //! counts of the states, `commits judged: <n> linked, <m> placed with no
 //! link` gives `judged` (under the unit `run`, `commits judged: <n> linked`);
 //! after them, a line `<state> (placed with no link): <n>` for each state

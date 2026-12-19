@@ -1251,13 +1251,35 @@ impl WorkOutcomesOutput {
             && over.any
         {
             lines.push(format!(
-                "passed over by estimates excluded: commits linked {}, with no link {}; \
+                "{PASSED_OVER_LABEL}: commits linked {}, with no link {}; \
                  calls {}; a definition with \"estimates\": \"counted\" counts them",
                 over.commits.linked, over.commits.unlinked, over.call_count
             ));
             over.calls.lines(lines, "  ");
         }
     }
+
+    /// Whether the switch passed anything over, as the core's
+    /// [`EstimatesPassedOver::any`] says it: false under `counted`.
+    fn passed_anything_over(&self) -> bool {
+        self.estimates_passed_over
+            .as_ref()
+            .is_some_and(|over| over.any)
+    }
+}
+
+/// The words that begin the line of the section of work saying what a
+/// definition that excludes estimates passed over (ADR-117); the line at the
+/// top names it (ADR-118).
+const PASSED_OVER_LABEL: &str = "passed over by estimates excluded";
+
+/// The line at the top, after the line of `estimates`, when anything was
+/// passed over: where the counts are, with no figure (ADR-118).
+fn passed_over_top_line() -> String {
+    format!(
+        "estimates passed over: counted on the line \"{PASSED_OVER_LABEL}\" \
+         below the work parts (work.estimates_passed_over)"
+    )
 }
 
 /// The calls of each part, named as `wire_names::outcome_part` names them.
@@ -1431,13 +1453,22 @@ impl OutcomesOutput {
             self.definition.named.line(),
             format!("unit: {}", self.definition.unit),
             self.estimates.line(),
-            format!("judged at: {}", self.judged_at),
-            match &self.github {
-                None => "github: off (nothing sent)".to_owned(),
-                Some(name) => format!("github: {name}"),
-            },
-            self.judged.line(),
         ];
+        // Where the switch passed anything over, the top says so right after
+        // the switch and names where the counts are, with no figure (ADR-118).
+        if self
+            .work
+            .as_ref()
+            .is_some_and(WorkOutcomesOutput::passed_anything_over)
+        {
+            lines.push(passed_over_top_line());
+        }
+        lines.push(format!("judged at: {}", self.judged_at));
+        lines.push(match &self.github {
+            None => "github: off (nothing sent)".to_owned(),
+            Some(name) => format!("github: {name}"),
+        });
+        lines.push(self.judged.line());
         for (state, count) in &self.states.0 {
             lines.push(format!("{}: {count}", wire_names::outcome_state(*state)));
         }
@@ -1954,5 +1985,16 @@ mod tests {
             "maker_not_in_span 1, placed_none 1; by its own work placement: \
              placed_none (estimate) 1, placed_none (stated) 1, placement_broken (commit) 1"
         );
+    }
+
+    #[test]
+    fn the_line_at_the_top_names_where_the_counts_are_and_holds_no_figure() {
+        // ADR-118: the top names the line of the section of work and the
+        // member of JSON, and writes no count (one figure in one place,
+        // ADR-116).
+        let line = passed_over_top_line();
+        assert!(line.contains(PASSED_OVER_LABEL), "{line}");
+        assert!(line.contains("work.estimates_passed_over"), "{line}");
+        assert!(!line.chars().any(|c| c.is_ascii_digit()), "{line}");
     }
 }
