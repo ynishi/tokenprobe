@@ -17,7 +17,10 @@
 //!   |                                                  unreadable_records, when
 //!   |                                                  there are any, and no
 //!   |                                                  other)
-//!   |     a call the paths disagree on              -> paths_disagree
+//!   |     a call the paths disagree on              -> paths_disagree (events:
+//!   |                                                  none_received when the
+//!   |                                                  events hold no call of
+//!   |                                                  the range)
 //!   |     tokens absent / cost absent               -> tokens_absent / cost_absent
 //!   |     an unreadable record of the range         -> unreadable_records
 //!   |     no commit of the range judged             -> nothing_judged
@@ -88,7 +91,7 @@ use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::outcome::{DefinitionRef, OutcomeAccount, OutcomePart, OutcomeState};
-use crate::domain::reconcile::{Ratio, Reconciliation};
+use crate::domain::reconcile::{RangeEvents, Ratio, Reconciliation};
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::TokenError;
 use crate::domain::totals::ScopeView;
@@ -218,9 +221,14 @@ pub enum Distrust {
     NoCalls,
     /// The two paths disagree on these calls (ADR-30): the record is missing a
     /// call, the events are missing one, or a finding points to a disagreement.
+    /// `events` says whether the events hold any call of the range: when they
+    /// hold none, every call of the range is one the two paths disagree on, and
+    /// `calls` is every call.
     PathsDisagree {
         /// The calls.
         calls: u64,
+        /// Whether the events hold any call of the range.
+        events: RangeEvents,
     },
     /// These calls have no token count.
     TokensAbsent {
@@ -291,6 +299,7 @@ impl Trusted {
 pub struct TrustChecks {
     calls: u64,
     disagreeing: u64,
+    events: RangeEvents,
     agreement: Option<Ratio>,
     tokens_absent: u64,
     cost_absent: u64,
@@ -367,6 +376,7 @@ impl TrustChecks {
         Ok(TrustChecks {
             calls: all.calls(),
             disagreeing,
+            events: reconciliation.events(),
             agreement: reconciliation.comparable_agreement(),
             tokens_absent: all.tokens().absent(),
             cost_absent: all.reported_cost().absent(),
@@ -416,6 +426,7 @@ impl TrustChecks {
         if self.disagreeing > 0 {
             reasons.push(Distrust::PathsDisagree {
                 calls: self.disagreeing,
+                events: self.events,
             });
         }
         if self.tokens_absent > 0 {
@@ -862,6 +873,7 @@ mod tests {
         TrustChecks {
             calls: 10,
             disagreeing: 0,
+            events: RangeEvents::Received,
             agreement: Ratio::of(10, 10),
             tokens_absent: 0,
             cost_absent: 0,
@@ -952,11 +964,31 @@ mod tests {
         assert_eq!(
             reasons(&checks),
             vec![
-                Distrust::PathsDisagree { calls: 2 },
+                Distrust::PathsDisagree {
+                    calls: 2,
+                    events: RangeEvents::Received
+                },
                 Distrust::TokensAbsent { calls: 1 },
                 Distrust::CostAbsent { calls: 3 },
                 Distrust::UnreadableRecords { count: 4 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_range_the_events_hold_no_call_of_gives_paths_disagree_over_every_call_saying_so() {
+        let checks = TrustChecks {
+            calls: 4,
+            disagreeing: 4,
+            events: RangeEvents::NoneReceived,
+            ..passing()
+        };
+        assert_eq!(
+            reasons(&checks),
+            vec![Distrust::PathsDisagree {
+                calls: 4,
+                events: RangeEvents::NoneReceived
+            }]
         );
     }
 
@@ -1288,6 +1320,45 @@ mod tests {
         // Missing from the record, missing from the events and disagreeing;
         // the call outside the record is not counted.
         assert_eq!(checks.disagreeing(), 3);
+        // The events hold calls of the range.
+        assert_eq!(
+            reasons(&checks).first(),
+            Some(&Distrust::PathsDisagree {
+                calls: 3,
+                events: RangeEvents::Received
+            })
+        );
+    }
+
+    #[test]
+    fn calls_only_the_transcripts_hold_one_with_a_finding_give_one_reason_over_all_of_them() {
+        // r1 is held by one transcript; r2 by two, a finding of disagreement.
+        let stored = vec![
+            Received::new(FactSpec::transcript("m1", "r1").observation(1), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::transcript("m1", "r2").observation(2), |_| {
+                EventKind::NotStated
+            }),
+            Received::new(FactSpec::transcript("m2", "r2").observation(3), |_| {
+                EventKind::NotStated
+            }),
+        ];
+        let calls = Calls::from_evidence(stored, Vec::new()).expect("no duplicate key");
+        let account = account_of(calls, vec![], |_, _| Answer::DoesNotHold);
+        let checks = TrustChecks::of(&account, RangeUnreadable::default()).expect("fits");
+        assert_eq!((checks.calls(), checks.disagreeing()), (2, 2));
+        let disagreeing: Vec<Distrust> = reasons(&checks)
+            .into_iter()
+            .filter(|reason| matches!(reason, Distrust::PathsDisagree { .. }))
+            .collect();
+        assert_eq!(
+            disagreeing,
+            vec![Distrust::PathsDisagree {
+                calls: 2,
+                events: RangeEvents::NoneReceived
+            }]
+        );
     }
 
     #[test]

@@ -230,7 +230,17 @@ enum Events {
     AsTheyAre,
     /// The events of the case, the main run's call without its reported cost.
     WithoutMainCost,
+    /// The events of the case but the grandchild's call: the events hold the
+    /// other three calls.
+    WithoutGrandchild,
 }
+
+/// The start of the grandchild's call in the events of the case, with the
+/// separator before it.
+const GRANDCHILD_EVENT: &str = ",\n{\"timeUnixNano\":\"1796184006000000000\"";
+
+/// The end of the records of the events of the case.
+const END_OF_EVENTS: &str = "\n]}]}]}";
 
 /// Which commit the grandchild agent made.
 enum Grandchild {
@@ -261,18 +271,27 @@ fn built(name: &str, events: Events, grandchild: Grandchild) -> (PathBuf, Repo, 
         .expect("the events are read");
     let body = match events {
         Events::None => None,
-        Events::AsTheyAre => Some(body),
+        Events::AsTheyAre => Some((body, 4)),
         Events::WithoutMainCost => {
             assert!(body.contains(MAIN_COST), "the fixture has the cost");
-            Some(body.replace(MAIN_COST, ""))
+            Some((body.replace(MAIN_COST, ""), 4))
+        }
+        Events::WithoutGrandchild => {
+            let from = body
+                .find(GRANDCHILD_EVENT)
+                .expect("the fixture has the grandchild's call");
+            let to = body
+                .rfind(END_OF_EVENTS)
+                .expect("the fixture ends its records");
+            Some((format!("{}{}", &body[..from], &body[to..]), 3))
         }
     };
-    if let Some(body) = body {
+    if let Some((body, created)) = body {
         let opened = open(&ledger).expect("the ledger is opened");
         let report = opened
             .receive_events(body.as_bytes())
             .expect("the events are received");
-        assert_eq!(report.ingest().created(), 4);
+        assert_eq!(report.ingest().created(), created);
     }
     let repo = repository(&dir);
     let absent = "9".repeat(40);
@@ -495,16 +514,36 @@ fn a_transcript_with_no_events_cannot_be_trusted_for_the_paths_and_the_cost() {
     assert_eq!(doc["checks"]["disagreeing"], 4);
     assert_eq!(
         raw(&run.stdout, "reasons"),
-        r#"[{"kind":"paths_disagree","calls":4},{"kind":"cost_absent","calls":4},{"kind":"no_cost"}]"#
+        r#"[{"kind":"paths_disagree","calls":4,"events":"none_received"},{"kind":"cost_absent","calls":4},{"kind":"no_cost"}]"#
     );
     let said = measured(&ledger, &repo, &definition, false, &[]);
     assert_eq!(
         said_reasons(&said),
         [
-            "  the two paths disagree on 4 calls (see reconcile)",
+            "  the two paths disagree on 4 calls: no call of the range was received as an event (none was listened to, or every one was lost); see reconcile, and report for the figures of the transcripts",
             "  4 calls with no reported cost, which the yield is over",
             "  the reported cost of the range is zero: a yield over it has no value",
         ]
+    );
+}
+
+#[test]
+fn a_call_whose_event_was_lost_among_events_is_told_as_the_paths_disagreeing_and_no_more() {
+    let (ledger, repo, definition) =
+        built("lost-event", Events::WithoutGrandchild, Grandchild::OnMain);
+    let run = measured(&ledger, &repo, &definition, true, &[]);
+    let doc = withheld(&run);
+    assert_eq!(reason_kinds(&doc)[0], "paths_disagree");
+    // The events hold calls of the range, so the reason has no `events`.
+    assert_eq!(
+        doc["reasons"][0],
+        serde_json::json!({"kind": "paths_disagree", "calls": 1})
+    );
+    assert_eq!(doc["checks"]["disagreeing"], 1);
+    let said = measured(&ledger, &repo, &definition, false, &[]);
+    assert_eq!(
+        said_reasons(&said)[0],
+        "  the two paths disagree on 1 call (see reconcile)"
     );
 }
 
@@ -902,7 +941,7 @@ fn a_withheld_measure_with_three_reasons_is_written_in_place_with_its_measure_nu
     let run = measured(&ledger, &repo, &definition, true, &[]);
     assert_eq!(run.code, Some(1), "stderr: {}", run.stderr);
     let written = format!(
-        r#""damaged_files":{},"trusted":false,"reasons":[{{"kind":"paths_disagree","calls":4}},{{"kind":"cost_absent","calls":4}},{{"kind":"no_cost"}}],"measure":null,"currency":{}"#,
+        r#""damaged_files":{},"trusted":false,"reasons":[{{"kind":"paths_disagree","calls":4,"events":"none_received"}},{{"kind":"cost_absent","calls":4}},{{"kind":"no_cost"}}],"measure":null,"currency":{}"#,
         raw(&run.stdout, "damaged_files"),
         raw(&run.stdout, "currency")
     );

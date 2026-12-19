@@ -27,7 +27,7 @@ use tokenprobe::domain::measure::{
     Baseline, CostShare, Distrust, MeasureReport, MeasureSet, Offered, SessionSpread, TrustBounds,
     TrustChecks, unsettled_parts,
 };
-use tokenprobe::domain::reconcile::Ratio;
+use tokenprobe::domain::reconcile::{RangeEvents, Ratio};
 use tokenprobe::infra::wire_names;
 
 use super::outcomes::{DefinitionOutput, PartName};
@@ -267,9 +267,10 @@ fn unsettled_words() -> String {
 
 /// One reason the figures are not trusted, as the core gives it (REQ-28,
 /// ADR-82). It is written as an object: `kind`, the name `wire_names::distrust`
-/// gives, then the members of that kind and no other (`calls`; `count`; `links`
-/// then `judged`; `share`). A member that does not belong to the kind is left
-/// out, never written `null`.
+/// gives, then the members of that kind and no other (`calls`, then for
+/// `paths_disagree` `events` when `wire_names::range_events` names one;
+/// `count`; `links` then `judged`; `share`). A member that does not belong to
+/// the kind is left out, never written `null`.
 #[derive(Debug, PartialEq, Eq)]
 struct ReasonOutput<'a>(&'a Distrust);
 
@@ -279,9 +280,15 @@ impl Serialize for ReasonOutput<'_> {
         map.serialize_entry("kind", wire_names::distrust(self.0))?;
         match self.0 {
             Distrust::NoCalls | Distrust::NothingJudged | Distrust::NoCost => {}
-            Distrust::PathsDisagree { calls }
-            | Distrust::TokensAbsent { calls }
-            | Distrust::CostAbsent { calls } => map.serialize_entry("calls", calls)?,
+            Distrust::PathsDisagree { calls, events } => {
+                map.serialize_entry("calls", calls)?;
+                if let Some(name) = wire_names::range_events(*events) {
+                    map.serialize_entry("events", name)?;
+                }
+            }
+            Distrust::TokensAbsent { calls } | Distrust::CostAbsent { calls } => {
+                map.serialize_entry("calls", calls)?
+            }
             Distrust::UnreadableRecords { count } => map.serialize_entry("count", count)?,
             Distrust::EstimateLinks { links, judged } => {
                 map.serialize_entry("links", links)?;
@@ -300,8 +307,18 @@ impl ReasonOutput<'_> {
     fn words(&self) -> String {
         match self.0 {
             Distrust::NoCalls => "the range has no call".to_owned(),
-            Distrust::PathsDisagree { calls } => format!(
+            Distrust::PathsDisagree {
+                calls,
+                events: RangeEvents::Received,
+            } => format!(
                 "the two paths disagree on {} (see reconcile)",
+                calls_phrase(*calls)
+            ),
+            Distrust::PathsDisagree {
+                calls,
+                events: RangeEvents::NoneReceived,
+            } => format!(
+                "the two paths disagree on {}: no call of the range was received as an event (none was listened to, or every one was lost); see reconcile, and report for the figures of the transcripts",
                 calls_phrase(*calls)
             ),
             Distrust::TokensAbsent { calls } => {
@@ -545,9 +562,20 @@ mod tests {
                 "the range has no call",
             ),
             (
-                Distrust::PathsDisagree { calls: 4 },
+                Distrust::PathsDisagree {
+                    calls: 4,
+                    events: RangeEvents::Received,
+                },
                 r#"{"kind":"paths_disagree","calls":4}"#,
                 "the two paths disagree on 4 calls (see reconcile)",
+            ),
+            (
+                Distrust::PathsDisagree {
+                    calls: 4,
+                    events: RangeEvents::NoneReceived,
+                },
+                r#"{"kind":"paths_disagree","calls":4,"events":"none_received"}"#,
+                "the two paths disagree on 4 calls: no call of the range was received as an event (none was listened to, or every one was lost); see reconcile, and report for the figures of the transcripts",
             ),
             (
                 Distrust::TokensAbsent { calls: 1 },

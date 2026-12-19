@@ -170,7 +170,7 @@ mod tests {
         OutcomeState, Presence, RefName, RefTarget, Rule, Unit,
     };
     use crate::domain::price::TableDate;
-    use crate::domain::reconcile::Ratio;
+    use crate::domain::reconcile::{RangeEvents, Ratio};
     use crate::domain::time::Timestamp;
     use crate::domain::work::{
         KeptWorkMark, MadeBy, WorkId, WorkMark, WorkMarkKey, WorkSays, WorkScope,
@@ -397,16 +397,34 @@ mod tests {
         let Offered::Withheld(reasons) = report.offered() else {
             panic!("the checks fail: {:?}", report.offered());
         };
-        assert!(
-            reasons
-                .as_slice()
-                .contains(&Distrust::PathsDisagree { calls: 1 })
-        );
+        // The whole ledger: the events hold s1's call.
+        assert!(reasons.as_slice().contains(&Distrust::PathsDisagree {
+            calls: 1,
+            events: RangeEvents::Received
+        }));
         assert!(
             reasons
                 .as_slice()
                 .contains(&Distrust::CostAbsent { calls: 1 })
         );
+    }
+
+    #[test]
+    fn a_session_the_events_hold_no_call_of_says_so_though_the_ledger_has_events() {
+        let session = SessionId::try_from("s2").expect("valid");
+        let report = read(
+            &store(true, true),
+            &FakeUnreadable::default(),
+            &Scope::Session(session),
+        )
+        .expect("measured");
+        let Offered::Withheld(reasons) = report.offered() else {
+            panic!("the checks fail: {:?}", report.offered());
+        };
+        assert!(reasons.as_slice().contains(&Distrust::PathsDisagree {
+            calls: 1,
+            events: RangeEvents::NoneReceived
+        }));
     }
 
     #[test]

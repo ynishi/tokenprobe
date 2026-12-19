@@ -1302,7 +1302,10 @@
 //! `unreadable_records`, `nothing_judged`, `estimate_links`, `no_cost`,
 //! `unsettled`) and gives no yield, and the exit code is 1. The reasons are
 //! listed together: a range with no call and unreadable records says both
-//! `no_calls` and `unreadable_records`. The checks of classification (the share
+//! `no_calls` and `unreadable_records`. `paths_disagree` of a range whose calls
+//! the events hold none of says so in `events` (ADR-115): none was listened to,
+//! or every one was lost; the calls and tokens of the transcripts are read in
+//! `report`. The checks of classification (the share
 //! of calls unclassified, the agreement of classification, the version of the
 //! rules) are outside the bounds of version 1: `measure` takes no rules and
 //! gives no yield by kind (ADR-84).
@@ -1366,7 +1369,7 @@
 //! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged`; `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed`, `no_link` and `not_observed`, a decimal text) |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"): their `count` and the files; whether they withhold the measure or are told beside it is in `checks` |
 //! | `trusted` | whether the figures can be trusted; `false` gives exit code 1 |
-//! | `reasons` | why they cannot, empty when trusted: each reason has a `kind` (`no_calls`, `paths_disagree`, `tokens_absent`, `cost_absent`, `unreadable_records`, `nothing_judged`, `estimate_links`, `no_cost`, `unsettled`) and what was found: `calls` (`paths_disagree`, `tokens_absent`, `cost_absent`), `count` (`unreadable_records`), `links` and `judged` (`estimate_links`) or `share` (`unsettled`, a share of costs: the reported cost not settled over the reported cost of the range); the others have no more members. Several reasons are listed together, in this order of kinds |
+//! | `reasons` | why they cannot, empty when trusted: each reason has a `kind` (`no_calls`, `paths_disagree`, `tokens_absent`, `cost_absent`, `unreadable_records`, `nothing_judged`, `estimate_links`, `no_cost`, `unsettled`) and what was found: `calls` (`paths_disagree`, `tokens_absent`, `cost_absent`), `count` (`unreadable_records`), `links` and `judged` (`estimate_links`) or `share` (`unsettled`, a share of costs: the reported cost not settled over the reported cost of the range); the others have no more members. `paths_disagree` also has `events` (`none_received`; its values may grow) only when the events hold no call of the range. Several reasons are listed together, in this order of kinds |
 //! | `measure` | `null` when the figures cannot be trusted. Otherwise: `yield` (a share of costs, the reported cost of the runs whose commits are a `yield` over the reported cost of the range), `four_summed` and `output_only` (shares of counts, the same over the four kinds of tokens summed and over output tokens; `null` when no call of the range has the token), `baseline` (`not_kept`), `spread` (over the sessions: `sessions_with_share`, `sessions_without_share`, and `lowest` and `highest`, shares of costs, `null` when no session has a reported cost) and `counts` (`commits`, `sessions` and `calls` it rests on) |
 //! | `currency` | the currency of the reported cost, `usd` |
 //! | `notice` | the sentence every measure carries: the reported cost is not a bill |
@@ -2751,6 +2754,12 @@
 //! that the condition is enough for a member added only to state what already
 //! held, which changes the meaning, the type and the text of no member;
 //! `outcomes` stays 2 by that decision, though no release carried 2.
+//!
+//! `paths_disagree` of `measure` gained `events` without raising `v` (ADR-93,
+//! ADR-115): it states that the events hold no call of the range, which held
+//! already, and no member changed. A reader that ignores the member, or meets
+//! a value of it that it does not know, reads `paths_disagree` and its `calls`
+//! as before and stays correct.
 //!
 //! The document of `classes --sorted` and `outcomes --sorted` is one document,
 //! as the stream of `export` is, made of all its lines: its version, 2, is the

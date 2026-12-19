@@ -10,6 +10,14 @@ and this project adheres to
 
 ### Added
 
+- `measure` says when the events hold no call of the range (ADR-115): the
+  reason `paths_disagree` then has `events: "none_received"`, and its text
+  says that no call of the range was received as an event (none was listened
+  to, or every one was lost), pointing to `reconcile` and to `report` for the
+  figures of the transcripts. The kind, its `calls`, `checks`, the bounds and
+  the exit code are unchanged, and the measure is still not offered; a range
+  the events hold some call of reads as before. No version is raised.
+
 - A commit can be put in a piece of work afterwards (ADR-114). `work place`
   takes a commit by its full hash (`{"commit":"<hash>"}` on a line, or
   `--commit HASH`), only when the repository the evidence is read from
