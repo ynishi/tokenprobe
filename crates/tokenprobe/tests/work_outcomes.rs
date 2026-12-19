@@ -849,6 +849,36 @@ fn number(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
+/// The line the top of the text of `outcomes` writes after the line of
+/// `estimates` when anything was passed over: where the counts are, with no
+/// figure (ADR-118).
+const PASSED_OVER_TOP: &str = "estimates passed over: counted on the line \
+    \"passed over by estimates excluded\" below the work parts \
+    (work.estimates_passed_over)";
+
+/// The line right after `line` in `lines` starts with `next`.
+fn assert_next_line_starts(lines: &[&str], line: &str, next: &str, text: &str) {
+    let at = lines
+        .iter()
+        .position(|each| *each == line)
+        .unwrap_or_else(|| panic!("{line}\n{text}"));
+    assert!(
+        lines
+            .get(at + 1)
+            .is_some_and(|after| after.starts_with(next)),
+        "after {line}: {next}\n{text}"
+    );
+}
+
+/// The line right after `line` in `lines` is `next`.
+fn assert_next_line(lines: &[&str], line: &str, next: &str, text: &str) {
+    let at = lines
+        .iter()
+        .position(|each| *each == line)
+        .unwrap_or_else(|| panic!("{line}\n{text}"));
+    assert_eq!(lines.get(at + 1).copied(), Some(next), "{text}");
+}
+
 /// Every file under `dir`, at any depth, in the order of their paths; none
 /// when `dir` is not there.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
@@ -1305,6 +1335,14 @@ fn a_commit_placed_by_an_estimate_counts_only_when_the_definition_counts_estimat
         "{}",
         text.stdout
     );
+    // The top says it right after the switch, naming that line and the
+    // member, with no figure (ADR-118).
+    assert_next_line(
+        &lines,
+        "estimates: excluded (records only)",
+        PASSED_OVER_TOP,
+        &text.stdout,
+    );
     let works = world.works_under(&excluded);
     assert_eq!(
         works.end["estimates_passed_over"],
@@ -1337,6 +1375,28 @@ fn a_commit_placed_by_an_estimate_counts_only_when_the_definition_counts_estimat
     assert_eq!(
         calls_passed,
         number(&work_row(&doc, "w-estimated")["estimate"]["calls"])
+    );
+    // Counted, the top reads as before: no line names what was passed over
+    // (ADR-118).
+    let text = world.run(
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&counted),
+            "--repository",
+            text_of(&world.repo.dir),
+        ],
+        b"",
+    );
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    assert_next_line_starts(&lines, "estimates: counted", "judged at: ", &text.stdout);
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("estimates passed over")),
+        "{}",
+        text.stdout
     );
     let works = world.works_under(&counted);
     assert_eq!(works.end["estimates_passed_over"], Value::Null);
@@ -2239,6 +2299,12 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
             text.stdout
         );
     }
+    assert_next_line(
+        &lines,
+        "estimates: excluded (records only)",
+        PASSED_OVER_TOP,
+        &text.stdout,
+    );
 
     let counted = world.by_work("counted");
     let works = world.works_under(&counted);
@@ -2354,6 +2420,13 @@ fn the_top_of_outcomes_says_how_many_commits_were_judged_linked_and_placed_never
     let text = text_under(&excluded);
     assert!(!text.contains("passed over"), "{text}");
     let lines: Vec<&str> = text.lines().collect();
+    // Nothing passed over, the top reads as before (ADR-117, ADR-118).
+    assert_next_line_starts(
+        &lines,
+        "estimates: excluded (records only)",
+        "judged at: ",
+        &text,
+    );
     for expected in [
         "commits judged: 1 linked, 0 placed with no link",
         "yield (placed with no link): 0",
@@ -2376,6 +2449,15 @@ fn the_top_of_outcomes_says_how_many_commits_were_judged_linked_and_placed_never
         "{text}"
     );
     assert!(!text.contains("placed with no link"), "{text}");
+    // Under the unit `run` no placement is read, so nothing is passed over
+    // and the top reads as before (ADR-118).
+    let lines: Vec<&str> = text.lines().collect();
+    assert_next_line_starts(
+        &lines,
+        "estimates: excluded (records only)",
+        "judged at: ",
+        &text,
+    );
 
     // Under the unit `work`, one linked commit and two placed with no link:
     // one in a piece of work, one in none.
