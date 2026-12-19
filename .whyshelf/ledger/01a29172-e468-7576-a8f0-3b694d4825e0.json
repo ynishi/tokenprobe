@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5cda18343a2cb03b2487ea2eec03cb1ce65d4eff",
+      "hash": "sha256:482d5f466433bf7c95408fdf2d522543921f861d60a565a9d2fd8a6514a18ea3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "45"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb04bb7df35c"
+    },
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "61f834ef7e78e4b23f1c59ac0e5a901ecb13208f",
+      "hash": "sha256:0ce75fd0fc47ad615047092712df7937eff52b7e284533ad6e4db31118db6377",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "47"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb069cf76ec0"
+    },
+    {
+      "address": "25e5d1023d7ca2f8bd3fbc72d1fcd585d8d575ad",
+      "hash": "sha256:463b4687d70e7d6f910a9821989ad7f963e8e38fc33f07b5cf3d7fe8446a9e74",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "54"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0dfcf4b8d8"
+    }
+  ],
+  "id": "01a29172-e468-7576-a8f0-3b694d4825e0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:d80a87c01fb277588a17af68322576aaea6e3e0f8ff369ab2507756104a1fc5a",
+  "seen_address": "b8267810daefbf06c296c05af5d3179eb4df5fd7",
+  "subject": "01a26b37-80e9-70de-8e84-09b877c0175c",
+  "v": 1,
+  "verb": "approve"
+}

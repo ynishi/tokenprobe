@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5cda18343a2cb03b2487ea2eec03cb1ce65d4eff",
+      "hash": "sha256:482d5f466433bf7c95408fdf2d522543921f861d60a565a9d2fd8a6514a18ea3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "45"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb04bb7df35c"
+    }
+  ],
+  "id": "01a29172-e2ad-7627-a081-79c3f8142f7a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:7f002f84005aeb84e90b860e7ed69eb7bc3d50097a7a4abc38e5c8bbc03b1201",
+  "seen_address": "54be2b947ee553cc12ccd7b7a9a3929b51798816",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec48f8da509e",
+  "v": 1,
+  "verb": "approve"
+}

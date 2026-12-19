@@ -1,0 +1,12 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797707591299,
+  "id": "01a28fb8-eef2-74f7-8f6d-7ca7b93858a4",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling: a chart of accounts, labels on calls and tool calls, labels given again afterwards, and what each rests on; adding up, books, reports and outcomes are left to other tools. The maintainer approved the rewrite of the requirements in this session.",
+  "seen": "sha256:8174d132a1e4e18463a35f436e4c4ee0dd878c59c21dd2227739d51d8f37d9ea",
+  "subject": "01a2318a-3c40-77c8-8dbf-9ab464083ffc",
+  "v": 1,
+  "verb": "deprecate"
+}

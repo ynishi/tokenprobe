@@ -23,7 +23,10 @@ required = true
 
 [[book.field]]
 name = "area"               # the part of the product it belongs to
-type = { enum = ["count", "link", "outcome", "classify", "evidence", "run"] }
+# No new document is written in `outcome` or `classify` (labelling is `label`). They stay in the
+# list because a document keeps the area it was approved with, retired or replaced ones included,
+# and every file is checked against this list.
+type = { enum = ["count", "link", "label", "evidence", "run", "outcome", "classify"] }
 required = true
 
 [[book.field]]
@@ -135,3 +138,9 @@ name = "decided_by"
 target = "adr"
 count = "many"
 means = "depends"
+
+[[book.link]]
+name = "replaces"           # the entry this one takes the place of, when a definition is rewritten
+target = "term"
+count = "optional"
+means = "replaces"

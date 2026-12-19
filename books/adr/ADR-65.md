@@ -4,9 +4,9 @@ key: "ADR-65"
 amends: ["ADR-21"]
 chosen: "The place of the hook's run is read by ADR-21's rule with the parent left unsaid: no agent id is the main run; an agent id is that agent. It is matched to the ledger's run of the same session and the same agent id, whatever its parent. A link whose run has no calls in the ledger is kept and counted as such"
 kind: "decision"
-materials: ["Decision of the maintainer, 2026-12-04", "ADR-36: runs are linked to calls by the provider's agent id", "Measured (2026-12-04, Claude Code v2.1.336, sessions without a person in a repository made for measuring, in nine scenes of commits, the measuring hooks added for that process and the agent started without leaving the user's own settings out): no hook input had a member naming a parent (0), a grandchild subagent's included, whose input carried its own agent id", "Measured (the same measurement): the commit of the main session had no agent id (1 of 1); a subagent's inputs carried its agent id (20 of 20 inputs of PostToolUse of Bash)"]
+materials: ["Decision of the maintainer, 2026-12-04", "ADR-36: runs are linked to calls by the provider's agent id", "Measured (2026-12-04, Claude Code v2.1.336, sessions without a person in a repository made for measuring, in scenes of commits, the measuring hooks added for that process and the agent started without leaving the user's own settings out): no hook input had a member naming a parent, a grandchild subagent's included, whose input carried its own agent id", "Measured (the same measurement): the commit of the main session had no agent id; a subagent's inputs carried its agent id (every input of PostToolUse of Bash)"]
 rejected: ["Read an agent id without a parent in the hook input as a subagent the main session started, as ADR-21 reads an event: a grandchild would be placed under the main session, and its link would not meet the ledger's run of it", "Wait for the hook input to carry the parent agent id: nothing says it will"]
-serves: ["REQ-8", "REQ-10", "REQ-12"]
+serves: ["REQ-8", "REQ-45", "REQ-47"]
 title: "The run of a hook is its agent id, or the main run when it has none, matched to the ledger's run of the same session and agent id whatever its parent"
 ---
 ## Decision

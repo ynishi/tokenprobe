@@ -5,7 +5,7 @@ chosen: "MIT OR Apache-2.0, at the user's option. The whole source is public on 
 kind: "decision"
 materials: ["The repository starts from a template licensed MIT OR Apache-2.0", "PUBLIC_DEVELOPMENT.md: development is public wherever the information is ours to disclose"]
 rejected: ["Keep the repository private until a first release"]
-serves: ["REQ-36"]
+serves: ["REQ-55"]
 title: "The license is MIT OR Apache-2.0, and the source is public before any release"
 ---
 ## Decision

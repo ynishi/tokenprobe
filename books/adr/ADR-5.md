@@ -3,7 +3,7 @@ id: "01a2318a-3c83-75ea-8d4c-ec443eaf0ef5"
 key: "ADR-5"
 chosen: "The request id. In a transcript, the pair (`message.id`, `requestId`)"
 kind: "decision"
-materials: ["Measured: five runs of 6 to 10 calls, all four kinds of tokens agree between the two paths"]
+materials: ["Measured: short runs of a few calls each, all four kinds of tokens agree between the two paths"]
 serves: ["REQ-2", "REQ-30"]
 title: "Calls are deduplicated by request id; in a transcript, by the pair of message id and request id"
 ---

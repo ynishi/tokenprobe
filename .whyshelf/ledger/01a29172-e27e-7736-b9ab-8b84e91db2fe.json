@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [],
+  "id": "01a29172-e27e-7736-b9ab-8b84e91db2fe",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:6fb6a01b4d29c4a5b2242734dfb6c7df7dc881bb010164c2cf21cbdfa9ccb44d",
+  "seen_address": "41bbae2aa2f33d5461f42444914435448db89e66",
+  "subject": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41",
+  "v": 1,
+  "verb": "approve"
+}

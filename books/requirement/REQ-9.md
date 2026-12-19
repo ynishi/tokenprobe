@@ -2,7 +2,7 @@
 id: "01a2318a-3c40-77c8-8dbf-9aa896996657"
 key: "REQ-9"
 area: "link"
-basis: ["Measured: no event field ties an Agent tool call to the subagent it started; two subagents ran overlapping for about 18 seconds"]
+basis: ["Measured: no event field ties an Agent tool call to the subagent it started; subagents ran overlapping for part of their run"]
 title: "Which call started which subagent is held as a record, not inferred from order or time"
 ---
 ## Requirement

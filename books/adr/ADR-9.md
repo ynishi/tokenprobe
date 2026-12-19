@@ -4,7 +4,7 @@ key: "ADR-9"
 chosen: "(run, 40-character hash). A hash known by seven characters links only when the repository resolves it to one full hash; otherwise it is an estimate"
 kind: "decision"
 materials: ["Measured: the event carries the full hash, the transcript and the hook input carry seven characters"]
-serves: ["REQ-10"]
+serves: ["REQ-45"]
 title: "A commit link is a pair of run and full hash; a short hash links only when it resolves"
 ---
 ## Grounds

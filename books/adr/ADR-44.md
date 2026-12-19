@@ -4,7 +4,7 @@ key: "ADR-44"
 amends: ["ADR-8"]
 chosen: "The prompt id of a call read from a transcript is the one on the line that started its turn: from the first line of the call's response, the transcript's parent links are followed to the first line that carries a prompt id. A call whose links do not lead to such a line has no prompt id, and the number of such calls is reported"
 kind: "decision"
-materials: ["Measured (Claude Code v2.1.333, 19 transcript files, 113 lines of responses): every line of a response led by its parent links to one line carrying a prompt id, and to one prompt id only; so did the lines of subagent transcripts, and those of a turn started by the notice of a finished background subagent", "Measured: the first line of a subagent's transcript carries the prompt id of the turn of the main session that started it", "Not measured: resumed, compacted or forked sessions"]
+materials: ["Measured (Claude Code v2.1.333, a set of transcript files): every line of a response led by its parent links to one line carrying a prompt id, and to one prompt id only; so did the lines of subagent transcripts, and those of a turn started by the notice of a finished background subagent", "Measured: the first line of a subagent's transcript carries the prompt id of the turn of the main session that started it", "Not measured: resumed, compacted or forked sessions"]
 rejected: ["Leave the prompt id of such a call absent", "Take the prompt id of the nearest earlier user line in the file, without following the links"]
 serves: ["REQ-8"]
 title: "A call known only from the transcript gets the id of its prompt by following the transcript's parent links"

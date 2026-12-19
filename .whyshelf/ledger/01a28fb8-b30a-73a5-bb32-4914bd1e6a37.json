@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797707575888,
+  "expires": null,
+  "frame": [
+    {
+      "address": "54bae21b41c19cc74a24603e6d5f66d8cffc5f42",
+      "hash": "sha256:1697e5eea49ffc35db735e262f75c9cf5ed8d06e7bdf1e3a39e865492262e496",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    }
+  ],
+  "id": "01a28fb8-b30a-73a5-bb32-4914bd1e6a37",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling: a chart of accounts, labels on calls and tool calls, labels given again afterwards, and what each rests on; adding up, books, reports and outcomes are left to other tools. The maintainer approved the rewrite of the requirements in this session.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:e60289b9efc90dd62798dc85028d6c2661c915b6f0aa4840d8d8f301279f2920",
+  "seen_address": "132f2dc25514af9f962a95aa69ffd5d5beda3270",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb0a30b5f699",
+  "v": 1,
+  "verb": "approve"
+}

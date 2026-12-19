@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797711392028,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5bff99b44b64840e5344df9f51ac0b67670c8087",
+      "hash": "sha256:fbbccf96c41459ad8be0f2e3806b9afa0afa5a0c329e0785082ee4c7a4bd7611",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "50"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb096f292e93"
+    },
+    {
+      "address": "132f2dc25514af9f962a95aa69ffd5d5beda3270",
+      "hash": "sha256:e60289b9efc90dd62798dc85028d6c2661c915b6f0aa4840d8d8f301279f2920",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "51"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0a30b5f699"
+    },
+    {
+      "address": "0d8661e4b8b3bd4de901a3c96fcc4649a12be890",
+      "hash": "sha256:feb59abcc95a0050c39fe9750202492d2d91d9e02244436629b870255e5538b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "52"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0bb655544b"
+    },
+    {
+      "address": "47cdd766b6b4a61edfe7b46d84774faefb81d4d3",
+      "hash": "sha256:0e6fc5a919eed5bf99c06e58be791cb804c72fa246a8fdf159eb4e628778997f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "61"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb14e87e3a11"
+    }
+  ],
+  "id": "01a28ff2-edc3-737d-8783-c916695d828f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling (REQ-41 to REQ-62) and approved, in this session, the plan that retires, replaces or relinks the decisions and terms that stood on the removed requirements. Reviewed by an independent agent twice (reject, then pass); just spec-check passes.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:78496230270644cc7286ee2d3ff29aeacd6c5e3321a4a3b00f1e69adf0035f29",
+  "seen_address": "28e47895e439b9e89208e3f42e4d06656b2d59d9",
+  "subject": "01a28fda-fd48-7440-acf9-6623e6fd9bdf",
+  "v": 1,
+  "verb": "approve"
+}
