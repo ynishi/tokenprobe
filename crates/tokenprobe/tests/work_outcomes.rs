@@ -1265,7 +1265,51 @@ fn a_commit_placed_by_an_estimate_counts_only_when_the_definition_counts_estimat
     assert_eq!(judged["counted"], false);
     assert_eq!(judged["state"], "yield");
     assert_eq!(part_of(&doc, "w-estimated"), "not_observed");
+    // What the switch passed over is said beside (ADR-117): the commit, and
+    // the calls the estimate would have put in `w-estimated`.
+    let passed = &doc["work"]["estimates_passed_over"];
+    assert_eq!(passed["commits"], json!({"linked": 1, "unlinked": 0}));
+    let calls_passed = number(&passed["calls"]["calls"]);
+    // The text says the same: one line with the counts and how to count
+    // them, then the figures of the calls passed over beneath it.
+    let text = world.run(
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&excluded),
+            "--repository",
+            text_of(&world.repo.dir),
+        ],
+        b"",
+    );
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    let header = format!(
+        "passed over by estimates excluded: commits linked 1, with no link 0; \
+         calls {calls_passed}; a definition with \"estimates\": \"counted\" counts them"
+    );
+    let at = lines
+        .iter()
+        .position(|line| *line == header)
+        .unwrap_or_else(|| panic!("{header}\n{}", text.stdout));
+    assert_eq!(
+        lines.get(at + 1).copied(),
+        Some(format!("  calls: {calls_passed}").as_str()),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        lines[at + 1..]
+            .iter()
+            .any(|line| line.starts_with("  calls without a prompt id: ")),
+        "{}",
+        text.stdout
+    );
     let works = world.works_under(&excluded);
+    assert_eq!(
+        works.end["estimates_passed_over"],
+        json!({"commits": {"linked": 1, "unlinked": 0}})
+    );
     let line = works.commit(commit);
     assert_eq!(line["link"], "record");
     assert_eq!(line["work"], outside("stamped_none"));
@@ -1286,7 +1330,16 @@ fn a_commit_placed_by_an_estimate_counts_only_when_the_definition_counts_estimat
     assert_eq!(judged["work"], in_work("w-estimated", "estimate"));
     assert_eq!(judged["counted"], true);
     assert_eq!(part_of(&doc, "w-estimated"), "yield");
+    // Counted, nothing is passed over; the calls passed over under
+    // `excluded` are those the estimate puts in `w-estimated` here.
+    assert_eq!(doc["work"]["estimates_passed_over"], Value::Null);
+    assert!(calls_passed > 0);
+    assert_eq!(
+        calls_passed,
+        number(&work_row(&doc, "w-estimated")["estimate"]["calls"])
+    );
     let works = world.works_under(&counted);
+    assert_eq!(works.end["estimates_passed_over"], Value::Null);
     let line = works.commit(commit);
     assert_eq!(line["work"], in_work("w-estimated", "estimate"));
     assert_eq!(line["counted"], true);
@@ -2101,8 +2154,17 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
         json!({"part": "not_observed"})
     );
     assert_eq!(works.end["commits_by_place"], placed_by_stated);
+    // The commit an estimate alone places has no line, and is counted as
+    // passed over (ADR-117).
+    assert_eq!(
+        works.end["estimates_passed_over"],
+        json!({"commits": {"linked": 0, "unlinked": 1}})
+    );
 
     let doc = world.outcomes(&excluded);
+    let passed = &doc["work"]["estimates_passed_over"];
+    assert_eq!(passed["commits"], json!({"linked": 0, "unlinked": 1}));
+    assert_eq!(passed["calls"]["calls"], 0);
     let judged = commit_of(&doc, &repo.on_main);
     assert_eq!(judged["run"], Value::Null);
     assert_eq!(judged["link"], Value::Null);
@@ -2167,6 +2229,9 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
         "commits placed in a piece of work: 1; in none: by its own work placement: \
          placed_none (stated) 1"
             .to_owned(),
+        "passed over by estimates excluded: commits linked 0, with no link 1; calls 0; \
+         a definition with \"estimates\": \"counted\" counts them"
+            .to_owned(),
     ] {
         assert!(
             lines.contains(&expected.as_str()),
@@ -2177,6 +2242,7 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
 
     let counted = world.by_work("counted");
     let works = world.works_under(&counted);
+    assert_eq!(works.end["estimates_passed_over"], Value::Null);
     assert_eq!(works.commits.len(), 3, "{:?}", works.commits);
     let line = works.commit(&repo.dropped);
     assert_eq!(
@@ -2194,6 +2260,7 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
 
     // Without a definition nothing is judged, and every placement acts.
     let works = world.works(&[]);
+    assert_eq!(works.end["estimates_passed_over"], Value::Null);
     let line = works.commit(&repo.on_main);
     assert_eq!(line["link"], Value::Null);
     assert_eq!(line["counted"], Value::Null);
@@ -2277,7 +2344,15 @@ fn the_top_of_outcomes_says_how_many_commits_were_judged_linked_and_placed_never
         json!({"yield": 0, "loss": 0, "pending": 0, "unknown": 0})
     );
     assert_eq!(doc["placed_unknown_reasons"], json!({}));
+    // No estimate in the ledger: nothing passed over, every member written
+    // at 0, and no line of it in the text (ADR-117).
+    assert_eq!(
+        doc["work"]["estimates_passed_over"]["commits"],
+        json!({"linked": 0, "unlinked": 0})
+    );
+    assert_eq!(doc["work"]["estimates_passed_over"]["calls"]["calls"], 0);
     let text = text_under(&excluded);
+    assert!(!text.contains("passed over"), "{text}");
     let lines: Vec<&str> = text.lines().collect();
     for expected in [
         "commits judged: 1 linked, 0 placed with no link",
@@ -2584,4 +2659,62 @@ fn the_switch_of_estimates_decides_whether_the_makers_or_the_commits_own_placeme
     world.place_commit(&commit, &["--work", "w-stated"], "estimate");
     let works = world.works_under(&world.by_work("excluded"));
     assert_eq!(works.commit(&commit)["work"], outside("stamped_none"));
+}
+
+/// ADR-117: under `excluded`, a linked commit an estimate would have placed
+/// and a commit with no link an estimate alone places are counted apart,
+/// never added into one figure, beside the judgement: the commit with no link
+/// stays on no line, and no other member of `outcomes` moves for the
+/// placement that adds it.
+#[test]
+fn the_commits_passed_over_are_counted_linked_and_with_no_link_apart_and_move_nothing() {
+    let Some(world) = estimate_world("passed_over_apart") else {
+        return;
+    };
+    let excluded = world.by_work("excluded");
+    // Everything but the time of the judgement and what was passed over.
+    let rest = |doc: &Value| {
+        let mut doc = doc.clone();
+        let top = doc.as_object_mut().expect("an object");
+        top.remove("judged_at");
+        top.get_mut("work")
+            .and_then(Value::as_object_mut)
+            .expect("the section work")
+            .remove("estimates_passed_over");
+        doc
+    };
+    let before = world.outcomes(&excluded);
+    assert_eq!(
+        before["work"]["estimates_passed_over"]["commits"],
+        json!({"linked": 1, "unlinked": 0})
+    );
+
+    let unlinked = world.repo.also_main.clone();
+    world.place_commit(&unlinked, &["--work", "w-estimated"], "estimate");
+    let doc = world.outcomes(&excluded);
+    let passed = &doc["work"]["estimates_passed_over"];
+    // The members as a set: no member adds the two counts into one (R4).
+    let mut members = passed
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    members.sort_unstable();
+    assert_eq!(members, ["calls", "commits"], "{passed}");
+    assert_eq!(passed["commits"], json!({"linked": 1, "unlinked": 1}));
+    assert_eq!(rest(&doc), rest(&before));
+    assert!(
+        doc["commits"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .all(|line| line["commit"] != unlinked.as_str()),
+        "{doc}"
+    );
+    let works = world.works_under(&excluded);
+    assert_eq!(
+        works.end["estimates_passed_over"],
+        json!({"commits": {"linked": 1, "unlinked": 1}})
+    );
 }

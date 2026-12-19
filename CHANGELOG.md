@@ -10,6 +10,16 @@ and this project adheres to
 
 ### Added
 
+- A definition whose `estimates` is `excluded` says what it passed over
+  (ADR-117): `outcomes` under the unit `work` writes, in `work`,
+  `estimates_passed_over` with the commits (linked, and with no link) and
+  the calls that a placement of basis `estimate` would have put in another
+  piece of work, or in or out of one, and its text says so in one line,
+  naming `"estimates": "counted"`, when there is any; the end line of `work
+  export` gives the commits. Only the piece of work is compared: a tie or a
+  reason that differs alone is not counted. No state, part, tie or share
+  moves, and the member is null under `counted`.
+
 - `measure` says when the events hold no call of the range (ADR-115): the
   reason `paths_disagree` then has `events: "none_received"`, and its text
   says that no call of the range was received as an event (none was listened

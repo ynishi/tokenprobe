@@ -850,6 +850,9 @@ impl Document<'_> {
                 count(works),
                 count(commits.len()),
                 by_place,
+                // Null without a definition, and under one that counts
+                // estimates (ADR-117).
+                outcomes.and_then(WorkOutcomes::passed_over),
                 damaged,
                 place_damaged.iter().copied(),
                 work_damaged.iter().copied(),
