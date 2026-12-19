@@ -110,6 +110,7 @@ use crate::domain::placement::{
 };
 use crate::domain::price::{CallCost, Pricing, TableCost, UnpricedKind};
 use crate::domain::prompt::{OutsidePrompt, SeenWithoutCalls, Submitted};
+use crate::domain::reconcile::RangeEvents;
 use crate::domain::tie::CallWorktree;
 use crate::domain::totals::ScopeCost;
 use crate::domain::work::{
@@ -591,6 +592,16 @@ pub const fn distrust(reason: &Distrust) -> &'static str {
         Distrust::EstimateLinks { .. } => "estimate_links",
         Distrust::NoCost => "no_cost",
         Distrust::Unsettled { .. } => "unsettled",
+    }
+}
+
+/// The name of what a reason that the paths disagree says of the events of
+/// the range, when it says anything: `none_received` when the events hold no
+/// call of it; nothing is written when they hold one.
+pub const fn range_events(events: RangeEvents) -> Option<&'static str> {
+    match events {
+        RangeEvents::Received => None,
+        RangeEvents::NoneReceived => Some("none_received"),
     }
 }
 
@@ -1146,7 +1157,10 @@ mod tests {
         .expect("a whole");
         let reasons = [
             Distrust::NoCalls,
-            Distrust::PathsDisagree { calls: 1 },
+            Distrust::PathsDisagree {
+                calls: 1,
+                events: RangeEvents::Received,
+            },
             Distrust::TokensAbsent { calls: 1 },
             Distrust::CostAbsent { calls: 1 },
             Distrust::UnreadableRecords { count: 1 },
@@ -1175,6 +1189,15 @@ mod tests {
         );
         assert!(all_distinct(&names));
         assert_eq!(baseline(Baseline::NotKept), "not_kept");
+    }
+
+    #[test]
+    fn the_events_of_a_range_are_named_only_when_they_hold_no_call_of_it() {
+        assert_eq!(range_events(RangeEvents::Received), None);
+        assert_eq!(
+            range_events(RangeEvents::NoneReceived),
+            Some("none_received")
+        );
     }
 
     #[test]
