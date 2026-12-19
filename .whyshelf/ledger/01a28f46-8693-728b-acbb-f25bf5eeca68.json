@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797700093501,
+  "expires": null,
+  "frame": [],
+  "id": "01a28f46-8693-728b-acbb-f25bf5eeca68",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Part 4 is decided by ADR-119 and removed; part 5 is next. The maintainer approved REQ-28 on 2026-12-19 (a measure by piece of work with the shares outside work and with no prompt id), was shown the old and the new text of ADR-114 and ADR-116, and said on 2026-12-18 that a design given is approved (\"if I said the design should be so, that is already the approval\"). The design was reviewed in two rounds and the code in one, its findings corrected; the whole test run passes.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:cd3840caaf10e1ecdc03972acd7387c07d9b178e2f2a8ff9b89f5acf3f5d8c0e",
+  "seen_address": "3c07efed4cf69e6b8a1866255c4b06e7698ee065",
+  "subject": "01a28653-999a-7cb0-8bc2-940132b870e9",
+  "v": 1,
+  "verb": "approve"
+}

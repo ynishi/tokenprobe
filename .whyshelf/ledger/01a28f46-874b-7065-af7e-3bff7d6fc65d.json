@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797700093615,
+  "expires": null,
+  "frame": [
+    {
+      "address": "153fd7bcf3487c806b5fa3c48a40fa0a78f1d315",
+      "hash": "sha256:e17e2e19b30fefcaac7740690f0a16947456e9f0fb5a10f6b8f680d82972bd3a",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "111"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28887-9921-7617-b770-40516bf7d218"
+    },
+    {
+      "address": "edf02f87b347e38eae5598896c7e22dcc65421cf",
+      "hash": "sha256:5f1f47c090dc8db211072511897cb5ebd133d34350686e6fe0b67811523104c6",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "114"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28a89-c8ff-7679-b0f8-27c717c96146"
+    }
+  ],
+  "id": "01a28f46-874b-7065-af7e-3bff7d6fc65d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "REQ-28 gained, approved by the maintainer on 2026-12-19, the shares of a measure by piece of work; the documents that rest on it keep their meaning, and the measure by run is unchanged.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:1d384fb70faaeaa4db3cc854b71af12fcdbcd63d2d2a6fea6cb28da24271fdaa",
+  "seen_address": "8b3a3b6cbc94976506b2c44a135034bc4b048556",
+  "subject": "01a28887-99bf-74a5-aa27-11dab161d07a",
+  "v": 1,
+  "verb": "approve"
+}

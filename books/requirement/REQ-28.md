@@ -7,5 +7,5 @@ title: "Whether the figures can be trusted is judged first, and only then are th
 ---
 ## Requirement
 
-- Measures of the measurement itself come first: the reconciliation gap, the share linked, agreement of classification, the shares unclassified, unknown and missing.
+- Measures of the measurement itself come first: the reconciliation gap, the share linked, agreement of classification, the shares unclassified, unknown and missing, and, for a measure by piece of work, the shares of the range's calls outside any piece of work and with no prompt id.
 - Measures of the work (yield, tokens per unit of work) are offered for decisions only while those are within their bounds.

@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797700093615,
+  "expires": null,
+  "frame": [
+    {
+      "address": "b42dc8455d82ee009984f5629a7b632ed9fe85ad",
+      "hash": "sha256:110cca3deb7bcc76b494642fec97cade2a366f1e036cf76b2f80a27e84fa22d4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ab8ad91dc8a"
+    },
+    {
+      "address": "1194d85096c4ab20ea38571fa359dba39e2bdc34",
+      "hash": "sha256:d30e54de289cad8a5490b27ef616f24b14b4f877762c97f3b42aeee20e159c2a",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "3462d40282a9cb5c4299a7f642ac83cac3242c9b",
+      "hash": "sha256:62306c07c7d2e4c1fcdf57f2d00b14d57bfb20ef903f801225641dd49180a34e",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abc7bae7d79"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    }
+  ],
+  "id": "01a28f46-8730-74be-b13b-a71490d070a3",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "REQ-28 gained, approved by the maintainer on 2026-12-19, the shares of a measure by piece of work; the documents that rest on it keep their meaning, and the measure by run is unchanged.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:1f1b70c3500870c8a56f121fe80a5fa701ac27db7722bbd4817506483fe8d6ed",
+  "seen_address": "04557b47246c9924c2ad8035145e6dd54caed609",
+  "subject": "01a27c08-e21e-77c1-b0f8-ebe166844786",
+  "v": 1,
+  "verb": "approve"
+}
