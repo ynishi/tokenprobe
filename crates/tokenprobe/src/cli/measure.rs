@@ -9,22 +9,30 @@
 //! --repository DIR (default: the current directory) ─> GitEvidence
 //! Ledger::measure(scope, definition, git, github) ─> ReadMeasure { report, damaged }
 //!                                                 ─> MeasureOutput ─> text | JSON
-//! Offered::Measure  ─> exit 0
-//! Offered::Withheld ─> exit 1 (the answer is no: the figures cannot be trusted)
+//! Measured::Run:  Offered::Measure      ─> exit 0
+//!                 Offered::Withheld     ─> exit 1 (the answer is no: the figures
+//!                                                  cannot be trusted)
+//! Measured::Work: WorkOffered::Measure  ─> exit 0
+//!                 WorkOffered::Withheld ─> exit 1
+//! --session under a definition of unit `work`: refused by the core before it
+//!   reads the ledger (ReadOutcomesError::SessionUnderWorkUnit) ─> exit 2
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
 //!
 //! - It decides nothing: whether the figures can be trusted, and every value of
-//!   the set, are the core's ([`tokenprobe::domain::measure::MeasureReport`]).
-//!   The code follows what the core offered.
+//!   the set, are the core's ([`tokenprobe::domain::measure::MeasureReport`]
+//!   under the unit `run`, [`tokenprobe::domain::measure::WorkMeasureReport`]
+//!   under the unit `work`), and so is the refusal of one session under the
+//!   unit `work`. The code follows what the core offered.
 //! - What the user wrote (the definition, the name given to `--github`) is read
 //!   and checked before the ledger is opened, as for `outcomes`.
 
 use std::path::Path;
 
+use tokenprobe::app::measure::Measured;
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
-use tokenprobe::domain::measure::Offered;
+use tokenprobe::domain::measure::{Offered, WorkOffered};
 use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 
@@ -80,9 +88,15 @@ pub(super) fn run(
             pull_requests,
         )
         .map_err(CliError::Measure)?;
-    let code = match read.report().offered() {
-        Offered::Measure(_) => EXIT_OK,
-        Offered::Withheld(_) => EXIT_DISAGREE,
+    let code = match read.report() {
+        Measured::Run(report) => match report.offered() {
+            Offered::Measure(_) => EXIT_OK,
+            Offered::Withheld(_) => EXIT_DISAGREE,
+        },
+        Measured::Work(report) => match report.offered() {
+            WorkOffered::Measure(_) => EXIT_OK,
+            WorkOffered::Withheld(_) => EXIT_DISAGREE,
+        },
     };
     let output = MeasureOutput::new(location, session.as_ref(), &read, asked.github);
     let text = render(args.json, &output, MeasureOutput::text)?;

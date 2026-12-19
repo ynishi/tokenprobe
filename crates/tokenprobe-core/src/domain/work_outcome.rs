@@ -560,6 +560,8 @@ impl<'a> JudgedWork<'a> {
 /// calls of the range split by the part of their piece of work (ADR-111).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkOutcomes<'a> {
+    /// The account every commit and call here was judged in: the one range.
+    account: &'a OutcomeAccount,
     places: &'a PlaceFacts,
     /// The definition's switch, which every place here is read under.
     estimates: EvidencePolicy,
@@ -722,6 +724,7 @@ impl<'a> WorkOutcomes<'a> {
             None
         };
         Ok(Self {
+            account,
             places,
             estimates: policy,
             commits,
@@ -732,6 +735,13 @@ impl<'a> WorkOutcomes<'a> {
             called,
             passed_over,
         })
+    }
+
+    /// The account these outcomes were worked out from: its commits are the
+    /// ones judged here, and its range the calls split here, so a reader of
+    /// both reads one range.
+    pub fn account(&self) -> &'a OutcomeAccount {
+        self.account
     }
 
     /// What the definition's switch passed over; `None` when the definition

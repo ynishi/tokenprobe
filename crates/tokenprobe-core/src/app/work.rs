@@ -704,6 +704,19 @@ impl WorkFacts {
         &self.declarations
     }
 
+    /// The readable work marks left out of their chain (the cut): a mark file
+    /// that could not be read is among the files of `placed`, not here.
+    pub fn mark_damaged(&self) -> &Damaged {
+        &self.mark_damaged
+    }
+
+    /// The work declaration files that could not be read: a declaration
+    /// decides no place, so they are not among the files of `placed`
+    /// (ADR-110).
+    pub fn declaration_damaged(&self) -> &Damaged {
+        &self.declaration_damaged
+    }
+
     /// The files of the place facts (the placement files and the work mark
     /// files among them), the readable marks left out of their chain and the
     /// work declaration files of the whole ledger that could not be read: those

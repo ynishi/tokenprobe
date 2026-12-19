@@ -49,9 +49,11 @@
 //! - `ClassedOutcomes`: the same of what `outcomes` with rules reads, which is
 //!   what `Outcomes` and `Classes` read, in one read of the ledger.
 //! - `Measure`: the same of what `measure` reads, as `Outcomes`, or the count
-//!   of unreadable records, or a sum of the measure that does not fit. Figures
-//!   that cannot be trusted are not an error: the answer is no, with the
-//!   reasons, and the code is 1.
+//!   of unreadable records, or a sum of the measure that does not fit; and
+//!   `measure --session` with a definition of unit `work`, which the core
+//!   refuses before it reads anything of the ledger (ADR-119). Figures that
+//!   cannot be trusted are not an error: the answer is no, with the reasons,
+//!   and the code is 1.
 //! - `Definition`: the file given to `--definition` cannot be read, or is not an
 //!   outcome definition. The message names the file and the member.
 //! - `DefinitionChoice`: `outcomes` or `measure` reached the reading of the
