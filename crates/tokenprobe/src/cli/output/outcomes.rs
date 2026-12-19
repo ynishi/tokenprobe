@@ -29,8 +29,8 @@ use tokenprobe::domain::link::links::LinkedRun;
 use tokenprobe::domain::link::replacement::Followed;
 use tokenprobe::domain::link_account::UnlinkedRun;
 use tokenprobe::domain::outcome::{
-    Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
-    RefTarget, RowRead, Shadowed, UnknownReason,
+    Answer, Basis, Condition, DefinitionRef, JudgedCommits, JudgedUnit, OutcomeAccount,
+    OutcomePart, OutcomeState, RefTarget, RowRead, Shadowed, UnknownReason,
 };
 use tokenprobe::domain::place::{
     Beside, CallOutside, CommitOutside, CommitReason, CommitWork, LinkedDecided, LinkedPlace,
@@ -73,8 +73,17 @@ pub(crate) struct OutcomesOutput {
     judged_at: Moment,
     github: Option<String>,
     conventions: TimeConvention,
+    /// How many commits were judged, linked and placed with no link (null
+    /// when no placement was read); never added.
+    judged: JudgedOutput,
     states: StatesOutput,
+    /// The commits placed with no link, by state, every state written; null
+    /// when no placement was read (the unit `run`).
+    placed_states: Option<StatesOutput>,
     unknown_reasons: ReasonsOutput,
+    /// The reasons of the `unknown` of the commits placed with no link; null
+    /// as `placed_states` is.
+    placed_unknown_reasons: Option<ReasonsOutput>,
     shadowed_rows: Vec<ShadowedOutput>,
     commits: Vec<CommitOutput>,
     totals: ScopeOutput,
@@ -174,13 +183,14 @@ impl Serialize for ReasonsOutput {
 }
 
 impl ReasonsOutput {
-    /// `unknown by reason: none`, or `unknown by reason:` and one line
-    /// `  <name>: <count>` for each reason.
-    fn lines(&self, lines: &mut Vec<String>) {
+    /// `<label>: none`, or `<label>:` and one line `  <name>: <count>` for
+    /// each reason; the label is `unknown by reason` for the linked commits
+    /// and `unknown by reason (placed with no link)` for the placed ones.
+    fn lines(&self, label: &str, lines: &mut Vec<String>) {
         match self.0.as_slice() {
-            [] => lines.push("unknown by reason: none".to_owned()),
+            [] => lines.push(format!("{label}: none")),
             counted => {
-                lines.push("unknown by reason:".to_owned());
+                lines.push(format!("{label}:"));
                 for (reason, count) in counted {
                     lines.push(format!(
                         "  {}: {count}",
@@ -188,6 +198,35 @@ impl ReasonsOutput {
                     ));
                 }
             }
+        }
+    }
+}
+
+/// `{"linked": <n>, "placed": <n> | null}`: how many commits were judged, as
+/// the core counts them, the two never added.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct JudgedOutput {
+    linked: u64,
+    placed: Option<u64>,
+}
+
+impl JudgedOutput {
+    fn of(judged: JudgedCommits) -> Self {
+        Self {
+            linked: judged.linked(),
+            placed: judged.placed(),
+        }
+    }
+
+    /// `commits judged: <n> linked, <m> placed with no link`, or
+    /// `commits judged: <n> linked` when no placement was read.
+    fn line(&self) -> String {
+        match self.placed {
+            Some(placed) => format!(
+                "commits judged: {} linked, {placed} placed with no link",
+                self.linked
+            ),
+            None => format!("commits judged: {} linked", self.linked),
         }
     }
 }
@@ -1029,10 +1068,6 @@ struct WorkOutcomesOutput {
     parts: WorkPartsOutput,
     works: Vec<WorkRowOutput>,
     commits_by_place: CommitsByPlace,
-    /// The commits placed in a piece of work by their own work placement
-    /// with no counted link, by state, every state present, 0 included: given
-    /// apart from `states`, which counts the linked commits (ADR-114).
-    placed_states: StatesOutput,
 }
 
 /// What `outcomes` under the unit `work` writes beside the account: what came
@@ -1105,27 +1140,10 @@ impl WorkOutcomesOutput {
             });
         }
         let mut commits_by_place = CommitsByPlace::default();
-        // The states of the commits placed with no link, counted apart from
-        // `states`, which holds the linked commits: the share of REQ-11 is
-        // taken over the commits the sightings claim (ADR-73), and a commit
-        // with no link is not in it, so its state is never added into the
-        // counts read with the share (ADR-114).
-        let mut placed_states: Vec<(OutcomeState, u64)> = OutcomeState::ALL
-            .into_iter()
-            .map(|state| (state, 0))
-            .collect();
         for judged in by.outcomes.commits() {
             let work = match judged {
                 JudgedCommit::Linked { place, .. } => place.work(),
-                JudgedCommit::Placed { commit, place } => {
-                    let state = commit.verdict().state();
-                    if let Some((_, number)) =
-                        placed_states.iter_mut().find(|(each, _)| *each == state)
-                    {
-                        *number = number.saturating_add(1);
-                    }
-                    place.work()
-                }
+                JudgedCommit::Placed { place, .. } => place.work(),
             };
             match work {
                 CommitWork::In { .. } => {
@@ -1138,7 +1156,6 @@ impl WorkOutcomesOutput {
             parts: WorkPartsOutput { parts, outside },
             works,
             commits_by_place,
-            placed_states: StatesOutput(placed_states),
         })
     }
 
@@ -1288,13 +1305,30 @@ impl OutcomesOutput {
             judged_at: Moment::of(account.judged_at()),
             github: github.map(str::to_owned),
             conventions: TimeConvention::new(),
+            judged: JudgedOutput::of(account.judged()),
             states: StatesOutput(
                 OutcomeState::ALL
                     .into_iter()
                     .map(|state| (state, account.count(state)))
                     .collect(),
             ),
+            // The commits placed with no link, counted by the core apart from
+            // `states`, which holds the linked commits: the share of REQ-11 is
+            // taken over the commits the sightings claim (ADR-73), and a
+            // commit with no link is not in it (ADR-114). Null where no
+            // placement was read.
+            placed_states: account.placed().map(|placed| {
+                StatesOutput(
+                    OutcomeState::ALL
+                        .into_iter()
+                        .map(|state| (state, placed.count(state)))
+                        .collect(),
+                )
+            }),
             unknown_reasons: ReasonsOutput(account.unknown_reasons().collect()),
+            placed_unknown_reasons: account
+                .placed()
+                .map(|placed| ReasonsOutput(placed.unknown_reasons().collect())),
             shadowed_rows: account
                 .shadowed()
                 .iter()
@@ -1339,21 +1373,26 @@ impl OutcomesOutput {
                 None => "github: off (nothing sent)".to_owned(),
                 Some(name) => format!("github: {name}"),
             },
+            self.judged.line(),
         ];
         for (state, count) in &self.states.0 {
             lines.push(format!("{}: {count}", wire_names::outcome_state(*state)));
         }
-        // Under the unit `work`, the commits placed with no link, by state,
-        // beside the linked ones and never added into them (`placed_states`).
-        if let Some(work) = &self.work {
-            for (state, count) in &work.placed_states.0 {
+        // Where placements were read (the unit `work`), the commits placed
+        // with no link, by state, beside the linked ones and never added into
+        // them (`placed_states`).
+        if let Some(placed_states) = &self.placed_states {
+            for (state, count) in &placed_states.0 {
                 lines.push(format!(
                     "{} (placed with no link): {count}",
                     wire_names::outcome_state(*state)
                 ));
             }
         }
-        self.unknown_reasons.lines(&mut lines);
+        self.unknown_reasons.lines("unknown by reason", &mut lines);
+        if let Some(placed_reasons) = &self.placed_unknown_reasons {
+            placed_reasons.lines("unknown by reason (placed with no link)", &mut lines);
+        }
         for shadowed in &self.shadowed_rows {
             lines.push(format!(
                 "row {} never gives its own state: row {} holds wherever it does",
@@ -1724,7 +1763,7 @@ mod tests {
             r#"{"forked":1,"uncounted":2,"returns":3,"not_in_repository":4,"evidence_unreadable":5,"adapter_off":6,"estimate_excluded":7,"defined":8}"#
         );
         let mut said = Vec::new();
-        output.lines(&mut said);
+        output.lines("unknown by reason", &mut said);
         assert_eq!(
             said,
             [
@@ -1744,7 +1783,7 @@ mod tests {
             "{}"
         );
         let mut none = Vec::new();
-        ReasonsOutput(vec![]).lines(&mut none);
+        ReasonsOutput(vec![]).lines("unknown by reason", &mut none);
         assert_eq!(none, ["unknown by reason: none"]);
     }
 

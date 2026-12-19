@@ -38,8 +38,14 @@ and this project adheres to
   writes under `late`; `link` and `run` are null for a commit with no link.
   `commits_by_place` counts the commits a commit's own placement put in no
   work under `placed` (`placed_none` by basis, `placement_broken`), apart
-  from those its makers put there under `outside`; `outcomes` gives the
-  states of the commits placed with no link as `placed_states`. A line of
+  from those its makers put there under `outside`. At its top, `outcomes`
+  writes `judged` (`linked` and `placed`, how many commits were judged of
+  each, never added), and beside `states` and `unknown_reasons`, which keep
+  the linked commits, `placed_states` and `placed_unknown_reasons` for the
+  commits placed with no link; the three placed members are null under the
+  unit `run`, where no placement is read. The text writes `commits judged:`
+  before the states, and, under the unit `work`, `unknown by reason (placed
+  with no link):` after the reasons. A line of
   `work place --stdin` refused as `repository_unreadable` carries git's
   reason in `detail`; the output of one commit placement has `session`
   null. No figure of a call moves: `report --by work`, the unit `run`, `links` and

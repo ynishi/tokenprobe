@@ -2046,8 +2046,9 @@ fn own_placement_broken() -> Value {
 /// sent. Under `excluded` a commit an estimate alone places has no line; under
 /// `counted` it is in the work by the tie `estimate`. A commit placed in none
 /// is in none with `placed_none` and its basis, counted under `placed` apart
-/// from the makers' reasons, and its state is counted in `placed_states`,
-/// apart from `states`. Without a definition nothing is judged and every
+/// from the makers' reasons, and its state is counted in `placed_states` at
+/// the top, apart from `states`, and in `judged.placed`. Without a definition
+/// nothing is judged and every
 /// placement acts; a withdraw leaves no line.
 #[test]
 fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
@@ -2129,15 +2130,19 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
     placed["groups"] = json!(1);
     assert_eq!(doc["work"]["commits_by_place"], placed);
     // The commits with no link are counted by state apart from the linked
-    // ones, of which there are none (ADR-73, REQ-11).
+    // ones, of which there are none (ADR-73, REQ-11), at the top beside them:
+    // a reader of the top alone reads that commits were judged.
+    assert_eq!(doc["judged"], json!({"linked": 0, "placed": 2}));
     assert_eq!(
-        doc["work"]["placed_states"],
+        doc["placed_states"],
         json!({"yield": 1, "loss": 0, "pending": 1, "unknown": 0})
     );
+    assert_eq!(doc["placed_unknown_reasons"], json!({}));
     assert_eq!(
         doc["states"],
         json!({"yield": 0, "loss": 0, "pending": 0, "unknown": 0})
     );
+    assert!(doc["work"].get("placed_states").is_none(), "{doc}");
 
     // The text says the same.
     let text = world.run(
@@ -2155,8 +2160,10 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
     for expected in [
         format!("commit {}: yield, with no link", repo.on_main),
         "  in work w-stated by record, placed by its work placement".to_owned(),
+        "commits judged: 0 linked, 2 placed with no link".to_owned(),
         "yield (placed with no link): 1".to_owned(),
         "pending (placed with no link): 1".to_owned(),
+        "unknown by reason (placed with no link): none".to_owned(),
         "commits placed in a piece of work: 1; in none: by its own work placement: \
          placed_none (stated) 1"
             .to_owned(),
@@ -2214,6 +2221,118 @@ fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
             .all(|line| line["commit"] != repo.wip.as_str()),
         "{:?}",
         works.commits
+    );
+}
+
+/// The top of `outcomes` says how many commits were judged, linked and placed
+/// with no link, the two never added: each judged commit is in exactly one of
+/// `states` and `placed_states`, which add up to `judged.linked` and
+/// `judged.placed`. Under the unit `run` no placement is read, and the placed
+/// members are null, not 0 (REQ-31); under the unit `work` with nothing placed
+/// they are 0 and `{}`.
+#[test]
+fn the_top_of_outcomes_says_how_many_commits_were_judged_linked_and_placed_never_added() {
+    let Some(world) = World::new("judged_top", None) else {
+        return;
+    };
+    world.in_work("w-made", PROMPTS[0]);
+    let run = run_of(None);
+    let linked = world.repo.on_main.as_str();
+    world.keep(vec![sighting(
+        &run,
+        TOOLS[0],
+        printing(&[linked]),
+        adding(1, &[linked]),
+    )]);
+    let excluded = world.by_work("excluded");
+    let by_run = world.definition("judged_run", 2, Some("\"run\""), "excluded");
+    let text_under = |definition: &Path| {
+        let text = world.run(
+            &[
+                "outcomes",
+                "--definition",
+                text_of(definition),
+                "--repository",
+                text_of(&world.repo.dir),
+            ],
+            b"",
+        );
+        assert_eq!(text.code, Some(0), "{}", text.stderr);
+        text.stdout
+    };
+    let state_sum = |states: &Value| -> u64 {
+        states
+            .as_object()
+            .expect("a map of states")
+            .values()
+            .map(number)
+            .sum()
+    };
+
+    // Under the unit `work`, with nothing placed: read, and none.
+    let doc = world.outcomes(&excluded);
+    assert_eq!(doc["judged"], json!({"linked": 1, "placed": 0}));
+    assert_eq!(
+        doc["placed_states"],
+        json!({"yield": 0, "loss": 0, "pending": 0, "unknown": 0})
+    );
+    assert_eq!(doc["placed_unknown_reasons"], json!({}));
+    let text = text_under(&excluded);
+    let lines: Vec<&str> = text.lines().collect();
+    for expected in [
+        "commits judged: 1 linked, 0 placed with no link",
+        "yield (placed with no link): 0",
+        "unknown by reason (placed with no link): none",
+    ] {
+        assert!(lines.contains(&expected), "{expected}\n{text}");
+    }
+
+    // Under the unit `run`: no placement is read, so the placed members are
+    // null and the text says the linked commits alone.
+    let doc = world.outcomes(&by_run);
+    assert_eq!(doc["judged"], json!({"linked": 1, "placed": null}));
+    assert_eq!(doc["placed_states"], Value::Null);
+    assert_eq!(doc["placed_unknown_reasons"], Value::Null);
+    assert_eq!(doc["work"], Value::Null);
+    assert_eq!(state_sum(&doc["states"]), 1);
+    let text = text_under(&by_run);
+    assert!(
+        text.lines().any(|line| line == "commits judged: 1 linked"),
+        "{text}"
+    );
+    assert!(!text.contains("placed with no link"), "{text}");
+
+    // Under the unit `work`, one linked commit and two placed with no link:
+    // one in a piece of work, one in none.
+    world.json(&["work", "declare", "w-placed"]);
+    world.place_commit(&world.repo.also_main, &["--work", "w-placed"], "stated");
+    world.place_commit(&world.repo.wip, &["--none"], "stated");
+    let doc = world.outcomes(&excluded);
+    assert_eq!(doc["judged"], json!({"linked": 1, "placed": 2}));
+    let judged = doc["judged"].as_object().expect("an object");
+    assert_eq!(
+        judged.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["linked", "placed"],
+        "{doc}"
+    );
+    assert_eq!(state_sum(&doc["states"]), 1);
+    assert_eq!(state_sum(&doc["placed_states"]), 2);
+    assert_eq!(
+        doc["placed_states"],
+        json!({"yield": 1, "loss": 0, "pending": 1, "unknown": 0})
+    );
+    assert_eq!(doc["commits"].as_array().expect("a list").len(), 3);
+    assert!(doc["work"].get("placed_states").is_none(), "{doc}");
+    // The text says the linked and the placed apart, and no line adds them.
+    let text = text_under(&excluded);
+    let judged_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("commits judged:"))
+        .collect();
+    assert_eq!(
+        judged_lines,
+        ["commits judged: 1 linked, 2 placed with no link"],
+        "{text}"
     );
 }
 

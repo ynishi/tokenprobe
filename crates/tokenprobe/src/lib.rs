@@ -1111,6 +1111,7 @@
 //! estimates: excluded (records only)
 //! judged at: 2026-12-13T10:00:00Z
 //! github: off (nothing sent)
+//! commits judged: 2 linked
 //! yield: 1
 //! loss: 0
 //! pending: 1
@@ -1139,10 +1140,13 @@
 //! | `judged_at` | the time of the judgement, RFC 3339 in UTC, as `conventions.time` says |
 //! | `github` | the `OWNER/NAME` asked of with `--github`, `null` when off (nothing is sent) |
 //! | `conventions` | what the times mean: `time` says how a time is written, the sentence of the header of `export`, of the sorted entries, of `links` and of `correct` |
-//! | `states` | how many commits are in each state: `yield`, `loss`, `pending`, `unknown`, every state written, 0 included |
-//! | `unknown_reasons` | how many commits are `unknown` for each reason there is at least one of: `forked`, `uncounted`, `returns`, `not_in_repository`, `evidence_unreadable`, `adapter_off`, `estimate_excluded`, `defined`; `{}` when none is unknown |
+//! | `judged` | how many commits were judged: `linked`, the commits the sightings claim (the commits of the share of REQ-11), and `placed`, the commits a work placement places with no counted link (`null` under the unit `run`, where no placement is read; 0 included under the unit `work`). The two are never added into one figure: a sum would mix the commits tied by a link with those tied by a placement afterwards, and ties by record with ties by estimate, and could not say so (ADR-114). `states` adds up to `linked` and `placed_states` to `placed` |
+//! | `states` | how many of the linked commits (the commits of the share, as `judged.linked`) are in each state: `yield`, `loss`, `pending`, `unknown`, every state written, 0 included. A link by record and a link by estimate are counted alike; the strength is each commit's `link` and the share's |
+//! | `placed_states` | how many of the commits placed with no link are in each state, every state written, 0 included; `null` under the unit `run`. Each judged commit is counted in exactly one of `states` and `placed_states` |
+//! | `unknown_reasons` | how many of the linked commits are `unknown` for each reason there is at least one of: `forked`, `uncounted`, `returns`, `not_in_repository`, `evidence_unreadable`, `adapter_off`, `estimate_excluded`, `defined`; `{}` when none is unknown. They add up to `unknown` of `states` |
+//! | `placed_unknown_reasons` | the same for the commits placed with no link, adding up to `unknown` of `placed_states`; `null` under the unit `run` |
 //! | `shadowed_rows` | each row an earlier row covers, `row` and `by` (the row that holds wherever it does): it never gives its own state, but can still end the reading as `unknown`, as an exact ref under an earlier prefix row does when the ref is missing |
-//! | `commits` | each commit linked to a run, judged, in the order of the commits: its `commit`; its `run` (`session`, `run` and `calls` true, or, for a run the ledger has no calls of, `seen` and `calls` false); `link` (`record` or `estimate`, the strength of the link); `followed` (where following the replacements ended: `stands`, `forked`, `uncounted` or `returns`); `now` (the commit that stands now, `null` when it cannot be followed); `state`; `basis`; `rows`, each row read, in order; `work`, its place on the axis of work (`null` under the unit `run`; below); and `counted`, whether it counts in the part of its piece of work (`null` under the unit `run`) |
+//! | `commits` | each commit linked to a run, judged, and under the unit `work` each commit placed with no link (its `link` and `run` `null`, ADR-114), in the order of the commits: its `commit`; its `run` (`session`, `run` and `calls` true, or, for a run the ledger has no calls of, `seen` and `calls` false); `link` (`record` or `estimate`, the strength of the link); `followed` (where following the replacements ended: `stands`, `forked`, `uncounted` or `returns`); `now` (the commit that stands now, `null` when it cannot be followed); `state`; `basis`; `rows`, each row read, in order; `work`, its place on the axis of work (`null` under the unit `run`; below); and `counted`, whether it counts in the part of its piece of work (`null` under the unit `run`) |
 //! | `basis` | what decided the state: `kind` (`not_followed`, with `stopped` (`forked`, `uncounted` or `returns`: the `followed` of the commit) and `at`; `not_in_repository`, with `at`; `presence_unreadable`, with `at` and `reason`; `row`, with `row`; `evidence_unreadable`, with `row` and `reason`; `adapter_off` and `estimate_excluded`, with `row`; or `otherwise`) |
 //! | `rows` (of a commit) | each row read: its `row` (the index in the definition), its `condition` (`evidence` `reachable` with `ref` or `ref_prefix`, `reverted` with `ref`, or `pull_request` with `state`), its `answer` (`holds`, `does_not_hold`, `unreadable` or `off`) and, when it holds, the `strength` of what it holds on (`record` or `estimate`) or, when unreadable, its `reason` |
 //! | `totals` | a `<scope>` over every call of the range: what `report` gives for the same range and `--prices` |
@@ -1166,7 +1170,8 @@
 //! of each state by the kind of work of their run (REQ-26): each kind the rules
 //! list, `unclassified`, `mixed` for a run whose calls are of several kinds, and
 //! `no_calls` for a commit whose run has no call in the range. The counts of all
-//! kinds add up to `states`. It also splits the calls of each kind of work
+//! kinds add up to `states`; `placed_states` is not in them, since a commit
+//! placed with no link has no run and so no kind. It also splits the calls of each kind of work
 //! (each kind the rules list, then `unclassified` and `not_observed`, the place
 //! of a call whose kind a row could not be read against, see `classes`; a call
 //! has one kind, so there is no `mixed` here) by the outcome part of their run, with the tokens
@@ -1272,9 +1277,14 @@
 //! parts (each tie apart, never added into one figure):`, each piece of work
 //! as `work <id>: <part>` with its two ties, and the line `commits placed in a
 //! piece of work: <n>; in none: <reason> <n>, …; by its own work placement:
-//! placed_none (<basis>) <n>, placement_broken (commit) <n>`. Beside the
-//! count of each state, a line `<state> (placed with no link): <n>` gives
-//! `placed_states`.
+//! placed_none (<basis>) <n>, placement_broken (commit) <n>`. Before the
+//! counts of the states, `commits judged: <n> linked, <m> placed with no
+//! link` gives `judged` (under the unit `run`, `commits judged: <n> linked`);
+//! after them, a line `<state> (placed with no link): <n>` for each state
+//! gives `placed_states`, and after `unknown by reason`, `unknown by reason
+//! (placed with no link):` gives `placed_unknown_reasons`, written as
+//! `unknown by reason` is. The placed lines are written under the unit `work`
+//! only.
 //!
 //! ## `measure --definition <FILE> | --template <NAME> [--session <ID>] [--repository <DIR>] [--github <OWNER/NAME>]`
 //!
@@ -1366,7 +1376,7 @@
 //! | `session` | the session asked for, or `null` for all |
 //! | `definition`, `estimates`, `judged_at`, `github`, `conventions` | as in `outcomes` |
 //! | `bounds` | what the figures are trusted under: its `version` and `share_at_most`, a share of counts (1 of 10 as `numerator` 1 and `denominator` 10): the most the commits judged on an estimate and the reported cost not settled may be |
-//! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged`; `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed`, `no_link` and `not_observed`, a decimal text) |
+//! | `checks` | what the measurement shows: `calls` in the range; `disagreeing` (calls the two paths disagree on); `agreement` (a share of counts: the comparable calls that agree, `null` when none can be compared); `tokens_absent` and `cost_absent` (calls with no token count and with no reported cost); `unreadable_records` (the unreadable records that withhold a measure of the range: of the whole ledger every one and every damaged file, of a session its own); `unreadable_beside` (those that are told beside it and do not withhold it: of a session the records of no session and the damaged files, and 0 for the whole ledger); `commits_judged` (the linked commits judged, `judged.linked` of `outcomes`: `measure` judges no commit placed with no link); `estimate_links` (of them linked on an estimate); `cost` (the reported cost of the range, a decimal text); `unsettled_cost` (the part of it in runs not settled: `unknown`, `mixed`, `no_link` and `not_observed`, a decimal text) |
 //! | `damaged_files` | the files of the ledger that could not be read, as in `report` (see "Damaged files"): their `count` and the files; whether they withhold the measure or are told beside it is in `checks` |
 //! | `trusted` | whether the figures can be trusted; `false` gives exit code 1 |
 //! | `reasons` | why they cannot, empty when trusted: each reason has a `kind` (`no_calls`, `paths_disagree`, `tokens_absent`, `cost_absent`, `unreadable_records`, `nothing_judged`, `estimate_links`, `no_cost`, `unsettled`) and what was found: `calls` (`paths_disagree`, `tokens_absent`, `cost_absent`), `count` (`unreadable_records`), `links` and `judged` (`estimate_links`) or `share` (`unsettled`, a share of costs: the reported cost not settled over the reported cost of the range); the others have no more members. `paths_disagree` also has `events` (`none_received`; its values may grow) only when the events hold no call of the range. Several reasons are listed together, in this order of kinds |
