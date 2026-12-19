@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797692097115,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28ecc-82a9-73d1-a509-194585ba295d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides that when a definition that excludes estimates passed anything over, the top of the text of outcomes says so after the line of estimates, with no figure, naming where the counts are; it adds to ADR-117 and removes no sentence of it. The maintainer approved the order of work on 2026-12-18 (\"おk\") and that a design given is approved (\"if I said the design should be so, that is already the approval\"); the request came from the reader that uses the output. The design and the code were each reviewed and passed, their small points corrected; the whole test run passes.",
+  "revision": "3cccfe0bfdbd6174cb84e8ea2e5e2f35c7858c68",
+  "seen": "sha256:4ca4a3a77a6c721bfc32511764a991adc15e85b260d9deb692c3d4f1d1eca4d2",
+  "seen_address": "c40c70f92a381ddb0841748baff99bbed1b6fa2c",
+  "subject": "01a28ebd-8424-77e9-83a7-2d08d94bbc03",
+  "v": 1,
+  "verb": "approve"
+}
