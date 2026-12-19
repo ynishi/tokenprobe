@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797689409642,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28ea3-80bd-71a4-8c2a-7dc9cd3fad11",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides that under a definition that excludes estimates, outcomes and work export count what a placement of basis estimate would have put in another piece of work, or in or out of one, compared on the piece of work alone, moving no state, part, tie or share; it adds to ADR-111 and ADR-114 and removes no sentence of theirs. The maintainer approved the order of work on 2026-12-18 (\"おk\") and that a design given is approved (\"if I said the design should be so, that is already the approval\"); the request came from the reader that uses the output. The design was reviewed in two rounds and the code in one, its findings corrected; the whole test run passes.",
+  "revision": "b96408794cb89b154773ea6a1d3bb9e055a5af53",
+  "seen": "sha256:184547a84b9779b688cb73b5c63127b96857970e401a65a845a5603e92698fd9",
+  "seen_address": "4d7cd007b29f46423d712368ce819885cffc9c2a",
+  "subject": "01a28ded-12ae-734d-80c1-9bd1dedb395c",
+  "v": 1,
+  "verb": "approve"
+}
