@@ -886,6 +886,56 @@ impl JudgedPlaced {
     }
 }
 
+/// The commits no counted link places that a work placement places, judged
+/// under the unit `work` and kept apart from the linked units (ADR-114): their
+/// states and the reasons of their `unknown`, counted here only.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlacedCommits {
+    units: Vec<JudgedPlaced>,
+    states: BTreeMap<OutcomeState, u64>,
+    unknown: BTreeMap<UnknownReason, u64>,
+}
+
+impl PlacedCommits {
+    /// The commits judged, in the order of the commits.
+    pub fn units(&self) -> &[JudgedPlaced] {
+        &self.units
+    }
+
+    /// How many of them are in `state`.
+    pub fn count(&self, state: OutcomeState) -> u64 {
+        self.states.get(&state).copied().unwrap_or(0)
+    }
+
+    /// How many of them are unknown for each reason, the reasons with none
+    /// left out.
+    pub fn unknown_reasons(&self) -> impl Iterator<Item = (UnknownReason, u64)> + '_ {
+        self.unknown.iter().map(|(reason, count)| (*reason, *count))
+    }
+}
+
+/// How many commits were judged, linked and placed with no link, never added:
+/// the two sets are counted apart (ADR-114) and each mixes ties of both
+/// strengths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JudgedCommits {
+    linked: u64,
+    placed: Option<u64>,
+}
+
+impl JudgedCommits {
+    /// The commits the sightings claim that were judged: the units.
+    pub fn linked(&self) -> u64 {
+        self.linked
+    }
+
+    /// The commits placed with no link that were judged; None when no work
+    /// placement was read.
+    pub fn placed(&self) -> Option<u64> {
+        self.placed
+    }
+}
+
 /// What `outcomes` reports: each commit linked to a run judged under one
 /// definition, and the calls of the range split by the state of their run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -897,12 +947,11 @@ pub struct OutcomeAccount {
     judged_at: Timestamp,
     shadowed: Vec<Shadowed>,
     units: Vec<JudgedUnit>,
-    /// Under the unit `work`, the commits no counted link places that a work
-    /// placement places, judged apart from `units` (ADR-114); empty otherwise.
-    placed: Vec<JudgedPlaced>,
-    /// The states of `placed`, counted apart from `states`: one figure never
-    /// holds two ties (ADR-110).
-    placed_states: BTreeMap<OutcomeState, u64>,
+    /// None when no work placement was read: the unit `run`, or a command that
+    /// places no commit (ADR-114). Some, maybe empty, under the unit `work`
+    /// once [`OutcomeAccount::judge_placed`] ran: the commits no counted link
+    /// places that a work placement places, judged apart from `units`.
+    placed: Option<PlacedCommits>,
     states: BTreeMap<OutcomeState, u64>,
     unknown: BTreeMap<UnknownReason, u64>,
     /// Each run with a judged commit, with its commits.
@@ -996,6 +1045,11 @@ fn part_in<'a>(
         Some(linked) => RunOutcome::Linked(linked),
         None => RunOutcome::Unlinked(linkage.unlinked(run)),
     }
+}
+
+/// A count of items in memory as a `u64`.
+fn count_of(items: usize) -> u64 {
+    u64::try_from(items).unwrap_or(u64::MAX)
 }
 
 impl OutcomeAccount {
@@ -1101,8 +1155,7 @@ impl OutcomeAccount {
             judged_at,
             shadowed: definition.shadowed(),
             units,
-            placed: Vec::new(),
-            placed_states: BTreeMap::new(),
+            placed: None,
             states,
             unknown,
             judged,
@@ -1116,8 +1169,10 @@ impl OutcomeAccount {
     /// definition's rows, followed through the ledger's replacements under
     /// the switch, and keeps them apart from the linked units (ADR-114).
     /// What an earlier call judged is replaced, so a second call counts no
-    /// commit twice. Under the unit `run` nothing is judged and nothing is
-    /// kept: no placement is read there.
+    /// commit twice. The states of the commits and the reasons of their
+    /// `unknown` are counted here, and nowhere else. Under the unit `run`
+    /// nothing is judged and nothing is kept: no placement is read there, and
+    /// [`OutcomeAccount::placed`] stays None.
     ///
     /// `sightings` are the whole ledger's, the same [`OutcomeAccount::of`]
     /// was given. `presence` and `ask` read the evidence of a commit; they are
@@ -1130,35 +1185,50 @@ impl OutcomeAccount {
         mut presence: impl FnMut(&CommitHash) -> Presence,
         mut ask: impl FnMut(&CommitHash, &Condition) -> Answer,
     ) {
-        self.placed.clear();
-        self.placed_states.clear();
         match self.unit {
             Unit::Work => {}
-            Unit::Run => return,
+            Unit::Run => {
+                self.placed = None;
+                return;
+            }
         }
         let replacements = Replacements::of(sightings);
+        let mut placed = PlacedCommits::default();
         for commit in only.commits() {
             let followed = replacements.follow(commit, self.estimates);
             let verdict = definition.judge(&followed, &mut presence, &mut ask);
-            *self.placed_states.entry(verdict.state).or_default() += 1;
-            self.placed.push(JudgedPlaced {
+            *placed.states.entry(verdict.state).or_default() += 1;
+            if let Some(reason) = verdict.unknown_reason() {
+                *placed.unknown.entry(reason).or_default() += 1;
+            }
+            placed.units.push(JudgedPlaced {
                 commit: commit.clone(),
                 followed,
                 verdict,
             });
         }
+        self.placed = Some(placed);
     }
 
-    /// The commits judged by [`OutcomeAccount::judge_placed`], in the order of
-    /// the commits; empty otherwise.
-    pub fn placed_units(&self) -> &[JudgedPlaced] {
-        &self.placed
+    /// The commits placed with no link, judged by
+    /// [`OutcomeAccount::judge_placed`] and counted apart from
+    /// [`OutcomeAccount::count`], which keeps the linked commits; None when no
+    /// work placement was read.
+    pub fn placed(&self) -> Option<&PlacedCommits> {
+        self.placed.as_ref()
     }
 
-    /// How many commits placed with no link are in `state`: counted apart from
-    /// [`OutcomeAccount::count`], which keeps the linked commits.
-    pub fn count_placed(&self, state: OutcomeState) -> u64 {
-        self.placed_states.get(&state).copied().unwrap_or(0)
+    /// How many commits were judged: the units, and the units of the commits
+    /// placed with no link (None when no placement was read). The two are
+    /// never added (ADR-114).
+    pub fn judged(&self) -> JudgedCommits {
+        JudgedCommits {
+            linked: count_of(self.units.len()),
+            placed: self
+                .placed
+                .as_ref()
+                .map(|placed| count_of(placed.units.len())),
+        }
     }
 
     /// The commits judged as linked ([`OutcomeAccount::units`]): what

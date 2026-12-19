@@ -109,7 +109,9 @@ use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::{EvidencePolicy, KeptSightings, Makers};
 use crate::domain::link::sighting::SightingName;
 use crate::domain::link_account::LinkAccount;
-use crate::domain::outcome::{JudgedPlaced, JudgedUnit, OutcomeAccount, OutcomeState, Verdict};
+use crate::domain::outcome::{
+    JudgedPlaced, JudgedUnit, OutcomeAccount, OutcomeState, PlacedCommits, Verdict,
+};
 use crate::domain::place::{CallOutside, CommitWork, LinkedPlace, OwnPlace, PlaceFacts};
 use crate::domain::price::Pricing;
 use crate::domain::totals::{CallSplit, Totals, TotalsError};
@@ -500,7 +502,11 @@ impl<'a> WorkOutcomes<'a> {
         // same entrance (PlacedOnly); each holds its own place under the
         // switch.
         let only = PlacedOnly::of(places, &account.linked(), policy);
-        for judged in account.placed_units() {
+        for judged in account
+            .placed()
+            .map(PlacedCommits::units)
+            .unwrap_or_default()
+        {
             if let Some(place) = only.place_of(judged.commit()) {
                 commits.push(JudgedCommit::Placed {
                     commit: judged,
@@ -775,7 +781,7 @@ mod tests {
     use crate::domain::observation::{Parent, SeenPlace};
     use crate::domain::outcome::{
         Answer, Condition, Definition, DefinitionDigest, DefinitionId, DefinitionRef,
-        DefinitionVersion, Presence, RefName, RefTarget, Rule, Unit,
+        DefinitionVersion, Presence, RefName, RefTarget, Rule, Unit, UnknownReason,
     };
     use crate::domain::place::{Beside, CommitOutside, CommitReason, LinkedDecided};
     use crate::domain::placement::{
@@ -2024,8 +2030,11 @@ mod tests {
         );
         assert_eq!(outcomes.commits().len(), 2);
         assert_eq!(account.count(OutcomeState::Yield), 1);
-        assert_eq!(account.count_placed(OutcomeState::Yield), 1);
-        assert_eq!(account.placed_units().len(), 1);
+        let placed = account
+            .placed()
+            .expect("placements are read under the unit work");
+        assert_eq!(placed.count(OutcomeState::Yield), 1);
+        assert_eq!(placed.units().len(), 1);
     }
 
     #[test]
@@ -2078,7 +2087,9 @@ mod tests {
         assert!(matches!(seven, JudgedCommit::Placed { .. }));
         assert_eq!(seven.verdict().state(), OutcomeState::Loss);
         let placed = account
-            .placed_units()
+            .placed()
+            .expect("placements are read under the unit work")
+            .units()
             .iter()
             .find(|placed| placed.commit() == &commit(7))
             .expect("commit 7 is judged as placed");
@@ -2117,8 +2128,12 @@ mod tests {
         );
         judge(&mut work_unit, Unit::Work);
         judge(&mut work_unit, Unit::Work);
-        assert_eq!(work_unit.placed_units().len(), 1);
-        assert_eq!(work_unit.count_placed(OutcomeState::Yield), 1);
+        let placed = work_unit
+            .placed()
+            .expect("placements are read under the unit work");
+        assert_eq!(placed.units().len(), 1);
+        assert_eq!(placed.count(OutcomeState::Yield), 1);
+        assert_eq!(work_unit.judged().placed(), Some(1));
 
         let mut run_unit = account_of(
             main_calls(),
@@ -2128,8 +2143,115 @@ mod tests {
             &[],
         );
         judge(&mut run_unit, Unit::Run);
-        assert!(run_unit.placed_units().is_empty());
-        assert_eq!(run_unit.count_placed(OutcomeState::Yield), 0);
+        assert_eq!(run_unit.placed(), None);
+        assert_eq!(run_unit.judged().placed(), None);
+    }
+
+    #[test]
+    fn the_unknown_of_a_commit_placed_with_no_link_is_counted_by_its_reason_apart_from_the_linked()
+    {
+        // A definition of unit `work` that passes estimates over, whose one
+        // row asks whether the commit was reverted on main. Commit 7 is placed
+        // in B by a placement of record, so the switch keeps it; the
+        // repository answers the row for it by an estimate only.
+        let definition = Definition::new(
+            DefinitionRef::new(
+                DefinitionId::try_from("test").expect("valid"),
+                DefinitionVersion::try_from("1").expect("valid"),
+                TableDate::new(20_800).expect("in range"),
+                DefinitionDigest::from_sha256(&[7; 32]),
+            ),
+            Unit::Work,
+            EvidencePolicy::RecordsOnly,
+            vec![Rule::new(
+                Condition::Reverted(RefName::try_from("refs/heads/main").expect("valid")),
+                OutcomeState::Loss,
+            )],
+            OutcomeState::Pending,
+        )
+        .expect("rows");
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .commit_placed(7, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let mut account = account_of(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            &definition,
+            &[],
+        );
+        let only = PlacedOnly::of(&places, &account.linked(), EvidencePolicy::RecordsOnly);
+        account.judge_placed(
+            &only,
+            &sightings,
+            &definition,
+            |_| Presence::Present,
+            |_, _| Answer::Holds(Strength::Estimate),
+        );
+        let placed = account
+            .placed()
+            .expect("placements are read under the unit work");
+        assert_eq!(placed.count(OutcomeState::Unknown), 1);
+        assert_eq!(
+            placed.unknown_reasons().collect::<Vec<_>>(),
+            vec![(UnknownReason::EstimateExcluded, 1)]
+        );
+        let reasons: u64 = placed.unknown_reasons().map(|(_, count)| count).sum();
+        assert_eq!(reasons, placed.count(OutcomeState::Unknown));
+        // The linked commit is judged by a record and is not unknown: the
+        // reasons of the linked commits hold none of the placed one.
+        assert_eq!(account.count(OutcomeState::Unknown), 0);
+        assert_eq!(account.unknown_reasons().count(), 0);
+    }
+
+    #[test]
+    fn the_commits_judged_are_the_counts_of_the_linked_and_of_the_placed_never_added() {
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .commit_placed(7, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .commit_placed(8, PlacementSays::NoWork, PlacementBasis::Stated)
+            .build();
+        let mut account = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[8],
+        );
+        assert_eq!(account.judged().placed(), None);
+        let only = PlacedOnly::of(&places, &account.linked(), EvidencePolicy::RecordsOnly);
+        account.judge_placed(
+            &only,
+            &sightings,
+            &definition(Unit::Work, EvidencePolicy::RecordsOnly),
+            |_| Presence::Present,
+            |hash, _| {
+                if *hash == commit(8) {
+                    Answer::DoesNotHold
+                } else {
+                    Answer::Holds(Strength::Record)
+                }
+            },
+        );
+        let judged = account.judged();
+        let linked: u64 = OutcomeState::ALL
+            .into_iter()
+            .map(|state| account.count(state))
+            .sum();
+        let placed = account
+            .placed()
+            .expect("placements are read under the unit work");
+        let placed_sum: u64 = OutcomeState::ALL
+            .into_iter()
+            .map(|state| placed.count(state))
+            .sum();
+        assert_eq!(judged.linked(), linked);
+        assert_eq!(judged.linked(), 1);
+        assert_eq!(judged.placed(), Some(placed_sum));
+        assert_eq!(judged.placed(), Some(2));
     }
 
     #[test]
