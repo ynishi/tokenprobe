@@ -48,6 +48,7 @@ use crate::app::correction::{ReadCorrectionsError, read_corrections};
 use crate::app::hook::{ReadSightingsError, read_sightings};
 use crate::app::ports::hook::SightingStore;
 use crate::app::ports::{CorrectionStore, DifferingLog, FactStore, KindReader, Scope};
+use crate::app::work::KnownCommits;
 use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
 use crate::domain::price::Pricing;
@@ -77,10 +78,21 @@ pub enum ReadLinksError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadLinks {
     account: LinkAccount,
+    /// The commits the sightings and the corrections the links were read from
+    /// name: what a read of the placements names a file by on a path that
+    /// places commits (ADR-114).
+    commits: KnownCommits,
     damaged: Damaged,
 }
 
 impl ReadLinks {
+    /// The commits the links were read from name: those the sightings claim
+    /// by their full hash and the corrections hold, read once with the links
+    /// (ADR-114).
+    pub fn known_commits(&self) -> &KnownCommits {
+        &self.commits
+    }
+
     /// The links of the range, and the calls of the range split by whether their
     /// run has a link.
     pub fn account(&self) -> &LinkAccount {
@@ -127,6 +139,7 @@ pub fn links(
         Scope::All => None,
         Scope::Session(session) => Some(session),
     };
+    let commits = KnownCommits::of(&every_sighting, &every_correction);
     let account = LinkAccount::of(
         every_call,
         &every_sighting,
@@ -135,7 +148,11 @@ pub fn links(
         session,
         pricing,
     )?;
-    Ok(ReadLinks { account, damaged })
+    Ok(ReadLinks {
+        account,
+        commits,
+        damaged,
+    })
 }
 
 #[cfg(test)]

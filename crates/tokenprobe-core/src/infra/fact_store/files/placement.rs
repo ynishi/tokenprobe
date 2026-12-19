@@ -286,6 +286,11 @@ fn subject_text(subject: &PlacementSubject) -> String {
             prompt.prompt().as_str()
         ),
         PlacementSubject::Call(request) => format!("{SUBJECT_PREFIX}call\n{}", request.as_str()),
+        // The kind's line differs, so no commit's text is a call's or a
+        // prompt's whatever its ids (ADR-114).
+        PlacementSubject::Commit(commit) => {
+            format!("{SUBJECT_PREFIX}commit\n{}", commit.as_str())
+        }
     }
 }
 
@@ -512,6 +517,61 @@ mod tests {
                 .join(subject_digest(&call_subject()))
                 .is_dir()
         );
+    }
+
+    #[test]
+    fn a_commits_subject_is_named_apart_from_a_call_of_the_same_text() {
+        let commit = crate::domain::commit::fixtures::commit(1);
+        let subject = PlacementSubject::Commit(commit.clone());
+        assert_eq!(
+            subject_text(&subject),
+            format!("placement subject\ncommit\n{}", commit.as_str())
+        );
+        // A call whose request id is the commit's hash, as text.
+        let call = PlacementSubject::Call(RequestId::try_from(commit.as_str()).expect("valid"));
+        assert_ne!(subject_text(&subject), subject_text(&call));
+        assert_ne!(subject_digest(&subject), subject_digest(&call));
+    }
+
+    #[test]
+    fn a_commits_placement_is_written_under_its_name_and_read_back() {
+        let ledger = Ledger::new("commit");
+        let store = &ledger.ledger;
+        let commit = crate::domain::commit::fixtures::commit(1);
+        let subject = PlacementSubject::Commit(commit.clone());
+        let call = PlacementSubject::Call(RequestId::try_from(commit.as_str()).expect("valid"));
+        let placed = placement(subject.clone(), PlacementSays::Work(work("a")), None);
+        assert_eq!(
+            store.put_placement(&placed, &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+        let of_call = placement(call.clone(), PlacementSays::NoWork, None);
+        assert_eq!(
+            store.put_placement(&of_call, &adapter()).expect("kept"),
+            PutOutcome::Created
+        );
+
+        let found = store.placements().expect("read");
+        assert!(found.unread.is_empty());
+        assert_eq!(found.kept.len(), 2);
+        let read_back = found
+            .kept
+            .iter()
+            .find(|kept| kept.placement().subject() == &subject)
+            .expect("the commit's placement");
+        assert_eq!(read_back.placement(), placed.placement());
+        let placements = Placements::new(found.kept, BTreeSet::new());
+        assert!(matches!(placements.current(&subject), Current::Placed(_)));
+        assert!(matches!(placements.current(&call), Current::Placed(_)));
+        assert!(
+            ledger
+                .dir
+                .join("work_placements")
+                .join("v1")
+                .join(subject_digest(&subject))
+                .is_dir()
+        );
+        assert_eq!(store.subject_name(&subject), subject_digest(&subject));
     }
 
     #[test]

@@ -49,6 +49,8 @@
 //! unit               Unit            work_stated        WorkStated
 //! work_outcome       work_outcome::WorkPart
 //! call_outside       CallOutside     commit_outside     CommitOutside
+//! commit_reason      CommitReason    beside             place::Beside
+//! DECIDED_BY_MAKERS, DECIDED_BY_PLACEMENT  the `by` of a commit's place (ADR-114)
 //! base_by            BaseBy          named_by           place::NamedBy
 //! call_worktree      CallWorktree    tool_call_refused  app::work::ToolCallRefused
 //! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
@@ -99,8 +101,8 @@ use crate::domain::outcome::{
     RunOutcome, Unit, UnknownReason,
 };
 use crate::domain::place::{
-    CallOutside, CommitOutside, End, InstructionStopWord, NamedBy, PromptFrom, RunStop, StartStop,
-    Step, Stop as PlaceStop, ToolCallStop,
+    Beside, CallOutside, CommitOutside, CommitReason, End, InstructionStopWord, NamedBy,
+    PromptFrom, RunStop, StartStop, Step, Stop as PlaceStop, ToolCallStop,
 };
 use crate::domain::placement::{
     Basis as PlacementBasis, ChainBreakage, LineResult, PlacementRefused, PlacementSays,
@@ -517,6 +519,38 @@ pub const fn commit_outside(reason: CommitOutside) -> &'static str {
         CommitOutside::MakerNotInSpan => "maker_not_in_span",
         CommitOutside::MakersDisagree => "makers_disagree",
         CommitOutside::Maker(reason) => call_outside(reason),
+    }
+}
+
+/// The name of the reason a commit is in no piece of work (ADR-111,
+/// ADR-114): its makers' reason as [`commit_outside`] names it, or, when its
+/// own placement decided, `placed_none` and `placement_broken`, the words of
+/// the same reasons of a call.
+pub const fn commit_reason(reason: CommitReason) -> &'static str {
+    match reason {
+        CommitReason::Makers(reason) => commit_outside(reason),
+        CommitReason::PlacedNone(_) => PLACED_NONE,
+        CommitReason::PlacementBroken => PLACEMENT_BROKEN,
+    }
+}
+
+/// The `by` of a commit's place when the tool calls that made it decided it
+/// (ADR-111, ADR-114).
+pub const DECIDED_BY_MAKERS: &str = "makers";
+
+/// The `by` of a commit's place when its own work placement decided it
+/// (ADR-114).
+pub const DECIDED_BY_PLACEMENT: &str = "placement";
+
+/// What a commit's own placements say beside a place its makers gave in a
+/// piece of work (ADR-114): `agrees`, `differs` or `broken`; no word when
+/// none holds.
+pub const fn beside(beside: &Beside<'_>) -> Option<&'static str> {
+    match beside {
+        Beside::Nothing => None,
+        Beside::Agrees(_) => Some("agrees"),
+        Beside::Differs(_) => Some("differs"),
+        Beside::Broken(_) => Some("broken"),
     }
 }
 
@@ -1005,6 +1039,7 @@ pub const fn placement_subject(kind: SubjectKind) -> &'static str {
     match kind {
         SubjectKind::Prompt => "prompt",
         SubjectKind::Call => "call",
+        SubjectKind::Commit => "commit",
     }
 }
 
@@ -1041,6 +1076,8 @@ pub const fn placement_refused(refused: &PlacementRefused) -> &'static str {
         PlacementRefused::KeyChainMoved { .. } => "key_chain_moved",
         PlacementRefused::ChainBroken(_) => "chain_broken",
         PlacementRefused::Differs => "differs",
+        PlacementRefused::CommitNotInRepository(_) => "commit_not_in_repository",
+        PlacementRefused::RepositoryUnreadable { .. } => "repository_unreadable",
     }
 }
 
@@ -2064,7 +2101,7 @@ mod tests {
         let bases = PlacementBasis::ALL.map(placement_basis);
         assert_eq!(bases, ["estimate", "stated", "test"]);
         let subjects = SubjectKind::ALL.map(placement_subject);
-        assert_eq!(subjects, ["prompt", "call"]);
+        assert_eq!(subjects, ["prompt", "call", "commit"]);
         let breakages = ChainBreakage::ALL.map(chain_breakage);
         assert_eq!(breakages, ["branch", "unreached", "unread"]);
         let says = [
@@ -2085,6 +2122,11 @@ mod tests {
         use crate::domain::work::WorkId;
 
         let key = || SendKey::try_from("k").expect("valid");
+        let commit = || {
+            crate::domain::commit::ObjectHash::try_from("0123456789abcdef0123456789abcdef01234567")
+                .map(crate::domain::commit::CommitHash::from_object)
+                .expect("valid")
+        };
         let refused = [
             PlacementRefused::UnknownPrompt,
             PlacementRefused::UnknownCall,
@@ -2098,9 +2140,17 @@ mod tests {
             PlacementRefused::KeyChainMoved { key: key() },
             PlacementRefused::ChainBroken(ChainBreakage::Branch),
             PlacementRefused::Differs,
+            PlacementRefused::CommitNotInRepository(commit()),
+            PlacementRefused::RepositoryUnreadable {
+                commit: commit(),
+                reason: "fatal: not a git repository".to_owned(),
+            },
         ];
         let reasons: Vec<&str> = refused.iter().map(placement_refused).collect();
         assert!(reasons.contains(&"key_chain_moved"));
+        assert!(reasons.contains(&"commit_not_in_repository"));
+        assert!(reasons.contains(&"repository_unreadable"));
+        assert!(all_distinct(&reasons), "{reasons:?}");
         let results: Vec<&str> = [
             LineResult::Kept,
             LineResult::Already,

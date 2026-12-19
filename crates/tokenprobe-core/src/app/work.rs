@@ -38,9 +38,12 @@
 //!   read_placements(KnownSubjects::subjects: every call of the ledger by its
 //!                   request id and the prompt it carries, the submissions' and
 //!                   stamps' prompts, the prompts the tool call records and the
-//!                   instructions name)
+//!                   instructions name) + KnownCommits (ADR-114): the commits
+//!                   of the sightings and corrections on a path that places
+//!                   commits, none on a path that places none
 //!     an unread file under a subject's name ─> that subject broken (Unread)
 //!     every unread placement file ─> the damaged files of the place
+//!                   (the same count on every path, named or not)
 //! read_work_facts ─── store.marks() once ─> the place facts (as read_place_facts)
 //!                      and the chains (the cut left out: FOLLOWS_UNREAD, or
 //!                      FOLLOWS_UNREAD_TOOL for a tool's), read_declarations
@@ -52,6 +55,8 @@
 //! place(asked, calls)  (work place, one line or a batch; ADR-110)
 //!   read_marks, read_declarations ─> DeclaredWork      read_stamps, submissions, calls,
 //!                                                      tool call records, instructions
+//!   a line naming a commit ─> repository.presence, once per commit
+//!                              ─> CommitPresence ─> KnownSubjects::with_presence (ADR-114)
 //!   read_placements(the subjects asked) ─> Placements  ─> KnownSubjects
 //!   sent_key(key) for each key ─> the keys' files       clock.now() once
 //!   CheckedBatch::of ── Err(results) ─> PlaceOutcome { results, Written::None }: nothing written
@@ -119,21 +124,26 @@ use crate::app::calls::ReadError;
 use crate::app::hook::{Receipt, receive_once};
 use crate::app::kept::{KeepOutcome, Kept, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
+use crate::app::ports::outcome::RepositoryEvidence;
 use crate::app::ports::placement::PlacementStore;
 use crate::app::ports::statement::StatementStore;
 use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{AdapterId, Clock, ClockError, PutOutcome, StoreError, SubmissionStore};
 use crate::domain::call::Calls;
+use crate::domain::commit::CommitHash;
 use crate::domain::ids::{BatchId, SessionId, ToolCallId, WriterName};
+use crate::domain::link::correction::Corrections;
+use crate::domain::link::links::KeptSightings;
 use crate::domain::link::sighting::CallKey;
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::SeenPlace;
 use crate::domain::place::{PlaceFacts, ToolMarks};
 use crate::domain::placement::{
-    Checked, CheckedBatch, CheckedDeclaration, CheckedPlacement, DeclarationChecked, DeclaredWork,
-    KnownSubjects, LineResult, PlacementAsked, PlacementKey, PlacementSubject, Placements, SentKey,
-    WorkDeclaration, WorkDeclarations, Written,
+    Checked, CheckedBatch, CheckedDeclaration, CheckedPlacement, CommitPresence,
+    DeclarationChecked, DeclaredWork, KnownSubjects, LineResult, PlacementAsked, PlacementKey,
+    PlacementSubject, Placements, SentKey, SubjectAsked, WorkDeclaration, WorkDeclarations,
+    Written,
 };
 use crate::domain::prompt::{PromptRef, Submissions};
 use crate::domain::tie::{CarriedPrompt, MarkTool, NoCallWorktree, TiedCall, ToolCallTie};
@@ -509,6 +519,10 @@ pub enum ReadWorkError {
 /// # Errors
 ///
 /// [`StoreError`]: one of the kinds could not be listed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a store of a kind the place reads, or the commits it names; grouping them would only move the list"
+)]
 pub fn read_place_facts(
     calls: &Calls,
     submissions: &dyn SubmissionStore,
@@ -517,6 +531,7 @@ pub fn read_place_facts(
     starts: &dyn RunStartStore,
     instructions: &dyn InstructionStore,
     placements: &dyn PlacementStore,
+    commits: &KnownCommits,
 ) -> Result<PlaceFacts, StoreError> {
     let (marks, unread_marks) = work.marks()?.into_parts();
     place_facts_from(
@@ -529,7 +544,78 @@ pub fn read_place_facts(
         placements,
         ToolMarks::of(marks),
         unread_marks,
+        commits,
     )
+}
+
+/// The commits a read of placements can name a file by, apart from the
+/// placements read: those the ledger's sightings claim by their full hash and
+/// its corrections hold, on a path that places commits; none on a path that
+/// places none (ADR-114).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownCommits(BTreeSet<CommitHash>);
+
+impl KnownCommits {
+    /// The commits `sightings` claim by their full hash and `corrections`
+    /// hold. A short hash names no commit here: it is resolved by the
+    /// repository at the hook and not when the ledger is read (ADR-60).
+    pub fn of(sightings: &KeptSightings, corrections: &Corrections) -> Self {
+        let claimed = sightings
+            .iter()
+            .flat_map(|claimed| claimed.claims().commits().keys().cloned());
+        let corrected = corrections.iter().map(|(commit, _)| commit.clone());
+        Self(claimed.chain(corrected).collect())
+    }
+
+    /// No commit: what a path that places no commit passes. A commit's chain
+    /// decides no place of a call or a prompt, so such a path loses nothing.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Each commit as the subject of a placement.
+    pub fn subjects(&self) -> impl Iterator<Item = PlacementSubject> + '_ {
+        self.0.iter().cloned().map(PlacementSubject::Commit)
+    }
+}
+
+/// The stores what a ledger holds about work is read from
+/// ([`read_work_facts`]): what a use case that places commits reads them
+/// through (ADR-114).
+pub struct WorkFactPorts<'a> {
+    /// The prompt submissions.
+    pub submissions: &'a dyn SubmissionStore,
+    /// The work marks and the prompt stamps.
+    pub work: &'a dyn WorkStore,
+    /// The records of tool calls.
+    pub records: &'a dyn ToolCallStore,
+    /// The run starts.
+    pub starts: &'a dyn RunStartStore,
+    /// The instructions.
+    pub instructions: &'a dyn InstructionStore,
+    /// The placements and the declarations.
+    pub placements: &'a dyn PlacementStore,
+}
+
+impl WorkFactPorts<'_> {
+    /// [`read_work_facts`] over these stores.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadWorkError`]: a store failed, or the marks of a scope are not one
+    /// chain.
+    pub fn read(&self, calls: &Calls, commits: &KnownCommits) -> Result<WorkFacts, ReadWorkError> {
+        read_work_facts(
+            calls,
+            self.submissions,
+            self.work,
+            self.records,
+            self.starts,
+            self.instructions,
+            self.placements,
+            commits,
+        )
+    }
 }
 
 /// [`read_place_facts`], over the marks of tools and the unreadable mark files
@@ -545,6 +631,7 @@ fn place_facts_from(
     placements: &dyn PlacementStore,
     tool_marks: ToolMarks,
     unread_marks: Damaged,
+    commits: &KnownCommits,
 ) -> Result<PlaceFacts, StoreError> {
     let (kept, mut damaged) = submissions.submissions()?.into_parts();
     let (stamped, damaged_stamps) = work.stamps()?.into_parts();
@@ -562,9 +649,11 @@ fn place_facts_from(
     let known: Vec<PlacementSubject> =
         KnownSubjects::of(calls, &submissions, &stamps, &records, &instructions)
             .subjects()
+            .chain(commits.subjects())
             .collect();
     // A placement decides a place, so its file that cannot be read is among
-    // the files of the place (ADR-110).
+    // the files of the place (ADR-110), whether or not a name of `commits`
+    // tells its subject: the count is the same on every path (ADR-114).
     let (placements, damaged_placements) = read_placements(placements, known)?;
     damaged.absorb(damaged_placements);
     // A mark of a tool decides a place, and whether an unreadable mark file was
@@ -637,6 +726,10 @@ impl WorkFacts {
 /// # Errors
 ///
 /// [`ReadWorkError`]: a store failed, or the marks of a scope are not one chain.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a store of a kind the place reads, or the commits it names; grouping them would only move the list"
+)]
 pub fn read_work_facts(
     calls: &Calls,
     submissions: &dyn SubmissionStore,
@@ -645,6 +738,7 @@ pub fn read_work_facts(
     starts: &dyn RunStartStore,
     instructions: &dyn InstructionStore,
     placements: &dyn PlacementStore,
+    commits: &KnownCommits,
 ) -> Result<WorkFacts, ReadWorkError> {
     // The marks are read once: the place takes the marks of tools and the
     // unreadable files, the chain takes the marks and leaves out the cut.
@@ -661,6 +755,7 @@ pub fn read_work_facts(
         placements,
         ToolMarks::of(kept),
         unread_marks,
+        commits,
     )?;
     let (declarations, declaration_damaged) = read_declarations(placements)?;
     Ok(WorkFacts {
@@ -969,6 +1064,9 @@ pub struct PlacePorts<'a> {
     pub records: &'a dyn ToolCallStore,
     /// The instructions, whose prompts a route reaches.
     pub instructions: &'a dyn InstructionStore,
+    /// The repository the evidence is read from: asked, when a line names a
+    /// commit, whether it has that commit (ADR-114).
+    pub repository: &'a dyn RepositoryEvidence,
     /// The time the placements are received at.
     pub clock: &'a dyn Clock,
     /// The adapter they are kept as.
@@ -1064,6 +1162,23 @@ pub fn place(
     let (records, _) = ports.records.tool_call_records()?.into_parts();
     let (instructions, _) = ports.instructions.call_instructions()?.into_parts();
     let known = KnownSubjects::of(calls, &submissions, &stamps, &records, &instructions);
+    // The repository is asked only of the commits the lines name, each once:
+    // a send of prompts and calls alone never calls git (ADR-114).
+    let commits: Vec<&CommitHash> = asked
+        .lines
+        .iter()
+        .filter_map(|line| match &line.subject {
+            SubjectAsked::Commit(commit) => Some(commit),
+            SubjectAsked::Prompt(_) | SubjectAsked::Call { .. } => None,
+        })
+        .collect();
+    let known = if commits.is_empty() {
+        known
+    } else {
+        known.with_presence(CommitPresence::of(commits, |commit| {
+            ports.repository.presence(commit)
+        }))
+    };
     let subjects: Vec<PlacementSubject> = asked
         .lines
         .iter()
@@ -1628,6 +1743,44 @@ mod tests {
         process: FakeProcessWork,
         clock: FixedClock,
         adapter: AdapterId,
+        repository: AskedRepository,
+    }
+
+    /// A repository that answers each commit of `answers` as it says and every
+    /// other commit present, and keeps the commits it was asked of, in order.
+    #[derive(Default)]
+    struct AskedRepository {
+        asked: std::cell::RefCell<Vec<crate::domain::commit::CommitHash>>,
+        answers: BTreeMap<crate::domain::commit::CommitHash, crate::domain::outcome::Presence>,
+    }
+
+    impl RepositoryEvidence for AskedRepository {
+        fn presence(
+            &self,
+            commit: &crate::domain::commit::CommitHash,
+        ) -> crate::domain::outcome::Presence {
+            self.asked.borrow_mut().push(commit.clone());
+            self.answers
+                .get(commit)
+                .cloned()
+                .unwrap_or(crate::domain::outcome::Presence::Present)
+        }
+
+        fn reachable(
+            &self,
+            _: &crate::domain::commit::CommitHash,
+            _: &crate::domain::outcome::RefTarget,
+        ) -> crate::domain::outcome::Answer {
+            crate::domain::outcome::Answer::Off
+        }
+
+        fn reverted(
+            &self,
+            _: &crate::domain::commit::CommitHash,
+            _: &crate::domain::outcome::RefName,
+        ) -> crate::domain::outcome::Answer {
+            crate::domain::outcome::Answer::Off
+        }
     }
 
     impl Rig {
@@ -1641,6 +1794,7 @@ mod tests {
                 process: FakeProcessWork(VariableSeen::NotSet),
                 clock: FixedClock(Ok(Timestamp::from_unix_nanos(5))),
                 adapter: adapter(),
+                repository: AskedRepository::default(),
             }
         }
 
@@ -1700,6 +1854,7 @@ mod tests {
                     submissions: &self.submissions,
                     records: &self.records,
                     instructions: &self.records,
+                    repository: &self.repository,
                     clock: &self.clock,
                     adapter: &self.adapter,
                 },
@@ -2047,6 +2202,7 @@ mod tests {
             &records,
             &records,
             &placements,
+            &KnownCommits::none(),
         )
         .expect("read");
 
@@ -2164,6 +2320,7 @@ mod tests {
             &records,
             &records,
             &placements,
+            &KnownCommits::none(),
         )
         .expect("read");
 
@@ -2958,6 +3115,7 @@ mod tests {
             &rig.records,
             &rig.records,
             &rig.placements,
+            &KnownCommits::none(),
         )
     }
 
@@ -2970,7 +3128,146 @@ mod tests {
             &rig.records,
             &rig.records,
             &rig.placements,
+            &KnownCommits::none(),
         )
+    }
+
+    // ---- commits (ADR-114) ----
+
+    fn on_commit(commit: &CommitHash, says: PlacementSays) -> PlacementAsked {
+        PlacementAsked {
+            subject: SubjectAsked::Commit(commit.clone()),
+            says,
+            basis: Basis::Stated,
+            method: None,
+            key: None,
+        }
+    }
+
+    #[test]
+    fn a_send_of_prompts_alone_never_asks_the_repository() {
+        let rig = Rig::new();
+        rig.submit(&prompt("s1", "p1"));
+        rig.declare("a", None).expect("declared");
+        let placed = rig.place(vec![on(
+            &prompt("s1", "p1"),
+            PlacementSays::Work(work("a")),
+            None,
+        )]);
+        assert_eq!(placed.lines, vec![LineResult::Kept]);
+        assert!(rig.repository.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_commit_the_repository_has_is_placed_and_asked_once() {
+        use crate::domain::commit::fixtures::commit;
+
+        let rig = Rig::new();
+        rig.declare("a", None).expect("declared");
+        rig.declare("b", None).expect("declared");
+        let placed = rig.place(vec![
+            on_commit(&commit(1), PlacementSays::Work(work("a"))),
+            on_commit(&commit(1), PlacementSays::Work(work("b"))),
+        ]);
+        assert_eq!(placed.lines, vec![LineResult::Kept, LineResult::Kept]);
+        assert_eq!(*rig.repository.asked.borrow(), vec![commit(1)]);
+        assert_eq!(rig.placements.placements_kept().len(), 2);
+    }
+
+    #[test]
+    fn a_commit_the_repository_lacks_or_cannot_tell_refuses_the_batch_with_its_reason() {
+        use crate::domain::commit::fixtures::commit;
+        use crate::domain::outcome::Presence;
+
+        let git_says = "fatal: not a git repository (or any of the parent directories): .git";
+        let mut rig = Rig::new();
+        rig.repository.answers = BTreeMap::from([
+            (commit(1), Presence::Missing),
+            (commit(2), Presence::Unreadable(git_says.to_owned())),
+        ]);
+        rig.submit(&prompt("s1", "p1"));
+        rig.submit(&prompt("s1", "p2"));
+        rig.declare("a", None).expect("declared");
+        let mut missing = on_commit(&commit(1), PlacementSays::Work(work("a")));
+        missing.key = Some(send("k1"));
+        let placed = rig.place(vec![
+            missing,
+            on_commit(&commit(2), PlacementSays::Work(work("a"))),
+            // Its key is the refused first line's: what it rests on cannot be
+            // told.
+            on(
+                &prompt("s1", "p1"),
+                PlacementSays::Work(work("a")),
+                Some("k1"),
+            ),
+            on(&prompt("s1", "p2"), PlacementSays::Work(work("a")), None),
+        ]);
+
+        assert_eq!(
+            placed.lines,
+            vec![
+                LineResult::Refused(PlacementRefused::CommitNotInRepository(commit(1))),
+                LineResult::Refused(PlacementRefused::RepositoryUnreadable {
+                    commit: commit(2),
+                    reason: git_says.to_owned(),
+                }),
+                LineResult::NotChecked,
+                LineResult::NotWritten,
+            ]
+        );
+        assert_eq!(placed.written, Written::None);
+        assert!(placed.stopped_by.is_none());
+        assert!(rig.placements.placements_kept().is_empty());
+        assert!(rig.placements.keys_kept().is_empty());
+        assert_eq!(*rig.repository.asked.borrow(), vec![commit(1), commit(2)]);
+    }
+
+    #[test]
+    fn an_unread_placement_file_breaks_a_known_commit_and_is_counted_alike_on_every_path() {
+        use crate::domain::commit::fixtures::commit;
+        use crate::domain::placement::{ChainBreakage, Current};
+
+        let named = PlacementSubject::Commit(commit(1));
+        let name = FakePlacementStore::default().subject_name(&named);
+        let damaged = |path: &str| DamagedFile::new(path.to_owned(), "not json".to_owned());
+        let mut rig = Rig::new();
+        rig.placements = FakePlacementStore::holding(
+            Vec::new(),
+            vec![
+                (name, damaged("work_placements/v1/c/1.json")),
+                ("nobody".to_owned(), damaged("work_placements/v1/d/2.json")),
+            ],
+        );
+        let read = |commits: &KnownCommits| {
+            read_place_facts(
+                &no_calls(),
+                &rig.submissions,
+                &rig.store,
+                &rig.records,
+                &rig.records,
+                &rig.records,
+                &rig.placements,
+                commits,
+            )
+            .expect("read")
+        };
+        let known = read(&KnownCommits(BTreeSet::from([commit(1)])));
+        let none = read(&KnownCommits::none());
+
+        assert!(matches!(
+            known.placements().current(&named),
+            Current::Broken(chain) if chain.breakage() == ChainBreakage::Unread
+        ));
+        assert_eq!(none.placements().current(&named), Current::Nothing);
+        assert_eq!(known.placements().broken().count(), 1);
+        assert_eq!(none.placements().broken().count(), 0);
+        assert_eq!(known.damaged().files().len(), 2);
+        assert_eq!(none.damaged().files().len(), 2);
+    }
+
+    #[test]
+    fn the_known_commits_are_none_on_a_path_that_places_none() {
+        assert_eq!(KnownCommits::none().subjects().count(), 0);
     }
 
     #[test]

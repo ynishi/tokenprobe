@@ -376,7 +376,11 @@ pub(crate) fn run(
                     let (location, ledger) = open_existing_to_write(args, environment, platform)?;
                     work::place(args.json, &ledger, location, asked)
                 }
-                work::Asked::PlaceStdin { writer, batch } => {
+                work::Asked::PlaceStdin {
+                    writer,
+                    batch,
+                    repository,
+                } => {
                     // Every line is read and checked for its form before the
                     // ledger is opened.
                     let lines = work::read_lines(input)?;
@@ -389,6 +393,7 @@ pub(crate) fn run(
                             batch,
                             made_in: work::session_of(environment),
                         },
+                        &repository,
                     )
                 }
             }

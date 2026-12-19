@@ -4,10 +4,13 @@
 //!
 //! ```text
 //! Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs,
-//!                          work placements; no marks, no declarations)
+//!                          work placements; no marks, no declarations; no
+//!                          commit named: classes, and outcomes of unit `run`)
+//! ReadClassedOutcomes::work_facts().placed() ─> PlaceFacts (outcomes of unit
+//!                          `work`: read once by the judgement; ADR-114)
 //! classes:  ReadClasses ─ account, PlaceFacts ─> SortedEntries::of
 //! outcomes: ReadClassedOutcomes ─ classed, PlaceFacts ─> SortedEntries::of_outcomes
-//!           under the unit `work`: ReadClassedOutcomes::work(PlaceFacts)
+//!           under the unit `work`: ReadClassedOutcomes::work(pricing)
 //!             ─> WorkOutcomes::slot_of_call ─> each line's work_outcome
 //!                (the part, with the tie the judgement read)
 //!
@@ -58,7 +61,7 @@ use std::io::Write;
 use tokenprobe::app::classed_outcomes::ReadClassedOutcomes;
 use tokenprobe::app::classes::ReadClasses;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::outcome::Unit;
+use tokenprobe::domain::place::PlaceFacts;
 use tokenprobe::domain::price::Pricing;
 use tokenprobe::domain::sorted::SortedEntries;
 use tokenprobe::domain::uncounted::Damaged;
@@ -118,15 +121,22 @@ pub(super) fn run_outcomes(
     unreadable: Unreadable<'_>,
 ) -> Result<Finished, CliError> {
     let classed = read.classed();
-    let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
+    // Under the unit `work`, the place facts the judgement read once, before
+    // the commits were judged (ADR-114); under the unit `run`, which places no
+    // commit, the ledger's, naming no commit.
+    let read_here: PlaceFacts;
+    let facts: &PlaceFacts = match read.work_facts() {
+        Some(work) => work.placed(),
+        None => {
+            read_here = ledger.place_facts().map_err(CliError::PlaceFacts)?;
+            &read_here
+        }
+    };
     let rules = classed.rules();
     // Under the unit `work`, what came of the piece of work of each call, from
     // the same place facts the lines' `work` is written from (ADR-111).
-    let by_work = match classed.outcomes().unit() {
-        Unit::Work => Some(read.work(&facts, pricing)?),
-        Unit::Run => None,
-    };
-    let entries = SortedEntries::of_outcomes(classed, &facts);
+    let by_work = read.work(pricing)?;
+    let entries = SortedEntries::of_outcomes(classed, facts);
     let count = entries.len();
     let definition = DefinitionHeader::of(classed.outcomes(), github);
     let header = SortedHeader::of_outcomes(

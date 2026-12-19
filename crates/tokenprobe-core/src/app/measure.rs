@@ -8,8 +8,10 @@
 //! store, differing, kinds ──calls(.., &Scope::All)──> every call, damaged files
 //!                              │
 //!                              └──outcomes::judge(every call, scope, definition,
-//!                                   Pricing::NoTable)──> account, and the damaged
-//!                                                        files of the three reads
+//!                                   Pricing::NoTable,
+//!                                   CommitsPlaced::NotPlaced)──> account, and the
+//!                                                        damaged files of the
+//!                                                        three reads
 //! unreadable ──count──> records by session, and with none
 //!                              │
 //! counts.against(session of the scope, damaged files)  ──> what counts against
@@ -29,6 +31,10 @@
 //!   session only; the records of no session that could be told, and the damaged
 //!   files, are told beside it. A measure of the whole ledger is withheld by all
 //!   of them (ADR-84).
+//! - A measure places no commit in a piece of work: nothing about work is read
+//!   (no work mark, placement or record of a tool call) and no repository is
+//!   asked of a commit placed with no link, whatever the definition's unit
+//!   (ADR-114).
 //! - No price table is read: the yield is over the reported cost (ADR-26), and
 //!   a cost computed from a table is not a figure of the measure.
 //! - No decision is made here: the commits are judged by
@@ -43,7 +49,7 @@
 //! measure.
 
 use crate::app::calls::calls;
-use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge};
+use crate::app::outcomes::{CommitsPlaced, OutcomePorts, ReadOutcomesError, judge};
 use crate::app::ports::{Scope, StoreError, UnreadableLog};
 use crate::domain::measure::{MeasureError, MeasureReport};
 use crate::domain::outcome::Definition;
@@ -123,6 +129,7 @@ pub fn measure(
         scope,
         definition,
         &Pricing::NoTable,
+        CommitsPlaced::NotPlaced,
     )?
     .into_parts();
     let counts = ports
@@ -142,7 +149,7 @@ mod tests {
     use super::*;
     use crate::app::fakes::{
         FakeCorrectionStore, FakeDiffering, FakeKinds, FakeSightingStore, FakeStore,
-        FakeUnreadable, FixedClock,
+        FakeUnreadable, FakeWorkStore, FixedClock, NoWorkFacts,
     };
     use crate::app::ports::hook::SightingRecord;
     use crate::app::ports::outcome::RepositoryEvidence;
@@ -165,6 +172,9 @@ mod tests {
     use crate::domain::price::TableDate;
     use crate::domain::reconcile::Ratio;
     use crate::domain::time::Timestamp;
+    use crate::domain::work::{
+        KeptWorkMark, MadeBy, WorkId, WorkMark, WorkMarkKey, WorkSays, WorkScope,
+    };
 
     /// A repository where every commit is present and reachable from main.
     struct OnMain;
@@ -264,6 +274,24 @@ mod tests {
         scope: &Scope,
         clock: &FixedClock,
     ) -> Result<MeasureReport, ReadMeasureError> {
+        read_under(
+            store,
+            unreadable,
+            scope,
+            clock,
+            &definition(),
+            &NoWorkFacts::default(),
+        )
+    }
+
+    fn read_under(
+        store: &FakeStore,
+        unreadable: &FakeUnreadable,
+        scope: &Scope,
+        clock: &FixedClock,
+        definition: &Definition,
+        no_work: &NoWorkFacts,
+    ) -> Result<MeasureReport, ReadMeasureError> {
         let kinds = FakeKinds::new(KindSource::new(
             AdapterId::new("fake-kinds", "1").expect("valid"),
             ProviderVersion::new("fake-provider 1").expect("valid"),
@@ -279,10 +307,65 @@ mod tests {
                 clock,
                 repository: &OnMain,
                 pull_requests: None,
+                work: no_work.ports(),
             },
             unreadable,
         };
-        measure(&ports, scope, &definition()).map(|read| read.into_parts().0)
+        measure(&ports, scope, definition).map(|read| read.into_parts().0)
+    }
+
+    /// The rows of [`definition`], under `unit`.
+    fn definition_of(unit: Unit) -> Definition {
+        let run = definition();
+        Definition::new(
+            run.reference().clone(),
+            unit,
+            EvidencePolicy::RecordsOnly,
+            run.rules().to_vec(),
+            OutcomeState::Pending,
+        )
+        .expect("rows")
+    }
+
+    #[test]
+    fn a_measure_under_the_unit_work_reads_nothing_about_work() {
+        // Two marks of one scope follow the same (no) mark: the chain branches,
+        // so any read of the work facts would fail (ADR-114: a command that
+        // places no commit reads none of them).
+        let scope = WorkScope::Session(SessionId::try_from("s1").expect("valid"));
+        let mark = |byte: u8, work: &str| {
+            KeptWorkMark::new(
+                WorkMarkKey::from_sha256(&[byte; 32]),
+                WorkMark::new(
+                    scope.clone(),
+                    None,
+                    WorkSays::Start {
+                        work: WorkId::try_from(work).expect("valid"),
+                        label: None,
+                    },
+                    Timestamp::from_unix_nanos(1),
+                    MadeBy::Command { made_in: None },
+                ),
+            )
+        };
+        let branched = NoWorkFacts::with_marks(FakeWorkStore::holding_unread(
+            vec![mark(1, "a"), mark(2, "b")],
+            Vec::new(),
+        ));
+        let report = read_under(
+            &store(true, false),
+            &FakeUnreadable::default(),
+            &Scope::All,
+            &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
+            &definition_of(Unit::Work),
+            &branched,
+        )
+        .expect("measured without reading the work marks");
+        assert!(
+            matches!(report.offered(), Offered::Measure(_)),
+            "{:?}",
+            report.offered()
+        );
     }
 
     #[test]

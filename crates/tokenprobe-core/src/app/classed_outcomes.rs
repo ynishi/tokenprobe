@@ -12,6 +12,7 @@
 //!     ├─ traits.agent_name(fact) ─────────────────> the names, by request id
 //!     └─ calls_of(.., &Scope::All) ───────────────> every call, kind sources
 //! sightings, corrections ──outcomes::judge──────────> OutcomeAccount  (range_calls)
+//!                          (unit `work`: + the work facts, read once there; ADR-114)
 //! labels ──read_labels──> Labels
 //!                 ClassedOutcomes::of(account, names, labels, rules, pricing)
 //!                       (classifies the range the account chose, and puts the
@@ -41,13 +42,15 @@
 use crate::app::calls::calls_of;
 use crate::app::classes::{ReadClassesError, observed};
 use crate::app::label::read_labels;
-use crate::app::outcomes::{OutcomePorts, ReadOutcomesError, judge, refuse_session_under_work};
+use crate::app::outcomes::{
+    CommitsPlaced, OutcomePorts, ReadOutcomesError, judge, refuse_session_under_work,
+};
 use crate::app::ports::{KindSource, LabelStore, Scope, TraitReader};
+use crate::app::work::WorkFacts;
 use crate::domain::classed::ClassedOutcomes;
 use crate::domain::classify::ClassRules;
 use crate::domain::link::links::KeptSightings;
 use crate::domain::outcome::Definition;
-use crate::domain::place::PlaceFacts;
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
@@ -82,26 +85,44 @@ pub struct ReadClassedOutcomes {
     /// Every commit sighting of the ledger, read once for the account: what
     /// [`ReadClassedOutcomes::work`] tells `no_link` from `not_observed` by.
     sightings: KeptSightings,
+    /// Under the unit `work`, what the ledger holds about work, read once by
+    /// the judgement before the commits were judged; `None` under the unit
+    /// `run` (ADR-114).
+    work: Option<WorkFacts>,
     kind_sources: Vec<KindSource>,
     damaged: Damaged,
 }
 
 impl ReadClassedOutcomes {
-    /// What came of each piece of work (ADR-111), as
+    /// Under the unit `work`, what the ledger holds about work, as
+    /// [`crate::app::outcomes::ReadOutcomes::work_facts`] gives it; `None`
+    /// under the unit `run`.
+    pub fn work_facts(&self) -> Option<&WorkFacts> {
+        self.work.as_ref()
+    }
+
+    /// What came of each piece of work (ADR-111, ADR-114), as
     /// [`crate::app::outcomes::ReadOutcomes::work`] tells it, from the same
-    /// account the classes were put together with and the same sightings:
-    /// the core's one entrance to [`WorkOutcomes`] (`WorkOutcomes::of`)
-    /// alone works it out.
+    /// account the classes were put together with, the same sightings and the
+    /// place facts the commits were judged with: the core's one entrance to
+    /// [`WorkOutcomes`] (`WorkOutcomes::of`) alone works it out. `None` under
+    /// the unit `run`.
     ///
     /// # Errors
     ///
     /// [`TotalsError`]: the calls of the range cannot be summed.
-    pub fn work<'a>(
-        &'a self,
-        places: &'a PlaceFacts,
-        pricing: &Pricing<'_>,
-    ) -> Result<WorkOutcomes<'a>, TotalsError> {
-        WorkOutcomes::of(self.classed.outcomes(), places, &self.sightings, pricing)
+    pub fn work(&self, pricing: &Pricing<'_>) -> Result<Option<WorkOutcomes<'_>>, TotalsError> {
+        self.work
+            .as_ref()
+            .map(|facts| {
+                WorkOutcomes::of(
+                    self.classed.outcomes(),
+                    facts.placed(),
+                    &self.sightings,
+                    pricing,
+                )
+            })
+            .transpose()
     }
 
     /// The outcomes of the range (each commit linked to a run judged, and the
@@ -149,13 +170,14 @@ pub fn classed_outcomes(
     )
     .map_err(ReadClassesError::from)?
     .into_parts();
-    let (outcomes, sightings, mut damaged) = judge(
+    let (outcomes, sightings, work, mut damaged) = judge(
         outcome_ports,
         every_call,
         damaged,
         scope,
         definition,
         pricing,
+        CommitsPlaced::Placed,
     )?
     .into_judged();
     let (labels, damaged_labels) = read_labels(ports.labels).map_err(ReadClassesError::from)?;
@@ -165,6 +187,7 @@ pub fn classed_outcomes(
     Ok(ReadClassedOutcomes {
         classed,
         sightings,
+        work,
         kind_sources,
         damaged,
     })
@@ -304,6 +327,7 @@ mod tests {
         );
         let traits = FakeTraits::default().naming(named.build(), explore());
         let clock = FixedClock(Ok(Timestamp::from_unix_nanos(42)));
+        let no_work = crate::app::fakes::NoWorkFacts::default();
         let ports = ClassedPorts {
             outcomes: OutcomePorts {
                 store,
@@ -314,6 +338,7 @@ mod tests {
                 clock: &clock,
                 repository: &OnMain,
                 pull_requests: None,
+                work: no_work.ports(),
             },
             traits: &traits,
             labels: &FakeLabelStore::default(),

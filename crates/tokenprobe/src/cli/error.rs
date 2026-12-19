@@ -64,10 +64,13 @@
 //!   (ADR-111). It is found before the ledger is opened, and nothing is
 //!   written.
 //! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
-//! - `Commit`, `Agent`: the hash given to `correct` is not 40 lowercase
-//!   hexadecimal characters, or the id given to `--agent` is not an id the ledger
-//!   accepts. They are found before the ledger is opened. An id given to
-//!   `--session` is `Session`.
+//! - `WorkExportUnjudged`: `work export` under a definition of unit `work`
+//!   was given no facts of work by the judgement. It cannot happen, and is a
+//!   defect of tokenprobe if it does.
+//! - `Commit`, `Agent`: the hash given to `correct` or to
+//!   `work place --commit` is not 40 lowercase hexadecimal characters, or the
+//!   id given to `--agent` is not an id the ledger accepts. They are found
+//!   before the ledger is opened. An id given to `--session` is `Session`.
 //! - `Correct`: the correction is not recorded. The source says why: the ledger
 //!   does not accept it (no sighting claims the commit, nothing knows the run,
 //!   there is no link to remove, another correction was recorded at the same time
@@ -296,10 +299,19 @@ pub(crate) enum CliError {
         "work export cannot be given a definition of unit run: the part of a piece of work is judged only under a definition of unit work; give one of unit work, or leave the definition out"
     )]
     WorkExportUnderRunUnit,
+    /// A judgement under a definition of unit `work` gave `work export` no
+    /// facts of work or no outcomes of work. It cannot happen: a definition of
+    /// unit `run` is refused before the ledger is opened, and the judge reads
+    /// both under the unit `work`. It is a defect of tokenprobe, told as one.
+    #[error(
+        "the judgement under a definition of unit work gave no facts of work; this is a defect of tokenprobe, please report it"
+    )]
+    WorkExportUnjudged,
     /// The repository given to `--github` is not `OWNER/NAME`.
     #[error("the repository given to --github is not valid")]
     GitHubRepository(#[source] RepositoryNameError),
-    /// The commit given to `correct` is not a full hash.
+    /// The commit given to `correct` or to `work place --commit` is not a full
+    /// hash.
     #[error("the commit given is not a full hash")]
     Commit(#[source] ObjectHashError),
     /// The agent id given to `--agent` is not valid.

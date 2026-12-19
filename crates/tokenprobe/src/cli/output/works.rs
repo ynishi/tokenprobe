@@ -6,17 +6,23 @@
 //! WorksHeader  (the version, the form, the rule that located the ledger,
 //!               the definition and its unit, or null, the conventions)  first line
 //! WorkLine     one a piece of work: its label, whether it is open, its marks,
-//!              its statements, the commits placed in it by tie, its part
-//! CommitLine   one a linked commit: its link, its place (CommitPlaceOutput,
-//!              as outcomes writes commits[].work), its makers, whether it
-//!              counts and its state
+//!              its statements, the commits placed in it by tie and by what
+//!              decided (makers, or a placement of each basis), its part
+//! CommitLine   one a commit a counted link places, or one its own work
+//!              placement places with no link (ADR-114): its link or null,
+//!              its place (CommitPlaceOutput, as outcomes writes
+//!              commits[].work: by, over, beside, late), its makers, whether
+//!              it counts and its state
 //! WorksEnd     how many works and commits, the commits by place, the files
 //!              that could not be read: of the calls, of a place, of
 //!              a piece of work                                       last line
 //! ```
 //!
-//! It writes what the core holds and decides nothing: the place of a commit is
-//! [`PlaceFacts::place_of_commit`](tokenprobe::domain::place::PlaceFacts::place_of_commit)'s,
+//! It writes what the core holds and decides nothing: the place of a linked
+//! commit is
+//! [`PlaceFacts::place_of_linked_commit`](tokenprobe::domain::place::PlaceFacts::place_of_linked_commit)'s,
+//! which commits are placed with no link
+//! [`PlacedOnly::of`](tokenprobe::domain::work_outcome::PlacedOnly::of)'s,
 //! its makers [`Makers::of`]'s, the part of a piece of work
 //! [`WorkOutcomes::part_of`](tokenprobe::domain::work_outcome::WorkOutcomes::part_of)'s,
 //! the marks of a piece of work [`WorkMarks::marks_of`]'s, every word
@@ -33,7 +39,8 @@ use tokenprobe::domain::commit::CommitHash;
 use tokenprobe::domain::link::evidence::Strength;
 use tokenprobe::domain::link::links::Makers;
 use tokenprobe::domain::outcome::{OutcomeAccount, OutcomeState};
-use tokenprobe::domain::place::{CommitOutside, CommitPlace, CommitWork};
+use tokenprobe::domain::place::{CommitWork, LinkedDecided, LinkedPlace, OwnPlace};
+use tokenprobe::domain::placement::Basis;
 use tokenprobe::domain::uncounted::DamagedFile;
 use tokenprobe::domain::work::{
     KeptWorkMark, StatementsOf, Tie, WorkId, WorkLabel, WorkMarks, WorkScope, WorkStatements,
@@ -42,7 +49,7 @@ use tokenprobe::domain::work_outcome::WorkPart;
 use tokenprobe::infra::wire_names;
 
 use super::links::PlaceName;
-use super::outcomes::{CommitPlaceOutput, DefinitionOutput};
+use super::outcomes::{CommitPlaceOutput, CommitsOutside, DefinitionOutput};
 use super::work::{LastStatement, ScopeOutput};
 use super::{
     DamagedFilesOutput, END_KIND, EstimatesName, HEADER_KIND, LedgerRule, Moment, Source,
@@ -68,11 +75,11 @@ const NOT_JUDGED: &str = "not_judged";
 const WORK_CONVENTION: &str = "work: the id of a piece of work, the same value as the work of a line of export and of outcomes --sorted, of report --by work and of work status; a piece of work is on one line, whether or not a call or a commit is placed in it";
 
 /// What the header says the two ties are.
-const TIE_CONVENTION: &str = "tie: record when every tool call that made a commit is placed by a record (the stamp of its prompt, or a work placement of basis stated or test), estimate when any is placed by a work placement of basis estimate; link: the strength of the commit's link to its run, record or estimate; the two are never added into one";
+const TIE_CONVENTION: &str = "tie: record when every tool call that made a commit is placed by a record (the stamp of its prompt, or a work placement of basis stated or test), estimate when any is placed by a work placement of basis estimate; when the commit's own work placement decides its place, estimate when that placement's basis is estimate and record otherwise; link: the strength of the commit's link to its run, record or estimate, null for a commit with no link; the two are never added into one";
 
 /// What the header says the part of a piece of work and the state of a commit
 /// are.
-const OUTCOME_CONVENTION: &str = "outcome.part of a piece of work: the state of the counted commits placed in it (yield, loss, pending, unknown), mixed when they are in two or more states, no_link when none is placed and a commit sighting of a tool call placed in it is kept, not_observed when none is placed and no such sighting is kept, and not_judged without a definition; a commit is placed by the tool calls that made it (an entry added in the call's span), and is outside with linked_by_correction, maker_not_in_span, makers_disagree or the reason of the one place its makers reached; stated is what was said of the work (done or dropped), never read into its part";
+const OUTCOME_CONVENTION: &str = "outcome.part of a piece of work: the state of the counted commits placed in it (yield, loss, pending, unknown), mixed when they are in two or more states, no_link when none is placed and a commit sighting of a tool call placed in it is kept, not_observed when none is placed and no such sighting is kept, and not_judged without a definition; a commit is placed by the tool calls that made it (an entry added in the call's span), and is outside with linked_by_correction, maker_not_in_span, makers_disagree or the reason of the one place its makers reached; where its makers put it outside, and for a commit with no link, the last work placement of the commit itself decides (by placement, over the makers' reason): a piece of work, none (placed_none with its basis), or placement_broken (subject commit); where its makers put it in a piece of work it stays there, and beside says whether its own placement agrees, differs or is broken; stated is what was said of the work (done or dropped), never read into its part";
 
 /// The definition the parts were judged under, as the header names it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -200,6 +207,8 @@ pub(crate) struct WorkFacts<'a> {
     pub(crate) statements: &'a WorkStatements,
     /// The commits placed in it, by tie.
     pub(crate) commits: TieCounts,
+    /// The commits placed in it, by what decided their place (ADR-114).
+    pub(crate) commits_by: DecidedCounts,
     /// Its part, when a definition was given.
     pub(crate) part: Option<WorkPart>,
 }
@@ -218,6 +227,9 @@ pub(crate) struct WorkLine {
     /// chain.
     statements: Vec<StatementOutput>,
     commits: TieCounts,
+    /// The same commits by what decided their place: `makers`, and
+    /// `placement` by basis (ADR-114).
+    commits_by: DecidedCounts,
     outcome: PartOutput,
 }
 
@@ -252,6 +264,7 @@ impl WorkLine {
             stated: LastStatement::of(facts.work, facts.statements),
             statements,
             commits: facts.commits,
+            commits_by: facts.commits_by,
             outcome: PartOutput(facts.part),
         }
     }
@@ -267,27 +280,87 @@ struct MadeByOutput {
     evidence: &'static str,
 }
 
+/// What placed a commit (ADR-111, ADR-114): a counted link with its makers,
+/// or its own work placement with no counted link.
+pub(crate) enum CommitOf<'c, 'a> {
+    /// A commit a counted link places.
+    Linked {
+        /// The strength of its link.
+        link: Strength,
+        /// The tool calls that made it.
+        makers: &'c Makers<'a>,
+        /// Its place: its makers', or its own placement's where they give no
+        /// piece of work.
+        place: &'c LinkedPlace<'a>,
+    },
+    /// A commit no counted link places, placed by its own chain.
+    Placed {
+        /// Its place.
+        place: &'c OwnPlace<'a>,
+    },
+}
+
 /// What a line of a commit is made of.
 pub(crate) struct CommitFacts<'c, 'a> {
-    /// The commit as linked.
+    /// The commit.
     pub(crate) commit: &'c CommitHash,
-    /// The strength of its link.
-    pub(crate) link: Strength,
-    /// The tool calls that made it.
-    pub(crate) makers: &'c Makers<'a>,
-    /// Its place.
-    pub(crate) place: &'c CommitPlace<'a>,
+    /// What placed it.
+    pub(crate) of: CommitOf<'c, 'a>,
     /// Whether it counts and its state, when a definition was given.
     pub(crate) judged: Option<(bool, OutcomeState)>,
 }
 
-/// The line of one linked commit.
+impl CommitFacts<'_, '_> {
+    /// Where it stands, as the core worked it out.
+    pub(crate) fn work(&self) -> CommitWork<'_> {
+        match &self.of {
+            CommitOf::Linked { place, .. } => place.work(),
+            CommitOf::Placed { place } => place.work(),
+        }
+    }
+
+    /// What decided its place: its makers, or a work placement of its own
+    /// with its basis. None only when its own chain decided and is broken: it
+    /// is then in no piece of work, and no placement of it holds.
+    pub(crate) fn decided_by(&self) -> Option<DecidedBy> {
+        let own = match &self.of {
+            CommitOf::Linked { place, .. } => match place.decided() {
+                LinkedDecided::Placement { own, .. } => own,
+                LinkedDecided::Makers { .. } | LinkedDecided::MakersOutside(_) => {
+                    return Some(DecidedBy::Makers);
+                }
+            },
+            CommitOf::Placed { place } => *place,
+        };
+        match own {
+            OwnPlace::In { late, .. } | OwnPlace::None(late) => {
+                Some(DecidedBy::Placement(late.placement().basis()))
+            }
+            OwnPlace::Broken(_) => None,
+        }
+    }
+}
+
+/// What decided the place of a commit (ADR-114): the tool calls that made it,
+/// or a work placement of the commit itself, of this basis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecidedBy {
+    /// Its makers.
+    Makers,
+    /// Its own work placement, of this basis.
+    Placement(Basis),
+}
+
+/// The line of one commit: one a counted link places, and one placed by its
+/// own work placement with no counted link (ADR-114).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct CommitLine {
     kind: &'static str,
     commit: String,
-    link: &'static str,
+    /// The strength of its link; `null` for a commit with no counted link.
+    link: Option<&'static str>,
     work: CommitPlaceOutput,
+    /// The tool calls that made it; empty for a commit with no counted link.
     made_by: Vec<MadeByOutput>,
     counted: Option<bool>,
     state: &'static str,
@@ -295,8 +368,21 @@ pub(crate) struct CommitLine {
 
 impl CommitLine {
     pub(crate) fn of(facts: &CommitFacts<'_, '_>) -> Self {
-        let made_by = match facts.makers {
-            Makers::Calls { run, makers } => {
+        let (link, makers, work) = match &facts.of {
+            CommitOf::Linked {
+                link,
+                makers,
+                place,
+            } => (
+                Some(wire_names::strength(*link)),
+                Some(*makers),
+                CommitPlaceOutput::of_linked(place),
+            ),
+            CommitOf::Placed { place } => (None, None, CommitPlaceOutput::of_placed(place)),
+        };
+        let made_by = match makers {
+            None => Vec::new(),
+            Some(Makers::Calls { run, makers }) => {
                 // The run of the link, as a hook names it.
                 let seen = run.seen();
                 makers
@@ -310,13 +396,13 @@ impl CommitLine {
                     })
                     .collect()
             }
-            Makers::NotInSpan | Makers::Correction => Vec::new(),
+            Some(Makers::NotInSpan | Makers::Correction) => Vec::new(),
         };
         Self {
             kind: COMMIT_KIND,
             commit: facts.commit.as_str().to_owned(),
-            link: wire_names::strength(facts.link),
-            work: CommitPlaceOutput::of(facts.place.work()),
+            link,
+            work,
             made_by,
             counted: facts.judged.map(|(counted, _)| counted),
             state: match facts.judged {
@@ -327,37 +413,70 @@ impl CommitLine {
     }
 }
 
-/// The commits by their place: in a piece of work by tie, and outside by
-/// reason, as the commit lines write them.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// The commits by their place: in a piece of work by tie, and in none as
+/// [`CommitsOutside`] counts them (`outside` by the makers' reason, `placed`
+/// by what a commit's own placement says), as the commit lines write them.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct CommitsByPlace {
     groups: TieCounts,
-    outside: BTreeMap<CommitOutside, u64>,
+    #[serde(flatten)]
+    outside: CommitsOutside,
 }
 
 impl CommitsByPlace {
     /// Counts one more commit at `work`.
-    pub(crate) fn add(&mut self, work: &CommitWork<'_>) {
-        match *work {
+    pub(crate) fn add(&mut self, work: CommitWork<'_>) {
+        match work {
             CommitWork::In { tie, .. } => self.groups.add(tie),
-            CommitWork::Outside(reason) => {
-                let number = self.outside.entry(reason).or_insert(0);
-                *number = number.saturating_add(1);
-            }
+            CommitWork::Outside(reason) => self.outside.add(reason),
         }
     }
 }
 
-impl Serialize for CommitsByPlace {
+/// The commits placed in a piece of work, by what decided their place
+/// (ADR-114): their makers, or a work placement of each basis, every basis
+/// present, 0 included.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DecidedCounts {
+    makers: u64,
+    placement: Vec<(Basis, u64)>,
+}
+
+impl Default for DecidedCounts {
+    fn default() -> Self {
+        Self {
+            makers: 0,
+            placement: Basis::ALL.into_iter().map(|basis| (basis, 0)).collect(),
+        }
+    }
+}
+
+impl DecidedCounts {
+    /// Counts one more commit, placed by what `by` names.
+    pub(crate) fn add(&mut self, by: DecidedBy) {
+        let number = match by {
+            DecidedBy::Makers => &mut self.makers,
+            DecidedBy::Placement(basis) => {
+                match self.placement.iter_mut().find(|(each, _)| *each == basis) {
+                    Some((_, number)) => number,
+                    None => return,
+                }
+            }
+        };
+        *number = number.saturating_add(1);
+    }
+}
+
+impl Serialize for DecidedCounts {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("groups", &self.groups)?;
-        let outside: BTreeMap<&str, u64> = self
-            .outside
+        map.serialize_entry(wire_names::DECIDED_BY_MAKERS, &self.makers)?;
+        let placement: BTreeMap<&str, u64> = self
+            .placement
             .iter()
-            .map(|(reason, number)| (wire_names::commit_outside(*reason), *number))
+            .map(|(basis, number)| (wire_names::placement_basis(*basis), *number))
             .collect();
-        map.serialize_entry("outside", &outside)?;
+        map.serialize_entry(wire_names::DECIDED_BY_PLACEMENT, &placement)?;
         map.end()
     }
 }
@@ -412,6 +531,8 @@ impl WorksEnd {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use tokenprobe::domain::place::{CallOutside, CommitOutside, CommitReason};
+    use tokenprobe::domain::placement::PathSubject;
 
     use super::*;
 
@@ -449,21 +570,83 @@ mod tests {
     fn the_commits_by_place_are_counted_by_tie_and_by_reason() {
         let mut by_place = CommitsByPlace::default();
         let work = WorkId::try_from("issue-12").expect("valid");
-        by_place.add(&CommitWork::In {
+        by_place.add(CommitWork::In {
             work: &work,
             tie: Tie::Record,
         });
-        by_place.add(&CommitWork::In {
+        by_place.add(CommitWork::In {
             work: &work,
             tie: Tie::Estimate,
         });
-        by_place.add(&CommitWork::Outside(CommitOutside::MakerNotInSpan));
-        by_place.add(&CommitWork::Outside(CommitOutside::MakerNotInSpan));
+        let makers = || CommitReason::Makers(CommitOutside::MakerNotInSpan);
+        by_place.add(CommitWork::Outside(makers()));
+        by_place.add(CommitWork::Outside(makers()));
+        // The makers' own `placed_none` and `placement_broken` are reasons of
+        // the makers (ADR-111), counted under `outside` by their word.
+        by_place.add(CommitWork::Outside(CommitReason::Makers(
+            CommitOutside::Maker(CallOutside::PlacedNone(Basis::Estimate)),
+        )));
+        by_place.add(CommitWork::Outside(CommitReason::Makers(
+            CommitOutside::Maker(CallOutside::PlacementBroken(PathSubject::Prompt)),
+        )));
+        // A commit's own placement is counted apart, under `placed`: never
+        // in one count with a reason of its makers (ADR-114), and its
+        // `placed_none` by basis (ADR-110).
+        by_place.add(CommitWork::Outside(CommitReason::PlacedNone(Basis::Stated)));
+        by_place.add(CommitWork::Outside(CommitReason::PlacedNone(Basis::Stated)));
+        by_place.add(CommitWork::Outside(CommitReason::PlacedNone(Basis::Test)));
+        by_place.add(CommitWork::Outside(CommitReason::PlacementBroken));
         assert_eq!(
             serde_json::to_value(&by_place).expect("json"),
             json!({
                 "groups": { "record": 1, "estimate": 1 },
-                "outside": { "maker_not_in_span": 2 }
+                "outside": {
+                    "maker_not_in_span": 2,
+                    "placed_none": 1,
+                    "placement_broken": 1
+                },
+                "placed": {
+                    "placed_none": { "estimate": 0, "stated": 2, "test": 1 },
+                    "placement_broken": 1
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn no_commit_outside_writes_every_member_at_zero() {
+        assert_eq!(
+            serde_json::to_value(CommitsByPlace::default()).expect("json"),
+            json!({
+                "groups": { "record": 0, "estimate": 0 },
+                "outside": {},
+                "placed": {
+                    "placed_none": { "estimate": 0, "stated": 0, "test": 0 },
+                    "placement_broken": 0
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn the_commits_of_a_work_are_counted_by_what_decided_every_basis_written() {
+        let mut by = DecidedCounts::default();
+        assert_eq!(
+            serde_json::to_value(&by).expect("json"),
+            json!({
+                "makers": 0,
+                "placement": { "estimate": 0, "stated": 0, "test": 0 }
+            })
+        );
+        by.add(DecidedBy::Makers);
+        by.add(DecidedBy::Makers);
+        by.add(DecidedBy::Placement(Basis::Estimate));
+        by.add(DecidedBy::Placement(Basis::Stated));
+        assert_eq!(
+            serde_json::to_value(&by).expect("json"),
+            json!({
+                "makers": 2,
+                "placement": { "estimate": 1, "stated": 1, "test": 0 }
             })
         );
     }

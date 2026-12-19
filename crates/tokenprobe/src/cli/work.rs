@@ -24,12 +24,21 @@
 //!        [--github OWNER/NAME]  (ADR-111)
 //!   the definition read before the ledger is opened, one of unit run refused
 //!     (WorkExportUnderRunUnit, nothing written); the ledger opened to read
-//!   Ledger::work_facts, Ledger::work_statements      read once
-//!   with a definition:    Ledger::outcomes(all) ─> ReadOutcomes::work
+//!   Ledger::work_statements                          read once
+//!   with a definition:    Ledger::outcomes(all)      the judge reads the work
+//!                           facts once, before the commits are judged (ADR-114)
+//!                           ─> ReadOutcomes::work_facts, ReadOutcomes::work
 //!                           ─> WorkOutcomes (each commit's makers, place,
-//!                              whether it counts, state; each work's part)
+//!                              whether it counts, state; each work's part;
+//!                              the commits placed with no link among them)
 //!   without one:          Ledger::links(all, records only)
-//!                           ─> CommitPlaces::of (each linked commit placed)
+//!                           ─> Ledger::work_facts_naming(the links' commits)
+//!                           ─> CommitPlaces::of (each linked commit placed,
+//!                              and each commit placed with no link)
+//! place --writer NAME [--batch ID] [--repository DIR]
+//!       (--session ID (--prompt ID | --call ID) | --commit HASH) ... | --stdin
+//!   a commit: only its form here; the repository (the current directory by
+//!   default) is asked of it when it is received (ADR-114)
 //!   WorkPlaces::of(the calls)   the pieces of work a call is placed in
 //!   ─> WorksHeader, WorkLine a work, CommitLine a commit, WorksEnd ─> out
 //! ```
@@ -66,6 +75,7 @@ use tokenprobe::app::ports::hook::WorkingDir;
 use tokenprobe::app::ports::outcome::PullRequestEvidence;
 use tokenprobe::app::work::{PlaceAsked, ScopeAsked, WorkFacts};
 use tokenprobe::domain::call::Calls;
+use tokenprobe::domain::commit::{CommitHash, ObjectHash, ObjectHashError};
 use tokenprobe::domain::ids::{BatchId, IdError, SessionId, WriterName};
 use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::outcome::Unit;
@@ -79,7 +89,7 @@ use tokenprobe::domain::uncounted::DamagedFile;
 use tokenprobe::domain::work::{
     WorkAsked, WorkGroup, WorkId, WorkLabel, WorkPlaces, WorkStated, WorkStatements,
 };
-use tokenprobe::domain::work_outcome::{CommitPlaces, WorkOutcomes};
+use tokenprobe::domain::work_outcome::{CommitPlaces, JudgedCommit, PlacedCommit, WorkOutcomes};
 use tokenprobe::infra::git::GitEvidence;
 use tokenprobe::infra::github::{GhCli, GitHubEvidence, GitHubRepository};
 use tokenprobe::infra::ledger::Ledger;
@@ -90,7 +100,7 @@ use super::export::{damaged_notice, place_damaged_notice, write_line};
 use super::files::{self, DefinitionAsked, Wanted};
 use super::location::{Environment, Location, Source};
 use super::output::{
-    CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkDeclareOutput,
+    CommitFacts, CommitLine, CommitOf, CommitsByPlace, DecidedCounts, TieCounts, WorkDeclareOutput,
     WorkFacts as OutputWorkFacts, WorkLine, WorkOutput, WorkPlaceOutput, WorkSayOutput,
     WorkStatusOutput, WorksDefinition, WorksEnd, WorksHeader, place_lines_text,
 };
@@ -108,7 +118,7 @@ pub(super) enum Asked {
     /// Keep this statement of this work.
     Say(WorkId, WorkStated),
     /// Receive this one placement.
-    Place(PlaceAsked),
+    Place(PlaceRequest),
     /// Receive the placements of standard input, sent by this writer in this
     /// batch.
     PlaceStdin {
@@ -116,6 +126,9 @@ pub(super) enum Asked {
         writer: WriterName,
         /// The batch, when one is named.
         batch: Option<BatchId>,
+        /// `--repository`, the current directory by default: the repository
+        /// a commit is asked of when it is received (ADR-114).
+        repository: PathBuf,
     },
     /// Write the document `tokenprobe.works`. The definition is read by
     /// [`export`], before the ledger is opened.
@@ -129,6 +142,16 @@ pub(super) enum Asked {
         /// `--github`.
         github: Option<String>,
     },
+}
+
+/// The one placement of `work place`, with the repository a commit is asked
+/// of when it is received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlaceRequest {
+    /// The placement.
+    pub(super) asked: PlaceAsked,
+    /// `--repository`, the current directory by default (ADR-114).
+    pub(super) repository: PathBuf,
 }
 
 /// What `work export` was asked.
@@ -148,9 +171,12 @@ pub(crate) enum LineProblem {
     /// A value is not an id.
     #[error("its {0} is not valid")]
     Word(&'static str, #[source] IdError),
-    /// It names neither a prompt nor a call, or both.
-    #[error("it names neither a prompt nor a call, or both")]
+    /// It names none of a prompt, a call and a commit, or more than one.
+    #[error("it names none of a prompt, a call and a commit, or more than one")]
     Subject,
+    /// Its commit is not a full hash.
+    #[error("its commit is not a full hash")]
+    Commit(#[source] ObjectHashError),
     /// Its `says` is not `{"work":ID}`, `"none"` or `"withdraw"`.
     #[error("its says is not {{\"work\":ID}}, \"none\" or \"withdraw\"")]
     Says,
@@ -165,6 +191,8 @@ pub(crate) enum LineProblem {
 struct LineDto {
     prompt: Option<PromptDto>,
     call: Option<CallDto>,
+    /// A commit, by its full hash (ADR-114).
+    commit: Option<String>,
     says: SaysDto,
     basis: String,
     method: Option<String>,
@@ -214,6 +242,13 @@ where
     id_of(text).map_err(|source| CliError::PlaceWord { what, source })
 }
 
+/// The commit a full hash names. Only its form is checked here: whether the
+/// repository has it is asked when the placement is received (ADR-114), and
+/// one it does not have is refused there.
+fn commit_of(text: &str) -> Result<CommitHash, ObjectHashError> {
+    ObjectHash::try_from(text).map(CommitHash::from_object)
+}
+
 /// The basis a word of the format names.
 fn basis_named(word: &str) -> Option<Basis> {
     Basis::ALL
@@ -224,15 +259,18 @@ fn basis_named(word: &str) -> Option<Basis> {
 /// The placement one line of standard input asks for.
 fn line_of(text: &str) -> Result<PlacementAsked, LineProblem> {
     let line: LineDto = serde_json::from_str(text).map_err(LineProblem::Json)?;
-    let subject = match (&line.prompt, &line.call) {
-        (Some(prompt), None) => SubjectAsked::Prompt(PromptRef::new(
+    let subject = match (&line.prompt, &line.call, &line.commit) {
+        (Some(prompt), None, None) => SubjectAsked::Prompt(PromptRef::new(
             id_of(&prompt.session).map_err(|source| LineProblem::Word("session", source))?,
             id_of(&prompt.prompt).map_err(|source| LineProblem::Word("prompt", source))?,
         )),
-        (None, Some(call)) => SubjectAsked::Call {
+        (None, Some(call), None) => SubjectAsked::Call {
             session: id_of(&call.session).map_err(|source| LineProblem::Word("session", source))?,
             request: id_of(&call.request).map_err(|source| LineProblem::Word("request", source))?,
         },
+        (None, None, Some(commit)) => {
+            SubjectAsked::Commit(commit_of(commit).map_err(LineProblem::Commit)?)
+        }
         _ => return Err(LineProblem::Subject),
     };
     let says = match &line.says {
@@ -293,25 +331,39 @@ fn place_of(place: &PlaceArgs, environment: &Environment) -> Result<Asked, CliEr
         .as_deref()
         .map(|text| option_id("--batch", text))
         .transpose()?;
+    let repository = place
+        .repository
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("."));
     if place.stdin {
-        return Ok(Asked::PlaceStdin { writer, batch });
+        return Ok(Asked::PlaceStdin {
+            writer,
+            batch,
+            repository,
+        });
     }
-    let session: SessionId = option_id(
-        "--session",
-        place
-            .session
-            .as_deref()
-            .ok_or(CliError::PlaceNeeds("--session"))?,
-    )?;
-    let subject = match (&place.prompt, &place.call) {
-        (Some(prompt), None) => {
-            SubjectAsked::Prompt(PromptRef::new(session, option_id("--prompt", prompt)?))
+    let session = || -> Result<SessionId, CliError> {
+        option_id(
+            "--session",
+            place
+                .session
+                .as_deref()
+                .ok_or(CliError::PlaceNeeds("--session"))?,
+        )
+    };
+    let subject = match (&place.prompt, &place.call, &place.commit) {
+        (Some(prompt), None, None) => {
+            SubjectAsked::Prompt(PromptRef::new(session()?, option_id("--prompt", prompt)?))
         }
-        (None, Some(call)) => SubjectAsked::Call {
-            session,
+        (None, Some(call), None) => SubjectAsked::Call {
+            session: session()?,
             request: option_id("--call", call)?,
         },
-        _ => return Err(CliError::PlaceNeeds("one of --prompt and --call")),
+        // A commit is of no session (ADR-114).
+        (None, None, Some(commit)) => {
+            SubjectAsked::Commit(commit_of(commit).map_err(CliError::Commit)?)
+        }
+        _ => return Err(CliError::PlaceNeeds("one of --prompt, --call and --commit")),
     };
     let says = match (&place.work, place.none, place.withdraw) {
         (Some(work), false, false) => PlacementSays::Work(option_id("--work", work)?),
@@ -324,25 +376,29 @@ fn place_of(place: &PlaceArgs, environment: &Environment) -> Result<Asked, CliEr
         BasisArg::Stated => Basis::Stated,
         BasisArg::Test => Basis::Test,
     };
-    Ok(Asked::Place(PlaceAsked {
-        lines: vec![PlacementAsked {
-            subject,
-            says,
-            basis,
-            method: place
-                .method
-                .as_deref()
-                .map(|text| option_id("--method", text))
-                .transpose()?,
-            key: place
-                .key
-                .as_deref()
-                .map(|text| option_id("--key", text))
-                .transpose()?,
-        }],
-        writer,
-        batch,
-        made_in: session_of(environment),
+    let line = PlacementAsked {
+        subject,
+        says,
+        basis,
+        method: place
+            .method
+            .as_deref()
+            .map(|text| option_id("--method", text))
+            .transpose()?,
+        key: place
+            .key
+            .as_deref()
+            .map(|text| option_id("--key", text))
+            .transpose()?,
+    };
+    Ok(Asked::Place(PlaceRequest {
+        repository,
+        asked: PlaceAsked {
+            lines: vec![line],
+            writer,
+            batch,
+            made_in: session_of(environment),
+        },
     }))
 }
 
@@ -397,10 +453,13 @@ pub(super) fn place(
     json: bool,
     ledger: &Ledger,
     location: Location,
-    asked: PlaceAsked,
+    request: PlaceRequest,
 ) -> Result<Finished, CliError> {
+    let PlaceRequest { asked, repository } = request;
+    // Asked only when a line names a commit (ADR-114).
+    let repository = GitEvidence::new(&repository);
     let mut outcome = ledger
-        .work_place(asked.clone())
+        .work_place(asked.clone(), &repository)
         .map_err(CliError::WorkPlace)?;
     if let Some(stop) = outcome.stopped_by.take() {
         return Err(CliError::PlaceStopped(stop));
@@ -420,9 +479,15 @@ pub(super) fn place(
 /// line each, what every line came to. The code is 0 only when every line was
 /// kept or already kept; what stopped the writing, if anything did, is a
 /// notice.
-pub(super) fn place_lines(ledger: &Ledger, asked: PlaceAsked) -> Result<Finished, CliError> {
+pub(super) fn place_lines(
+    ledger: &Ledger,
+    asked: PlaceAsked,
+    repository: &Path,
+) -> Result<Finished, CliError> {
+    // Asked only when a line names a commit (ADR-114).
+    let repository = GitEvidence::new(repository);
     let outcome = ledger
-        .work_place(asked.clone())
+        .work_place(asked.clone(), &repository)
         .map_err(CliError::WorkPlace)?;
     let text = place_lines_text(&asked, &outcome).map_err(CliError::Json)?;
     Ok(Finished {
@@ -566,26 +631,10 @@ pub(super) fn export(
         .transpose()
         .map_err(CliError::GitHubRepository)?;
     let (location, ledger) = open_existing(args, environment, platform)?;
-    let facts = ledger.work_facts().map_err(CliError::WorkFacts)?;
     let (statements, damaged_statements) =
         ledger.work_statements().map_err(CliError::WorkStatements)?;
-    let declared = DeclaredWork::of(facts.marks(), facts.declarations());
+    let statement_damaged: Vec<&DamagedFile> = damaged_statements.files().iter().collect();
     let pricing = Pricing::NoTable;
-    // The files a place is decided from, and the files a piece of work is
-    // read from: those first, then the mark, declaration and statement files,
-    // as `report --by work` names them (ADR-110). A declaration or a
-    // statement decides no place.
-    let place_damaged: Vec<&DamagedFile> = facts.placed().damaged().files().iter().collect();
-    let work_damaged: Vec<&DamagedFile> =
-        facts.damaged().chain(damaged_statements.files()).collect();
-    let document = Document {
-        from: location.from,
-        facts: &facts,
-        declared: &declared,
-        statements: &statements,
-        place_damaged: &place_damaged,
-        work_damaged: &work_damaged,
-    };
     match definition {
         Some(definition) => {
             let repository = GitEvidence::new(asked.repository.unwrap_or(Path::new(".")));
@@ -593,6 +642,10 @@ pub(super) fn export(
             let pull_requests = hosting
                 .as_ref()
                 .map(|reader| reader as &dyn PullRequestEvidence);
+            // The judge reads what the ledger holds about work once, before
+            // the commits are judged, its placement files named by the commits
+            // of the sightings and the corrections (ADR-114); nothing is read
+            // again here.
             let read = ledger
                 .outcomes(
                     &Scope::All,
@@ -602,18 +655,22 @@ pub(super) fn export(
                     pull_requests,
                 )
                 .map_err(CliError::Outcomes)?;
-            let outcomes = read.work(facts.placed(), &pricing)?;
-            let commits: Vec<CommitFacts<'_, '_>> = outcomes
-                .commits()
-                .map(|judged| CommitFacts {
-                    commit: judged.placed().commit(),
-                    link: judged.placed().link(),
-                    makers: judged.makers(),
-                    place: judged.place(),
-                    judged: Some((judged.counted(), judged.unit().verdict().state())),
-                })
-                .collect();
-            document.write(
+            // A definition of unit `run` was refused above, so the judge read
+            // the facts of work and what came of each piece of work.
+            let Some(facts) = read.work_facts() else {
+                return Err(CliError::WorkExportUnjudged);
+            };
+            let Some(outcomes) = read.work(&pricing)? else {
+                return Err(CliError::WorkExportUnjudged);
+            };
+            let commits: Vec<CommitFacts<'_, '_>> = outcomes.commits().map(judged_facts).collect();
+            Document {
+                from: location.from,
+                facts,
+                statements: &statements,
+                statement_damaged: &statement_damaged,
+            }
+            .write(
                 out,
                 Some(WorksDefinition::of(read.account())),
                 read.account().range_calls(),
@@ -626,21 +683,24 @@ pub(super) fn export(
             let read = ledger
                 .links(&Scope::All, EvidencePolicy::RecordsOnly, &pricing)
                 .map_err(CliError::Links)?;
+            // The placement files named by the commits the links were read
+            // from, as where commits are judged (ADR-114).
+            let facts = ledger
+                .work_facts_naming(read.known_commits())
+                .map_err(CliError::WorkFacts)?;
             let account = read.account();
             // Each commit the links settle as linked, placed by the one
-            // entrance of the core from a link to a place; written as it is.
+            // entrance of the core from a link to a place, and each commit
+            // placed with no link; written as it is.
             let placed = CommitPlaces::of(account, facts.placed());
-            let commits: Vec<CommitFacts<'_, '_>> = placed
-                .iter()
-                .map(|placed| CommitFacts {
-                    commit: placed.commit(),
-                    link: placed.link(),
-                    makers: placed.makers(),
-                    place: placed.place(),
-                    judged: None,
-                })
-                .collect();
-            document.write(
+            let commits: Vec<CommitFacts<'_, '_>> = placed.iter().map(placed_facts).collect();
+            Document {
+                from: location.from,
+                facts: &facts,
+                statements: &statements,
+                statement_damaged: &statement_damaged,
+            }
+            .write(
                 out,
                 None,
                 account.range_calls(),
@@ -652,19 +712,64 @@ pub(super) fn export(
     }
 }
 
+/// The facts of the line of a judged commit.
+fn judged_facts<'c, 'a>(judged: &'c JudgedCommit<'a>) -> CommitFacts<'c, 'a> {
+    match judged {
+        JudgedCommit::Linked {
+            unit,
+            link,
+            makers,
+            place,
+        } => CommitFacts {
+            commit: unit.commit(),
+            of: CommitOf::Linked {
+                link: *link,
+                makers,
+                place,
+            },
+            judged: Some((judged.counted(), unit.verdict().state())),
+        },
+        JudgedCommit::Placed { commit, place } => CommitFacts {
+            commit: commit.commit(),
+            of: CommitOf::Placed { place },
+            judged: Some((judged.counted(), commit.verdict().state())),
+        },
+    }
+}
+
+/// The facts of the line of a commit placed with no definition.
+fn placed_facts<'c, 'a>(placed: &'c PlacedCommit<'a>) -> CommitFacts<'c, 'a> {
+    match placed {
+        PlacedCommit::Linked {
+            commit,
+            link,
+            makers,
+            place,
+        } => CommitFacts {
+            commit,
+            of: CommitOf::Linked {
+                link: *link,
+                makers,
+                place,
+            },
+            judged: None,
+        },
+        PlacedCommit::Placed { commit, place } => CommitFacts {
+            commit,
+            of: CommitOf::Placed { place },
+            judged: None,
+        },
+    }
+}
+
 /// What every line of `tokenprobe.works` is read from, whatever the
 /// definition.
 struct Document<'d> {
     from: Source,
     facts: &'d WorkFacts,
-    declared: &'d DeclaredWork<'d>,
     statements: &'d WorkStatements,
-    /// The files a place is decided from that could not be read.
-    place_damaged: &'d [&'d DamagedFile],
-    /// The files a piece of work is read from that could not be read: those
-    /// of `place_damaged` first, then the mark, declaration and statement
-    /// files.
-    work_damaged: &'d [&'d DamagedFile],
+    /// The statement files that could not be read.
+    statement_damaged: &'d [&'d DamagedFile],
 }
 
 impl Document<'_> {
@@ -683,32 +788,52 @@ impl Document<'_> {
         damaged: &[DamagedFile],
     ) -> Result<Finished, CliError> {
         let marks = self.facts.marks();
-        let places = WorkPlaces::of(calls, self.facts.placed(), self.declared, marks);
-        let mut ids: BTreeSet<&WorkId> = self.declared.declared_work();
+        let declared = DeclaredWork::of(marks, self.facts.declarations());
+        // The files a place is decided from, and the files a piece of work is
+        // read from: those first, then the mark, declaration and statement
+        // files, as `report --by work` names them (ADR-110). A declaration or
+        // a statement decides no place.
+        let place_damaged: Vec<&DamagedFile> =
+            self.facts.placed().damaged().files().iter().collect();
+        let work_damaged: Vec<&DamagedFile> = self
+            .facts
+            .damaged()
+            .chain(self.statement_damaged.iter().copied())
+            .collect();
+        let places = WorkPlaces::of(calls, self.facts.placed(), &declared, marks);
+        let mut ids: BTreeSet<&WorkId> = declared.declared_work();
         ids.extend(places.groups().map(WorkGroup::work));
-        let mut by_work: BTreeMap<&WorkId, TieCounts> = BTreeMap::new();
+        let mut by_work: BTreeMap<&WorkId, (TieCounts, DecidedCounts)> = BTreeMap::new();
         let mut by_place = CommitsByPlace::default();
         for commit in commits {
-            let work = commit.place.work();
+            let work = commit.work();
             by_place.add(work);
-            if let CommitWork::In { work, tie } = *work {
+            if let CommitWork::In { work, tie } = work {
                 ids.insert(work);
-                by_work.entry(work).or_default().add(tie);
+                let (ties, by) = by_work.entry(work).or_default();
+                ties.add(tie);
+                // A commit in a piece of work has a decision: a broken chain
+                // of its own puts it in none.
+                if let Some(decided) = commit.decided_by() {
+                    by.add(decided);
+                }
             }
         }
         let open: BTreeSet<&WorkId> = marks.open_now().into_iter().map(|(_, work)| work).collect();
         write_line(out, &WorksHeader::new(self.from, definition))?;
         let works = ids.len();
         for work in ids {
+            let (commits, commits_by) = by_work.remove(work).unwrap_or_default();
             write_line(
                 out,
                 &WorkLine::of(OutputWorkFacts {
                     work,
-                    label: self.declared.label_of(work),
+                    label: declared.label_of(work),
                     open: open.contains(work),
                     marks,
                     statements: self.statements,
-                    commits: by_work.remove(work).unwrap_or_default(),
+                    commits,
+                    commits_by,
                     part: outcomes.map(|outcomes| outcomes.part_of(work)),
                 }),
             )?;
@@ -726,8 +851,8 @@ impl Document<'_> {
                 count(commits.len()),
                 by_place,
                 damaged,
-                self.place_damaged.iter().copied(),
-                self.work_damaged.iter().copied(),
+                place_damaged.iter().copied(),
+                work_damaged.iter().copied(),
             ),
         )?;
         out.flush().map_err(CliError::Write)?;
@@ -737,13 +862,11 @@ impl Document<'_> {
             .extend(damaged_notice(count(damaged.len())));
         finished
             .notices
-            .extend(place_damaged_notice(count(self.place_damaged.len())));
+            .extend(place_damaged_notice(count(place_damaged.len())));
         // The files of `work_damaged_files` that are not among those of
         // `place_damaged_files`, told once each.
         finished.notices.extend(work_damaged_notice(count(
-            self.work_damaged
-                .len()
-                .saturating_sub(self.place_damaged.len()),
+            work_damaged.len().saturating_sub(place_damaged.len()),
         )));
         Ok(finished)
     }
@@ -931,6 +1054,31 @@ mod tests {
         assert!(matches!(
             asked_of(&status, &environment),
             Ok(Asked::Status(ScopeAsked::WorktreeOf(_)))
+        ));
+    }
+
+    #[test]
+    fn a_line_names_a_commit_by_its_full_hash_and_one_subject_only() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let line = line_of(&format!(
+            r#"{{"commit":"{hash}","says":{{"work":"w"}},"basis":"stated"}}"#
+        ))
+        .expect("a placement");
+        assert!(
+            matches!(&line.subject, SubjectAsked::Commit(commit) if commit.as_str() == hash),
+            "{line:?}"
+        );
+        // Only its form is checked here: the repository is asked when the
+        // placement is received (ADR-114).
+        assert!(matches!(
+            line_of(r#"{"commit":"0123abc","says":"none","basis":"stated"}"#),
+            Err(LineProblem::Commit(ObjectHashError::WrongLength))
+        ));
+        assert!(matches!(
+            line_of(&format!(
+                r#"{{"commit":"{hash}","call":{{"session":"s","request":"r"}},"says":"none","basis":"stated"}}"#
+            )),
+            Err(LineProblem::Subject)
         ));
     }
 }

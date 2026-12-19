@@ -14,7 +14,8 @@ use tokenprobe::app::work::{Marked, MarkedByTool, PlaceAsked, PlaceOutcome, Said
 use tokenprobe::domain::observation::SeenPlace;
 use tokenprobe::domain::place::{NamedBy, NamedWork, RunStop};
 use tokenprobe::domain::placement::{
-    Basis, DeclaredWork, LineResult, PlacementSays, SubjectAsked, SubjectKind, WorkDeclaration,
+    Basis, DeclaredWork, LineResult, PathSubject, PlacementRefused, PlacementSays, SubjectAsked,
+    SubjectKind, WorkDeclaration,
 };
 use tokenprobe::domain::prompt::PromptRef;
 use tokenprobe::domain::totals::{CallSplit, ScopeView, TotalsError};
@@ -438,10 +439,13 @@ pub(crate) struct WorkPlaceOutput {
     ledger: Location,
     /// `kept` or `already`.
     result: &'static str,
-    /// `prompt` or `call`.
+    /// `prompt`, `call` or `commit`.
     subject: &'static str,
-    session: String,
-    /// The prompt id of a prompt, the request id of a call.
+    /// The session of a prompt or a call; null for a commit, which is of no
+    /// session.
+    session: Option<String>,
+    /// The prompt id of a prompt, the request id of a call, the full hash of
+    /// a commit.
     id: String,
     /// `work`, `none` or `withdraw`.
     says: &'static str,
@@ -461,15 +465,19 @@ impl WorkPlaceOutput {
         let (subject, session, id) = match line.map(|line| &line.subject) {
             Some(SubjectAsked::Prompt(prompt)) => (
                 SubjectKind::Prompt,
-                prompt.session().as_str().to_owned(),
+                Some(prompt.session().as_str().to_owned()),
                 prompt.prompt().as_str().to_owned(),
             ),
             Some(SubjectAsked::Call { session, request }) => (
                 SubjectKind::Call,
-                session.as_str().to_owned(),
+                Some(session.as_str().to_owned()),
                 request.as_str().to_owned(),
             ),
-            None => (SubjectKind::Prompt, String::new(), String::new()),
+            // A commit is of no session: its id is its full hash.
+            Some(SubjectAsked::Commit(commit)) => {
+                (SubjectKind::Commit, None, commit.as_str().to_owned())
+            }
+            None => (SubjectKind::Prompt, Some(String::new()), String::new()),
         };
         Self {
             v: VERSION,
@@ -497,10 +505,10 @@ impl WorkPlaceOutput {
 
     /// The output as plain text, without a final line break.
     pub(crate) fn text(&self) -> String {
-        let what = format!(
-            "the {} {} of the session {}",
-            self.subject, self.id, self.session
-        );
+        let what = match &self.session {
+            Some(session) => format!("the {} {} of the session {session}", self.subject, self.id),
+            None => format!("the {} {}", self.subject, self.id),
+        };
         let said = match (&self.work, self.says) {
             (Some(work), _) => format!("{what} is placed in the work {work}"),
             (None, "withdraw") => format!("{what} is back at its place without placements"),
@@ -535,12 +543,15 @@ struct PlaceHead<'a> {
 
 /// The line of the output of `work place --stdin` for one input line.
 #[derive(Serialize)]
-struct PlaceLine {
+struct PlaceLine<'a> {
     /// The line of standard input, counted from 1.
     line: usize,
     result: &'static str,
     /// Why it is refused; null for the others.
     reason: Option<&'static str>,
+    /// What git answered, for `repository_unreadable`: the one reason whose
+    /// word does not say it whole. Null for the others.
+    detail: Option<&'a str>,
 }
 
 /// The last line of the output of `work place --stdin`: how many lines came to
@@ -594,6 +605,12 @@ pub(crate) fn place_lines_text(
             result: wire_names::line_result(result),
             reason: match result {
                 LineResult::Refused(refused) => Some(wire_names::placement_refused(refused)),
+                _ => None,
+            },
+            detail: match result {
+                LineResult::Refused(PlacementRefused::RepositoryUnreadable { reason, .. }) => {
+                    Some(reason.as_str())
+                }
                 _ => None,
             },
         })?);
@@ -948,14 +965,15 @@ impl WordCounts {
         )
     }
 
-    /// Every kind of [`SubjectKind::ALL`] with its count in `counts`.
-    fn of_kinds(counts: &std::collections::BTreeMap<SubjectKind, u64>) -> Self {
+    /// Every kind of [`PathSubject::ALL`] with its count in `counts`: a call's
+    /// path names no commit, so `commit` is no key (ADR-114).
+    fn of_kinds(counts: &std::collections::BTreeMap<PathSubject, u64>) -> Self {
         Self(
-            SubjectKind::ALL
+            PathSubject::ALL
                 .into_iter()
                 .map(|kind| {
                     (
-                        wire_names::placement_subject(kind),
+                        wire_names::placement_subject(kind.kind()),
                         counts.get(&kind).copied().unwrap_or(0),
                     )
                 })

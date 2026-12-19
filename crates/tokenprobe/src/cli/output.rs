@@ -193,8 +193,8 @@ pub(crate) use work::{
     place_lines_text, tool_mark_text, tool_say_text, tool_status_text,
 };
 pub(crate) use works::{
-    CommitFacts, CommitLine, CommitsByPlace, TieCounts, WorkFacts, WorkLine, WorksDefinition,
-    WorksEnd, WorksHeader,
+    CommitFacts, CommitLine, CommitOf, CommitsByPlace, DecidedCounts, TieCounts, WorkFacts,
+    WorkLine, WorksDefinition, WorksEnd, WorksHeader,
 };
 
 /// The version of every document that has not a version of its own: `classes`

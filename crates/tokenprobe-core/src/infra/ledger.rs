@@ -106,11 +106,11 @@ use crate::app::ports::{
 };
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
-    DeclareError, DeclarePorts, Marked, MarkedByTool, PlaceAsked, PlaceError, PlaceOutcome,
-    PlacePorts, ReadMarksError, ReadWorkError, SaidByTool, SayError, SayPorts, ScopeAsked,
-    ToolMarkPorts, ToolSayPorts, ToolScope, WorkError, WorkFacts, WorkPorts, declare, mark,
-    mark_by_tool, place, read_declarations, read_marks, read_place_facts, read_statements,
-    read_work_facts, say, say_by_tool, scope_of,
+    DeclareError, DeclarePorts, KnownCommits, Marked, MarkedByTool, PlaceAsked, PlaceError,
+    PlaceOutcome, PlacePorts, ReadMarksError, ReadWorkError, SaidByTool, SayError, SayPorts,
+    ScopeAsked, ToolMarkPorts, ToolSayPorts, ToolScope, WorkError, WorkFactPorts, WorkFacts,
+    WorkPorts, declare, mark, mark_by_tool, place, read_declarations, read_marks, read_place_facts,
+    read_statements, say, say_by_tool, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
@@ -399,6 +399,7 @@ impl Ledger {
             clock: &self.clock,
             repository,
             pull_requests,
+            work: self.work_fact_ports(),
         };
         outcomes(&ports, scope, definition, pricing)
     }
@@ -426,6 +427,7 @@ impl Ledger {
                 clock: &self.clock,
                 repository,
                 pull_requests,
+                work: self.work_fact_ports(),
             },
             traits: &self.traits,
             labels: &self.files,
@@ -454,6 +456,7 @@ impl Ledger {
                 clock: &self.clock,
                 repository,
                 pull_requests,
+                work: self.work_fact_ports(),
             },
             unreadable: &self.files,
         };
@@ -600,7 +603,14 @@ impl Ledger {
     /// a route reaches through the records of runs included) and the
     /// placements of the whole ledger, and written in order. A batch with a
     /// line refused writes nothing; the outcome says what each line came to.
-    pub fn work_place(&self, asked: PlaceAsked) -> Result<PlaceOutcome, PlaceError> {
+    /// A line that names a commit is checked against `repository`, the one the
+    /// evidence is read from, when it is received (ADR-114); a send of prompts
+    /// and calls alone never asks it.
+    pub fn work_place(
+        &self,
+        asked: PlaceAsked,
+        repository: &dyn RepositoryEvidence,
+    ) -> Result<PlaceOutcome, PlaceError> {
         let calls = self.calls(&Scope::All).map_err(PlaceError::Calls)?;
         place(
             asked,
@@ -611,6 +621,7 @@ impl Ledger {
                 submissions: &self.files,
                 records: &self.files,
                 instructions: &self.files,
+                repository,
                 clock: &self.clock,
                 adapter: &self.work_adapter,
             },
@@ -704,10 +715,14 @@ impl Ledger {
     /// caller places, so that a placement file that cannot be read breaks the
     /// chain of the call or the prompt it is filed under for every command
     /// alike, a prompt reached only through a route included
-    /// ([`read_place_facts`]). A ledger of format 1 holds none of them: every
-    /// call of a main run with a prompt id is then outside any work, its
-    /// submission not seen, and every call of a subagent's run is outside, its
-    /// run's start not seen.
+    /// ([`read_place_facts`]). It places no commit, so it names no commit
+    /// ([`KnownCommits::none`], ADR-114): a commit's placement file that
+    /// cannot be read breaks nothing here, and is counted in the damaged
+    /// files of the place as on every path, so the count is the same for every
+    /// command. A ledger of format 1 holds none of them: every call of a main
+    /// run with a prompt id is then outside any work, its submission not seen,
+    /// and every call of a subagent's run is outside, its run's start not
+    /// seen.
     pub fn place_facts(&self) -> Result<PlaceFacts, ReadError> {
         let calls = self.calls(&Scope::All)?;
         Ok(read_place_facts(
@@ -718,24 +733,37 @@ impl Ledger {
             &self.files,
             &self.files,
             &self.files,
+            &KnownCommits::none(),
         )?)
     }
 
     /// What the ledger holds about work, read once: [`Ledger::place_facts`],
     /// the work marks of every session and the work declarations, with the
-    /// files that could not be read (ADR-85). A ledger of format 1 holds none
-    /// of them.
+    /// files that could not be read (ADR-85). It names no commit, as
+    /// [`Ledger::place_facts`]. A ledger of format 1 holds none of them.
     pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
+        self.work_facts_naming(&KnownCommits::none())
+    }
+
+    /// What the ledger holds about work, as [`Ledger::work_facts`], a
+    /// placement file named by `commits` too: what a path that places commits
+    /// with no definition reads, `commits` being those of the links it read
+    /// ([`ReadLinks::known_commits`], ADR-114).
+    pub fn work_facts_naming(&self, commits: &KnownCommits) -> Result<WorkFacts, ReadWorkError> {
         let calls = self.calls(&Scope::All).map_err(ReadWorkError::Calls)?;
-        read_work_facts(
-            &calls,
-            &self.files,
-            &self.files,
-            &self.files,
-            &self.files,
-            &self.files,
-            &self.files,
-        )
+        self.work_fact_ports().read(&calls, commits)
+    }
+
+    /// The stores what the ledger holds about work is read from.
+    fn work_fact_ports(&self) -> WorkFactPorts<'_> {
+        WorkFactPorts {
+            submissions: &self.files,
+            work: &self.files,
+            records: &self.files,
+            starts: &self.files,
+            instructions: &self.files,
+            placements: &self.files,
+        }
     }
 
     /// The calls of `scope` classified under `rules`, priced as `pricing` says,

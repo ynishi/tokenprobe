@@ -10,6 +10,33 @@ and this project adheres to
 
 ### Added
 
+- A commit can be put in a piece of work afterwards (ADR-114). `work place`
+  takes a commit by its full hash (`{"commit":"<hash>"}` on a line, or
+  `--commit HASH`), only when the repository the evidence is read from
+  (`--repository`, the current directory by default) has it when the
+  placement is received; otherwise the line is refused as
+  `commit_not_in_repository`, or as `repository_unreadable` with git's
+  reason. The rest of a placement (its basis and method, writer, key, batch,
+  chain and withdraw) is that of a prompt's or a call's. A commit its makers
+  put in a piece of work stays there; when its makers put it outside, for any
+  reason, or when no counted link places it, the last placement of the commit
+  decides, read under the definition's switch of estimates. Under a
+  definition of unit `work`, a commit placed with no link is judged by the
+  rows and counts in the part of its piece of work, apart from the counts of
+  the linked commits. A commit's line in `tokenprobe.works` and `outcomes`
+  writes `by` (`makers` or `placement`), `over` (the makers' reason a
+  placement decided over), `beside` (`agrees`, `differs` or `broken`, for a
+  placement beside a piece of work its makers gave) and the placement it
+  writes under `late`; `link` and `run` are null for a commit with no link.
+  `commits_by_place` counts the commits a commit's own placement put in no
+  work under `placed` (`placed_none` by basis, `placement_broken`), apart
+  from those its makers put there under `outside`; `outcomes` gives the
+  states of the commits placed with no link as `placed_states`. A line of
+  `work place --stdin` refused as `repository_unreadable` carries git's
+  reason in `detail`; the output of one commit placement has `session`
+  null. No figure of a call moves: `report --by work`, the unit `run`, `links` and
+  `export` read no commit placement.
+
 - An agent marks work inside the prompt it is working in (ADR-112).
   `tokenprobe mcp` is a server of the Model Context Protocol over standard
   input and output with the tools `work_start`, `work_continue`, `work_stop`,

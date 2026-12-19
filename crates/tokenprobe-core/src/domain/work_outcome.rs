@@ -8,15 +8,25 @@
 //!                                  the one entrance from a link to a place:
 //!     Makers::of(made link)                          which claims made it, with
 //!                                                    the run of that link
-//!     PlaceFacts::place_of_commit(makers, estimates) where it stands; with
-//!                                  estimates excluded, an estimate's placement
-//!                                  is passed over (CallPlace::work_under)
+//!     PlaceFacts::place_of_linked_commit(commit, makers, estimates)
+//!                                  where it stands: its makers' place, or,
+//!                                  when they put it outside, its own placement;
+//!                                  with estimates excluded, an estimate's
+//!                                  placement is passed over (CallPlace::work_under)
+//! PlacedOnly::of(places, linked, estimates)   the one entrance for a commit no
+//!                                  counted link places: each commit a placement
+//!                                  names, not linked, whose own chain holds
+//!                                  something under the switch (ADR-114)
 //! CommitPlaces::of(link account, places)  each linked commit, PlacedCommit::of,
-//!                                  when no definition judges (every placement read)
+//!                                  then each of PlacedOnly, when no definition
+//!                                  judges (every placement read)
 //!
 //! WorkOutcomes::of(account, places, sightings, pricing)   (the core's own)
 //!   for each judged commit of the account (JudgedUnit):
-//!     PlacedCommit::of(.., the definition's estimates)
+//!     the same entrance as PlacedCommit::of (.., the definition's estimates)
+//!                                       -> JudgedCommit::Linked
+//!   for each commit the account judged with no link (judge_placed, PlacedOnly)
+//!                                       -> JudgedCommit::Placed
 //!     counted = In { .. }: the switch made the link and read the place
 //!   for each piece of work:
 //!     commits placed in one state       -> State(s)
@@ -36,13 +46,16 @@
 //!
 //! Invariants:
 //!
-//! - No new decision of place: a commit is placed by
-//!   [`PlaceFacts::place_of_commit`], which asks
-//!   [`PlaceFacts::place_of_tool_call`] of each maker, and a call by
-//!   [`PlaceFacts::place_of`]. The tool calls that made a commit are
-//!   [`Makers::of`]'s alone, with the run of the commit's own link, and a
-//!   link becomes a placed commit through [`PlacedCommit::of`] alone, for a
-//!   judged commit and a commit only linked alike.
+//! - No new decision of place from a call: a linked commit is placed by
+//!   [`PlaceFacts::place_of_linked_commit`], which asks
+//!   [`PlaceFacts::place_of_tool_call`] of each maker and reads the commit's
+//!   own placements only where its makers give no piece of work, and a call by
+//!   [`PlaceFacts::place_of`], which reads no commit's chain. The tool calls
+//!   that made a commit are [`Makers::of`]'s alone, with the run of the
+//!   commit's own link, and a link becomes a placed commit through one
+//!   function, for a judged commit and a commit only linked alike. Which
+//!   commits are placed with no counted link is [`PlacedOnly::of`] alone
+//!   (ADR-114).
 //! - A definition that excludes estimates is not decided by an estimate
 //!   (REQ-11): the place of a commit's makers, of a commit sighting and of
 //!   each call of the range is read under its switch
@@ -96,8 +109,8 @@ use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::{EvidencePolicy, KeptSightings, Makers};
 use crate::domain::link::sighting::SightingName;
 use crate::domain::link_account::LinkAccount;
-use crate::domain::outcome::{JudgedUnit, OutcomeAccount, OutcomeState};
-use crate::domain::place::{CallOutside, CommitPlace, CommitWork, PlaceFacts};
+use crate::domain::outcome::{JudgedPlaced, JudgedUnit, OutcomeAccount, OutcomeState, Verdict};
+use crate::domain::place::{CallOutside, CommitWork, LinkedPlace, OwnPlace, PlaceFacts};
 use crate::domain::price::Pricing;
 use crate::domain::totals::{CallSplit, Totals, TotalsError};
 use crate::domain::work::{CallWork, Tie, TieSlot, WorkId};
@@ -172,35 +185,96 @@ impl ByWorkSlot {
     }
 }
 
-/// A linked commit, the tool calls that made it, and its place on the axis of
-/// work: what a judged commit and a commit only linked are both placed by.
-///
-/// It is made by [`PlacedCommit::of`] alone.
+/// The commits no counted link places that a work placement names and whose
+/// own chain holds something under the switch: the one entrance that says
+/// which commits are placed with no link (ADR-114). A judgement and a read
+/// with no definition both take them from here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlacedCommit<'a> {
-    commit: &'a CommitHash,
-    link: Strength,
-    makers: Makers<'a>,
-    place: CommitPlace<'a>,
+pub struct PlacedOnly<'a>(Vec<(&'a CommitHash, OwnPlace<'a>)>);
+
+impl<'a> PlacedOnly<'a> {
+    /// Each commit a work placement of `places` names that is not in
+    /// `linked` (the commits the caller's account settles as linked), with
+    /// its own place under `estimates` (`PlaceFacts::own_place`); a commit
+    /// whose chain holds nothing under the switch (no placement that acts, or
+    /// a withdraw last) is not among them.
+    pub fn of(
+        places: &'a PlaceFacts,
+        linked: &BTreeSet<&CommitHash>,
+        estimates: EvidencePolicy,
+    ) -> Self {
+        Self(
+            places
+                .placed_commits()
+                .filter(|commit| !linked.contains(*commit))
+                .filter_map(|commit| {
+                    places
+                        .own_place(commit, estimates)
+                        .map(|place| (commit, place))
+                })
+                .collect(),
+        )
+    }
+
+    /// The commits, in the order of the commits.
+    pub fn commits(&self) -> impl Iterator<Item = &'a CommitHash> + '_ {
+        self.0.iter().map(|(commit, _)| *commit)
+    }
+
+    /// Each commit with its own place, in the order of the commits.
+    pub fn iter(&self) -> impl Iterator<Item = (&'a CommitHash, OwnPlace<'a>)> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The own place of `commit`, when it is one of them.
+    fn place_of(&self, commit: &CommitHash) -> Option<OwnPlace<'a>> {
+        self.0
+            .iter()
+            .find(|(placed, _)| *placed == commit)
+            .map(|(_, place)| *place)
+    }
+}
+
+/// A commit and its place on the axis of work: what a judged commit and a
+/// commit only linked or only placed are both placed by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacedCommit<'a> {
+    /// A commit a counted link places.
+    Linked {
+        /// The commit.
+        commit: &'a CommitHash,
+        /// The strength of its link.
+        link: Strength,
+        /// The tool calls that made it ([`Makers::of`]).
+        makers: Makers<'a>,
+        /// Its place ([`PlaceFacts::place_of_linked_commit`]).
+        place: LinkedPlace<'a>,
+    },
+    /// A commit no counted link places, by its own chain ([`PlacedOnly`]).
+    Placed {
+        /// The commit.
+        commit: &'a CommitHash,
+        /// Its own place.
+        place: OwnPlace<'a>,
+    },
 }
 
 impl<'a> PlacedCommit<'a> {
     /// `commit`, linked as `made` says, placed by `places`: its makers are
     /// [`Makers::of`] the link, with the link's own run, and its place
-    /// [`PlaceFacts::place_of_commit`] of those makers, read under
-    /// `estimates`. The one entrance from a link to the place of its commit
-    /// (ADR-111).
+    /// [`PlaceFacts::place_of_linked_commit`], read under `estimates`. The
+    /// one entrance from a link to the place of its commit (ADR-111,
+    /// ADR-114).
     pub fn of(
         commit: &'a CommitHash,
         made: &MadeLink<'a>,
         places: &'a PlaceFacts,
         estimates: EvidencePolicy,
     ) -> Self {
-        let makers = Makers::of(made);
-        let place = places.place_of_commit(&makers, estimates);
-        Self {
+        let (link, makers, place) = linked_place(commit, made, places, estimates);
+        PlacedCommit::Linked {
             commit,
-            link: made.strength(),
+            link,
             makers,
             place,
         }
@@ -208,87 +282,129 @@ impl<'a> PlacedCommit<'a> {
 
     /// The commit.
     pub fn commit(&self) -> &'a CommitHash {
-        self.commit
+        match self {
+            PlacedCommit::Linked { commit, .. } | PlacedCommit::Placed { commit, .. } => commit,
+        }
     }
 
-    /// The strength of its link.
-    pub fn link(&self) -> Strength {
-        self.link
-    }
-
-    /// The tool calls that made it ([`Makers::of`]).
-    pub fn makers(&self) -> &Makers<'a> {
-        &self.makers
-    }
-
-    /// Its place ([`PlaceFacts::place_of_commit`]).
-    pub fn place(&self) -> &CommitPlace<'a> {
-        &self.place
+    /// Where it stands.
+    pub fn work(&self) -> CommitWork<'a> {
+        match self {
+            PlacedCommit::Linked { place, .. } => place.work(),
+            PlacedCommit::Placed { place, .. } => place.work(),
+        }
     }
 }
 
+/// The one way from a link to the place of its commit, for
+/// [`PlacedCommit::of`] and a judged commit alike: its strength, its makers
+/// ([`Makers::of`] the link, with the link's own run) and its place
+/// ([`PlaceFacts::place_of_linked_commit`]) under `estimates`.
+fn linked_place<'a>(
+    commit: &'a CommitHash,
+    made: &MadeLink<'a>,
+    places: &'a PlaceFacts,
+    estimates: EvidencePolicy,
+) -> (Strength, Makers<'a>, LinkedPlace<'a>) {
+    let makers = Makers::of(made);
+    let place = places.place_of_linked_commit(commit, &makers, estimates);
+    (made.strength(), makers, place)
+}
+
 /// Each commit a link account settles as linked, placed by
-/// [`PlacedCommit::of`], in the order of the account's commits: what is
-/// placed when no definition judges the commits.
+/// [`PlacedCommit::of`], in the order of the account's commits, then each
+/// commit of [`PlacedOnly`]: what is placed when no definition judges the
+/// commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitPlaces<'a>(Vec<PlacedCommit<'a>>);
 
 impl<'a> CommitPlaces<'a> {
-    /// The commits `account` settles as linked, each placed by `places`; a
-    /// commit settled as not linked is not among them. No definition judges
-    /// them, so no switch passes a placement over: every placement that
-    /// holds is read ([`EvidencePolicy::WithEstimates`]), and the tie says
-    /// which are an estimate's.
+    /// The commits `account` settles as linked, each placed by `places`, and
+    /// the commits a placement places with no counted link; a commit settled
+    /// as not linked and placed by nothing is not among them. No definition
+    /// judges them, so no switch passes a placement over: every placement
+    /// that holds is read ([`EvidencePolicy::WithEstimates`]), and the tie
+    /// says which are an estimate's.
     pub fn of(account: &'a LinkAccount, places: &'a PlaceFacts) -> Self {
-        Self(
-            account
-                .commits()
-                .filter_map(|judged| match judged.settled().settles() {
-                    Settles::Linked(made) => Some(PlacedCommit::of(
+        let mut linked = BTreeSet::new();
+        let mut placed: Vec<PlacedCommit<'a>> = account
+            .commits()
+            .filter_map(|judged| match judged.settled().settles() {
+                Settles::Linked(made) => {
+                    linked.insert(judged.commit());
+                    Some(PlacedCommit::of(
                         judged.commit(),
                         &made,
                         places,
                         EvidencePolicy::WithEstimates,
-                    )),
-                    Settles::Unlinked(_) => None,
-                })
-                .collect(),
-        )
+                    ))
+                }
+                Settles::Unlinked(_) => None,
+            })
+            .collect();
+        let only = PlacedOnly::of(places, &linked, EvidencePolicy::WithEstimates);
+        placed.extend(
+            only.iter()
+                .map(|(commit, place)| PlacedCommit::Placed { commit, place }),
+        );
+        Self(placed)
     }
 
-    /// Each placed commit, in the order of the account's commits.
+    /// Each placed commit: the linked in the order of the account's commits,
+    /// then those placed with no link, in the order of the commits.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &PlacedCommit<'a>> {
         self.0.iter()
     }
 }
 
-/// One judged commit, with the tool calls that made it and its place on the
-/// axis of work, which says whether it counts.
+/// A judged commit and where it stands: the two kinds hold their own fields,
+/// so a linked commit cannot hold a place only a placement gives (ADR-114).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JudgedCommit<'a> {
-    unit: &'a JudgedUnit,
-    placed: PlacedCommit<'a>,
+pub enum JudgedCommit<'a> {
+    /// A commit a counted link places.
+    Linked {
+        /// The commit as the account judged it: its link and its state.
+        unit: &'a JudgedUnit,
+        /// The strength of its link.
+        link: Strength,
+        /// The tool calls that made it ([`Makers::of`]).
+        makers: Makers<'a>,
+        /// Its place ([`PlaceFacts::place_of_linked_commit`]).
+        place: LinkedPlace<'a>,
+    },
+    /// A commit no counted link places, placed by its own chain.
+    Placed {
+        /// The commit as the account judged it
+        /// ([`OutcomeAccount::judge_placed`]).
+        commit: &'a JudgedPlaced,
+        /// Its own place.
+        place: OwnPlace<'a>,
+    },
 }
 
 impl<'a> JudgedCommit<'a> {
-    /// The commit as the account judged it: its link and its state.
-    pub fn unit(&self) -> &'a JudgedUnit {
-        self.unit
+    /// The commit.
+    pub fn commit(&self) -> &'a CommitHash {
+        match self {
+            JudgedCommit::Linked { unit, .. } => unit.commit(),
+            JudgedCommit::Placed { commit, .. } => commit.commit(),
+        }
     }
 
-    /// The commit placed ([`PlacedCommit::of`]).
-    pub fn placed(&self) -> &PlacedCommit<'a> {
-        &self.placed
+    /// Its state and what it rests on.
+    pub fn verdict(&self) -> &'a Verdict {
+        match self {
+            JudgedCommit::Linked { unit, .. } => unit.verdict(),
+            JudgedCommit::Placed { commit, .. } => commit.verdict(),
+        }
     }
 
-    /// The tool calls that made it ([`Makers::of`]).
-    pub fn makers(&self) -> &Makers<'a> {
-        self.placed.makers()
-    }
-
-    /// Its place ([`PlaceFacts::place_of_commit`]).
-    pub fn place(&self) -> &CommitPlace<'a> {
-        self.placed.place()
+    /// Where it stands.
+    pub fn work(&self) -> CommitWork<'a> {
+        match self {
+            JudgedCommit::Linked { place, .. } => place.work(),
+            JudgedCommit::Placed { place, .. } => place.work(),
+        }
     }
 
     /// Whether it counts in the part of its piece of work: whether its place
@@ -296,7 +412,7 @@ impl<'a> JudgedCommit<'a> {
     /// and its place were read under the definition's switch, so what the
     /// switch leaves out is in no place to count.
     pub fn counted(&self) -> bool {
-        matches!(self.place().work(), CommitWork::In { .. })
+        matches!(self.work(), CommitWork::In { .. })
     }
 }
 
@@ -371,13 +487,33 @@ impl<'a> WorkOutcomes<'a> {
     ) -> Result<Self, TotalsError> {
         let policy = account.estimates();
         let mut commits = Vec::new();
-        let mut gathered: BTreeMap<&'a WorkId, Gathered> = BTreeMap::new();
         for unit in account.units() {
-            let placed = PlacedCommit::of(unit.commit(), &unit.made(), places, policy);
+            let (link, makers, place) = linked_place(unit.commit(), &unit.made(), places, policy);
+            commits.push(JudgedCommit::Linked {
+                unit,
+                link,
+                makers,
+                place,
+            });
+        }
+        // The commits placed with no link, judged by `judge_placed` from the
+        // same entrance (PlacedOnly); each holds its own place under the
+        // switch.
+        let only = PlacedOnly::of(places, &account.linked(), policy);
+        for judged in account.placed_units() {
+            if let Some(place) = only.place_of(judged.commit()) {
+                commits.push(JudgedCommit::Placed {
+                    commit: judged,
+                    place,
+                });
+            }
+        }
+        let mut gathered: BTreeMap<&'a WorkId, Gathered> = BTreeMap::new();
+        for judged in &commits {
             // The link was made and the place read under the switch: a commit
             // placed in a piece of work counts (see the invariants).
-            if let CommitWork::In { work, .. } = *placed.place().work() {
-                let state = unit.verdict().state();
+            if let CommitWork::In { work, .. } = judged.work() {
+                let state = judged.verdict().state();
                 gathered
                     .entry(work)
                     .and_modify(|held| held.mixed |= held.first != state)
@@ -386,7 +522,6 @@ impl<'a> WorkOutcomes<'a> {
                         mixed: false,
                     });
             }
-            commits.push(JudgedCommit { unit, placed });
         }
         let works: BTreeMap<&'a WorkId, JudgedWork<'a>> = gathered
             .into_iter()
@@ -477,8 +612,8 @@ impl<'a> WorkOutcomes<'a> {
     ) -> impl Iterator<Item = &'s JudgedCommit<'a>> + 's {
         self.commits
             .iter()
-            .filter(move |judged| match judged.place().work() {
-                CommitWork::In { work: placed, .. } => *placed == work,
+            .filter(move |judged| match judged.work() {
+                CommitWork::In { work: placed, .. } => *placed == *work,
                 CommitWork::Outside(_) => false,
             })
     }
@@ -642,7 +777,7 @@ mod tests {
         Answer, Condition, Definition, DefinitionDigest, DefinitionId, DefinitionRef,
         DefinitionVersion, Presence, RefName, RefTarget, Rule, Unit,
     };
-    use crate::domain::place::CommitOutside;
+    use crate::domain::place::{Beside, CommitOutside, CommitReason, LinkedDecided};
     use crate::domain::placement::{
         Basis as PlacementBasis, Grounds, KeptPlacement, Placement, PlacementContent, PlacementKey,
         PlacementSays, PlacementSubject, Placements,
@@ -680,6 +815,8 @@ mod tests {
         uses: Vec<TranscriptToolUse>,
         starts: Vec<((SessionId, AgentId), StartedBy)>,
         placements: Vec<KeptPlacement>,
+        /// Subjects under whose name a file could not be read.
+        unread: BTreeSet<PlacementSubject>,
     }
 
     impl Facts {
@@ -746,14 +883,35 @@ mod tests {
         /// A placement of `basis` says `says` of prompt `prompt_text`, after
         /// the last one of that prompt; an estimate names a method, the
         /// others none.
-        fn placed(mut self, prompt_text: &str, says: PlacementSays, basis: PlacementBasis) -> Self {
+        fn placed(self, prompt_text: &str, says: PlacementSays, basis: PlacementBasis) -> Self {
+            let subject =
+                PlacementSubject::Prompt(PromptRef::new(session("s1"), prompt(prompt_text)));
+            self.placed_subject(subject, says, basis)
+        }
+
+        /// A placement of `basis` says `says` of commit `byte` (ADR-114),
+        /// after the last one of that commit.
+        fn commit_placed(self, byte: u8, says: PlacementSays, basis: PlacementBasis) -> Self {
+            self.placed_subject(PlacementSubject::Commit(commit(byte)), says, basis)
+        }
+
+        /// A file under the name of commit `byte` could not be read.
+        fn commit_unread(mut self, byte: u8) -> Self {
+            self.unread.insert(PlacementSubject::Commit(commit(byte)));
+            self
+        }
+
+        fn placed_subject(
+            mut self,
+            subject: PlacementSubject,
+            says: PlacementSays,
+            basis: PlacementBasis,
+        ) -> Self {
             let number = u8::try_from(self.placements.len() + 1).expect("few placements");
             let method = match basis {
                 PlacementBasis::Estimate => Some(MethodId::try_from("window/1").expect("valid")),
                 PlacementBasis::Stated | PlacementBasis::Test => None,
             };
-            let subject =
-                PlacementSubject::Prompt(PromptRef::new(session("s1"), prompt(prompt_text)));
             let after = self
                 .placements
                 .iter()
@@ -805,7 +963,7 @@ mod tests {
                 ),
                 RunStarts::new(Kept::new(self.starts, Vec::<(SessionId, AgentId)>::new())),
                 CallInstructions::default(),
-                Placements::new(self.placements, BTreeSet::new()),
+                Placements::new(self.placements, self.unread),
                 crate::domain::place::ToolMarks::default(),
                 Damaged::default(),
             )
@@ -908,19 +1066,80 @@ mod tests {
     fn judged<'o, 'a>(outcomes: &'o WorkOutcomes<'a>, byte: u8) -> &'o JudgedCommit<'a> {
         outcomes
             .commits()
-            .find(|judged| judged.unit().commit() == &commit(byte))
+            .find(|judged| judged.commit() == &commit(byte))
             .expect("the commit is judged")
     }
 
     /// The ids of the tool calls that made `judged`, in the order of the
     /// sightings.
     fn made_by(judged: &JudgedCommit<'_>) -> Vec<String> {
-        judged
-            .place()
+        linked(judged)
             .makers()
             .iter()
             .map(|maker| maker.maker().key().call().as_str().to_owned())
             .collect()
+    }
+
+    /// The account's unit of a linked commit.
+    fn unit<'a>(judged: &JudgedCommit<'a>) -> &'a JudgedUnit {
+        match judged {
+            JudgedCommit::Linked { unit, .. } => unit,
+            JudgedCommit::Placed { .. } => panic!("a linked commit"),
+        }
+    }
+
+    /// The tool calls that made a linked commit.
+    fn makers_of<'o, 'a>(judged: &'o JudgedCommit<'a>) -> &'o Makers<'a> {
+        match judged {
+            JudgedCommit::Linked { makers, .. } => makers,
+            JudgedCommit::Placed { .. } => panic!("a linked commit"),
+        }
+    }
+
+    /// The place of a linked commit.
+    fn linked<'o, 'a>(judged: &'o JudgedCommit<'a>) -> &'o LinkedPlace<'a> {
+        match judged {
+            JudgedCommit::Linked { place, .. } => place,
+            JudgedCommit::Placed { .. } => panic!("a linked commit"),
+        }
+    }
+
+    /// A commit its makers put outside for `reason`, with no placement of its
+    /// own that holds.
+    fn outside_by_makers(reason: CommitOutside) -> CommitWork<'static> {
+        CommitWork::Outside(CommitReason::Makers(reason))
+    }
+
+    /// The outcomes under a definition of unit `work` with `estimates`, the
+    /// commits placed with no link judged as the use case judges them
+    /// (`PlacedOnly::of`, then `judge_placed`); every commit a yield.
+    fn outcomes_with_placed<'a>(
+        account: &'a mut OutcomeAccount,
+        places: &'a PlaceFacts,
+        sightings: &KeptSightings,
+        estimates: EvidencePolicy,
+    ) -> WorkOutcomes<'a> {
+        let only = PlacedOnly::of(places, &account.linked(), estimates);
+        account.judge_placed(
+            &only,
+            sightings,
+            &definition(Unit::Work, estimates),
+            |_| Presence::Present,
+            |_, _| Answer::Holds(Strength::Record),
+        );
+        WorkOutcomes::of(account, places, sightings, &Pricing::NoTable).expect("fits")
+    }
+
+    /// The judged commit `byte`, when it is among the commits.
+    fn find<'o, 'a>(outcomes: &'o WorkOutcomes<'a>, byte: u8) -> Option<&'o JudgedCommit<'a>> {
+        outcomes
+            .commits()
+            .find(|judged| judged.commit() == &commit(byte))
+    }
+
+    /// What decided the place of linked commit `byte`.
+    fn decided<'a>(outcomes: &WorkOutcomes<'a>, byte: u8) -> LinkedDecided<'a> {
+        *linked(judged(outcomes, byte)).decided()
     }
 
     /// A call of `id`, made in the main run of s1, whose output printed commit
@@ -977,7 +1196,7 @@ mod tests {
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let three = judged(&outcomes, 3);
         assert_eq!(
-            *three.place().work(),
+            three.work(),
             CommitWork::In {
                 work: &work("A"),
                 tie: Tie::Record
@@ -985,7 +1204,7 @@ mod tests {
         );
         assert_eq!(made_by(three), ["t1"]);
         assert!(three.counted());
-        assert_eq!(three.unit().link(), Strength::Record);
+        assert_eq!(unit(three).link(), Strength::Record);
         assert_eq!(
             outcomes.part_of(&work("A")),
             WorkPart::State(OutcomeState::Yield)
@@ -1014,9 +1233,9 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let three = judged(&outcomes, 3);
-        assert_eq!(three.unit().link(), Strength::Estimate);
+        assert_eq!(unit(three).link(), Strength::Estimate);
         assert_eq!(
-            *three.place().work(),
+            three.work(),
             CommitWork::In {
                 work: &work("A"),
                 tie: Tie::Record
@@ -1039,12 +1258,12 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let three = judged(&outcomes, 3);
-        assert_eq!(three.makers(), &Makers::NotInSpan);
+        assert_eq!(makers_of(three), &Makers::NotInSpan);
         assert_eq!(
-            *three.place().work(),
-            CommitWork::Outside(CommitOutside::MakerNotInSpan)
+            three.work(),
+            outside_by_makers(CommitOutside::MakerNotInSpan)
         );
-        assert!(three.place().makers().is_empty());
+        assert!(linked(three).makers().is_empty());
         assert!(!three.counted());
         assert_eq!(outcomes.part_of(&work("B")), WorkPart::NoLink);
     }
@@ -1063,8 +1282,8 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 3).place().work(),
-            CommitWork::Outside(CommitOutside::MakerNotInSpan)
+            judged(&outcomes, 3).work(),
+            outside_by_makers(CommitOutside::MakerNotInSpan)
         );
         assert_eq!(outcomes.part_of(&work("A")), WorkPart::NotObserved);
     }
@@ -1095,10 +1314,10 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let four = judged(&outcomes, 4);
-        assert_eq!(four.makers(), &Makers::Correction);
+        assert_eq!(makers_of(four), &Makers::Correction);
         assert_eq!(
-            *four.place().work(),
-            CommitWork::Outside(CommitOutside::LinkedByCorrection)
+            four.work(),
+            outside_by_makers(CommitOutside::LinkedByCorrection)
         );
         // t1's sighting is placed in A, and the commit is not.
         assert_eq!(outcomes.part_of(&work("A")), WorkPart::NoLink);
@@ -1119,8 +1338,8 @@ mod tests {
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let three = judged(&outcomes, 3);
         assert_eq!(
-            *three.place().work(),
-            CommitWork::Outside(CommitOutside::MakersDisagree)
+            three.work(),
+            outside_by_makers(CommitOutside::MakersDisagree)
         );
         assert_eq!(made_by(three), ["t1", "t2"]);
         assert_eq!(outcomes.part_of(&work("A")), WorkPart::NoLink);
@@ -1152,8 +1371,8 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 5).place().work(),
-            CommitWork::Outside(CommitOutside::Maker(CallOutside::RunStopped(
+            judged(&outcomes, 5).work(),
+            outside_by_makers(CommitOutside::Maker(CallOutside::RunStopped(
                 crate::domain::place::RunStop::ToolCall(
                     crate::domain::place::ToolCallStop::NotSeen
                 )
@@ -1187,7 +1406,7 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 5).place().work(),
+            judged(&outcomes, 5).work(),
             CommitWork::In {
                 work: &work("B"),
                 tie: Tie::Record
@@ -1234,9 +1453,9 @@ mod tests {
             let outcomes =
                 WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
             let three = judged(&outcomes, 3);
-            assert_eq!(three.unit().link(), Strength::Record);
+            assert_eq!(unit(three).link(), Strength::Record);
             assert_eq!(
-                *three.place().work(),
+                three.work(),
                 CommitWork::In {
                     work: &work(placed_in),
                     tie
@@ -1246,7 +1465,7 @@ mod tests {
             assert_eq!(outcomes.part_of(&work("A")), a_part);
             assert_eq!(outcomes.part_of(&work("B")), b_part);
             // The state of the commit is the same under either switch.
-            assert_eq!(three.unit().verdict().state(), OutcomeState::Yield);
+            assert_eq!(unit(three).verdict().state(), OutcomeState::Yield);
             // The call of p1 is read as its commit is: its cost is in the part
             // of the work the commit counts in, in the same tie.
             let r1 = account
@@ -1364,7 +1583,7 @@ mod tests {
                 WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
             let three = judged(&outcomes, 3);
             assert_eq!(
-                *three.place().work(),
+                three.work(),
                 CommitWork::In {
                     work: &work(placed_in),
                     tie
@@ -1412,7 +1631,7 @@ mod tests {
                 WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
             let three = judged(&outcomes, 3);
             assert_eq!(
-                *three.place().work(),
+                three.work(),
                 CommitWork::In {
                     work: &work("B"),
                     tie: Tie::Record
@@ -1452,7 +1671,7 @@ mod tests {
         let three = judged(&outcomes, 3);
         assert_eq!(made_by(three), ["t1", "t2"]);
         assert_eq!(
-            *three.place().work(),
+            three.work(),
             CommitWork::In {
                 work: &work("A"),
                 tie: Tie::Estimate
@@ -1472,8 +1691,8 @@ mod tests {
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         let three = judged(&outcomes, 3);
         assert_eq!(
-            *three.place().work(),
-            CommitWork::Outside(CommitOutside::MakersDisagree)
+            three.work(),
+            outside_by_makers(CommitOutside::MakersDisagree)
         );
         assert!(!three.counted());
     }
@@ -1497,8 +1716,8 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 3).place().work(),
-            CommitWork::Outside(CommitOutside::MakersDisagree)
+            judged(&outcomes, 3).work(),
+            outside_by_makers(CommitOutside::MakersDisagree)
         );
     }
 
@@ -1523,8 +1742,8 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 3).place().work(),
-            CommitWork::Outside(CommitOutside::MakersDisagree)
+            judged(&outcomes, 3).work(),
+            outside_by_makers(CommitOutside::MakersDisagree)
         );
         // The same basis twice is one reason.
         let places = two_works()
@@ -1536,8 +1755,8 @@ mod tests {
         let outcomes =
             WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
         assert_eq!(
-            *judged(&outcomes, 3).place().work(),
-            CommitWork::Outside(CommitOutside::Maker(CallOutside::PlacedNone(
+            judged(&outcomes, 3).work(),
+            outside_by_makers(CommitOutside::Maker(CallOutside::PlacedNone(
                 PlacementBasis::Stated
             )))
         );
@@ -1676,5 +1895,577 @@ mod tests {
             .collect()
         };
         assert_eq!(states(Unit::Run), states(Unit::Work));
+    }
+
+    #[test]
+    fn a_commit_no_link_places_is_placed_by_its_own_last_placement_under_the_switch() {
+        use PlacementBasis::{Estimate, Stated};
+        use PlacementSays::{NoWork, Withdraw};
+        let a = work("A");
+        let b = work("B");
+        let to = |text: &str| PlacementSays::Work(work(text));
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let base = || two_works().bash("t1", "p1");
+        // Commit 7 has no sighting and no link: only its placements say where
+        // it stands (ADR-114).
+        for (facts, estimates, expected) in [
+            (
+                base().commit_placed(7, to("B"), Stated),
+                EvidencePolicy::RecordsOnly,
+                Some(CommitWork::In {
+                    work: &b,
+                    tie: Tie::Record,
+                }),
+            ),
+            (
+                base().commit_placed(7, to("B"), Estimate),
+                EvidencePolicy::WithEstimates,
+                Some(CommitWork::In {
+                    work: &b,
+                    tie: Tie::Estimate,
+                }),
+            ),
+            // Estimates excluded and only an estimate: no line.
+            (
+                base().commit_placed(7, to("B"), Estimate),
+                EvidencePolicy::RecordsOnly,
+                None,
+            ),
+            // A stated placement under a later estimate still acts.
+            (
+                base()
+                    .commit_placed(7, to("B"), Stated)
+                    .commit_placed(7, to("A"), Estimate),
+                EvidencePolicy::RecordsOnly,
+                Some(CommitWork::In {
+                    work: &b,
+                    tie: Tie::Record,
+                }),
+            ),
+            // Two placements move it: the last holds.
+            (
+                base()
+                    .commit_placed(7, to("A"), Stated)
+                    .commit_placed(7, to("B"), Stated),
+                EvidencePolicy::RecordsOnly,
+                Some(CommitWork::In {
+                    work: &b,
+                    tie: Tie::Record,
+                }),
+            ),
+            (
+                base().commit_placed(7, NoWork, Stated),
+                EvidencePolicy::RecordsOnly,
+                Some(CommitWork::Outside(CommitReason::PlacedNone(Stated))),
+            ),
+            (
+                base().commit_unread(7),
+                EvidencePolicy::RecordsOnly,
+                Some(CommitWork::Outside(CommitReason::PlacementBroken)),
+            ),
+            // A withdraw last: no line.
+            (
+                base()
+                    .commit_placed(7, to("B"), Stated)
+                    .commit_placed(7, Withdraw, Stated),
+                EvidencePolicy::RecordsOnly,
+                None,
+            ),
+        ] {
+            let places = facts.build();
+            let mut account = account(
+                main_calls(),
+                &sightings,
+                &Corrections::default(),
+                estimates,
+                &[],
+            );
+            let outcomes = outcomes_with_placed(&mut account, &places, &sightings, estimates);
+            let seven = find(&outcomes, 7);
+            assert_eq!(seven.map(JudgedCommit::work), expected);
+            assert!(seven.is_none_or(|judged| matches!(judged, JudgedCommit::Placed { .. })));
+            // The linked commit stays where its maker put it.
+            assert_eq!(
+                judged(&outcomes, 3).work(),
+                CommitWork::In {
+                    work: &a,
+                    tie: Tie::Record
+                }
+            );
+            let in_b = matches!(expected, Some(CommitWork::In { work, .. }) if *work == b);
+            let b_part = if in_b {
+                WorkPart::State(OutcomeState::Yield)
+            } else {
+                WorkPart::NotObserved
+            };
+            assert_eq!(outcomes.part_of(&b), b_part);
+        }
+    }
+
+    #[test]
+    fn the_commits_placed_with_no_link_are_counted_apart_from_the_linked() {
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .commit_placed(7, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let mut account = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut account,
+            &places,
+            &sightings,
+            EvidencePolicy::RecordsOnly,
+        );
+        assert_eq!(outcomes.commits().len(), 2);
+        assert_eq!(account.count(OutcomeState::Yield), 1);
+        assert_eq!(account.count_placed(OutcomeState::Yield), 1);
+        assert_eq!(account.placed_units().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_placed_with_no_link_is_judged_by_the_commit_that_amended_it() {
+        use crate::domain::commit::fixtures::amended;
+        use crate::domain::link::replacement::Followed;
+
+        // Commit 7 is placed in B and no sighting claims it; t8 amended it as
+        // commit 8, named and added: a replacement of record. Commit 8 is
+        // lost, commit 7 would be a yield.
+        let sightings = kept_sightings(vec![
+            recorded("t1", 3),
+            identified(
+                &seen("s1"),
+                "t8",
+                succeeded(&[8]),
+                adding(vec![amended(7, 8)]),
+            ),
+        ]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .commit_placed(7, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let mut account = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[8],
+        );
+        // The repository answers for the commits with no link as it does for
+        // the linked: commit 8 does not hold.
+        let only = PlacedOnly::of(&places, &account.linked(), EvidencePolicy::RecordsOnly);
+        account.judge_placed(
+            &only,
+            &sightings,
+            &definition(Unit::Work, EvidencePolicy::RecordsOnly),
+            |_| Presence::Present,
+            |hash, _| {
+                if *hash == commit(8) {
+                    Answer::DoesNotHold
+                } else {
+                    Answer::Holds(Strength::Record)
+                }
+            },
+        );
+        let outcomes =
+            WorkOutcomes::of(&account, &places, &sightings, &Pricing::NoTable).expect("fits");
+        let seven = find(&outcomes, 7).expect("commit 7 is on a line");
+        assert!(matches!(seven, JudgedCommit::Placed { .. }));
+        assert_eq!(seven.verdict().state(), OutcomeState::Loss);
+        let placed = account
+            .placed_units()
+            .iter()
+            .find(|placed| placed.commit() == &commit(7))
+            .expect("commit 7 is judged as placed");
+        assert_eq!(placed.verdict().state(), OutcomeState::Loss);
+        assert!(
+            matches!(placed.followed(), Followed::Stands { now, through }
+                if *now == commit(8) && through.len() == 1),
+            "{:?}",
+            placed.followed()
+        );
+    }
+
+    #[test]
+    fn the_commits_placed_with_no_link_are_judged_once_and_never_under_the_unit_run() {
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .commit_placed(7, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let judge = |account: &mut OutcomeAccount, unit: Unit| {
+            let only = PlacedOnly::of(&places, &account.linked(), EvidencePolicy::RecordsOnly);
+            account.judge_placed(
+                &only,
+                &sightings,
+                &definition(unit, EvidencePolicy::RecordsOnly),
+                |_| Presence::Present,
+                |_, _| Answer::Holds(Strength::Record),
+            );
+        };
+        let mut work_unit = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        judge(&mut work_unit, Unit::Work);
+        judge(&mut work_unit, Unit::Work);
+        assert_eq!(work_unit.placed_units().len(), 1);
+        assert_eq!(work_unit.count_placed(OutcomeState::Yield), 1);
+
+        let mut run_unit = account_of(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            &definition(Unit::Run, EvidencePolicy::RecordsOnly),
+            &[],
+        );
+        judge(&mut run_unit, Unit::Run);
+        assert!(run_unit.placed_units().is_empty());
+        assert_eq!(run_unit.count_placed(OutcomeState::Yield), 0);
+    }
+
+    #[test]
+    fn a_commit_its_makers_put_in_a_piece_of_work_stays_there_and_its_placement_is_told_beside() {
+        use PlacementBasis::Stated;
+        use PlacementSays::{NoWork, Withdraw};
+        let a = work("A");
+        let to = |text: &str| PlacementSays::Work(work(text));
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let base = || two_works().bash("t1", "p1");
+        type Kind = fn(&Beside<'_>) -> bool;
+        let nothing: Kind = |beside| matches!(beside, Beside::Nothing);
+        let agrees: Kind = |beside| matches!(beside, Beside::Agrees(_));
+        let differs: Kind = |beside| matches!(beside, Beside::Differs(_));
+        let broken: Kind = |beside| matches!(beside, Beside::Broken(_));
+        for (facts, beside_is) in [
+            (base(), nothing),
+            (
+                base()
+                    .commit_placed(3, to("B"), Stated)
+                    .commit_placed(3, Withdraw, Stated),
+                nothing,
+            ),
+            (base().commit_placed(3, to("A"), Stated), agrees),
+            (base().commit_placed(3, to("B"), Stated), differs),
+            (base().commit_placed(3, NoWork, Stated), differs),
+            (base().commit_unread(3), broken),
+        ] {
+            let places = facts.build();
+            let mut account = account(
+                main_calls(),
+                &sightings,
+                &Corrections::default(),
+                EvidencePolicy::RecordsOnly,
+                &[],
+            );
+            let outcomes = outcomes_with_placed(
+                &mut account,
+                &places,
+                &sightings,
+                EvidencePolicy::RecordsOnly,
+            );
+            assert_eq!(
+                judged(&outcomes, 3).work(),
+                CommitWork::In {
+                    work: &a,
+                    tie: Tie::Record
+                }
+            );
+            match decided(&outcomes, 3) {
+                LinkedDecided::Makers { work, beside, .. } => {
+                    assert_eq!(work, &a);
+                    assert!(beside_is(&beside), "{beside:?}");
+                }
+                other => panic!("decided by its makers: {other:?}"),
+            }
+            // A linked commit is never judged again as one placed with no link.
+            assert_eq!(outcomes.commits().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_commit_its_makers_put_outside_is_placed_by_its_own_placement_over_their_reason() {
+        use PlacementBasis::{Estimate, Stated};
+        use PlacementSays::{NoWork, Withdraw};
+        let b = work("B");
+        let to = |text: &str| PlacementSays::Work(work(text));
+        // Commit 3's link is a correction's (to a run of s2).
+        let corrected = Corrections::new(vec![KeptCorrection::new(
+            CorrectionKey::from_sha256(&[1; 32]),
+            Correction::new(
+                commit(3),
+                None,
+                seen("s2"),
+                Says::Made,
+                Timestamp::from_unix_nanos(1),
+            ),
+        )])
+        .expect("one chain");
+        // Each reason its makers put commit 3 outside for: the sightings, the
+        // corrections, the tool calls of the place facts, and the reason.
+        type Base = fn() -> Facts;
+        let reasons: [(KeptSightings, Corrections, Base, CommitOutside); 4] = [
+            (
+                kept_sightings(vec![added_only("t1", 3, 1)]),
+                corrected,
+                || two_works().bash("t1", "p1"),
+                CommitOutside::LinkedByCorrection,
+            ),
+            (
+                // t2 only printed it: its maker is not in a span.
+                kept_sightings(vec![printed_only("t2", 3)]),
+                Corrections::default(),
+                || two_works().bash("t2", "p2"),
+                CommitOutside::MakerNotInSpan,
+            ),
+            (
+                // t1 in A and t2 in B both added it.
+                kept_sightings(vec![added_only("t1", 3, 1), added_only("t2", 3, 2)]),
+                Corrections::default(),
+                || two_works().bash("t1", "p1").bash("t2", "p2"),
+                CommitOutside::MakersDisagree,
+            ),
+            (
+                // t1 made it in p9, which no hook saw.
+                kept_sightings(vec![recorded("t1", 3)]),
+                Corrections::default(),
+                || two_works().bash("t1", "p9"),
+                CommitOutside::Maker(CallOutside::Outside(OutsideWork::SubmissionNotSeen)),
+            ),
+        ];
+        for (sightings, corrections, base, over) in &reasons {
+            let over = *over;
+            for (facts, expected, by_placement) in [
+                (base(), outside_by_makers(over), false),
+                (
+                    base()
+                        .commit_placed(3, to("B"), Stated)
+                        .commit_placed(3, Withdraw, Stated),
+                    outside_by_makers(over),
+                    false,
+                ),
+                (
+                    base().commit_placed(3, to("B"), Stated),
+                    CommitWork::In {
+                        work: &b,
+                        tie: Tie::Record,
+                    },
+                    true,
+                ),
+                (
+                    base().commit_placed(3, to("B"), Estimate),
+                    CommitWork::In {
+                        work: &b,
+                        tie: Tie::Estimate,
+                    },
+                    true,
+                ),
+                (
+                    base().commit_placed(3, NoWork, Stated),
+                    CommitWork::Outside(CommitReason::PlacedNone(Stated)),
+                    true,
+                ),
+                (
+                    base().commit_unread(3),
+                    CommitWork::Outside(CommitReason::PlacementBroken),
+                    true,
+                ),
+            ] {
+                let places = facts.build();
+                let mut account = account(
+                    main_calls(),
+                    sightings,
+                    corrections,
+                    EvidencePolicy::WithEstimates,
+                    &[],
+                );
+                let outcomes = outcomes_with_placed(
+                    &mut account,
+                    &places,
+                    sightings,
+                    EvidencePolicy::WithEstimates,
+                );
+                assert_eq!(judged(&outcomes, 3).work(), expected, "{over:?}");
+                match decided(&outcomes, 3) {
+                    LinkedDecided::Placement { over: reason, .. } => {
+                        assert!(by_placement, "{over:?}");
+                        assert_eq!(reason, over);
+                    }
+                    LinkedDecided::MakersOutside(reason) => {
+                        assert!(!by_placement, "{over:?}");
+                        assert_eq!(reason, over);
+                    }
+                    LinkedDecided::Makers { .. } => panic!("its makers put it outside: {over:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_commit_whose_makers_disagree_is_placed_by_its_own_placement_and_their_works_stay_no_link()
+    {
+        let sightings = kept_sightings(vec![added_only("t1", 3, 1), added_only("t2", 3, 2)]);
+        let places = two_works()
+            .bash("t1", "p1")
+            .bash("t2", "p2")
+            .commit_placed(3, PlacementSays::Work(work("C")), PlacementBasis::Stated)
+            .build();
+        let mut account = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::WithEstimates,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut account,
+            &places,
+            &sightings,
+            EvidencePolicy::WithEstimates,
+        );
+        assert_eq!(
+            judged(&outcomes, 3).work(),
+            CommitWork::In {
+                work: &work("C"),
+                tie: Tie::Record
+            }
+        );
+        assert!(matches!(
+            decided(&outcomes, 3),
+            LinkedDecided::Placement {
+                over: CommitOutside::MakersDisagree,
+                ..
+            }
+        ));
+        // The sightings' tool calls are in A and B, and no commit is placed
+        // there: `no_link`; C holds the commit's state.
+        assert_eq!(outcomes.part_of(&work("A")), WorkPart::NoLink);
+        assert_eq!(outcomes.part_of(&work("B")), WorkPart::NoLink);
+        assert_eq!(
+            outcomes.part_of(&work("C")),
+            WorkPart::State(OutcomeState::Yield)
+        );
+    }
+
+    #[test]
+    fn the_switch_can_change_what_decides_a_linked_commit() {
+        let a = work("A");
+        let b = work("B");
+        // t1 made commit 3 in p9, which no hook saw: only an estimate's
+        // placement of p9 puts its maker in A. The commit's own stated
+        // placement says B.
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p9")
+            .estimate("p9", "A")
+            .commit_placed(3, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let mut counted = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::WithEstimates,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut counted,
+            &places,
+            &sightings,
+            EvidencePolicy::WithEstimates,
+        );
+        assert_eq!(
+            judged(&outcomes, 3).work(),
+            CommitWork::In {
+                work: &a,
+                tie: Tie::Estimate
+            }
+        );
+        assert!(matches!(
+            decided(&outcomes, 3),
+            LinkedDecided::Makers {
+                beside: Beside::Differs(_),
+                ..
+            }
+        ));
+        let mut excluded = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut excluded,
+            &places,
+            &sightings,
+            EvidencePolicy::RecordsOnly,
+        );
+        assert_eq!(
+            judged(&outcomes, 3).work(),
+            CommitWork::In {
+                work: &b,
+                tie: Tie::Record
+            }
+        );
+        assert!(matches!(
+            decided(&outcomes, 3),
+            LinkedDecided::Placement { .. }
+        ));
+    }
+
+    #[test]
+    fn a_commit_placed_only_by_an_estimate_keeps_its_makers_reason_when_estimates_are_excluded() {
+        // t1 made commit 3 in p9, which no hook saw: its maker is outside. The
+        // commit's own placement is an estimate's.
+        let sightings = kept_sightings(vec![recorded("t1", 3)]);
+        let places = two_works()
+            .bash("t1", "p9")
+            .commit_placed(3, PlacementSays::Work(work("A")), PlacementBasis::Estimate)
+            .build();
+        let mut account = account(
+            main_calls(),
+            &sightings,
+            &Corrections::default(),
+            EvidencePolicy::RecordsOnly,
+            &[],
+        );
+        let outcomes = outcomes_with_placed(
+            &mut account,
+            &places,
+            &sightings,
+            EvidencePolicy::RecordsOnly,
+        );
+        let three = judged(&outcomes, 3);
+        // No hook saw p9: its maker is outside, the submission of its prompt
+        // not seen.
+        let reason = CommitOutside::Maker(CallOutside::Outside(OutsideWork::SubmissionNotSeen));
+        assert_eq!(
+            *linked(three).decided(),
+            LinkedDecided::MakersOutside(reason)
+        );
+        assert_eq!(three.work(), outside_by_makers(reason));
+    }
+
+    #[test]
+    fn placed_only_holds_no_linked_commit_and_no_commit_whose_chain_holds_nothing() {
+        let places = two_works()
+            .commit_placed(3, PlacementSays::Work(work("A")), PlacementBasis::Stated)
+            .commit_placed(7, PlacementSays::Work(work("A")), PlacementBasis::Estimate)
+            .commit_placed(8, PlacementSays::Work(work("B")), PlacementBasis::Stated)
+            .build();
+        let three = commit(3);
+        let linked = BTreeSet::from([&three]);
+        let only = PlacedOnly::of(&places, &linked, EvidencePolicy::RecordsOnly);
+        assert_eq!(only.commits().collect::<Vec<_>>(), [&commit(8)]);
+        let every = places.placed_commits().cloned().collect::<Vec<_>>();
+        assert_eq!(every, [commit(3), commit(7), commit(8)]);
     }
 }

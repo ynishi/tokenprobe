@@ -40,7 +40,7 @@ use tokenprobe::domain::observation::Parent;
 use tokenprobe::domain::place::{
     CallPlace, End, InstructionStop, LateOf, RunStop, Step, Stop, ToolMark,
 };
-use tokenprobe::domain::placement::{Basis, ChainBreakage, SubjectKind};
+use tokenprobe::domain::placement::{Basis, ChainBreakage, PathSubject, SubjectKind};
 use tokenprobe::domain::price::CallCost;
 use tokenprobe::domain::prompt::OutsidePrompt;
 use tokenprobe::domain::totals::TotalsError;
@@ -451,7 +451,7 @@ pub(super) enum WorkPlaceOutput {
     PlacedNone(Basis),
     /// The work placements of a subject of this kind that would decide the
     /// place are not one chain.
-    PlacementBroken(SubjectKind),
+    PlacementBroken(PathSubject),
 }
 
 impl WorkPlaceOutput {
@@ -522,7 +522,7 @@ impl Serialize for WorkPlaceOutput {
             }
             CallWork::PlacementBroken(kind) => {
                 map.serialize_entry("reason", wire_names::PLACEMENT_BROKEN)?;
-                map.serialize_entry("subject", wire_names::placement_subject(kind))?;
+                map.serialize_entry("subject", wire_names::placement_subject(kind.kind()))?;
             }
         }
         map.end()
@@ -579,9 +579,9 @@ impl LateOutput {
                     base: base(),
                 })
             }
-            LateOf::Broken(broken) => Some(Self::Broken {
-                subject: broken.subject().kind(),
-                broken: broken.breakage(),
+            LateOf::Broken { chain, kind } => Some(Self::Broken {
+                subject: kind.kind(),
+                broken: chain.breakage(),
                 base: base(),
             }),
         }
