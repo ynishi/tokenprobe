@@ -1260,7 +1260,7 @@
 //! |------------------|---------|
 //! | `parts` | the calls of each part of work, every part written, `yield`, `loss`, `pending`, `unknown`, `mixed`, `no_link` and `not_observed`, each `{"record":<scope>,"estimate":<scope>}`; then `outside` and `no_prompt`, the calls in no piece of work by the `part` a line's `work` gives them, each an object with a `<scope>` for each reason there is a call of, named by the `reason` a line's `work` writes for the same place (see `--format json`; `{}` when there is none) |
 //! | `works` | each piece of work a call or a commit of the range is placed in, as `parts` reads the places, and each group of `report --by work` for the same range, in the order of the ids: `work`, its id; `part`; and `record` and `estimate`, the `<scope>` of its calls in each tie, counted as `parts` counts them. The rows of a part, each tie apart, add up to that part of `parts` |
-//! | `commits_by_place` | `groups`, how many commits are placed in a piece of work, and `outside`, how many are in none for each reason there is one of (`{}` when none is) |
+//! | `commits_by_place` | `groups`, how many commits are placed in a piece of work; `outside`, how many its makers put in none, for each reason of the makers there is one of (`{}` when none is); and `placed`, how many their own work placement put in none, never added into `outside`: `placed_none`, by basis (`estimate`, `stated`, `test`, each written, 0 included), and `placement_broken`, those whose own placements are not one chain |
 //!
 //! The `work` of a commit in `commits` is `{"part":"groups","work":"<id>",
 //! "tie":"record" | "estimate"}`, or `{"part":"outside","reason":"<reason>"}`;
@@ -1271,7 +1271,10 @@
 //! totals and before the parts of the runs, the parts of work under `work
 //! parts (each tie apart, never added into one figure):`, each piece of work
 //! as `work <id>: <part>` with its two ties, and the line `commits placed in a
-//! piece of work: <n>; in none: <reason> <n>, …`.
+//! piece of work: <n>; in none: <reason> <n>, …; by its own work placement:
+//! placed_none (<basis>) <n>, placement_broken (commit) <n>`. Beside the
+//! count of each state, a line `<state> (placed with no link): <n>` gives
+//! `placed_states`.
 //!
 //! ## `measure --definition <FILE> | --template <NAME> [--session <ID>] [--repository <DIR>] [--github <OWNER/NAME>]`
 //!
@@ -1570,10 +1573,11 @@
 //!
 //! One placement is written as one line of text, or with `--json` as
 //! `WorkPlaceOutput`: `{"v":1,"ledger":…,"result":"kept" | "already",
-//! "subject":"prompt" | "call","session","id","says":"work" | "none" |
-//! "withdraw","work","basis","method","writer","key","batch"}`, `id` being the
-//! prompt id or the request id and `work` `null` unless it says a piece of
-//! work. A placement that is refused writes nothing and exits with 2, the
+//! "subject":"prompt" | "call" | "commit","session","id","says":"work" |
+//! "none" | "withdraw","work","basis","method","writer","key","batch"}`, `id`
+//! being the prompt id, the request id or the commit's full hash, `session`
+//! `null` for a commit, which is of no session, and `work` `null` unless it
+//! says a piece of work. A placement that is refused writes nothing and exits with 2, the
 //! message saying why, as a refused mark does.
 //!
 //! ```text
@@ -1602,7 +1606,9 @@
 //! it are not written. The output is JSON lines whatever `--json` says: first
 //! `{"v":1,"batch":…,"writer":…}`, then one line per input line,
 //! `{"line":<n, from 1>,"result":"kept" | "already" | "refused" | "not_checked"
-//! | "not_written","reason":<why it was refused> | null}`, and last
+//! | "not_written","reason":<why it was refused> | null,"detail":<git's reason>
+//! | null}`, `detail` holding what git answered for `repository_unreadable` and
+//! `null` for every other line, and last
 //! `{"kept":n,"already":n,"refused":n,"not_checked":n,"not_written":n,"written":"all"
 //! | "none" | "part"}`. When a line is refused in the check, every line still
 //! says what it came to: a line that passed is `not_written`, one already kept
@@ -1696,7 +1702,8 @@
 //!  "made_by":[{"session":"e1000000-0000-4000-8000-000000000000","tool_call":"toolu_ex01",
 //!              "run":{"kind":"main"},"evidence":"named_and_added"}],
 //!  "counted":true,"state":"yield"}
-//! {"kind":"end","works":1,"commits":1,"commits_by_place":{"groups":{"record":1,"estimate":0},"outside":{}},
+//! {"kind":"end","works":1,"commits":1,"commits_by_place":{"groups":{"record":1,"estimate":0},"outside":{},
+//!   "placed":{"placed_none":{"estimate":0,"stated":0,"test":0},"placement_broken":0}},
 //!  "damaged_files":{"count":0,"files":[]},"place_damaged_files":{"count":0,"files":[]},
 //!  "work_damaged_files":{"count":0,"files":[]}}
 //! ```
@@ -1728,7 +1735,7 @@
 //! | `counted` | whether it counts in the part of its piece of work; `false` when it is in none; `null` without a definition |
 //! | `state` | its state (`yield`, `loss`, `pending`, `unknown`), `not_judged` without a definition |
 //! | `works`, `commits` (end) | how many lines of each kind the document holds |
-//! | `commits_by_place` (end) | `groups`, the commits placed in a piece of work by tie (`record`, `estimate`), and `outside`, those in none by reason; they add up to `commits` |
+//! | `commits_by_place` (end) | `groups`, the commits placed in a piece of work by tie (`record`, `estimate`); `outside`, those their makers put in none, by the makers' reason; and `placed`, those their own work placement put in none (`placed_none` by basis, `placement_broken`), never added into `outside`; they add up to `commits` |
 //! | `damaged_files` (end) | the files of the calls, the commit sightings and the corrections that could not be read, as in `report` |
 //! | `place_damaged_files` (end) | the files a place is decided from that could not be read, as `place_damaged_files` of an export names them (see `--format json`), the work mark files among them (ADR-112). The work declaration and statement files are not among them: a declaration and a statement decide no place (ADR-110) |
 //! | `work_damaged_files` (end) | the files a piece of work is read from that could not be read, as `work.damaged_files` of `report --by work` names them: those of `place_damaged_files` first, the work mark files that cannot be read among them, then the work mark files left out of their scope's chain after one that cannot be read, the work declaration files and, read here too, the work statement files. A statement file that cannot be read breaks the chain of the work it is filed under (`stated` is `"broken"`) |

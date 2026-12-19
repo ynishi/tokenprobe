@@ -45,15 +45,26 @@
 //!   stamp Undecided, missing, submission not seen ─> that reason; the work the
 //!                          marks named is held back, not placed
 //! a path ending at a prompt ─> CallPlace.base = place_of_prompt(p).base, read once
-//! place_of_commit(Makers, estimates) (ADR-111)
-//!   Correction  ─> outside: linked_by_correction
-//!   NotInSpan   ─> outside: maker_not_in_span
-//!   Calls { run, makers } ─> place_of_tool_call(maker, run) for each,
-//!                            .work_under(estimates): with estimates excluded
-//!                            an estimate's placement is passed over (REQ-11)
-//!     all in work w     ─> In { w, tie: estimate when any is, else record }
-//!     all outside for r ─> outside: r, the call's own reason
-//!     otherwise         ─> outside: makers_disagree
+//! place_of_linked_commit(commit, Makers, estimates) (ADR-111, ADR-114)
+//!   the makers' place M (ADR-111, unchanged):
+//!     Correction  ─> outside: linked_by_correction
+//!     NotInSpan   ─> outside: maker_not_in_span
+//!     Calls { run, makers } ─> place_of_tool_call(maker, run) for each,
+//!                              .work_under(estimates): with estimates excluded
+//!                              an estimate's placement is passed over (REQ-11)
+//!       all in work w     ─> In { w, tie: estimate when any is, else record }
+//!       all outside for r ─> outside: r, the call's own reason
+//!       otherwise         ─> outside: makers_disagree
+//!   own = current_under(Commit(hash), estimates)
+//!     M = In { w }      ─> Makers { w, tie, beside: own }   own decides nothing
+//!                            Nothing (none, withdraw last) | Agrees | Differs | Broken
+//!     M = outside r     ─> own Nothing          ─> MakersOutside(r)
+//!                          own Work(w') | NoWork | Broken
+//!                                              ─> Placement { over: r, own }
+//! own_place(commit, estimates)   a commit no counted link places: own, or none
+//!   OwnPlace::In { w' } ─> In { w', tie: estimate iff its basis is }
+//!   OwnPlace::None      ─> outside: placed_none(basis)
+//!   OwnPlace::Broken    ─> outside: placement_broken (subject commit)
 //!
 //! current_under(subject, estimates)   the one place the switch reads a chain
 //!   counted   ─> Placements::current: the last placement holds
@@ -61,9 +72,10 @@
 //!                whose basis is not `estimate` holds, a withdraw among them
 //! the work placements over the path (ADR-110), in this order, read under
 //! each switch (CallPlace::late, CallPlace::late_under):
-//!   current_under(Call(request id))   Placed ─> LateOf::Call   Broken ─> LateOf::Broken
+//!   current_under(Call(request id))   Placed ─> LateOf::Call   Broken ─> LateOf::Broken { kind: Call }
 //!     Nothing ─> the prompt the path reached: place_of_prompt(P).late_under(..)
-//!                  Placed ─> LateOf::Prompt  Broken ─> LateOf::Broken  Nothing ─> LateOf::Nothing
+//!                  Placed ─> LateOf::Prompt  Broken ─> LateOf::Broken { kind: Prompt }
+//!                  Nothing ─> LateOf::Nothing
 //!                no prompt reached ─> LateOf::Nothing
 //! work       = work_over(base, late.effect())        every placement
 //! work_under = work_over(base, late_under(estimates).effect())
@@ -77,8 +89,11 @@
 //!
 //! - This is the one place a prompt, a call or a tool call is placed: the line
 //!   of each call and `report --by work` read [`PlaceFacts::place_of`]. A
-//!   linked commit is placed by the tool calls that made it and nothing else
-//!   ([`PlaceFacts::place_of_commit`]): no new path, time or order.
+//!   linked commit is placed by the tool calls that made it
+//!   ([`PlaceFacts::place_of_linked_commit`]): no new path, time or order.
+//!   Only where they give no piece of work does the commit's own work
+//!   placement decide (ADR-114); no place of a call, a prompt or a tool call
+//!   reads a commit's chain.
 //! - The place of a prompt without placements is decided in one place,
 //!   `prompt_base`, from its stamp and the marks of tokenprobe's tools whose
 //!   tool call's path reaches it (ADR-112). The prompt is the unit: every call
@@ -117,6 +132,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::Call;
+use super::commit::CommitHash;
 use super::ids::{AgentId, PromptId, SessionId, ToolCallId};
 use super::instruction::{Answers, CallInstructions, WalkEnd};
 use super::link::links::{EvidencePolicy, LinkedRun, Maker, Makers};
@@ -124,7 +140,7 @@ use super::link::sighting::CallKey;
 use super::measured::Measured;
 use super::observation::{Parent, RunRef, SeenPlace};
 use super::placement::{
-    Basis, BrokenChain, Current, Late, LateSays, PlacementSubject, Placements, SubjectKind,
+    Basis, BrokenChain, Current, Late, LateSays, PathSubject, PlacementSubject, Placements,
 };
 use super::prompt::{OutsidePrompt, PromptRef, Submissions};
 use super::tie::{CarriedPrompt, Read, RunStarts, StartedBy, ToolCallRecords};
@@ -553,7 +569,10 @@ impl PlaceFacts {
         let own = PlacementSubject::Call(call.request_id().clone());
         match current_under(&self.placements, &own, estimates) {
             Current::Placed(late) => LateOf::Call(late),
-            Current::Broken(broken) => LateOf::Broken(broken),
+            Current::Broken(chain) => LateOf::Broken {
+                chain,
+                kind: PathSubject::Call,
+            },
             Current::Nothing => self.prompt_late(call.session(), end, estimates),
         }
     }
@@ -575,30 +594,105 @@ impl PlaceFacts {
         walk.into_place(self, key.session(), end, all, without)
     }
 
-    /// Where a linked commit stands on the axis of work: the place of the tool
-    /// calls that made it (ADR-111), each asked of
-    /// [`PlaceFacts::place_of_tool_call`] with the run of the link. It decides
-    /// nothing of its own beyond comparing the places of its makers: a link a
+    /// Where a commit a counted link places stands on the axis of work
+    /// (ADR-111, ADR-114).
+    ///
+    /// First its makers' place, by the rule of ADR-111, unchanged: the place
+    /// of the tool calls that made it, each asked of
+    /// [`PlaceFacts::place_of_tool_call`] with the run of the link. A link a
     /// correction made is outside with `linked_by_correction`, one with no
     /// maker with `maker_not_in_span`; makers all in one piece of work put the
     /// commit there, tied by `estimate` when any of them is and by `record`
     /// otherwise; makers all outside for one reason put it outside for that
     /// reason; any other mix is `makers_disagree`.
     ///
-    /// Each maker's place is read under `estimates`, the one switch of the
-    /// definition that judges the commit ([`CallPlace::work_under`]): with
-    /// estimates excluded, a placement of basis `estimate` decides nothing,
-    /// and the place under it is read (REQ-11). Two makers outside for
-    /// `placed_none` of two different bases stand apart: a placement that puts
-    /// a call in no work, stated and estimated, is not one fact.
-    pub fn place_of_commit<'a>(
+    /// Then the commit's own placements, read under the same switch. When the
+    /// makers' place is a piece of work, they decide nothing: the last of
+    /// them is told beside it ([`Beside`]), and the place is the makers'. When
+    /// the makers' place is outside, for any reason, the last of them decides
+    /// ([`LinkedDecided::Placement`], the makers' reason kept as `over`), as a
+    /// call's own placement is read before its prompt's (ADR-110); with no
+    /// placement, or a withdraw last, the makers' reason stands.
+    ///
+    /// Every place is read under `estimates`, the one switch of the definition
+    /// that judges the commit ([`CallPlace::work_under`]): with estimates
+    /// excluded, a placement of basis `estimate` decides nothing, and the place
+    /// under it is read (REQ-11). Two makers outside for `placed_none` of two
+    /// different bases stand apart: a placement that puts a call in no work,
+    /// stated and estimated, is not one fact.
+    pub fn place_of_linked_commit<'a>(
+        &'a self,
+        commit: &'a CommitHash,
+        makers: &Makers<'a>,
+        estimates: EvidencePolicy,
+    ) -> LinkedPlace<'a> {
+        let (found, makers_side) = self.makers_place(makers, estimates);
+        let own = self.own_current(commit, estimates);
+        let decided = match makers_side {
+            Ok((work, tie)) => LinkedDecided::Makers {
+                work,
+                tie,
+                beside: Beside::of(work, own),
+            },
+            Err(over) => match OwnPlace::of(own) {
+                Some(own) => LinkedDecided::Placement { over, own },
+                None => LinkedDecided::MakersOutside(over),
+            },
+        };
+        LinkedPlace {
+            makers: found,
+            decided,
+        }
+    }
+
+    /// Where a commit no counted link places stands: its own chain under
+    /// `estimates` (ADR-114); none when no placement of it holds under the
+    /// switch, or its last is a withdraw. Reached only through
+    /// [`PlacedOnly`](super::work_outcome::PlacedOnly), whose members all
+    /// have one.
+    pub(crate) fn own_place<'a>(
+        &'a self,
+        commit: &'a CommitHash,
+        estimates: EvidencePolicy,
+    ) -> Option<OwnPlace<'a>> {
+        OwnPlace::of(self.own_current(commit, estimates))
+    }
+
+    /// Every commit a work placement names, its chain readable or broken, in
+    /// the order of the commits.
+    pub fn placed_commits(&self) -> impl Iterator<Item = &CommitHash> + '_ {
+        self.placements
+            .subjects()
+            .filter_map(|subject| match subject {
+                PlacementSubject::Commit(commit) => Some(commit),
+                PlacementSubject::Prompt(_) | PlacementSubject::Call(_) => None,
+            })
+    }
+
+    /// What the commit's own chain says under the switch.
+    fn own_current<'a>(&'a self, commit: &CommitHash, estimates: EvidencePolicy) -> Current<'a> {
+        current_under(
+            &self.placements,
+            &PlacementSubject::Commit(commit.clone()),
+            estimates,
+        )
+    }
+
+    /// The makers' place (ADR-111): each maker with its place, and the piece
+    /// of work they are all in with its tie, or the reason they put the
+    /// commit outside. It decides nothing beyond comparing the places of the
+    /// makers.
+    fn makers_place<'a>(
         &'a self,
         makers: &Makers<'a>,
         estimates: EvidencePolicy,
-    ) -> CommitPlace<'a> {
+    ) -> (
+        Vec<MakerPlace<'a>>,
+        Result<(&'a WorkId, Tie), CommitOutside>,
+    ) {
         let (run, found) = match makers {
-            Makers::Correction => return CommitPlace::outside(CommitOutside::LinkedByCorrection),
-            Makers::NotInSpan => return CommitPlace::outside(CommitOutside::MakerNotInSpan),
+            Makers::Correction => return (Vec::new(), Err(CommitOutside::LinkedByCorrection)),
+            Makers::NotInSpan => return (Vec::new(), Err(CommitOutside::MakerNotInSpan)),
             Makers::Calls { run, makers } => (*run, makers),
         };
         let place = |maker: &Maker<'a>| MakerPlace {
@@ -614,15 +708,15 @@ impl PlaceFacts {
             .try_fold(Side::of(head.place.work_under(estimates)), |held, next| {
                 join(Some(held), Side::of(next.place.work_under(estimates)))
             });
-        let work = match joined {
-            Some(Side::In { work, tie }) => CommitWork::In { work, tie },
-            Some(Side::Out(reason)) => CommitWork::Outside(CommitOutside::Maker(reason)),
-            None => CommitWork::Outside(CommitOutside::MakersDisagree),
+        let side = match joined {
+            Some(Side::In { work, tie }) => Ok((work, tie)),
+            Some(Side::Out(reason)) => Err(CommitOutside::Maker(reason)),
+            None => Err(CommitOutside::MakersDisagree),
         };
         let mut makers = Vec::with_capacity(tail.len().saturating_add(1));
         makers.push(head);
         makers.extend(tail);
-        CommitPlace { work, makers }
+        (makers, side)
     }
 
     /// What the placements of the prompt `end` reached, in `session`, say
@@ -643,7 +737,10 @@ impl PlaceFacts {
         {
             Current::Nothing => LateOf::Nothing,
             Current::Placed(late) => LateOf::Prompt(late),
-            Current::Broken(broken) => LateOf::Broken(broken),
+            Current::Broken(chain) => LateOf::Broken {
+                chain,
+                kind: PathSubject::Prompt,
+            },
         }
     }
 
@@ -959,18 +1056,25 @@ impl<'a> Walk<'a> {
 pub enum LateEffect<'a> {
     /// This placement holds.
     Placed(Late<'a>),
-    /// The placements of the subject are not one chain.
-    Broken(&'a BrokenChain),
+    /// The placements of the subject are not one chain; the subject is of
+    /// `kind`, a prompt or a call: a call's path reads no commit's chain
+    /// (ADR-114), so a commit is never the subject here.
+    Broken {
+        /// The placements that are not one chain.
+        chain: &'a BrokenChain,
+        /// The kind of their subject on the call's path.
+        kind: PathSubject,
+    },
 }
 
 impl<'a> Current<'a> {
-    /// What the placements of a subject do to its place: none when no
-    /// placement holds.
-    pub fn effect(&self) -> Option<LateEffect<'a>> {
+    /// What the placements of a subject of `kind` on a call's path (a prompt
+    /// or a call) do to its place: none when no placement holds.
+    pub fn effect_on(&self, kind: PathSubject) -> Option<LateEffect<'a>> {
         match *self {
             Current::Nothing => None,
             Current::Placed(late) => Some(LateEffect::Placed(late)),
-            Current::Broken(broken) => Some(LateEffect::Broken(broken)),
+            Current::Broken(chain) => Some(LateEffect::Broken { chain, kind }),
         }
     }
 }
@@ -997,7 +1101,10 @@ fn work_over<'a>(base: CallWork<'a>, late: Option<LateEffect<'a>>) -> CallWork<'
                 LateSays::NoWork => CallWork::PlacedNone(basis),
             }
         }
-        Some(LateEffect::Broken(broken)) => CallWork::PlacementBroken(broken.subject().kind()),
+        // The chain read over a call's place is the call's own or its
+        // prompt's, never a commit's (ADR-114): its kind on the path is
+        // carried from where the chain was read.
+        Some(LateEffect::Broken { kind, .. }) => CallWork::PlacementBroken(kind),
     }
 }
 
@@ -1057,7 +1164,10 @@ impl<'a> PromptPlace<'a> {
     /// The place of a call whose path reached this prompt and has no placement
     /// of its own.
     pub fn work(&self) -> CallWork<'a> {
-        work_over(self.base.work.as_call_work(), self.late.effect())
+        work_over(
+            self.base.work.as_call_work(),
+            self.late.effect_on(PathSubject::Prompt),
+        )
     }
 }
 
@@ -1072,8 +1182,14 @@ pub enum LateOf<'a> {
     /// A placement of the prompt the call's path reached.
     Prompt(Late<'a>),
     /// The placements that would decide the place are not one chain: the
-    /// call's, or, when the call has none that holds, the prompt's.
-    Broken(&'a BrokenChain),
+    /// call's, or, when the call has none that holds, the prompt's; `kind`
+    /// says which.
+    Broken {
+        /// The placements that are not one chain.
+        chain: &'a BrokenChain,
+        /// Whose they are: the call's or the prompt's.
+        kind: PathSubject,
+    },
 }
 
 impl<'a> LateOf<'a> {
@@ -1082,7 +1198,7 @@ impl<'a> LateOf<'a> {
         match *self {
             LateOf::Nothing => None,
             LateOf::Call(late) | LateOf::Prompt(late) => Some(LateEffect::Placed(late)),
-            LateOf::Broken(broken) => Some(LateEffect::Broken(broken)),
+            LateOf::Broken { chain, kind } => Some(LateEffect::Broken { chain, kind }),
         }
     }
 }
@@ -1181,28 +1297,26 @@ impl<'a> CallPlace<'a> {
     }
 }
 
-/// Where a linked commit stands on the axis of work, and the place of each tool
-/// call that made it (ADR-111).
+/// Where a commit a counted link places stands on the axis of work: the place
+/// of each tool call that made it, and what decided (ADR-111, ADR-114).
 ///
-/// It is made by [`PlaceFacts::place_of_commit`] alone.
+/// It is made by [`PlaceFacts::place_of_linked_commit`] alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitPlace<'a> {
-    work: CommitWork<'a>,
+pub struct LinkedPlace<'a> {
     makers: Vec<MakerPlace<'a>>,
+    decided: LinkedDecided<'a>,
 }
 
-impl<'a> CommitPlace<'a> {
-    /// A commit placed by no tool call, for `reason`.
-    fn outside(reason: CommitOutside) -> Self {
-        Self {
-            work: CommitWork::Outside(reason),
-            makers: Vec::new(),
+impl<'a> LinkedPlace<'a> {
+    /// Where the commit stands, worked out from what decided.
+    pub fn work(&self) -> CommitWork<'a> {
+        match self.decided {
+            LinkedDecided::Makers { work, tie, .. } => CommitWork::In { work, tie },
+            LinkedDecided::MakersOutside(reason) => {
+                CommitWork::Outside(CommitReason::Makers(reason))
+            }
+            LinkedDecided::Placement { own, .. } => own.work(),
         }
-    }
-
-    /// Where the commit stands.
-    pub fn work(&self) -> &CommitWork<'a> {
-        &self.work
     }
 
     /// Each tool call that made it, with its place, in the order of the
@@ -1210,6 +1324,112 @@ impl<'a> CommitPlace<'a> {
     /// entry added in a span.
     pub fn makers(&self) -> &[MakerPlace<'a>] {
         &self.makers
+    }
+
+    /// What decided the place: the makers, or the commit's own placement.
+    pub fn decided(&self) -> &LinkedDecided<'a> {
+        &self.decided
+    }
+}
+
+/// What decided the place of a commit a counted link places (ADR-114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedDecided<'a> {
+    /// Its makers are all in this piece of work (ADR-111); its own
+    /// placements decide nothing and are told beside it.
+    Makers {
+        /// The work.
+        work: &'a WorkId,
+        /// `estimate` when any of its makers is placed by an estimate,
+        /// `record` otherwise ([`PlacedBy::tie`]).
+        tie: Tie,
+        /// The last of its own placements under the switch, beside the
+        /// makers' place.
+        beside: Beside<'a>,
+    },
+    /// Its makers put it outside, and no placement of its own holds.
+    MakersOutside(CommitOutside),
+    /// Its makers put it outside for `over`, and its own chain decides.
+    Placement {
+        /// The makers' reason, which the placement is read over.
+        over: CommitOutside,
+        /// What the commit's own chain holds.
+        own: OwnPlace<'a>,
+    },
+}
+
+/// A commit's own chain of work placements, read under the switch, when it
+/// holds something: the place it gives (ADR-114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnPlace<'a> {
+    /// The last placement says this piece of work; the tie is `estimate`
+    /// when its basis is, and `record` otherwise.
+    In {
+        /// The work.
+        work: &'a WorkId,
+        /// The placement that says it.
+        late: Late<'a>,
+    },
+    /// The last placement says none (`placed_none`, with its basis).
+    None(Late<'a>),
+    /// The placements are not one chain (`placement_broken`).
+    Broken(&'a BrokenChain),
+}
+
+impl<'a> OwnPlace<'a> {
+    /// What a chain holds now, as a place: none when nothing holds (no
+    /// placement, or a withdraw last).
+    fn of(current: Current<'a>) -> Option<Self> {
+        match current {
+            Current::Nothing => None,
+            Current::Placed(late) => Some(match late.says() {
+                LateSays::Work(work) => OwnPlace::In { work, late },
+                LateSays::NoWork => OwnPlace::None(late),
+            }),
+            Current::Broken(broken) => Some(OwnPlace::Broken(broken)),
+        }
+    }
+
+    /// Where the commit stands by this placement.
+    pub fn work(&self) -> CommitWork<'a> {
+        match *self {
+            OwnPlace::In { work, late } => CommitWork::In {
+                work,
+                tie: PlacedBy::Placement(late.placement().basis()).tie(),
+            },
+            OwnPlace::None(late) => {
+                CommitWork::Outside(CommitReason::PlacedNone(late.placement().basis()))
+            }
+            OwnPlace::Broken(_) => CommitWork::Outside(CommitReason::PlacementBroken),
+        }
+    }
+}
+
+/// A linked commit's own chain, read under the switch, beside a makers' place
+/// that is a piece of work: it decides nothing there (ADR-114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside<'a> {
+    /// No placement holds under the switch, or the last is a withdraw.
+    Nothing,
+    /// The last placement says the same piece of work.
+    Agrees(Late<'a>),
+    /// It says another piece of work, or none.
+    Differs(Late<'a>),
+    /// The placements are not one chain.
+    Broken(&'a BrokenChain),
+}
+
+impl<'a> Beside<'a> {
+    /// What `current` says beside the makers' piece of work `work`.
+    fn of(work: &WorkId, current: Current<'a>) -> Self {
+        match current {
+            Current::Nothing => Beside::Nothing,
+            Current::Placed(late) => match late.says() {
+                LateSays::Work(placed) if placed == work => Beside::Agrees(late),
+                LateSays::Work(_) | LateSays::NoWork => Beside::Differs(late),
+            },
+            Current::Broken(broken) => Beside::Broken(broken),
+        }
     }
 }
 
@@ -1232,24 +1452,40 @@ impl<'a> MakerPlace<'a> {
     }
 }
 
-/// Where a linked commit stands on the axis of work.
+/// Where a commit stands on the axis of work, worked out from its place: what
+/// a part counts by (ADR-111, ADR-114).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitWork<'a> {
-    /// Every tool call that made it is in this piece of work.
+    /// It is in this piece of work.
     In {
         /// The work.
         work: &'a WorkId,
-        /// `estimate` when any of those tool calls is placed by an estimate,
-        /// `record` otherwise ([`PlacedBy::tie`]): a tie an estimate takes
-        /// part in is not called a record.
+        /// `estimate` when an estimate takes part in the tie (one of its
+        /// makers, or the placement that decided, is placed by one), `record`
+        /// otherwise ([`PlacedBy::tie`]).
         tie: Tie,
     },
     /// It is in no piece of work, for this reason.
-    Outside(CommitOutside),
+    Outside(CommitReason),
 }
 
-/// Why a linked commit is in no piece of work (ADR-111). No reason is folded
-/// into another.
+/// Why a commit is in no piece of work: its makers' reason, or that of its own
+/// placement (ADR-114). No reason is folded into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CommitReason {
+    /// Its makers put it outside, for this reason, and no placement of its
+    /// own holds.
+    Makers(CommitOutside),
+    /// Its own last placement puts it in no piece of work (`placed_none`).
+    PlacedNone(Basis),
+    /// Its own placements are not one chain (`placement_broken`, the subject
+    /// `commit`).
+    PlacementBroken,
+}
+
+/// Why a linked commit's makers put it in no piece of work (ADR-111). No
+/// reason is folded into another. A commit's own placement never gives one:
+/// that is [`CommitReason`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CommitOutside {
     /// A correction made its link, which has no claim (`linked_by_correction`).
@@ -1282,7 +1518,7 @@ pub enum CallOutside {
     /// written with the one word `placed_none`.
     PlacedNone(Basis),
     /// [`CallWork::PlacementBroken`].
-    PlacementBroken(SubjectKind),
+    PlacementBroken(PathSubject),
 }
 
 impl CallOutside {
@@ -1294,7 +1530,7 @@ impl CallOutside {
     /// `work` read as in a piece of work, with the tie of what put it there
     /// ([`PlacedBy::tie`]), or as outside, with its reason: the one reading
     /// of a place as in or out, which [`CallOutside::of`] and
-    /// [`PlaceFacts::place_of_commit`] also make.
+    /// [`PlaceFacts::place_of_linked_commit`] also make of its makers.
     pub fn in_or_out(work: CallWork<'_>) -> Result<(&WorkId, Tie), Self> {
         match Side::of(work) {
             Side::In { work, tie } => Ok((work, tie)),
@@ -1662,8 +1898,8 @@ mod tests {
     use crate::domain::kind::EventKind;
     use crate::domain::observation::fixtures::FactSpec;
     use crate::domain::placement::{
-        Basis, ChainBreakage, KeptPlacement, Placement, PlacementContent, PlacementKey,
-        PlacementSays, SubjectKind,
+        Basis, ChainBreakage, KeptPlacement, PathSubject, Placement, PlacementContent,
+        PlacementKey, PlacementSays,
     };
     use crate::domain::prompt::PromptSubmission;
     use crate::domain::tie::{
@@ -2652,8 +2888,12 @@ mod tests {
             .unread(on_call("r1"))
             .facts();
         let first = broken.place_of(of("r1"));
-        assert_eq!(first.work(), CallWork::PlacementBroken(SubjectKind::Call));
-        let LateOf::Broken(chain) = first.late() else {
+        assert_eq!(first.work(), CallWork::PlacementBroken(PathSubject::Call));
+        let LateOf::Broken {
+            chain,
+            kind: PathSubject::Call,
+        } = first.late()
+        else {
             panic!("expected a broken chain, got {:?}", first.late());
         };
         assert_eq!(chain.breakage(), ChainBreakage::Unread);
@@ -2680,13 +2920,13 @@ mod tests {
             .facts();
         assert_eq!(
             prompt_broken.place_of(of("r2")).work(),
-            CallWork::PlacementBroken(SubjectKind::Prompt)
+            CallWork::PlacementBroken(PathSubject::Prompt)
         );
         assert_eq!(
             prompt_broken
                 .place_of_prompt(&PromptRef::new(session(), prompt("p1")))
                 .work(),
-            CallWork::PlacementBroken(SubjectKind::Prompt)
+            CallWork::PlacementBroken(PathSubject::Prompt)
         );
     }
 

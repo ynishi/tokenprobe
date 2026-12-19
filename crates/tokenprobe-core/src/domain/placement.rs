@@ -1,7 +1,8 @@
-//! Work placements: facts received afterwards that put a prompt or a call in a
-//! piece of work, or in none, or withdraw what was put, each named with its
-//! basis; the keys their senders give them; and work declarations, which make
-//! a piece of work known without a scope (REQ-40, REQ-14; ADR-110).
+//! Work placements: facts received afterwards that put a prompt, a call or a
+//! commit in a piece of work, or in none, or withdraw what was put, each named
+//! with its basis; the keys their senders give them; and work declarations,
+//! which make a piece of work known without a scope (REQ-40, REQ-14; ADR-110,
+//! ADR-114).
 //!
 //! ```text
 //! a store's placements ──> Placements::new(kept, unread)   one chain per subject
@@ -11,7 +12,7 @@
 //!                            head(subject)      Empty | Last | Broken
 //!                            sent(key)          the placement that carries a key
 //!
-//!   subject: Prompt(session, prompt id) | Call(request id)
+//!   subject: Prompt(session, prompt id) | Call(request id) | Commit(full hash)
 //!   chain:   first ─after─> next ─after─> … last          the last one decides
 //!            Branch   two follow the same one
 //!            Unreached  one follows a placement the chain does not reach
@@ -59,6 +60,8 @@
 //! ```text
 //! work place     KnownSubjects::subject(asked)   the subject, or UnknownPrompt | UnknownCall
 //!                                                | CallSessionDiffers
+//!                  a commit: with_presence       CommitNotInRepository | RepositoryUnreadable
+//!                    (the repository's answer at receipt, CommitPresence; ADR-114)
 //!                CheckedPlacement::of            Undeclared, MethodMissing, ChainBroken,
 //!                  the sender's key (ADR-110):   KeyDiffers, KeyChainMoved,
 //!                    carried by a placement      same content ─> Already
@@ -84,22 +87,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::call::Calls;
+use super::commit::CommitHash;
 use super::hex::{from_lower_hex, lower_hex};
 use super::ids::{BatchId, MethodId, RequestId, SendKey, SessionId, WriterName};
 use super::instruction::CallInstructions;
 use super::measured::Measured;
+use super::outcome::Presence;
 use super::prompt::{PromptRef, Submissions};
 use super::tie::ToolCallRecords;
 use super::time::Timestamp;
 use super::work::{Stamps, WorkId, WorkKeyError, WorkLabel, WorkMarks, WorkRefused};
 
-/// What a placement puts somewhere: a prompt of the ledger, or a call of it.
+/// What a placement puts somewhere: a prompt of the ledger, a call of it, or a
+/// commit (ADR-114).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PlacementSubject {
     /// The prompt, by its session and its prompt id.
     Prompt(PromptRef),
     /// The call, by its request id: the identity of a call.
     Call(RequestId),
+    /// A commit, by its full hash.
+    Commit(CommitHash),
 }
 
 impl PlacementSubject {
@@ -108,22 +116,77 @@ impl PlacementSubject {
         match self {
             PlacementSubject::Prompt(_) => SubjectKind::Prompt,
             PlacementSubject::Call(_) => SubjectKind::Call,
+            PlacementSubject::Commit(_) => SubjectKind::Commit,
         }
     }
 }
 
-/// The kind of a subject of placements.
+/// The kind of a placement's subject: what `work place` and a commit's line
+/// name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SubjectKind {
     /// A prompt.
     Prompt,
     /// A call.
     Call,
+    /// A commit.
+    Commit,
 }
 
 impl SubjectKind {
     /// Every kind, in the order of the type.
-    pub const ALL: [SubjectKind; 2] = [SubjectKind::Prompt, SubjectKind::Call];
+    pub const ALL: [SubjectKind; 3] = [SubjectKind::Prompt, SubjectKind::Call, SubjectKind::Commit];
+}
+
+/// The kind of a subject on a call's path: a call, a prompt or a tool call
+/// never reads a commit's chain, so a call's `placement_broken` never names
+/// `commit` (ADR-114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PathSubject {
+    /// A prompt.
+    Prompt,
+    /// A call.
+    Call,
+}
+
+impl PathSubject {
+    /// Every kind, in the order of the type.
+    pub const ALL: [PathSubject; 2] = [PathSubject::Prompt, PathSubject::Call];
+
+    /// The kind of subject this is, as a placement names it.
+    pub const fn kind(self) -> SubjectKind {
+        match self {
+            PathSubject::Prompt => SubjectKind::Prompt,
+            PathSubject::Call => SubjectKind::Call,
+        }
+    }
+}
+
+/// What the repository the evidence is read from answered, when a send was
+/// received, of each commit the send names (ADR-114).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitPresence(BTreeMap<CommitHash, Presence>);
+
+impl CommitPresence {
+    /// Asks `presence` of each distinct commit of `asked` once.
+    pub fn of<'c>(
+        asked: impl IntoIterator<Item = &'c CommitHash>,
+        mut presence: impl FnMut(&CommitHash) -> Presence,
+    ) -> Self {
+        let mut answers = BTreeMap::new();
+        for commit in asked {
+            if !answers.contains_key(commit) {
+                let answer = presence(commit);
+                answers.insert(commit.clone(), answer);
+            }
+        }
+        Self(answers)
+    }
+
+    /// What the repository answered of `commit`, if it was asked.
+    pub fn of_commit(&self, commit: &CommitHash) -> Option<&Presence> {
+        self.0.get(commit)
+    }
 }
 
 /// The subject as its sender names it. A call is named with the session the
@@ -139,6 +202,8 @@ pub enum SubjectAsked {
         /// The request id of the call.
         request: RequestId,
     },
+    /// A commit, by its full hash.
+    Commit(CommitHash),
 }
 
 /// What a placement says of the place of its subject.
@@ -770,6 +835,12 @@ impl Placements {
             .find(|one| one.key == *placement)
     }
 
+    /// Every subject with a chain, whole or broken, in the order of the
+    /// subjects.
+    pub fn subjects(&self) -> impl Iterator<Item = &PlacementSubject> {
+        self.chains.keys()
+    }
+
     /// Every subject whose placements are not one chain, in the order of the
     /// subjects.
     pub fn broken(&self) -> impl Iterator<Item = &BrokenChain> {
@@ -1058,6 +1129,21 @@ pub enum PlacementRefused {
          this placement after that one"
     )]
     Differs,
+    /// The repository the evidence is read from has no commit of this hash.
+    #[error(
+        "the repository has no commit {}; check the hash, or give the repository that has it \
+         with `--repository <DIR>`",
+        .0.as_str()
+    )]
+    CommitNotInRepository(CommitHash),
+    /// The repository could not say whether it has the commit; git's reason.
+    #[error("the repository could not say whether it has the commit {}: {reason}", .commit.as_str())]
+    RepositoryUnreadable {
+        /// The commit asked.
+        commit: CommitHash,
+        /// What git answered.
+        reason: String,
+    },
 }
 
 /// The subjects the ledger knows: the calls by their request ids, and the
@@ -1070,6 +1156,8 @@ pub enum PlacementRefused {
 pub struct KnownSubjects<'a> {
     calls: BTreeMap<&'a RequestId, &'a SessionId>,
     prompts: BTreeSet<PromptRef>,
+    /// The intake's: what the repository answered of the commits of one send.
+    commits: CommitPresence,
 }
 
 impl<'a> KnownSubjects<'a> {
@@ -1099,10 +1187,20 @@ impl<'a> KnownSubjects<'a> {
         Self {
             calls: by_request,
             prompts,
+            commits: CommitPresence::default(),
         }
     }
 
+    /// The intake's: what the repository answered, at receipt, of the commits
+    /// of one send. A commit the repository was not asked of is refused as not
+    /// in it.
+    pub fn with_presence(self, commits: CommitPresence) -> Self {
+        Self { commits, ..self }
+    }
+
     /// Every subject known: the calls by their request ids, then the prompts.
+    /// No commit: the commits a reader of the placements names a file by are
+    /// given apart from this set (ADR-114).
     pub fn subjects(&self) -> impl Iterator<Item = PlacementSubject> + '_ {
         self.calls
             .keys()
@@ -1114,8 +1212,10 @@ impl<'a> KnownSubjects<'a> {
     ///
     /// # Errors
     ///
-    /// [`PlacementRefused::UnknownPrompt`], [`PlacementRefused::UnknownCall`]
-    /// and [`PlacementRefused::CallSessionDiffers`].
+    /// [`PlacementRefused::UnknownPrompt`], [`PlacementRefused::UnknownCall`],
+    /// [`PlacementRefused::CallSessionDiffers`],
+    /// [`PlacementRefused::CommitNotInRepository`] and
+    /// [`PlacementRefused::RepositoryUnreadable`].
     pub fn subject(&self, asked: &SubjectAsked) -> Result<PlacementSubject, PlacementRefused> {
         match asked {
             SubjectAsked::Prompt(prompt) => {
@@ -1131,6 +1231,16 @@ impl<'a> KnownSubjects<'a> {
                     call_session: (*own).clone(),
                 }),
                 Some(_) => Ok(PlacementSubject::Call(request.clone())),
+            },
+            SubjectAsked::Commit(commit) => match self.commits.of_commit(commit) {
+                Some(Presence::Present) => Ok(PlacementSubject::Commit(commit.clone())),
+                Some(Presence::Unreadable(reason)) => Err(PlacementRefused::RepositoryUnreadable {
+                    commit: commit.clone(),
+                    reason: reason.clone(),
+                }),
+                Some(Presence::Missing) | None => {
+                    Err(PlacementRefused::CommitNotInRepository(commit.clone()))
+                }
             },
         }
     }

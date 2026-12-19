@@ -87,7 +87,7 @@
 //! - [`TotalsError`]: a sum of the calls does not fit its type; see
 //!   [`crate::domain::totals`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Calls};
 use crate::domain::commit::CommitHash;
@@ -95,13 +95,14 @@ use crate::domain::ids::{SessionId, id_newtype};
 use crate::domain::link::correction::{Corrections, KeptCorrection, MadeLink, Settles};
 use crate::domain::link::evidence::Strength;
 use crate::domain::link::links::{Admission, EvidencePolicy, KeptSightings, Link, LinkedRun};
-use crate::domain::link::replacement::{Followed, Stop};
+use crate::domain::link::replacement::{Followed, Replacements, Stop};
 use crate::domain::link_account::{LinkAccount, Linkage, UnlinkedRun};
 use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::Run;
 use crate::domain::price::{Pricing, TableDate};
 use crate::domain::time::Timestamp;
 use crate::domain::totals::{Split, TotalsError};
+use crate::domain::work_outcome::PlacedOnly;
 
 // ---- the states ---------------------------------------------------------------
 
@@ -858,6 +859,33 @@ impl JudgedUnit {
     }
 }
 
+/// One commit no counted link places that a work placement places, judged
+/// under the unit `work` (ADR-114): the commit, where its replacements led,
+/// and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedPlaced {
+    commit: CommitHash,
+    followed: Followed,
+    verdict: Verdict,
+}
+
+impl JudgedPlaced {
+    /// The commit its placement names.
+    pub fn commit(&self) -> &CommitHash {
+        &self.commit
+    }
+
+    /// Where its replacements led.
+    pub fn followed(&self) -> &Followed {
+        &self.followed
+    }
+
+    /// Its state and what it rests on.
+    pub fn verdict(&self) -> &Verdict {
+        &self.verdict
+    }
+}
+
 /// What `outcomes` reports: each commit linked to a run judged under one
 /// definition, and the calls of the range split by the state of their run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -869,6 +897,12 @@ pub struct OutcomeAccount {
     judged_at: Timestamp,
     shadowed: Vec<Shadowed>,
     units: Vec<JudgedUnit>,
+    /// Under the unit `work`, the commits no counted link places that a work
+    /// placement places, judged apart from `units` (ADR-114); empty otherwise.
+    placed: Vec<JudgedPlaced>,
+    /// The states of `placed`, counted apart from `states`: one figure never
+    /// holds two ties (ADR-110).
+    placed_states: BTreeMap<OutcomeState, u64>,
     states: BTreeMap<OutcomeState, u64>,
     unknown: BTreeMap<UnknownReason, u64>,
     /// Each run with a judged commit, with its commits.
@@ -1067,6 +1101,8 @@ impl OutcomeAccount {
             judged_at,
             shadowed: definition.shadowed(),
             units,
+            placed: Vec::new(),
+            placed_states: BTreeMap::new(),
             states,
             unknown,
             judged,
@@ -1074,6 +1110,61 @@ impl OutcomeAccount {
             runs,
             range_calls: account.into_range_calls(),
         })
+    }
+
+    /// Under the unit `work`: judges each commit of `only` by the
+    /// definition's rows, followed through the ledger's replacements under
+    /// the switch, and keeps them apart from the linked units (ADR-114).
+    /// What an earlier call judged is replaced, so a second call counts no
+    /// commit twice. Under the unit `run` nothing is judged and nothing is
+    /// kept: no placement is read there.
+    ///
+    /// `sightings` are the whole ledger's, the same [`OutcomeAccount::of`]
+    /// was given. `presence` and `ask` read the evidence of a commit; they are
+    /// asked only of commits that stand.
+    pub fn judge_placed(
+        &mut self,
+        only: &PlacedOnly<'_>,
+        sightings: &KeptSightings,
+        definition: &Definition,
+        mut presence: impl FnMut(&CommitHash) -> Presence,
+        mut ask: impl FnMut(&CommitHash, &Condition) -> Answer,
+    ) {
+        self.placed.clear();
+        self.placed_states.clear();
+        match self.unit {
+            Unit::Work => {}
+            Unit::Run => return,
+        }
+        let replacements = Replacements::of(sightings);
+        for commit in only.commits() {
+            let followed = replacements.follow(commit, self.estimates);
+            let verdict = definition.judge(&followed, &mut presence, &mut ask);
+            *self.placed_states.entry(verdict.state).or_default() += 1;
+            self.placed.push(JudgedPlaced {
+                commit: commit.clone(),
+                followed,
+                verdict,
+            });
+        }
+    }
+
+    /// The commits judged by [`OutcomeAccount::judge_placed`], in the order of
+    /// the commits; empty otherwise.
+    pub fn placed_units(&self) -> &[JudgedPlaced] {
+        &self.placed
+    }
+
+    /// How many commits placed with no link are in `state`: counted apart from
+    /// [`OutcomeAccount::count`], which keeps the linked commits.
+    pub fn count_placed(&self, state: OutcomeState) -> u64 {
+        self.placed_states.get(&state).copied().unwrap_or(0)
+    }
+
+    /// The commits judged as linked ([`OutcomeAccount::units`]): what
+    /// [`PlacedOnly::of`] is given as `linked`.
+    pub fn linked(&self) -> BTreeSet<&CommitHash> {
+        self.units.iter().map(JudgedUnit::commit).collect()
     }
 
     /// The calls of the range, the ones [`OutcomeAccount::runs`] is split from:

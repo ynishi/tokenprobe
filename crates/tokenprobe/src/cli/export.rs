@@ -9,7 +9,10 @@
 //! --format json
 //!   Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs,
 //!                                        work placements; no marks, no
-//!                                        declarations)
+//!                                        declarations; no commit named:
+//!                                        a commit's placement file that
+//!                                        cannot be read is counted only,
+//!                                        ADR-114)
 //!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
 //!       Pricing::price(call), PlaceFacts::place_of(call)             │

@@ -164,7 +164,8 @@
 //! ([`placement::Placements::current`]), where a placement may put a subject
 //! ([`placement::DeclaredWork::placeable`]), which tool calls made a linked
 //! commit ([`link::links::Makers::of`]), where a linked commit stands on the
-//! axis of work ([`place::PlaceFacts::place_of_commit`]), what came of a piece
+//! axis of work ([`place::PlaceFacts::place_of_linked_commit`]), which commits
+//! are placed with no link ([`work_outcome::PlacedOnly::of`]), what came of a piece
 //! of work ([`work_outcome::WorkOutcomes`], made by the core's own
 //! `WorkOutcomes::of`), and which kind of evidence a
 //! row asks after ([`outcome::Condition::kind`]). The totals and the

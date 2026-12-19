@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797659712527,
+  "expires": null,
+  "frame": [
+    {
+      "address": "153fd7bcf3487c806b5fa3c48a40fa0a78f1d315",
+      "hash": "sha256:e17e2e19b30fefcaac7740690f0a16947456e9f0fb5a10f6b8f680d82972bd3a",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "111"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28887-9921-7617-b770-40516bf7d218"
+    },
+    {
+      "address": "f0d613e3ae1b6f88e3f12af23378d0df8516a5c3",
+      "hash": "sha256:79745fcea6ce7b4a6608a03f30df3fb9640ef692caa9c2aa517ad1b9561247db",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "114"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28a89-c8ff-7679-b0f8-27c717c96146"
+    }
+  ],
+  "id": "01a28cde-5c6f-7189-a6d2-19b0c0d5c53e",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "A commit in a piece of work is placed by its makers or, where they give none, by a work placement, as ADR-114 decides.",
+  "revision": "cac3efedcefef73f31e6fb36c2a7cf93b8c859eb",
+  "seen": "sha256:1d384fb70faaeaa4db3cc854b71af12fcdbcd63d2d2a6fea6cb28da24271fdaa",
+  "seen_address": "8b3a3b6cbc94976506b2c44a135034bc4b048556",
+  "subject": "01a28887-99bf-74a5-aa27-11dab161d07a",
+  "v": 1,
+  "verb": "approve"
+}

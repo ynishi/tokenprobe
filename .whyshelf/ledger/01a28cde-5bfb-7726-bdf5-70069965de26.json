@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797659712406,
+  "expires": null,
+  "frame": [
+    {
+      "address": "50b9f205b0764eb951e0459496f98dc904691c50",
+      "hash": "sha256:585fe143c268082bade6a36f84ae016b6a4a79b575f4c9cf91643755d0bfc29e",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "110"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28816-e238-747f-ba8c-aa5c1a49e26f"
+    },
+    {
+      "address": "f0d613e3ae1b6f88e3f12af23378d0df8516a5c3",
+      "hash": "sha256:79745fcea6ce7b4a6608a03f30df3fb9640ef692caa9c2aa517ad1b9561247db",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "114"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28a89-c8ff-7679-b0f8-27c717c96146"
+    }
+  ],
+  "id": "01a28cde-5bfb-7726-bdf5-70069965de26",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "A placement may name a commit, and decides only where its makers give no piece of work, as ADR-114 decides.",
+  "revision": "cac3efedcefef73f31e6fb36c2a7cf93b8c859eb",
+  "seen": "sha256:d7ca8ed2a43daa7c4a920ac61c27db9167dd1500fc3e38dad51d764c288f2785",
+  "seen_address": "7d473b754db0dfeca1f3b7dbe51be4f9c8e51f48",
+  "subject": "01a28816-e2ca-7479-ac8c-2a5bf3fca4e3",
+  "v": 1,
+  "verb": "approve"
+}

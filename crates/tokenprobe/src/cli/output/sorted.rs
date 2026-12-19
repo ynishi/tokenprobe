@@ -1041,8 +1041,8 @@ mod tests {
             );
         }
         for (kind, word) in [
-            (tokenprobe::domain::placement::SubjectKind::Call, "call"),
-            (tokenprobe::domain::placement::SubjectKind::Prompt, "prompt"),
+            (tokenprobe::domain::placement::PathSubject::Call, "call"),
+            (tokenprobe::domain::placement::PathSubject::Prompt, "prompt"),
         ] {
             assert_eq!(
                 place(CallWork::PlacementBroken(kind)),

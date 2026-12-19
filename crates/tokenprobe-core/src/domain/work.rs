@@ -121,7 +121,7 @@ use super::link::sighting::CallKey;
 use super::measured::Measured;
 use super::observation::{RunRef, SeenPlace};
 use super::place::{NamedWork, PlaceFacts, RunStop};
-use super::placement::{Basis, ChainBreakage, DeclaredWork, SubjectKind, WorkDeclarations};
+use super::placement::{Basis, ChainBreakage, DeclaredWork, PathSubject, WorkDeclarations};
 use super::price::Pricing;
 use super::prompt::{OutsidePrompt, PromptRef};
 use super::time::Timestamp;
@@ -1122,7 +1122,7 @@ pub enum CallWork<'a> {
     /// The work placements that would decide the place, those of a subject of
     /// this kind, are not one chain, so the place is not known: outside, by
     /// name (ADR-108: nothing stops for it).
-    PlacementBroken(SubjectKind),
+    PlacementBroken(PathSubject),
 }
 
 impl<'a> CallWork<'a> {
@@ -1357,7 +1357,7 @@ pub struct WorkPlaces<'c> {
     run_stopped_calls: BTreeMap<RunStop, u64>,
     run_stopped_runs: BTreeMap<RunStop, u64>,
     placed_none: LateCounts<Basis>,
-    placement_broken: LateCounts<SubjectKind>,
+    placement_broken: LateCounts<PathSubject>,
     no_prompt: u64,
     disagreements: Vec<(PromptRef, OutsideWork, NamedWork)>,
     held_back: Vec<(PromptRef, OutsideWork, NamedWork)>,
@@ -1474,7 +1474,7 @@ impl<'c> WorkPlaces<'c> {
             .map(|reason| (reason, (0, BTreeSet::new())))
             .collect();
         let mut placed_none: BTreeMap<Basis, Tally<'c>> = BTreeMap::new();
-        let mut placement_broken: BTreeMap<SubjectKind, Tally<'c>> = BTreeMap::new();
+        let mut placement_broken: BTreeMap<PathSubject, Tally<'c>> = BTreeMap::new();
         let mut named_outside: BTreeMap<PromptRef, Option<(OutsideWork, NamedWork)>> =
             BTreeMap::new();
         let mut no_prompt = 0_u64;
@@ -1538,7 +1538,7 @@ impl<'c> WorkPlaces<'c> {
             }
         }
         let placed_none = LateCounts::of(&Basis::ALL, &placed_none);
-        let placement_broken = LateCounts::of(&SubjectKind::ALL, &placement_broken);
+        let placement_broken = LateCounts::of(&PathSubject::ALL, &placement_broken);
         let count_of = |set_len: usize| u64::try_from(set_len).unwrap_or(u64::MAX);
         let outside_calls = outside
             .iter()
@@ -1707,20 +1707,20 @@ impl<'c> WorkPlaces<'c> {
     /// The calls whose place the work placements of a subject would decide and
     /// that are not one chain, counted per kind of that subject; every kind is
     /// present, 0 included.
-    pub fn placement_broken_calls(&self) -> &BTreeMap<SubjectKind, u64> {
+    pub fn placement_broken_calls(&self) -> &BTreeMap<PathSubject, u64> {
         &self.placement_broken.calls
     }
 
     /// The prompts the routes of those calls reached, counted per kind of
     /// subject; a call whose route reached no prompt is counted by its run
     /// instead. Every kind is present, 0 included.
-    pub fn placement_broken_prompts(&self) -> &BTreeMap<SubjectKind, u64> {
+    pub fn placement_broken_prompts(&self) -> &BTreeMap<PathSubject, u64> {
         &self.placement_broken.prompts
     }
 
     /// The runs of those calls whose route reached no prompt, counted per kind
     /// of subject; every kind is present, 0 included.
-    pub fn placement_broken_runs(&self) -> &BTreeMap<SubjectKind, u64> {
+    pub fn placement_broken_runs(&self) -> &BTreeMap<PathSubject, u64> {
         &self.placement_broken.runs
     }
 
@@ -3168,15 +3168,15 @@ mod tests {
         );
         assert_eq!(
             places.placement_broken_calls(),
-            &BTreeMap::from([(SubjectKind::Prompt, 1), (SubjectKind::Call, 1)])
+            &BTreeMap::from([(PathSubject::Prompt, 1), (PathSubject::Call, 1)])
         );
         assert_eq!(
             places.placement_broken_prompts(),
-            &BTreeMap::from([(SubjectKind::Prompt, 1), (SubjectKind::Call, 0)])
+            &BTreeMap::from([(PathSubject::Prompt, 1), (PathSubject::Call, 0)])
         );
         assert_eq!(
             places.placement_broken_runs(),
-            &BTreeMap::from([(SubjectKind::Prompt, 0), (SubjectKind::Call, 1)])
+            &BTreeMap::from([(PathSubject::Prompt, 0), (PathSubject::Call, 1)])
         );
         // r8 carries no prompt id, and its placements put it outside by name.
         assert_eq!(places.no_prompt(), 0);

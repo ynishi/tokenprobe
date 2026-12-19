@@ -27,6 +27,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::app::ports::{AdapterId, StoreError};
+use crate::domain::commit::{CommitHash, ObjectHash};
 use crate::domain::ids::{BatchId, MethodId, PromptId, RequestId, SendKey, SessionId, WriterName};
 use crate::domain::placement::{
     Basis, Grounds, Placement, PlacementContent, PlacementKey, PlacementSays, PlacementSubject,
@@ -60,6 +61,16 @@ enum SubjectDto {
     Prompt(PromptSubjectDto),
     /// A call, by its request id.
     Call(CallSubjectDto),
+    /// A commit, by its full hash (ADR-114).
+    Commit(CommitSubjectDto),
+}
+
+/// A commit as a subject.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitSubjectDto {
+    /// The full hash of the commit: 40 lowercase hexadecimal characters.
+    hash: String,
 }
 
 /// A prompt as a subject.
@@ -114,6 +125,9 @@ fn subject_to_dto(subject: &PlacementSubject) -> SubjectDto {
         PlacementSubject::Call(request) => SubjectDto::Call(CallSubjectDto {
             request: request.as_str().to_owned(),
         }),
+        PlacementSubject::Commit(commit) => SubjectDto::Commit(CommitSubjectDto {
+            hash: commit.as_str().to_owned(),
+        }),
     }
 }
 
@@ -127,6 +141,11 @@ fn subject_from_dto(subject: SubjectDto) -> Result<PlacementSubject, String> {
             &call.request,
             "the request id of the subject",
         )?)),
+        // The repository said it is a commit when the placement was received
+        // (ADR-114); a file keeps only what was received then.
+        SubjectDto::Commit(commit) => ObjectHash::try_from(commit.hash.as_str())
+            .map(|object| PlacementSubject::Commit(CommitHash::from_object(object)))
+            .map_err(|error| format!("the commit of the subject is not valid: {error}")),
     }
 }
 

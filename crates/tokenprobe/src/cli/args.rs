@@ -521,11 +521,15 @@ pub(crate) enum WorkAction {
         #[arg(long, value_name = "WORD")]
         label: Option<String>,
     },
-    /// Put a prompt or a call in a piece of work afterwards, or in none, or
-    /// withdraw what was put: a fact received and kept as it is said, named
-    /// with its basis and its writer, that changes no stamp. tokenprobe
-    /// compares no time: an estimate is made by the sender, which names the
-    /// method. The work must be one a start or `work declare` made known.
+    /// Put a prompt, a call or a commit in a piece of work afterwards, or in
+    /// none, or withdraw what was put: a fact received and kept as it is said,
+    /// named with its basis and its writer, that changes no stamp, sighting or
+    /// link. tokenprobe compares no time: an estimate is made by the sender,
+    /// which names the method. The work must be one a start or `work declare`
+    /// made known. A commit is named by its full hash and must be in the
+    /// repository (--repository, the current directory by default) when it is
+    /// received; it places the commit only where the tool calls that made it
+    /// put it in no piece of work, or when it has no link.
     /// With --stdin, every line of standard input is one placement, checked
     /// all together before any is written: one refused line writes nothing.
     /// The output then says, a JSON line each, what every line came to, and
@@ -609,13 +613,19 @@ pub(crate) struct PlaceArgs {
     /// Read the placements from standard input, one JSON object a line, as in
     /// {"prompt":{"session":"S","prompt":"P"},"says":{"work":"W"},
     /// "basis":"estimate","method":"M","key":"K"} or
-    /// {"call":{"session":"S","request":"R"},"says":"none","basis":"stated"};
+    /// {"call":{"session":"S","request":"R"},"says":"none","basis":"stated"} or
+    /// {"commit":"<40 hex>","says":{"work":"W"},"basis":"stated"};
     /// "says" is {"work":ID}, "none" or "withdraw".
     #[arg(
         long,
-        conflicts_with_all = ["key", "session", "prompt", "call", "work", "none", "withdraw", "basis", "method"]
+        conflicts_with_all = ["key", "session", "prompt", "call", "commit", "work", "none", "withdraw", "basis", "method"]
     )]
     pub(crate) stdin: bool,
+
+    /// The repository a commit is asked of when the placement is received:
+    /// one it does not have is refused. The current directory by default.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) repository: Option<std::path::PathBuf>,
 
     /// The sender's name for this send: the same send again under the same
     /// key is already kept, and another under it is refused.
@@ -631,10 +641,16 @@ pub(crate) struct PlaceArgs {
     pub(crate) prompt: Option<String>,
 
     /// Place the call with this request id.
-    #[arg(long, value_name = "REQUEST_ID")]
+    #[arg(long, value_name = "REQUEST_ID", conflicts_with = "commit")]
     pub(crate) call: Option<String>,
 
-    /// Put the prompt or the call in this piece of work.
+    /// Place the commit with this full hash (40 lowercase hexadecimal
+    /// characters); the
+    /// repository must have it. A commit is of no session.
+    #[arg(long, value_name = "HASH", conflicts_with_all = ["prompt", "session"])]
+    pub(crate) commit: Option<String>,
+
+    /// Put the prompt, the call or the commit in this piece of work.
     #[arg(long, value_name = "ID", conflicts_with_all = ["none", "withdraw"])]
     pub(crate) work: Option<String>,
 

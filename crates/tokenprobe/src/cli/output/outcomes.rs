@@ -32,7 +32,11 @@ use tokenprobe::domain::outcome::{
     Answer, Basis, Condition, DefinitionRef, JudgedUnit, OutcomeAccount, OutcomePart, OutcomeState,
     RefTarget, RowRead, Shadowed, UnknownReason,
 };
-use tokenprobe::domain::place::{CallOutside, CommitOutside, CommitWork};
+use tokenprobe::domain::place::{
+    Beside, CallOutside, CommitOutside, CommitReason, CommitWork, LinkedDecided, LinkedPlace,
+    OwnPlace,
+};
+use tokenprobe::domain::placement::{Basis as PlacementBasis, Late, SubjectKind};
 use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::domain::work::{Tie, TieSlot, WorkGroup, WorkId, WorkPlaces};
 use tokenprobe::domain::work_outcome::{
@@ -442,12 +446,15 @@ impl StateName {
     }
 }
 
-/// One commit linked to a run, judged.
+/// One commit judged: linked to a run, or, under the unit `work`, placed in a
+/// piece of work by its own work placement with no link (ADR-114).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CommitOutput {
     commit: String,
-    run: UnitRun,
-    link: StrengthName,
+    /// The run it is linked to; `null` for a commit with no counted link.
+    run: Option<UnitRun>,
+    /// The strength of its link; `null` for a commit with no counted link.
+    link: Option<StrengthName>,
     followed: FollowedName,
     now: Option<String>,
     state: StateName,
@@ -466,32 +473,64 @@ fn hash(commit: &CommitHash) -> String {
 }
 
 impl CommitOutput {
-    /// The commit `unit`, with its place and whether it counts when `placed`,
-    /// the same commit as [`WorkOutcomes`] holds it, is given (unit `work`).
-    fn of(unit: &JudgedUnit, placed: Option<&JudgedCommit<'_>>) -> Self {
+    /// The linked commit `unit`, with no place (unit `run`).
+    fn of_unit(unit: &JudgedUnit) -> Self {
         let verdict = unit.verdict();
         let rows = verdict.read().iter().cloned().map(RowOutput).collect();
         Self {
             commit: hash(unit.commit()),
-            run: UnitRun(unit.run().clone()),
-            link: StrengthName(unit.link()),
+            run: Some(UnitRun(unit.run().clone())),
+            link: Some(StrengthName(unit.link())),
             followed: FollowedName(unit.followed().clone()),
             now: verdict.now().map(hash),
             state: StateName(verdict.state()),
             basis: BasisOutput(verdict.basis().clone()),
             rows,
-            work: placed.map(|judged| CommitPlaceOutput::of(judged.place().work())),
-            counted: placed.map(JudgedCommit::counted),
+            work: None,
+            counted: None,
+        }
+    }
+
+    /// The commit `judged`, as [`WorkOutcomes`] holds it, with its place and
+    /// whether it counts (unit `work`).
+    fn of_judged(judged: &JudgedCommit<'_>) -> Self {
+        match judged {
+            JudgedCommit::Linked { unit, place, .. } => Self {
+                work: Some(CommitPlaceOutput::of_linked(place)),
+                counted: Some(judged.counted()),
+                ..Self::of_unit(unit)
+            },
+            JudgedCommit::Placed { commit, place } => {
+                let verdict = commit.verdict();
+                Self {
+                    commit: hash(commit.commit()),
+                    run: None,
+                    link: None,
+                    followed: FollowedName(commit.followed().clone()),
+                    now: verdict.now().map(hash),
+                    state: StateName(verdict.state()),
+                    basis: BasisOutput(verdict.basis().clone()),
+                    rows: verdict.read().iter().cloned().map(RowOutput).collect(),
+                    work: Some(CommitPlaceOutput::of_placed(place)),
+                    counted: Some(judged.counted()),
+                }
+            }
         }
     }
 
     fn lines(&self, lines: &mut Vec<String>) {
+        let tied = match (&self.run, self.link) {
+            (Some(run), Some(link)) => {
+                format!("linked to {} by {}", run.words(), strength_phrase(link.0))
+            }
+            // Its place, and what decided it, is the line of its work below:
+            // a placement of its own may put it in none, or be broken.
+            _ => "with no link".to_owned(),
+        };
         lines.push(format!(
-            "commit {}: {}, linked to {} by {}",
+            "commit {}: {}, {tied}",
             self.commit,
             self.state.name(),
-            self.run.words(),
-            strength_phrase(self.link.0)
         ));
         match &self.now {
             Some(now) if *now != self.commit => lines.push(format!("  stands now as {now}")),
@@ -511,55 +550,239 @@ impl CommitOutput {
     }
 }
 
-/// Where a linked commit stands on the axis of work, as the core's
-/// [`CommitWork`] holds it (ADR-111): `{"part":"groups","work","tie"}` when
-/// every tool call that made it is in that piece of work, or
-/// `{"part":"outside","reason"}`, the reason named by
-/// `wire_names::commit_outside`. `outcomes` and `tokenprobe.works` write it
-/// alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum CommitPlaceOutput {
-    In { work: String, tie: Tie },
-    Outside(CommitOutside),
+/// Why a commit is in no piece of work, as an object (ADR-111, ADR-114):
+/// `{"reason"}`, with `basis` when the reason is `placed_none` and `subject`
+/// when it is `placement_broken`, as a call's `work` writes them. The
+/// `outside` of a commit's place and its `over` are this one object.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CommitOutsideOutput {
+    reason: &'static str,
+    basis: Option<&'static str>,
+    subject: Option<&'static str>,
 }
 
-impl Serialize for CommitPlaceOutput {
+impl Serialize for CommitOutsideOutput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        match self {
-            Self::In { work, tie } => {
-                map.serialize_entry("part", GROUPS)?;
-                map.serialize_entry("work", work)?;
-                map.serialize_entry("tie", wire_names::tie(*tie))?;
-            }
-            Self::Outside(reason) => {
-                map.serialize_entry("part", OUTSIDE)?;
-                map.serialize_entry("reason", wire_names::commit_outside(*reason))?;
-            }
+        map.serialize_entry("reason", self.reason)?;
+        if let Some(basis) = self.basis {
+            map.serialize_entry("basis", basis)?;
+        }
+        if let Some(subject) = self.subject {
+            map.serialize_entry("subject", subject)?;
         }
         map.end()
     }
 }
 
-impl CommitPlaceOutput {
-    pub(super) fn of(work: &CommitWork<'_>) -> Self {
-        match *work {
-            CommitWork::In { work, tie } => Self::In {
-                work: work.as_str().to_owned(),
-                tie,
-            },
-            CommitWork::Outside(reason) => Self::Outside(reason),
+impl CommitOutsideOutput {
+    /// The reason `reason`, with the members it holds.
+    pub(super) fn of(reason: CommitReason) -> Self {
+        let (basis, subject) = match reason {
+            CommitReason::Makers(CommitOutside::Maker(CallOutside::PlacedNone(basis)))
+            | CommitReason::PlacedNone(basis) => (Some(wire_names::placement_basis(basis)), None),
+            CommitReason::Makers(CommitOutside::Maker(CallOutside::PlacementBroken(kind))) => {
+                (None, Some(wire_names::placement_subject(kind.kind())))
+            }
+            // A commit's own chain is the chain of a commit (ADR-114).
+            CommitReason::PlacementBroken => (
+                None,
+                Some(wire_names::placement_subject(SubjectKind::Commit)),
+            ),
+            CommitReason::Makers(_) => (None, None),
+        };
+        Self {
+            reason: wire_names::commit_reason(reason),
+            basis,
+            subject,
         }
     }
 
-    /// `in work issue-12 by record`, `in no work: maker_not_in_span`.
-    pub(super) fn words(&self) -> String {
-        match self {
-            Self::In { work, tie } => format!("in work {work} by {}", wire_names::tie(*tie)),
-            Self::Outside(reason) => {
-                format!("in no work: {}", wire_names::commit_outside(*reason))
+    /// `maker_not_in_span`, `placed_none (stated)`, `placement_broken (commit)`.
+    fn words(&self) -> String {
+        match self.basis.or(self.subject) {
+            Some(member) => format!("{} ({member})", self.reason),
+            None => self.reason.to_owned(),
+        }
+    }
+}
+
+/// The placement of a commit's own chain a line writes: its basis, method,
+/// writer, batch, key and the time it was received (ADR-114).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct CommitLateOutput {
+    basis: &'static str,
+    method: Option<String>,
+    writer: String,
+    batch: Option<String>,
+    key: Option<String>,
+    placed_at: Moment,
+}
+
+impl CommitLateOutput {
+    fn of(late: &Late<'_>) -> Self {
+        let placement = late.placement();
+        Self {
+            basis: wire_names::placement_basis(placement.basis()),
+            method: placement.method().map(|method| method.as_str().to_owned()),
+            writer: placement.writer().as_str().to_owned(),
+            batch: placement.batch().map(|batch| batch.as_str().to_owned()),
+            key: placement.key().map(|key| key.as_str().to_owned()),
+            placed_at: Moment::of(placement.placed_at()),
+        }
+    }
+
+    /// The placement of `own` that holds, when one does.
+    fn of_own(own: &OwnPlace<'_>) -> Option<Self> {
+        match own {
+            OwnPlace::In { late, .. } | OwnPlace::None(late) => Some(Self::of(late)),
+            OwnPlace::Broken(_) => None,
+        }
+    }
+}
+
+/// The part of a commit's place: in a piece of work by a tie, or outside.
+#[derive(Debug, PartialEq, Eq)]
+enum CommitPartOutput {
+    In { work: String, tie: Tie },
+    Outside(CommitOutsideOutput),
+}
+
+/// Where a commit stands on the axis of work, as the core's [`LinkedPlace`]
+/// and [`OwnPlace`] hold it (ADR-111, ADR-114):
+/// `{"part":"groups","work","tie"}` or `{"part":"outside","reason",…}`, then
+/// `by` (`makers` or `placement`, what decided), `over` (the makers' reason a
+/// placement decided over, as `outside` writes a reason; else null), `beside`
+/// (`agrees`, `differs`, `broken`, or null: what the commit's own placements
+/// say beside a place its makers gave in a piece of work), `breakage` (the
+/// word of the chain when `beside` is `broken`; else null) and `late` (the
+/// placement written: the one that decided, or the one `beside` compares;
+/// else null). `outcomes` and `tokenprobe.works` write it alike.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CommitPlaceOutput {
+    part: CommitPartOutput,
+    by: &'static str,
+    over: Option<CommitOutsideOutput>,
+    beside: Option<&'static str>,
+    breakage: Option<&'static str>,
+    late: Option<CommitLateOutput>,
+}
+
+impl Serialize for CommitPlaceOutput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match &self.part {
+            CommitPartOutput::In { work, tie } => {
+                map.serialize_entry("part", GROUPS)?;
+                map.serialize_entry("work", work)?;
+                map.serialize_entry("tie", wire_names::tie(*tie))?;
+            }
+            CommitPartOutput::Outside(outside) => {
+                map.serialize_entry("part", OUTSIDE)?;
+                map.serialize_entry("reason", outside.reason)?;
+                if let Some(basis) = outside.basis {
+                    map.serialize_entry("basis", basis)?;
+                }
+                if let Some(subject) = outside.subject {
+                    map.serialize_entry("subject", subject)?;
+                }
             }
         }
+        map.serialize_entry("by", self.by)?;
+        map.serialize_entry("over", &self.over)?;
+        map.serialize_entry("beside", &self.beside)?;
+        map.serialize_entry("breakage", &self.breakage)?;
+        map.serialize_entry("late", &self.late)?;
+        map.end()
+    }
+}
+
+impl CommitPlaceOutput {
+    fn part_of(work: CommitWork<'_>) -> CommitPartOutput {
+        match work {
+            CommitWork::In { work, tie } => CommitPartOutput::In {
+                work: work.as_str().to_owned(),
+                tie,
+            },
+            CommitWork::Outside(reason) => {
+                CommitPartOutput::Outside(CommitOutsideOutput::of(reason))
+            }
+        }
+    }
+
+    /// The place of a commit a counted link places.
+    pub(super) fn of_linked(place: &LinkedPlace<'_>) -> Self {
+        let part = Self::part_of(place.work());
+        match place.decided() {
+            LinkedDecided::Makers { beside, .. } => {
+                let (late, breakage) = match beside {
+                    Beside::Nothing => (None, None),
+                    Beside::Agrees(late) | Beside::Differs(late) => {
+                        (Some(CommitLateOutput::of(late)), None)
+                    }
+                    Beside::Broken(broken) => {
+                        (None, Some(wire_names::chain_breakage(broken.breakage())))
+                    }
+                };
+                Self {
+                    part,
+                    by: wire_names::DECIDED_BY_MAKERS,
+                    over: None,
+                    beside: wire_names::beside(beside),
+                    breakage,
+                    late,
+                }
+            }
+            LinkedDecided::MakersOutside(_) => Self {
+                part,
+                by: wire_names::DECIDED_BY_MAKERS,
+                over: None,
+                beside: None,
+                breakage: None,
+                late: None,
+            },
+            LinkedDecided::Placement { over, own } => Self {
+                part,
+                by: wire_names::DECIDED_BY_PLACEMENT,
+                over: Some(CommitOutsideOutput::of(CommitReason::Makers(*over))),
+                beside: None,
+                breakage: None,
+                late: CommitLateOutput::of_own(own),
+            },
+        }
+    }
+
+    /// The place of a commit no counted link places: its own chain decided.
+    pub(super) fn of_placed(own: &OwnPlace<'_>) -> Self {
+        Self {
+            part: Self::part_of(own.work()),
+            by: wire_names::DECIDED_BY_PLACEMENT,
+            over: None,
+            beside: None,
+            breakage: None,
+            late: CommitLateOutput::of_own(own),
+        }
+    }
+
+    /// `in work issue-12 by record`, `in no work: maker_not_in_span`, with
+    /// what decided when a placement did, and what a placement says beside.
+    pub(super) fn words(&self) -> String {
+        let mut words = match &self.part {
+            CommitPartOutput::In { work, tie } => {
+                format!("in work {work} by {}", wire_names::tie(*tie))
+            }
+            CommitPartOutput::Outside(outside) => format!("in no work: {}", outside.words()),
+        };
+        if self.by == wire_names::DECIDED_BY_PLACEMENT {
+            words.push_str(", placed by its work placement");
+        }
+        if let Some(over) = &self.over {
+            words.push_str(&format!(" over its makers' {}", over.words()));
+        }
+        if let Some(beside) = self.beside {
+            words.push_str(&format!(", its work placement {beside}"));
+        }
+        words
     }
 }
 
@@ -670,24 +893,129 @@ struct WorkRowOutput {
     estimate: ScopeOutput,
 }
 
-/// How many commits are placed in a piece of work, and how many are outside
-/// for each reason.
-#[derive(Debug, PartialEq, Eq)]
+/// How many commits are placed in a piece of work, and how many are in none,
+/// as [`CommitsOutside`] counts them.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct CommitsByPlace {
     groups: u64,
-    outside: BTreeMap<CommitOutside, u64>,
+    #[serde(flatten)]
+    outside: CommitsOutside,
 }
 
-impl Serialize for CommitsByPlace {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry(GROUPS, &self.groups)?;
-        let outside: BTreeMap<&str, u64> = self
+/// The commits in no piece of work, by what put them there (ADR-110,
+/// ADR-111, ADR-114), in two members never added into one count:
+///
+/// - `outside`: where their makers put them outside and no placement of
+///   their own holds, by the word of the makers' reason;
+/// - `placed`: where their own work placement put them in none:
+///   `placed_none` by basis (every basis present, 0 included) and
+///   `placement_broken` (the subject `commit`).
+///
+/// `outcomes` and `tokenprobe.works` count them alike.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct CommitsOutside {
+    outside: BTreeMap<&'static str, u64>,
+    placed: PlacedOutside,
+}
+
+impl CommitsOutside {
+    /// Counts one more commit in no piece of work, for `reason`.
+    pub(super) fn add(&mut self, reason: CommitReason) {
+        match reason {
+            CommitReason::Makers(reason) => {
+                let number = self
+                    .outside
+                    .entry(wire_names::commit_outside(reason))
+                    .or_insert(0);
+                *number = number.saturating_add(1);
+            }
+            CommitReason::PlacedNone(basis) => {
+                if let Some((_, number)) = self
+                    .placed
+                    .placed_none
+                    .iter_mut()
+                    .find(|(each, _)| *each == basis)
+                {
+                    *number = number.saturating_add(1);
+                }
+            }
+            CommitReason::PlacementBroken => {
+                self.placed.placement_broken = self.placed.placement_broken.saturating_add(1);
+            }
+        }
+    }
+
+    /// `maker_not_in_span 2; by its own work placement: placed_none (stated)
+    /// 1, placement_broken (commit) 1`, or `none`.
+    fn words(&self) -> String {
+        let makers: Vec<String> = self
             .outside
             .iter()
-            .map(|(reason, number)| (wire_names::commit_outside(*reason), *number))
+            .map(|(reason, number)| format!("{reason} {number}"))
             .collect();
-        map.serialize_entry(OUTSIDE, &outside)?;
+        let mut placed: Vec<String> = self
+            .placed
+            .placed_none
+            .iter()
+            .filter(|(_, number)| *number > 0)
+            .map(|(basis, number)| {
+                format!(
+                    "{} ({}) {number}",
+                    wire_names::PLACED_NONE,
+                    wire_names::placement_basis(*basis)
+                )
+            })
+            .collect();
+        if self.placed.placement_broken > 0 {
+            placed.push(format!(
+                "{} ({}) {}",
+                wire_names::PLACEMENT_BROKEN,
+                wire_names::placement_subject(SubjectKind::Commit),
+                self.placed.placement_broken
+            ));
+        }
+        match (makers.is_empty(), placed.is_empty()) {
+            (true, true) => "none".to_owned(),
+            (false, true) => makers.join(", "),
+            (true, false) => format!("by its own work placement: {}", placed.join(", ")),
+            (false, false) => format!(
+                "{}; by its own work placement: {}",
+                makers.join(", "),
+                placed.join(", ")
+            ),
+        }
+    }
+}
+
+/// The commits a work placement of their own put in no piece of work.
+#[derive(Debug, PartialEq, Eq)]
+struct PlacedOutside {
+    placed_none: Vec<(PlacementBasis, u64)>,
+    placement_broken: u64,
+}
+
+impl Default for PlacedOutside {
+    fn default() -> Self {
+        Self {
+            placed_none: PlacementBasis::ALL
+                .into_iter()
+                .map(|basis| (basis, 0))
+                .collect(),
+            placement_broken: 0,
+        }
+    }
+}
+
+impl Serialize for PlacedOutside {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let placed_none: BTreeMap<&str, u64> = self
+            .placed_none
+            .iter()
+            .map(|(basis, number)| (wire_names::placement_basis(*basis), *number))
+            .collect();
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry(wire_names::PLACED_NONE, &placed_none)?;
+        map.serialize_entry(wire_names::PLACEMENT_BROKEN, &self.placement_broken)?;
         map.end()
     }
 }
@@ -701,6 +1029,10 @@ struct WorkOutcomesOutput {
     parts: WorkPartsOutput,
     works: Vec<WorkRowOutput>,
     commits_by_place: CommitsByPlace,
+    /// The commits placed in a piece of work by their own work placement
+    /// with no counted link, by state, every state present, 0 included: given
+    /// apart from `states`, which counts the linked commits (ADR-114).
+    placed_states: StatesOutput,
 }
 
 /// What `outcomes` under the unit `work` writes beside the account: what came
@@ -772,25 +1104,41 @@ impl WorkOutcomesOutput {
                 }))?,
             });
         }
-        let mut commits_by_place = CommitsByPlace {
-            groups: 0,
-            outside: BTreeMap::new(),
-        };
+        let mut commits_by_place = CommitsByPlace::default();
+        // The states of the commits placed with no link, counted apart from
+        // `states`, which holds the linked commits: the share of REQ-11 is
+        // taken over the commits the sightings claim (ADR-73), and a commit
+        // with no link is not in it, so its state is never added into the
+        // counts read with the share (ADR-114).
+        let mut placed_states: Vec<(OutcomeState, u64)> = OutcomeState::ALL
+            .into_iter()
+            .map(|state| (state, 0))
+            .collect();
         for judged in by.outcomes.commits() {
-            match *judged.place().work() {
+            let work = match judged {
+                JudgedCommit::Linked { place, .. } => place.work(),
+                JudgedCommit::Placed { commit, place } => {
+                    let state = commit.verdict().state();
+                    if let Some((_, number)) =
+                        placed_states.iter_mut().find(|(each, _)| *each == state)
+                    {
+                        *number = number.saturating_add(1);
+                    }
+                    place.work()
+                }
+            };
+            match work {
                 CommitWork::In { .. } => {
                     commits_by_place.groups = commits_by_place.groups.saturating_add(1);
                 }
-                CommitWork::Outside(reason) => {
-                    let number = commits_by_place.outside.entry(reason).or_insert(0);
-                    *number = number.saturating_add(1);
-                }
+                CommitWork::Outside(reason) => commits_by_place.outside.add(reason),
             }
         }
         Ok(Self {
             parts: WorkPartsOutput { parts, outside },
             works,
             commits_by_place,
+            placed_states: StatesOutput(placed_states),
         })
     }
 
@@ -824,20 +1172,10 @@ impl WorkOutcomesOutput {
             lines.push("  by estimate".to_owned());
             row.estimate.lines(lines, "    ");
         }
-        let outside: Vec<String> = self
-            .commits_by_place
-            .outside
-            .iter()
-            .map(|(reason, number)| format!("{} {number}", wire_names::commit_outside(*reason)))
-            .collect();
         lines.push(format!(
             "commits placed in a piece of work: {}; in none: {}",
             self.commits_by_place.groups,
-            if outside.is_empty() {
-                "none".to_owned()
-            } else {
-                outside.join(", ")
-            }
+            self.commits_by_place.outside.words()
         ));
     }
 }
@@ -920,16 +1258,8 @@ impl OutcomesOutput {
         // `WorkOutcomes::commits`, which holds its unit with its place: no
         // commit is paired with another's place, and none is left out.
         let commits: Vec<CommitOutput> = match by_work {
-            Some(by) => by
-                .outcomes
-                .commits()
-                .map(|judged| CommitOutput::of(judged.unit(), Some(judged)))
-                .collect(),
-            None => account
-                .units()
-                .iter()
-                .map(|unit| CommitOutput::of(unit, None))
-                .collect(),
+            Some(by) => by.outcomes.commits().map(CommitOutput::of_judged).collect(),
+            None => account.units().iter().map(CommitOutput::of_unit).collect(),
         };
         let work = by_work
             .map(|by| WorkOutcomesOutput::of(account, by))
@@ -1012,6 +1342,16 @@ impl OutcomesOutput {
         ];
         for (state, count) in &self.states.0 {
             lines.push(format!("{}: {count}", wire_names::outcome_state(*state)));
+        }
+        // Under the unit `work`, the commits placed with no link, by state,
+        // beside the linked ones and never added into them (`placed_states`).
+        if let Some(work) = &self.work {
+            for (state, count) in &work.placed_states.0 {
+                lines.push(format!(
+                    "{} (placed with no link): {count}",
+                    wire_names::outcome_state(*state)
+                ));
+            }
         }
         self.unknown_reasons.lines(&mut lines);
         for shadowed in &self.shadowed_rows {
@@ -1422,6 +1762,95 @@ mod tests {
         assert_eq!(
             run.words(),
             "the main run of session s1, which has no calls in the ledger"
+        );
+    }
+
+    #[test]
+    fn a_commit_outside_writes_its_reason_with_the_members_it_holds() {
+        use tokenprobe::domain::placement::{Basis as PlacementBasis, PathSubject};
+
+        let json = |reason| serde_json::to_value(CommitOutsideOutput::of(reason)).expect("json");
+        // The makers' reasons (ADR-111).
+        for (reason, word) in [
+            (CommitOutside::LinkedByCorrection, "linked_by_correction"),
+            (CommitOutside::MakerNotInSpan, "maker_not_in_span"),
+            (CommitOutside::MakersDisagree, "makers_disagree"),
+        ] {
+            assert_eq!(
+                json(CommitReason::Makers(reason)),
+                serde_json::json!({ "reason": word })
+            );
+        }
+        // A maker's reason holds its basis or the kind of its subject, a
+        // prompt or a call, never a commit (ADR-114).
+        assert_eq!(
+            json(CommitReason::Makers(CommitOutside::Maker(
+                CallOutside::PlacedNone(PlacementBasis::Estimate)
+            ))),
+            serde_json::json!({ "reason": "placed_none", "basis": "estimate" })
+        );
+        for (kind, word) in [(PathSubject::Prompt, "prompt"), (PathSubject::Call, "call")] {
+            assert_eq!(
+                json(CommitReason::Makers(CommitOutside::Maker(
+                    CallOutside::PlacementBroken(kind)
+                ))),
+                serde_json::json!({ "reason": "placement_broken", "subject": word })
+            );
+        }
+        // The commit's own placement: none with its basis, or its own chain
+        // broken, named with the subject `commit`.
+        assert_eq!(
+            json(CommitReason::PlacedNone(PlacementBasis::Stated)),
+            serde_json::json!({ "reason": "placed_none", "basis": "stated" })
+        );
+        assert_eq!(
+            json(CommitReason::PlacementBroken),
+            serde_json::json!({ "reason": "placement_broken", "subject": "commit" })
+        );
+        assert_eq!(
+            CommitOutsideOutput::of(CommitReason::PlacementBroken).words(),
+            "placement_broken (commit)"
+        );
+    }
+
+    #[test]
+    fn the_commits_in_no_work_keep_the_makers_reasons_apart_from_their_own_placements() {
+        let mut outside = CommitsOutside::default();
+        assert_eq!(outside.words(), "none");
+        assert_eq!(
+            serde_json::to_value(&outside).expect("json"),
+            serde_json::json!({
+                "outside": {},
+                "placed": {
+                    "placed_none": { "estimate": 0, "stated": 0, "test": 0 },
+                    "placement_broken": 0
+                }
+            })
+        );
+        // A maker's `placed_none` is a reason of the makers (ADR-111); a
+        // commit's own is counted under `placed`, by basis (ADR-110,
+        // ADR-114).
+        outside.add(CommitReason::Makers(CommitOutside::Maker(
+            CallOutside::PlacedNone(PlacementBasis::Stated),
+        )));
+        outside.add(CommitReason::Makers(CommitOutside::MakerNotInSpan));
+        outside.add(CommitReason::PlacedNone(PlacementBasis::Stated));
+        outside.add(CommitReason::PlacedNone(PlacementBasis::Estimate));
+        outside.add(CommitReason::PlacementBroken);
+        assert_eq!(
+            serde_json::to_value(&outside).expect("json"),
+            serde_json::json!({
+                "outside": { "maker_not_in_span": 1, "placed_none": 1 },
+                "placed": {
+                    "placed_none": { "estimate": 1, "stated": 1, "test": 0 },
+                    "placement_broken": 1
+                }
+            })
+        );
+        assert_eq!(
+            outside.words(),
+            "maker_not_in_span 1, placed_none 1; by its own work placement: \
+             placed_none (estimate) 1, placed_none (stated) 1, placement_broken (commit) 1"
         );
     }
 }

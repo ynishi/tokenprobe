@@ -1546,6 +1546,46 @@ impl InstructionStore for FakeRecordStore {
     }
 }
 
+/// The stores of what a ledger holds about work, all empty: what a use case
+/// that reads the work facts under the unit `work` is given in a test.
+#[derive(Default)]
+pub(crate) struct NoWorkFacts {
+    submissions: FakeSubmissionStore,
+    work: FakeWorkStore,
+    records: FakeRecordStore,
+    placements: FakePlacementStore,
+}
+
+impl NoWorkFacts {
+    /// These stores, empty but for the work marks of `work`.
+    pub(crate) fn with_marks(work: FakeWorkStore) -> Self {
+        Self {
+            work,
+            ..Self::default()
+        }
+    }
+
+    /// These stores, empty but for the placements of `placements`.
+    pub(crate) fn with_placements(placements: FakePlacementStore) -> Self {
+        Self {
+            placements,
+            ..Self::default()
+        }
+    }
+
+    /// The ports over these stores.
+    pub(crate) fn ports(&self) -> crate::app::work::WorkFactPorts<'_> {
+        crate::app::work::WorkFactPorts {
+            submissions: &self.submissions,
+            work: &self.work,
+            records: &self.records,
+            starts: &self.records,
+            instructions: &self.records,
+            placements: &self.placements,
+        }
+    }
+}
+
 /// A store of work placements, of their senders' keys and of declarations over
 /// lists. Its every read of the placements finds the files of `unread` it was
 /// given, by the name of their subject's directory.
@@ -1766,6 +1806,7 @@ impl PlacementStore for FakePlacementStore {
                 prompt.prompt().as_str()
             ),
             PlacementSubject::Call(request) => format!("call-{}", request.as_str()),
+            PlacementSubject::Commit(commit) => format!("commit-{}", commit.as_str()),
         }
     }
 

@@ -9,14 +9,22 @@
 //! corrections ──────────────read_corrections──────> every correction
 //! clock ────────────────────now────────────────────> the time of judgement
 //!                                                         │
+//! unit `work`, for a caller that places commits only (ADR-114; `measure`
+//! places none and reads none of this):
+//!   KnownCommits::of(sightings, corrections)
+//!   ports.work.read(every call, known commits) ─> WorkFacts   read once, here
 //! OutcomeAccount::of(calls, sightings, corrections, definition, session,
 //!                    pricing, judged_at,
 //!                    presence = repository.presence,
 //!                    ask      = Reachable | Reverted  -> repository
 //!                               PullRequest           -> pull_requests, or Off)
-//! ReadOutcomes::work(places, pricing)
-//!   WorkOutcomes::of(account, places, sightings, pricing)   under the unit
-//!                                                           `work` (ADR-111)
+//! unit `work` only:
+//!   PlacedOnly::of(work facts' places, account.linked(), account.estimates())
+//!   account.judge_placed(placed only, sightings, definition, presence, ask)
+//! ReadOutcomes { account, sightings, work facts, damaged }
+//! ReadOutcomes::work(pricing)
+//!   WorkOutcomes::of(account, work facts' places, sightings, pricing)
+//!                                     under the unit `work` (ADR-111, ADR-114)
 //! ```
 //!
 //! Invariants:
@@ -49,14 +57,15 @@ use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
 use crate::app::ports::{
     Clock, ClockError, CorrectionStore, DifferingLog, FactStore, KindReader, Scope,
 };
+use crate::app::work::{KnownCommits, ReadWorkError, WorkFactPorts, WorkFacts};
 use crate::domain::call::Calls;
+use crate::domain::commit::CommitHash;
 use crate::domain::link::links::KeptSightings;
 use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount, Unit};
-use crate::domain::place::PlaceFacts;
 use crate::domain::price::Pricing;
 use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
-use crate::domain::work_outcome::WorkOutcomes;
+use crate::domain::work_outcome::{PlacedOnly, WorkOutcomes};
 
 /// Why what `outcomes` reports could not be worked out.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +92,10 @@ pub enum ReadOutcomesError {
         "a definition of unit work cannot be read over one session: a piece of work spans sessions"
     )]
     SessionUnderWorkUnit,
+    /// Under the unit `work`, what the ledger holds about work could not be
+    /// read.
+    #[error(transparent)]
+    WorkFacts(#[from] ReadWorkError),
 }
 
 /// Refuses the range of one session under a definition of unit `work`
@@ -96,6 +109,20 @@ pub(crate) fn refuse_session_under_work(
         (Scope::Session(_), Unit::Work) => Err(ReadOutcomesError::SessionUnderWorkUnit),
         (Scope::All, _) | (Scope::Session(_), Unit::Run) => Ok(()),
     }
+}
+
+/// Whether the caller of [`judge`] places commits in pieces of work, chosen by
+/// the caller: a command that places no commit names no commit and reads
+/// nothing about work, under any unit (ADR-114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitsPlaced {
+    /// `outcomes` and the classed outcomes: under the unit `work` the work
+    /// facts are read once, before the commits are judged, and the commits
+    /// placed with no counted link are judged by the same rows.
+    Placed,
+    /// `measure`: no work fact is read and no commit placed with no link is
+    /// judged, whatever the definition's unit.
+    NotPlaced,
 }
 
 /// The ports `outcomes` reads.
@@ -116,6 +143,9 @@ pub struct OutcomePorts<'a> {
     pub repository: &'a dyn RepositoryEvidence,
     /// The hosting service, when the user turned it on.
     pub pull_requests: Option<&'a dyn PullRequestEvidence>,
+    /// What a call and a commit are placed by: read under the unit `work`
+    /// only (ADR-114).
+    pub work: WorkFactPorts<'a>,
 }
 
 /// The outcomes of a range, with the files of the ledger that could not be read
@@ -126,6 +156,11 @@ pub struct ReadOutcomes {
     /// Every commit sighting of the ledger, read once for the account: what
     /// [`ReadOutcomes::work`] tells `no_link` from `not_observed` by.
     sightings: KeptSightings,
+    /// Under the unit `work`, what the ledger holds about work, read once
+    /// before the commits were judged, its placement files named by the
+    /// commits of the sightings and the corrections; `None` under the unit
+    /// `run` (ADR-114).
+    work: Option<WorkFacts>,
     damaged: Damaged,
 }
 
@@ -136,23 +171,31 @@ impl ReadOutcomes {
         &self.account
     }
 
-    /// What came of each piece of work (ADR-111): the account's commits placed
-    /// in the piece of work of the tool calls that made them, by `places`, the
-    /// whole ledger's place facts, and the calls of the account's range split
-    /// by the part of their piece of work, priced as `pricing` says. It is
-    /// worked out by the core's one entrance to [`WorkOutcomes`] alone
-    /// (`WorkOutcomes::of`), from the same account and the
-    /// same sightings, so the commits are judged once.
+    /// Under the unit `work`, what the ledger holds about work, read once
+    /// before the commits were judged ([`ReadOutcomes::work`] reads its place
+    /// facts); `None` under the unit `run`.
+    pub fn work_facts(&self) -> Option<&WorkFacts> {
+        self.work.as_ref()
+    }
+
+    /// What came of each piece of work (ADR-111, ADR-114): the account's
+    /// commits placed in a piece of work, by the tool calls that made them or
+    /// by their own placements, from the place facts read once before they
+    /// were judged ([`ReadOutcomes::work_facts`]), and the calls of the
+    /// account's range split by the part of their piece of work, priced as
+    /// `pricing` says. It is worked out by the core's one entrance to
+    /// [`WorkOutcomes`] alone (`WorkOutcomes::of`), from the same account and
+    /// the same sightings, so the commits are judged once. `None` under the
+    /// unit `run`, where no place fact is read.
     ///
     /// # Errors
     ///
     /// [`TotalsError`]: the calls of the range cannot be summed.
-    pub fn work<'a>(
-        &'a self,
-        places: &'a PlaceFacts,
-        pricing: &Pricing<'_>,
-    ) -> Result<WorkOutcomes<'a>, TotalsError> {
-        WorkOutcomes::of(&self.account, places, &self.sightings, pricing)
+    pub fn work(&self, pricing: &Pricing<'_>) -> Result<Option<WorkOutcomes<'_>>, TotalsError> {
+        self.work
+            .as_ref()
+            .map(|facts| WorkOutcomes::of(&self.account, facts.placed(), &self.sightings, pricing))
+            .transpose()
     }
 
     /// The files that could not be read, of the calls, the sightings and the
@@ -167,12 +210,13 @@ impl ReadOutcomes {
         (self.account, self.damaged)
     }
 
-    /// The account, every commit sighting it was judged from, and the damaged
-    /// files, apart: what a use case that keeps the account also keeps to
-    /// tell what came of each piece of work ([`WorkOutcomes`], through the
-    /// core's own `WorkOutcomes::of`).
-    pub fn into_judged(self) -> (OutcomeAccount, KeptSightings, Damaged) {
-        (self.account, self.sightings, self.damaged)
+    /// The account, every commit sighting it was judged from, what the ledger
+    /// holds about work under the unit `work`, and the damaged files, apart:
+    /// what a use case that keeps the account also keeps to tell what came of
+    /// each piece of work ([`WorkOutcomes`], through the core's own
+    /// `WorkOutcomes::of`).
+    pub fn into_judged(self) -> (OutcomeAccount, KeptSightings, Option<WorkFacts>, Damaged) {
+        (self.account, self.sightings, self.work, self.damaged)
     }
 }
 
@@ -192,13 +236,23 @@ pub fn outcomes(
     refuse_session_under_work(scope, definition)?;
     let (every_call, _, damaged) =
         calls(ports.store, ports.differing, ports.kinds, &Scope::All)?.into_parts();
-    judge(ports, every_call, damaged, scope, definition, pricing)
+    judge(
+        ports,
+        every_call,
+        damaged,
+        scope,
+        definition,
+        pricing,
+        CommitsPlaced::Placed,
+    )
 }
 
 /// What [`outcomes`] gives, from `every_call` the caller has read already (the
 /// ledger's whole, as for `outcomes`) with the `damaged` files of that read, so
 /// that a use case that needs the same calls for more than the outcomes (the
-/// classes of a kind of work) reads them once.
+/// classes of a kind of work) reads them once. `places` says whether the
+/// caller places commits: with [`CommitsPlaced::NotPlaced`] nothing about work
+/// is read and [`ReadOutcomes::work_facts`] is `None` under any unit.
 pub(crate) fn judge(
     ports: &OutcomePorts<'_>,
     every_call: Calls,
@@ -206,6 +260,7 @@ pub(crate) fn judge(
     scope: &Scope,
     definition: &Definition,
     pricing: &Pricing<'_>,
+    places: CommitsPlaced,
 ) -> Result<ReadOutcomes, ReadOutcomesError> {
     let (every_sighting, damaged_sightings) = read_sightings(ports.sightings)?;
     let (every_correction, damaged_corrections) = read_corrections(ports.corrections)?;
@@ -218,7 +273,27 @@ pub(crate) fn judge(
     };
     let repository = ports.repository;
     let pull_requests = ports.pull_requests;
-    let account = OutcomeAccount::of(
+    let ask = |commit: &CommitHash, condition: &Condition| match condition {
+        Condition::Reachable(target) => repository.reachable(commit, target),
+        Condition::Reverted(reference) => repository.reverted(commit, reference),
+        Condition::PullRequest(state) => match pull_requests {
+            Some(reader) => reader.pull_request(commit, *state),
+            None => Answer::Off,
+        },
+    };
+    // Under the unit `work`, for a caller that places commits, the place facts
+    // are read once, before the commits are judged, their placement files
+    // named by the commits of the sightings and the corrections (ADR-114); the
+    // calls are every call of the ledger, borrowed before the account takes
+    // them. A caller that places no commit reads nothing about work.
+    let work = match (places, definition.unit()) {
+        (CommitsPlaced::Placed, Unit::Work) => {
+            let commits = KnownCommits::of(&every_sighting, &every_correction);
+            Some(ports.work.read(&every_call, &commits)?)
+        }
+        (CommitsPlaced::Placed, Unit::Run) | (CommitsPlaced::NotPlaced, _) => None,
+    };
+    let mut account = OutcomeAccount::of(
         every_call,
         &every_sighting,
         &every_correction,
@@ -227,18 +302,24 @@ pub(crate) fn judge(
         pricing,
         judged_at,
         |commit| repository.presence(commit),
-        |commit, condition| match condition {
-            Condition::Reachable(target) => repository.reachable(commit, target),
-            Condition::Reverted(reference) => repository.reverted(commit, reference),
-            Condition::PullRequest(state) => match pull_requests {
-                Some(reader) => reader.pull_request(commit, *state),
-                None => Answer::Off,
-            },
-        },
+        ask,
     )?;
+    if let Some(facts) = &work {
+        // The one entrance that says which commits are placed with no counted
+        // link; they are judged by the same rows, kept apart (ADR-114).
+        let only = PlacedOnly::of(facts.placed(), &account.linked(), account.estimates());
+        account.judge_placed(
+            &only,
+            &every_sighting,
+            definition,
+            |commit| repository.presence(commit),
+            ask,
+        );
+    }
     Ok(ReadOutcomes {
         account,
         sightings: every_sighting,
+        work,
         damaged,
     })
 }
@@ -249,7 +330,8 @@ mod tests {
 
     use super::*;
     use crate::app::fakes::{
-        FakeCorrectionStore, FakeDiffering, FakeKinds, FakeSightingStore, FakeStore, FixedClock,
+        FakeCorrectionStore, FakeDiffering, FakeKinds, FakePlacementStore, FakeSightingStore,
+        FakeStore, FixedClock,
     };
     use crate::app::ports::hook::SightingRecord;
     use crate::app::ports::{AdapterId, Envelope, KindSource, ProviderVersion};
@@ -402,6 +484,8 @@ mod tests {
         FakeSightingStore::holding(vec![SightingRecord::new(sighting_at(1, content), vec![])])
     }
 
+    use crate::app::fakes::NoWorkFacts as NoWork;
+
     fn read(repository: &Repo, pull_requests: Option<&dyn PullRequestEvidence>) -> OutcomeAccount {
         read_with_damage(repository, pull_requests).0
     }
@@ -415,6 +499,7 @@ mod tests {
             ProviderVersion::new("fake-provider 1").expect("valid"),
         ));
         let (store, sightings) = (store(), sightings());
+        let no_work = NoWork::default();
         let ports = OutcomePorts {
             store: &store,
             differing: &FakeDiffering::default(),
@@ -424,6 +509,7 @@ mod tests {
             clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
             repository,
             pull_requests,
+            work: no_work.ports(),
         };
         outcomes(&ports, &Scope::All, &definition(), &Pricing::NoTable)
             .expect("read")
@@ -431,7 +517,82 @@ mod tests {
     }
 
     #[test]
-    fn one_session_under_a_definition_of_unit_work_is_refused_before_anything_is_read() {
+    fn the_work_facts_are_read_by_the_judgement_under_the_unit_work_alone() {
+        let kinds = FakeKinds::new(KindSource::new(
+            AdapterId::new("fake-kinds", "1").expect("valid"),
+            ProviderVersion::new("fake-provider 1").expect("valid"),
+        ));
+        let (store, sightings) = (store(), sightings());
+        let repository = neither();
+        let no_work = NoWork::default();
+        let ports = OutcomePorts {
+            store: &store,
+            differing: &FakeDiffering::default(),
+            kinds: &kinds,
+            sightings: &sightings,
+            corrections: &FakeCorrectionStore::default(),
+            clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
+            repository: &repository,
+            pull_requests: None,
+            work: no_work.ports(),
+        };
+        let run = outcomes(
+            &ports,
+            &Scope::All,
+            &definition_of(Unit::Run),
+            &Pricing::NoTable,
+        )
+        .expect("read");
+        assert!(run.work_facts().is_none());
+        assert!(run.work(&Pricing::NoTable).expect("summed").is_none());
+        let work = outcomes(
+            &ports,
+            &Scope::All,
+            &definition_of(Unit::Work),
+            &Pricing::NoTable,
+        )
+        .expect("read");
+        assert!(work.work_facts().is_some());
+        assert!(work.work(&Pricing::NoTable).expect("summed").is_some());
+    }
+
+    #[test]
+    fn an_unread_placement_file_named_by_a_sightings_or_a_corrections_commit_breaks_its_chain() {
+        use crate::app::ports::placement::PlacementStore;
+        use crate::domain::link::correction::{Correction, CorrectionKey, KeptCorrection, Says};
+        use crate::domain::placement::{ChainBreakage, Current, PlacementSubject};
+        use crate::domain::uncounted::DamagedFile;
+
+        // Commit 3 is claimed by the sighting, commit 7 held by a correction
+        // alone, commit 9 named by nothing of the ledger.
+        let corrected = commit(7);
+        let correction = KeptCorrection::new(
+            CorrectionKey::from_sha256(&[1; 32]),
+            Correction::new(
+                corrected.clone(),
+                None,
+                seen("s1"),
+                Says::Made,
+                Timestamp::from_unix_nanos(5),
+            ),
+        );
+        let name = |commit: &CommitHash| {
+            FakePlacementStore::default().subject_name(&PlacementSubject::Commit(commit.clone()))
+        };
+        let unread = |commit: &CommitHash, path: &str| {
+            (
+                name(commit),
+                DamagedFile::new(path.to_owned(), "not json".to_owned()),
+            )
+        };
+        let placements = NoWork::with_placements(FakePlacementStore::holding(
+            Vec::new(),
+            vec![
+                unread(&linked(), "work_placements/v1/a/1.json"),
+                unread(&corrected, "work_placements/v1/b/2.json"),
+                unread(&commit(9), "work_placements/v1/c/3.json"),
+            ],
+        ));
         let kinds = FakeKinds::new(KindSource::new(
             AdapterId::new("fake-kinds", "1").expect("valid"),
             ProviderVersion::new("fake-provider 1").expect("valid"),
@@ -443,10 +604,61 @@ mod tests {
             differing: &FakeDiffering::default(),
             kinds: &kinds,
             sightings: &sightings,
+            corrections: &FakeCorrectionStore::holding(vec![correction]),
+            clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
+            repository: &repository,
+            pull_requests: None,
+            work: placements.ports(),
+        };
+        let read = outcomes(
+            &ports,
+            &Scope::All,
+            &definition_of(Unit::Work),
+            &Pricing::NoTable,
+        )
+        .expect("read");
+        let facts = read.work_facts().expect("read under the unit work");
+        let current = |commit: &CommitHash| {
+            facts
+                .placed()
+                .placements()
+                .current(&PlacementSubject::Commit(commit.clone()))
+        };
+
+        for named in [linked(), corrected] {
+            assert!(
+                matches!(
+                    current(&named),
+                    Current::Broken(chain) if chain.breakage() == ChainBreakage::Unread
+                ),
+                "{named:?}: {:?}",
+                current(&named)
+            );
+        }
+        assert_eq!(current(&commit(9)), Current::Nothing);
+        // Every one of the three files is counted, named or not (ADR-114).
+        assert_eq!(facts.placed().damaged().files().len(), 3);
+    }
+
+    #[test]
+    fn one_session_under_a_definition_of_unit_work_is_refused_before_anything_is_read() {
+        let kinds = FakeKinds::new(KindSource::new(
+            AdapterId::new("fake-kinds", "1").expect("valid"),
+            ProviderVersion::new("fake-provider 1").expect("valid"),
+        ));
+        let (store, sightings) = (store(), sightings());
+        let repository = neither();
+        let no_work = NoWork::default();
+        let ports = OutcomePorts {
+            store: &store,
+            differing: &FakeDiffering::default(),
+            kinds: &kinds,
+            sightings: &sightings,
             corrections: &FakeCorrectionStore::default(),
             clock: &FixedClock(Ok(Timestamp::from_unix_nanos(42))),
             repository: &repository,
             pull_requests: None,
+            work: no_work.ports(),
         };
         let session = SessionId::try_from("s1").expect("valid");
         let refused = outcomes(

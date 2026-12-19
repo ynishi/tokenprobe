@@ -22,8 +22,10 @@
 //!          ─> --sorted: SortedEntries::of_outcomes ─> one line a call ─> out
 //! under a definition of unit `work` (ADR-111), --session refused before the
 //! ledger is opened, then:
-//!   Ledger::work_facts() ─> PlaceFacts, marks, declarations (read once)
-//!   ReadOutcomes::work | ReadClassedOutcomes::work ─> WorkOutcomes
+//!   ReadOutcomes::work_facts | ReadClassedOutcomes::work_facts
+//!     ─> PlaceFacts, marks, declarations (read once, by the judgement, before
+//!        the commits were judged; ADR-114)
+//!   ReadOutcomes::work(pricing) | ReadClassedOutcomes::work(pricing) ─> WorkOutcomes
 //!     (parts and split_ties: one reading of each call's place, under the
 //!      definition's switch; every figure of work.parts and work.works)
 //!   WorkPlaces::of(range_calls) ─> groups   (report --by work's: which pieces
@@ -142,13 +144,10 @@ pub(super) fn run(
     let range = scope(session.as_ref());
     let pricing = pricing_of(table.as_ref());
     // Under the unit `work` the place facts, the marks and the declarations of
-    // the whole ledger, read once: what the commits and the calls are placed
-    // by, and which groups `report --by work` has over the same calls.
-    let work_facts = if by_work {
-        Some(ledger.work_facts().map_err(CliError::WorkFacts)?)
-    } else {
-        None
-    };
+    // the whole ledger are read once, by the judgement, before the commits are
+    // judged (ADR-114): what the commits and the calls are placed by, and which
+    // groups `report --by work` has over the same calls. They are taken from
+    // what it read; none is read here.
     let output = match rules {
         // Without rules the commits are judged and nothing is classified.
         None => {
@@ -156,18 +155,8 @@ pub(super) fn run(
                 .outcomes(&range, &definition, &pricing, &repository, pull_requests)
                 .map_err(CliError::Outcomes)?;
             let uncounted = unreadable(&ledger, read.damaged())?;
-            match &work_facts {
-                None => OutcomesOutput::new(
-                    location,
-                    session.as_ref(),
-                    read.account(),
-                    None,
-                    None,
-                    asked.github,
-                    uncounted,
-                )?,
-                Some(facts) => {
-                    let outcomes = read.work(facts.placed(), &pricing)?;
+            match (read.work_facts(), read.work(&pricing)?) {
+                (Some(facts), Some(outcomes)) => {
                     let declared = DeclaredWork::of(facts.marks(), facts.declarations());
                     let places = WorkPlaces::of(
                         read.account().range_calls(),
@@ -188,6 +177,16 @@ pub(super) fn run(
                         uncounted,
                     )?
                 }
+                // Under the unit `run` nothing of work was read.
+                _ => OutcomesOutput::new(
+                    location,
+                    session.as_ref(),
+                    read.account(),
+                    None,
+                    None,
+                    asked.github,
+                    uncounted,
+                )?,
             }
         }
         // With rules the kind of each run is worked out over the same calls as
@@ -222,8 +221,9 @@ pub(super) fn run(
             }
             let classed = read.classed();
             let kinds = Some((classed.states(), classed.rules()));
-            match &work_facts {
-                None => OutcomesOutput::new(
+            match (read.work_facts(), read.work(&pricing)?) {
+                // Under the unit `run` nothing of work was read.
+                (None, _) | (_, None) => OutcomesOutput::new(
                     location,
                     session.as_ref(),
                     classed.outcomes(),
@@ -232,8 +232,7 @@ pub(super) fn run(
                     asked.github,
                     uncounted,
                 )?,
-                Some(facts) => {
-                    let outcomes = read.work(facts.placed(), &pricing)?;
+                (Some(facts), Some(outcomes)) => {
                     let declared = DeclaredWork::of(facts.marks(), facts.declarations());
                     let places = WorkPlaces::of(
                         classed.outcomes().range_calls(),

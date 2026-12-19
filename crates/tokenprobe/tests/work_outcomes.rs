@@ -679,6 +679,39 @@ impl World {
         }
     }
 
+    /// `work place --commit <commit>` sent by `person`, asked of the
+    /// repository, saying `says` (`--work <ID>` or `--none`) with `basis` (and
+    /// the method, for an estimate), which is kept; gives the files it wrote.
+    fn place_commit(&self, commit: &str, says: &[&str], basis: &str) -> Vec<PathBuf> {
+        let placements = self.ledger.join("work_placements");
+        let before = files_under(&placements);
+        let mut arguments = vec![
+            "work",
+            "place",
+            "--writer",
+            "person",
+            "--repository",
+            text_of(&self.repo.dir),
+            "--commit",
+            commit,
+            "--basis",
+            basis,
+        ];
+        arguments.extend_from_slice(says);
+        if basis == "estimate" {
+            arguments.extend_from_slice(&["--method", METHOD]);
+        }
+        let placed = self.json(&arguments);
+        assert_eq!(placed["result"], "kept", "{placed}");
+        assert_eq!(placed["subject"], "commit", "{placed}");
+        assert_eq!(placed["session"], Value::Null, "{placed}");
+        assert_eq!(placed["id"], commit, "{placed}");
+        files_under(&placements)
+            .into_iter()
+            .filter(|file| !before.contains(file))
+            .collect()
+    }
+
     /// `work export` judged under `definition`.
     fn works_under(&self, definition: &Path) -> Works {
         self.works(&[
@@ -715,14 +748,91 @@ fn part_of<'a>(doc: &'a Value, id: &str) -> &'a Value {
     &work_row(doc, id)["part"]
 }
 
-/// The place of a commit in the work `id`, tied by `tie`.
-fn in_work(id: &str, tie: &str) -> Value {
+/// The part of a commit's place in the work `id`, tied by `tie`.
+fn groups(id: &str, tie: &str) -> Value {
     json!({"part": "groups", "work": id, "tie": tie})
 }
 
-/// The place of a commit in no work, for `reason`.
-fn outside(reason: &str) -> Value {
+/// The part of a commit's place in no work, for `reason`.
+fn outside_for(reason: &str) -> Value {
     json!({"part": "outside", "reason": reason})
+}
+
+/// The place `part` with what decided it (ADR-114): `by` (`makers` or
+/// `placement`), `over` (the makers' reason a placement decided over, or
+/// null), `beside` (what the commit's own placement says beside its makers'
+/// piece of work, or null) and `breakage` (the word of its broken chain, or
+/// null); without `late`, which [`without_late`] checks apart.
+fn decided(part: Value, by: &str, over: Value, beside: Value, breakage: Value) -> Value {
+    let mut place = part;
+    place["by"] = json!(by);
+    place["over"] = over;
+    place["beside"] = beside;
+    place["breakage"] = breakage;
+    place
+}
+
+/// The place of a commit its makers put in the work `id`, tied by `tie`, with
+/// no placement of its own written beside it.
+fn in_work(id: &str, tie: &str) -> Value {
+    let mut place = decided(
+        groups(id, tie),
+        "makers",
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    );
+    place["late"] = Value::Null;
+    place
+}
+
+/// The place of a commit its makers put in no work, for `reason`, with no
+/// placement of its own deciding.
+fn outside(reason: &str) -> Value {
+    let mut place = decided(
+        outside_for(reason),
+        "makers",
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    );
+    place["late"] = Value::Null;
+    place
+}
+
+/// The place `work` of a commit with its `late` taken out, once `late` is
+/// checked: null when `basis` is none, else the placement `person` sent with
+/// `work place --commit`, of `basis`, with the method when an estimate, no
+/// batch and no key.
+fn without_late(work: &Value, basis: Option<&str>) -> Value {
+    let mut work = work.clone();
+    let late = work
+        .as_object_mut()
+        .expect("a place is an object")
+        .remove("late")
+        .unwrap_or_else(|| panic!("a place has `late`"));
+    match basis {
+        None => assert_eq!(late, Value::Null),
+        Some(basis) => {
+            assert_eq!(late["basis"], basis, "{late}");
+            let method = if basis == "estimate" {
+                json!(METHOD)
+            } else {
+                Value::Null
+            };
+            assert_eq!(late["method"], method, "{late}");
+            assert_eq!(late["writer"], "person", "{late}");
+            assert_eq!(late["batch"], Value::Null, "{late}");
+            assert_eq!(late["key"], Value::Null, "{late}");
+            assert!(late["placed_at"].is_string(), "{late}");
+        }
+    }
+    work
+}
+
+/// `commits_by_place` with nothing a commit's own placement put in no work.
+fn nothing_placed_outside() -> Value {
+    json!({"placed_none": {"estimate": 0, "stated": 0, "test": 0}, "placement_broken": 0})
 }
 
 /// The tool calls of `made_by` of a commit line, in order.
@@ -1014,7 +1124,8 @@ fn a_commit_no_tool_call_can_be_said_to_have_made_is_outside_with_its_reason() {
         works.end["commits_by_place"],
         json!({
             "groups": {"record": 0, "estimate": 0},
-            "outside": {"linked_by_correction": 1, "maker_not_in_span": 2, "makers_disagree": 1}
+            "outside": {"linked_by_correction": 1, "maker_not_in_span": 2, "makers_disagree": 1},
+            "placed": nothing_placed_outside()
         })
     );
 
@@ -1027,7 +1138,8 @@ fn a_commit_no_tool_call_can_be_said_to_have_made_is_outside_with_its_reason() {
         doc["work"]["commits_by_place"],
         json!({
             "groups": 0,
-            "outside": {"linked_by_correction": 1, "maker_not_in_span": 2, "makers_disagree": 1}
+            "outside": {"linked_by_correction": 1, "maker_not_in_span": 2, "makers_disagree": 1},
+            "placed": nothing_placed_outside()
         })
     );
     for (commit, reason) in [
@@ -1812,7 +1924,17 @@ fn the_document_of_works_counts_its_lines_and_names_the_work_as_every_output_doe
         .values()
         .map(number)
         .sum();
-    assert_eq!(placed + outside, number(&works.end["commits"]));
+    let placed_none: u64 = by_place["placed"]["placed_none"]
+        .as_object()
+        .expect("bases")
+        .values()
+        .map(number)
+        .sum();
+    let placed_outside = placed_none + number(&by_place["placed"]["placement_broken"]);
+    assert_eq!(
+        placed + outside + placed_outside,
+        number(&works.end["commits"])
+    );
     // The commits of each work's line add up to the commits placed.
     let of_works: u64 = works
         .works
@@ -1903,4 +2025,444 @@ fn a_ledger_with_no_sighting_writes_every_work_unjudged_or_not_observed() {
     ]);
     assert_eq!(part_of(&doc, "w-quiet"), "not_observed");
     assert_eq!(doc["work"]["commits_by_place"]["groups"], 0);
+}
+
+/// The place of a commit its own placement put in no work: `placed_none`
+/// with the basis `stated`.
+fn placed_none_stated() -> Value {
+    json!({"part": "outside", "reason": "placed_none", "basis": "stated"})
+}
+
+/// The place of a commit whose own placements are not one chain.
+fn own_placement_broken() -> Value {
+    json!({"part": "outside", "reason": "placement_broken", "subject": "commit"})
+}
+
+/// ADR-114, ADR-110: a commit no link places is placed by its own work
+/// placement. The ledger holds the transcripts alone, with no sighting (issue
+/// #153, Acceptance 1): a commit stated in a piece of work gives it the
+/// commit's state, never `not_observed`. Its line has no link, no run and no
+/// maker, `by` is `placement` and `over` null, and `late` is the placement
+/// sent. Under `excluded` a commit an estimate alone places has no line; under
+/// `counted` it is in the work by the tie `estimate`. A commit placed in none
+/// is in none with `placed_none` and its basis, counted under `placed` apart
+/// from the makers' reasons, and its state is counted in `placed_states`,
+/// apart from `states`. Without a definition nothing is judged and every
+/// placement acts; a withdraw leaves no line.
+#[test]
+fn a_commit_with_no_link_is_placed_by_its_own_work_placement() {
+    let Some(world) = World::new("commit_no_link", None) else {
+        return;
+    };
+    world.json(&["work", "declare", "w-stated"]);
+    world.json(&["work", "declare", "w-estimated"]);
+    let repo = &world.repo;
+    world.place_commit(&repo.on_main, &["--work", "w-stated"], "stated");
+    world.place_commit(&repo.dropped, &["--work", "w-estimated"], "estimate");
+    world.place_commit(&repo.wip, &["--none"], "stated");
+    let by_placement =
+        |part: Value| decided(part, "placement", Value::Null, Value::Null, Value::Null);
+    let placed_by_stated = json!({
+        "groups": {"record": 1, "estimate": 0},
+        "outside": {},
+        "placed": {"placed_none": {"estimate": 0, "stated": 1, "test": 0}, "placement_broken": 0}
+    });
+
+    let excluded = world.by_work("excluded");
+    let works = world.works_under(&excluded);
+    assert_eq!(works.commits.len(), 2, "{:?}", works.commits);
+    let line = works.commit(&repo.on_main);
+    assert_eq!(line["link"], Value::Null);
+    assert_eq!(line["made_by"], json!([]));
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        by_placement(groups("w-stated", "record"))
+    );
+    assert_eq!(line["counted"], true);
+    assert_eq!(line["state"], "yield");
+    let line = works.commit(&repo.wip);
+    assert_eq!(line["link"], Value::Null);
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        by_placement(placed_none_stated())
+    );
+    assert_eq!(line["counted"], false);
+    assert_eq!(line["state"], "pending");
+    let stated = works.work("w-stated");
+    assert_eq!(stated["commits"], json!({"record": 1, "estimate": 0}));
+    assert_eq!(
+        stated["commits_by"],
+        json!({"makers": 0, "placement": {"estimate": 0, "stated": 1, "test": 0}})
+    );
+    assert_eq!(stated["outcome"], json!({"part": "yield"}));
+    assert_eq!(
+        works.work("w-estimated")["outcome"],
+        json!({"part": "not_observed"})
+    );
+    assert_eq!(works.end["commits_by_place"], placed_by_stated);
+
+    let doc = world.outcomes(&excluded);
+    let judged = commit_of(&doc, &repo.on_main);
+    assert_eq!(judged["run"], Value::Null);
+    assert_eq!(judged["link"], Value::Null);
+    assert_eq!(
+        without_late(&judged["work"], Some("stated")),
+        by_placement(groups("w-stated", "record"))
+    );
+    assert_eq!(judged["counted"], true);
+    assert_eq!(
+        without_late(&commit_of(&doc, &repo.wip)["work"], Some("stated")),
+        by_placement(placed_none_stated())
+    );
+    assert_eq!(part_of(&doc, "w-stated"), "yield");
+    // Under `excluded` the estimate places nothing, and the piece of work it
+    // named has no call, no group and no commit: it has no row.
+    assert!(
+        doc["work"]["works"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .all(|row| row["work"] != "w-estimated"),
+        "{doc}"
+    );
+    let mut placed = placed_by_stated.clone();
+    placed["groups"] = json!(1);
+    assert_eq!(doc["work"]["commits_by_place"], placed);
+    // The commits with no link are counted by state apart from the linked
+    // ones, of which there are none (ADR-73, REQ-11).
+    assert_eq!(
+        doc["work"]["placed_states"],
+        json!({"yield": 1, "loss": 0, "pending": 1, "unknown": 0})
+    );
+    assert_eq!(
+        doc["states"],
+        json!({"yield": 0, "loss": 0, "pending": 0, "unknown": 0})
+    );
+
+    // The text says the same.
+    let text = world.run(
+        &[
+            "outcomes",
+            "--definition",
+            text_of(&excluded),
+            "--repository",
+            text_of(&repo.dir),
+        ],
+        b"",
+    );
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    for expected in [
+        format!("commit {}: yield, with no link", repo.on_main),
+        "  in work w-stated by record, placed by its work placement".to_owned(),
+        "yield (placed with no link): 1".to_owned(),
+        "pending (placed with no link): 1".to_owned(),
+        "commits placed in a piece of work: 1; in none: by its own work placement: \
+         placed_none (stated) 1"
+            .to_owned(),
+    ] {
+        assert!(
+            lines.contains(&expected.as_str()),
+            "{expected}\n{}",
+            text.stdout
+        );
+    }
+
+    let counted = world.by_work("counted");
+    let works = world.works_under(&counted);
+    assert_eq!(works.commits.len(), 3, "{:?}", works.commits);
+    let line = works.commit(&repo.dropped);
+    assert_eq!(
+        without_late(&line["work"], Some("estimate")),
+        by_placement(groups("w-estimated", "estimate"))
+    );
+    assert_eq!(line["state"], "loss");
+    let estimated = works.work("w-estimated");
+    assert_eq!(estimated["commits"], json!({"record": 0, "estimate": 1}));
+    assert_eq!(
+        estimated["commits_by"],
+        json!({"makers": 0, "placement": {"estimate": 1, "stated": 0, "test": 0}})
+    );
+    assert_eq!(estimated["outcome"], json!({"part": "loss"}));
+
+    // Without a definition nothing is judged, and every placement acts.
+    let works = world.works(&[]);
+    let line = works.commit(&repo.on_main);
+    assert_eq!(line["link"], Value::Null);
+    assert_eq!(line["counted"], Value::Null);
+    assert_eq!(line["state"], "not_judged");
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        by_placement(groups("w-stated", "record"))
+    );
+    assert_eq!(
+        without_late(&works.commit(&repo.dropped)["work"], Some("estimate")),
+        by_placement(groups("w-estimated", "estimate"))
+    );
+    assert_eq!(
+        works.work("w-stated")["outcome"],
+        json!({"part": "not_judged"})
+    );
+
+    // A withdraw: no placement holds, and the commit has no line.
+    world.place_commit(&repo.wip, &["--withdraw"], "stated");
+    let works = world.works(&[]);
+    assert!(
+        works
+            .commits
+            .iter()
+            .all(|line| line["commit"] != repo.wip.as_str()),
+        "{:?}",
+        works.commits
+    );
+}
+
+/// ADR-114, ADR-111: a linked commit's own work placement. Where its makers
+/// put it in a piece of work it stays there, by `makers`, and `beside` says
+/// whether its own last placement agrees, differs (another piece of work, or
+/// none) or is broken, with the word of the chain. Where its makers put it in
+/// none (`maker_not_in_span`), its own placement decides, by `placement` over
+/// the makers' reason: a piece of work, `placed_none` with its basis, or
+/// `placement_broken` of the subject `commit`; those two are counted under
+/// `placed`, never with the makers' reasons under `outside`. A placement file
+/// of a commit a sighting claims that cannot be read breaks its chain where
+/// the commits are judged, and without a definition too.
+#[test]
+fn a_linked_commits_own_placement_is_told_beside_its_makers_work_and_decides_where_they_give_none()
+{
+    let Some(world) = World::new("commit_linked_placed", None) else {
+        return;
+    };
+    world.in_work("w-1", PROMPTS[0]);
+    world.in_work("w-2", PROMPTS[1]);
+    let run = run_of(None);
+    let made = world.repo.on_main.clone();
+    let printed = world.repo.dropped.clone();
+    world.keep(vec![
+        sighting(
+            &run,
+            TOOLS[0],
+            printing(&[made.as_str()]),
+            adding(1, &[made.as_str()]),
+        ),
+        // Printed only: no maker in its span.
+        sighting(
+            &run,
+            TOOLS[1],
+            printing(&[printed.as_str()]),
+            adding(2, &[]),
+        ),
+    ]);
+    let counted = world.by_work("counted");
+    let over = json!({"reason": "maker_not_in_span"});
+
+    // No placement of their own: their makers decide.
+    let works = world.works_under(&counted);
+    assert_eq!(works.commit(&made)["work"], in_work("w-1", "record"));
+    assert_eq!(works.commit(&printed)["work"], outside("maker_not_in_span"));
+    assert_eq!(
+        works.end["commits_by_place"]["outside"],
+        json!({"maker_not_in_span": 1})
+    );
+    assert_eq!(
+        works.end["commits_by_place"]["placed"],
+        nothing_placed_outside()
+    );
+
+    // The makers' piece of work again: it agrees and decides nothing. Where
+    // the makers give none, the placement decides, over their reason.
+    let mut made_files = world.place_commit(&made, &["--work", "w-1"], "stated");
+    let mut printed_files = world.place_commit(&printed, &["--work", "w-2"], "stated");
+    let works = world.works_under(&counted);
+    let line = works.commit(&made);
+    assert_eq!(line["link"], "record");
+    assert_eq!(makers(line), [TOOLS[0]]);
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        decided(
+            groups("w-1", "record"),
+            "makers",
+            Value::Null,
+            json!("agrees"),
+            Value::Null
+        )
+    );
+    let line = works.commit(&printed);
+    assert_eq!(line["link"], "estimate");
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        decided(
+            groups("w-2", "record"),
+            "placement",
+            over.clone(),
+            Value::Null,
+            Value::Null
+        )
+    );
+    assert_eq!(line["counted"], true);
+    assert_eq!(
+        works.work("w-1")["commits_by"],
+        json!({"makers": 1, "placement": {"estimate": 0, "stated": 0, "test": 0}})
+    );
+    assert_eq!(
+        works.work("w-2")["commits_by"],
+        json!({"makers": 0, "placement": {"estimate": 0, "stated": 1, "test": 0}})
+    );
+    let doc = world.outcomes(&counted);
+    assert_eq!(part_of(&doc, "w-1"), "yield");
+    assert_eq!(part_of(&doc, "w-2"), "loss");
+    assert_eq!(
+        without_late(&commit_of(&doc, &printed)["work"], Some("stated")),
+        decided(
+            groups("w-2", "record"),
+            "placement",
+            over.clone(),
+            Value::Null,
+            Value::Null
+        )
+    );
+
+    // Another piece of work, then none: the makers' piece of work stays and
+    // `beside` says it differs; the commit the makers gave none is in none by
+    // its own placement, counted under `placed`.
+    made_files.extend(world.place_commit(&made, &["--work", "w-2"], "stated"));
+    made_files.extend(world.place_commit(&made, &["--none"], "stated"));
+    printed_files.extend(world.place_commit(&printed, &["--none"], "stated"));
+    let works = world.works_under(&counted);
+    assert_eq!(
+        without_late(&works.commit(&made)["work"], Some("stated")),
+        decided(
+            groups("w-1", "record"),
+            "makers",
+            Value::Null,
+            json!("differs"),
+            Value::Null
+        )
+    );
+    let line = works.commit(&printed);
+    assert_eq!(
+        without_late(&line["work"], Some("stated")),
+        decided(
+            placed_none_stated(),
+            "placement",
+            over.clone(),
+            Value::Null,
+            Value::Null
+        )
+    );
+    assert_eq!(line["counted"], false);
+    let placed_none = json!({
+        "outside": {},
+        "placed": {"placed_none": {"estimate": 0, "stated": 1, "test": 0}, "placement_broken": 0}
+    });
+    let mut expected = placed_none.clone();
+    expected["groups"] = json!({"record": 1, "estimate": 0});
+    assert_eq!(works.end["commits_by_place"], expected);
+    let doc = world.outcomes(&counted);
+    let mut expected = placed_none;
+    expected["groups"] = json!(1);
+    assert_eq!(doc["work"]["commits_by_place"], expected);
+
+    // A placement file of each that cannot be read: the chain of each is
+    // broken. The makers' piece of work stays, `beside` says broken with the
+    // word of the chain, and no placement is written; the other is in none
+    // with `placement_broken` of the subject `commit`.
+    assert!(!made_files.is_empty() && !printed_files.is_empty());
+    fs::write(&made_files[0], "{").expect("a placement file is damaged");
+    fs::write(&printed_files[0], "{").expect("a placement file is damaged");
+    let works = world.works_under(&counted);
+    assert_eq!(
+        without_late(&works.commit(&made)["work"], None),
+        decided(
+            groups("w-1", "record"),
+            "makers",
+            Value::Null,
+            json!("broken"),
+            json!("unread")
+        )
+    );
+    assert_eq!(
+        without_late(&works.commit(&printed)["work"], None),
+        decided(
+            own_placement_broken(),
+            "placement",
+            over,
+            Value::Null,
+            Value::Null
+        )
+    );
+    assert_eq!(
+        works.end["commits_by_place"]["placed"],
+        json!({"placed_none": {"estimate": 0, "stated": 0, "test": 0}, "placement_broken": 1})
+    );
+    assert_eq!(works.end["commits_by_place"]["outside"], json!({}));
+    assert_eq!(works.end["place_damaged_files"]["count"], 2);
+
+    // Without a definition the links are records only: the commit printed
+    // has no counted link, and its own broken chain puts it in none.
+    let works = world.works(&[]);
+    let line = works.commit(&printed);
+    assert_eq!(line["link"], Value::Null);
+    assert_eq!(line["state"], "not_judged");
+    assert_eq!(
+        without_late(&line["work"], None),
+        decided(
+            own_placement_broken(),
+            "placement",
+            Value::Null,
+            Value::Null,
+            Value::Null
+        )
+    );
+}
+
+/// ADR-114, ADR-111: the switch of estimates decides which side decides. The
+/// makers' prompt is put in `w-estimated` by an estimate alone, and the commit
+/// is stated in `w-stated`: under `counted` its makers place it, and its own
+/// placement differs beside them; under `excluded` its makers are outside
+/// (`stamped_none`) and its own placement decides over that reason. A
+/// commit's own estimate, under `excluded`, holds nothing: its makers decide.
+#[test]
+fn the_switch_of_estimates_decides_whether_the_makers_or_the_commits_own_placement_place_it() {
+    let Some(world) = estimate_world("commit_placed_switch") else {
+        return;
+    };
+    world.json(&["work", "declare", "w-stated"]);
+    let commit = world.repo.on_main.clone();
+    world.place_commit(&commit, &["--work", "w-stated"], "stated");
+
+    let counted = world.by_work("counted");
+    let works = world.works_under(&counted);
+    assert_eq!(
+        without_late(&works.commit(&commit)["work"], Some("stated")),
+        decided(
+            groups("w-estimated", "estimate"),
+            "makers",
+            Value::Null,
+            json!("differs"),
+            Value::Null
+        )
+    );
+    let excluded = world.by_work("excluded");
+    let works = world.works_under(&excluded);
+    assert_eq!(
+        without_late(&works.commit(&commit)["work"], Some("stated")),
+        decided(
+            groups("w-stated", "record"),
+            "placement",
+            json!({"reason": "stamped_none"}),
+            Value::Null,
+            Value::Null
+        )
+    );
+    assert_eq!(works.work("w-stated")["outcome"], json!({"part": "yield"}));
+
+    let Some(world) = estimate_world("commit_placed_switch_estimate") else {
+        return;
+    };
+    world.json(&["work", "declare", "w-stated"]);
+    let commit = world.repo.on_main.clone();
+    world.place_commit(&commit, &["--work", "w-stated"], "estimate");
+    let works = world.works_under(&world.by_work("excluded"));
+    assert_eq!(works.commit(&commit)["work"], outside("stamped_none"));
 }

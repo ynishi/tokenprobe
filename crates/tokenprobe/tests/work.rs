@@ -3314,3 +3314,219 @@ fn a_statement_of_known_work_is_kept_once_and_shown_by_status() {
     let refused = case.refused(&["work", "say", "w-say", "done"]);
     assert!(refused.contains("not one chain"), "{refused}");
 }
+
+/// A repository at `dir` with one commit, made with the real git isolated
+/// from the settings of the user and the system; gives the commit's full hash.
+fn repository_with_a_commit(dir: &Path) -> String {
+    fs::create_dir_all(dir).expect("the directory is made");
+    let git = |args: &[&str]| -> String {
+        let mut command = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|name| name.starts_with("GIT_")) {
+                command.env_remove(name);
+            }
+        }
+        let output = command
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("LC_ALL", "C")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .args(args)
+            .output()
+            .expect("git is started");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("UTF-8")
+            .trim()
+            .to_owned()
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "placed"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+/// ADR-114, ADR-110: `work place --commit` keeps a placement of a commit, named
+/// by its full hash, when the repository it is asked of has it, and writes it
+/// as of no session; the ledger keeps it under the commit. A commit the
+/// repository has not is refused (`commit_not_in_repository`), and one a
+/// repository cannot answer of is refused with git's reason
+/// (`repository_unreadable`): as the one placement, and as a line of
+/// `--stdin`, where nothing of the batch is written and the line carries
+/// git's reason in `detail`. A hash that is not 40 lowercase hexadecimal
+/// characters is refused before the ledger is opened.
+#[test]
+fn a_commit_is_placed_by_its_full_hash_only_when_the_repository_has_it() {
+    let Some(case) = Case::new("late_commit") else {
+        return;
+    };
+    case.json(&["work", "declare", "w-1"]);
+    let repository_dir = case.root.join("repo");
+    let commit = repository_with_a_commit(&repository_dir);
+    let repository = repository_dir.to_str().expect("a text path");
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let nowhere_dir = case.root.join("no-such-directory");
+    let nowhere = nowhere_dir.to_str().expect("a text path");
+    let place = |repository: &str, commit: &str, says: &[&str]| -> Vec<String> {
+        let mut arguments = vec![
+            "work",
+            "place",
+            "--writer",
+            "person",
+            "--repository",
+            repository,
+            "--commit",
+            commit,
+            "--basis",
+            "stated",
+        ];
+        arguments.extend_from_slice(says);
+        arguments.into_iter().map(str::to_owned).collect()
+    };
+    fn as_args(owned: &[String]) -> Vec<&str> {
+        owned.iter().map(String::as_str).collect()
+    }
+
+    // One placement, kept, of no session.
+    let kept = case.json(&as_args(&place(repository, &commit, &["--work", "w-1"])));
+    assert_eq!(kept["result"], "kept");
+    assert_eq!(kept["subject"], "commit");
+    assert_eq!(kept["session"], Value::Null);
+    assert_eq!(kept["id"], commit.as_str());
+    assert_eq!(kept["says"], "work");
+    assert_eq!(kept["work"], "w-1");
+    let files = case.files_of("work_placements");
+    assert_eq!(files.len(), 1, "{files:?}");
+    let kept_text = fs::read_to_string(&files[0]).expect("the placement file is read");
+    assert!(
+        kept_text.contains("\"commit\"") && kept_text.contains(commit.as_str()),
+        "{kept_text}"
+    );
+    // The text names the commit by its hash, and no session.
+    let text = case.run(&as_args(&place(repository, &commit, &["--none"])), &[], b"");
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert!(
+        text.stdout
+            .contains(&format!("kept: the commit {commit} is placed in no work")),
+        "{}",
+        text.stdout
+    );
+    assert!(!text.stdout.contains("of the session"), "{}", text.stdout);
+    let placements = case.files_of("work_placements");
+    assert_eq!(placements.len(), 2, "{placements:?}");
+
+    // Refused: a commit the repository has not, a repository that cannot
+    // answer, and a hash that is not a full one. Nothing is written.
+    let refused = case.refused(&as_args(&place(repository, missing, &["--work", "w-1"])));
+    assert!(
+        refused.contains(&format!("the repository has no commit {missing}")),
+        "{refused}"
+    );
+    let refused = case.refused(&as_args(&place(nowhere, &commit, &["--work", "w-1"])));
+    let unreadable = format!("the repository could not say whether it has the commit {commit}: ");
+    let at = refused
+        .find(&unreadable)
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(
+        refused.len() > at + unreadable.len(),
+        "git's reason: {refused}"
+    );
+    let refused = case.refused(&as_args(&place(repository, "ABC", &["--work", "w-1"])));
+    assert!(
+        refused.contains("the commit given is not a full hash"),
+        "{refused}"
+    );
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    // The same from standard input.
+    let stdin = |repository: &str, lines: &[Value]| -> (Option<i32>, Vec<Value>) {
+        let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let run = case.run(
+            &[
+                "work",
+                "place",
+                "--stdin",
+                "--writer",
+                "reader",
+                "--repository",
+                repository,
+            ],
+            &[],
+            input.as_bytes(),
+        );
+        let values = run
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+            .collect();
+        (run.code, values)
+    };
+    let prompt_line = json!({"prompt": {"session": SESSION, "prompt": FIRST_PROMPT},
+                             "says": {"work": "w-1"}, "basis": "stated"});
+
+    let (code, output) = stdin(
+        repository,
+        &[
+            prompt_line.clone(),
+            json!({"commit": missing, "says": {"work": "w-1"}, "basis": "stated"}),
+        ],
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        line_results(&output),
+        [
+            ("not_written".to_owned(), Value::Null),
+            ("refused".to_owned(), json!("commit_not_in_repository")),
+        ]
+    );
+    assert_eq!(output[1]["detail"], Value::Null);
+    assert_eq!(output[2]["detail"], Value::Null);
+    assert_eq!(place_end(&output)["written"], "none");
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    let (code, output) = stdin(
+        nowhere,
+        &[
+            prompt_line.clone(),
+            json!({"commit": commit, "says": {"work": "w-1"}, "basis": "stated"}),
+        ],
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        line_results(&output),
+        [
+            ("not_written".to_owned(), Value::Null),
+            ("refused".to_owned(), json!("repository_unreadable")),
+        ]
+    );
+    assert_eq!(output[1]["detail"], Value::Null);
+    let detail = output[2]["detail"].as_str().expect("git's reason");
+    assert!(!detail.is_empty(), "{output:?}");
+    assert_eq!(place_end(&output)["written"], "none");
+    assert_eq!(case.files_of("work_placements"), placements);
+
+    let (code, output) = stdin(
+        repository,
+        &[
+            prompt_line,
+            json!({"commit": commit, "says": "none", "basis": "stated", "key": "c-1"}),
+        ],
+    );
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(
+        line_results(&output),
+        [
+            ("kept".to_owned(), Value::Null),
+            ("kept".to_owned(), Value::Null),
+        ]
+    );
+    assert_eq!(output[2]["detail"], Value::Null);
+    assert_eq!(place_end(&output)["written"], "all");
+}
