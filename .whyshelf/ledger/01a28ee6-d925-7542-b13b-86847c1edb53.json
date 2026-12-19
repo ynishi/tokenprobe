@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797693823175,
+  "expires": null,
+  "frame": [],
+  "id": "01a28ee6-d925-7542-b13b-86847c1edb53",
+  "kind": "decision",
+  "reason": "A measure by piece of work is trusted only when the share of the range's calls outside any piece of work, and with no prompt id, is known and within its bounds (issue #160, ADR-107 part 4). Approved by the maintainer on 2026-12-19.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:d30e54de289cad8a5490b27ef616f24b14b4f877762c97f3b42aeee20e159c2a",
+  "seen_address": "1194d85096c4ab20ea38571fa359dba39e2bdc34",
+  "subject": "01a2318a-3c40-77c8-8dbf-9abba8339881",
+  "v": 1,
+  "verb": "approve"
+}

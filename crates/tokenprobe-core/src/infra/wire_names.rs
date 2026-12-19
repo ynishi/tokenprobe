@@ -53,6 +53,7 @@
 //! DECIDED_BY_MAKERS, DECIDED_BY_PLACEMENT  the `by` of a commit's place (ADR-114)
 //! base_by            BaseBy          named_by           place::NamedBy
 //! call_worktree      CallWorktree    tool_call_refused  app::work::ToolCallRefused
+//! work_distrust      WorkDistrust
 //! PLACED_NONE, PLACEMENT_BROKEN      the reasons of CallWork::PlacedNone and
 //!                                    CallWork::PlacementBroken
 //! ```
@@ -93,7 +94,7 @@ use crate::domain::link::links::{EvidencePolicy, ShortReason, UnlinkedReason};
 use crate::domain::link::replacement::{Followed, Stop};
 use crate::domain::link::sighting::SightingField;
 use crate::domain::link_account::{RunPart, UnlinkedRun};
-use crate::domain::measure::{Baseline, Distrust};
+use crate::domain::measure::{Baseline, Distrust, WorkDistrust};
 use crate::domain::measured::AbsentReason;
 use crate::domain::observation::{Parent, RunRef, SeenPlace};
 use crate::domain::outcome::{
@@ -592,6 +593,27 @@ pub const fn distrust(reason: &Distrust) -> &'static str {
         Distrust::EstimateLinks { .. } => "estimate_links",
         Distrust::NoCost => "no_cost",
         Distrust::Unsettled { .. } => "unsettled",
+    }
+}
+
+/// The name of why the figures of a measure by piece of work are not trusted
+/// (ADR-119): a reason of the range has the word of its [`Distrust`] of
+/// version 1, and each reason of work its own.
+pub const fn work_distrust(reason: &WorkDistrust) -> &'static str {
+    match reason {
+        WorkDistrust::NoCalls => "no_calls",
+        WorkDistrust::PathsDisagree { .. } => "paths_disagree",
+        WorkDistrust::TokensAbsent { .. } => "tokens_absent",
+        WorkDistrust::CostAbsent { .. } => "cost_absent",
+        WorkDistrust::UnreadableRecords { .. } => "unreadable_records",
+        WorkDistrust::NothingJudged => "nothing_judged",
+        WorkDistrust::EstimateLinks { .. } => "estimate_links",
+        WorkDistrust::EstimatePlaced { .. } => "estimate_placed",
+        WorkDistrust::OutsideWork { .. } => "outside_work",
+        WorkDistrust::NoPromptId { .. } => "no_prompt_id",
+        WorkDistrust::NoCost => "no_cost",
+        WorkDistrust::EstimateTies { .. } => "estimate_ties",
+        WorkDistrust::UnsettledWork { .. } => "unsettled_work",
     }
 }
 

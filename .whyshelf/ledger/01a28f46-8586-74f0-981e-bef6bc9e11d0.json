@@ -1,0 +1,102 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797700093232,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "0b41b8c3b3d6f28d4473eb91ca7c48f5259fd0a9",
+      "hash": "sha256:70f17cff7700faf9ce559448ae646d722fff8538a695634bb0cf8a8b0aced9c2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aadeb73eee9"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28f46-8586-74f0-981e-bef6bc9e11d0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "measure under the unit work places commits; under the unit run it still places none, as ADR-119 decides. The maintainer approved REQ-28 on 2026-12-19 (a measure by piece of work with the shares outside work and with no prompt id), was shown the old and the new text of ADR-114 and ADR-116, and said on 2026-12-18 that a design given is approved (\"if I said the design should be so, that is already the approval\"). The design was reviewed in two rounds and the code in one, its findings corrected; the whole test run passes.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:5f1f47c090dc8db211072511897cb5ebd133d34350686e6fe0b67811523104c6",
+  "seen_address": "edf02f87b347e38eae5598896c7e22dcc65421cf",
+  "subject": "01a28a89-c8ff-7679-b0f8-27c717c96146",
+  "v": 1,
+  "verb": "approve"
+}

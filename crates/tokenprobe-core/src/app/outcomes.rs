@@ -9,8 +9,10 @@
 //! corrections ──────────────read_corrections──────> every correction
 //! clock ────────────────────now────────────────────> the time of judgement
 //!                                                         │
-//! unit `work`, for a caller that places commits only (ADR-114; `measure`
-//! places none and reads none of this):
+//! unit `work`, for a caller that places commits only (ADR-114, ADR-119:
+//! `outcomes`, the classed outcomes, and `measure` through `judge_work`;
+//! `measure` under the unit `run` places none and reads none of this), by the
+//! one way `place_and_judge`:
 //!   KnownCommits::of(sightings, corrections)
 //!   ports.work.read(every call, known commits) ─> WorkFacts   read once, here
 //! OutcomeAccount::of(calls, sightings, corrections, definition, session,
@@ -22,7 +24,9 @@
 //!   PlacedOnly::of(work facts' places, account.linked(), account.estimates())
 //!   account.judge_placed(placed only, sightings, definition, presence, ask)
 //! ReadOutcomes { account, sightings, work facts, damaged }
-//! ReadOutcomes::work(pricing)
+//!   (judge_work: WorkJudgement { account, sightings, work facts, damaged },
+//!    the work facts always there)
+//! ReadOutcomes::work(pricing) | WorkJudgement::work(pricing)
 //!   WorkOutcomes::of(account, work facts' places, sightings, pricing)
 //!                                     under the unit `work` (ADR-111, ADR-114)
 //! ```
@@ -60,9 +64,12 @@ use crate::app::ports::{
 use crate::app::work::{KnownCommits, ReadWorkError, WorkFactPorts, WorkFacts};
 use crate::domain::call::Calls;
 use crate::domain::commit::CommitHash;
+use crate::domain::ids::SessionId;
+use crate::domain::link::correction::Corrections;
 use crate::domain::link::links::KeptSightings;
-use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount, Unit};
+use crate::domain::outcome::{Answer, Condition, Definition, OutcomeAccount, Presence, Unit};
 use crate::domain::price::Pricing;
+use crate::domain::time::Timestamp;
 use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
 use crate::domain::work_outcome::{PlacedOnly, WorkOutcomes};
@@ -113,15 +120,16 @@ pub(crate) fn refuse_session_under_work(
 
 /// Whether the caller of [`judge`] places commits in pieces of work, chosen by
 /// the caller: a command that places no commit names no commit and reads
-/// nothing about work, under any unit (ADR-114).
+/// nothing about work, under any unit (ADR-114). `measure` under the unit
+/// `work` places commits through [`judge_work`] instead (ADR-119).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitsPlaced {
     /// `outcomes` and the classed outcomes: under the unit `work` the work
     /// facts are read once, before the commits are judged, and the commits
     /// placed with no counted link are judged by the same rows.
     Placed,
-    /// `measure`: no work fact is read and no commit placed with no link is
-    /// judged, whatever the definition's unit.
+    /// `measure` under the unit `run`: no work fact is read and no commit
+    /// placed with no link is judged.
     NotPlaced,
 }
 
@@ -256,71 +264,244 @@ pub fn outcomes(
 pub(crate) fn judge(
     ports: &OutcomePorts<'_>,
     every_call: Calls,
-    mut damaged: Damaged,
+    damaged: Damaged,
     scope: &Scope,
     definition: &Definition,
     pricing: &Pricing<'_>,
     places: CommitsPlaced,
 ) -> Result<ReadOutcomes, ReadOutcomesError> {
-    let (every_sighting, damaged_sightings) = read_sightings(ports.sightings)?;
-    let (every_correction, damaged_corrections) = read_corrections(ports.corrections)?;
-    damaged.absorb(damaged_sightings);
-    damaged.absorb(damaged_corrections);
-    let judged_at = ports.clock.now()?;
     let session = match scope {
         Scope::All => None,
         Scope::Session(session) => Some(session),
     };
+    // Under the unit `work`, for a caller that places commits, the commits are
+    // placed and judged by the one way `judge_work` takes too. A caller that
+    // places no commit reads nothing about work.
+    match (places, UnderWork::of(definition)) {
+        (CommitsPlaced::Placed, Some(under)) => Ok(place_and_judge(
+            ports, every_call, damaged, session, under, pricing,
+        )?
+        .into_read_outcomes()),
+        (CommitsPlaced::Placed, None) | (CommitsPlaced::NotPlaced, _) => {
+            let evidence = Evidence::read(ports, damaged)?;
+            let account = OutcomeAccount::of(
+                every_call,
+                &evidence.sightings,
+                &evidence.corrections,
+                definition,
+                session,
+                pricing,
+                evidence.judged_at,
+                presence_of(ports),
+                ask_of(ports),
+            )?;
+            Ok(ReadOutcomes {
+                account,
+                sightings: evidence.sightings,
+                work: None,
+                damaged: evidence.damaged,
+            })
+        }
+    }
+}
+
+/// A definition of unit `work`: what only [`UnderWork::of`] makes, so a step
+/// that places commits cannot be given a definition of unit `run`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnderWork<'a>(&'a Definition);
+
+impl<'a> UnderWork<'a> {
+    /// `definition` when its unit is `work`; `None` when it is `run`.
+    pub(crate) fn of(definition: &'a Definition) -> Option<UnderWork<'a>> {
+        match definition.unit() {
+            Unit::Work => Some(UnderWork(definition)),
+            Unit::Run => None,
+        }
+    }
+
+    /// The definition.
+    pub(crate) fn definition(&self) -> &'a Definition {
+        self.0
+    }
+}
+
+/// What the judgement gives under the unit `work`: the account, every commit
+/// sighting it was judged from, what the ledger holds about work (always
+/// there, read once before the commits were judged) and the files of the
+/// calls, the sightings and the corrections that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkJudgement {
+    account: OutcomeAccount,
+    sightings: KeptSightings,
+    facts: WorkFacts,
+    damaged: Damaged,
+}
+
+impl WorkJudgement {
+    /// What the ledger holds about work.
+    pub(crate) fn facts(&self) -> &WorkFacts {
+        &self.facts
+    }
+
+    /// The files of the calls, the sightings and the corrections that could
+    /// not be read, as [`ReadOutcomes::damaged`].
+    pub(crate) fn damaged(&self) -> &Damaged {
+        &self.damaged
+    }
+
+    /// What came of each piece of work, by the core's one entrance
+    /// (`WorkOutcomes::of`), from the same account, place facts and sightings
+    /// the commits were judged from.
+    ///
+    /// # Errors
+    ///
+    /// [`TotalsError`]: the calls of the range cannot be summed.
+    pub(crate) fn work(&self, pricing: &Pricing<'_>) -> Result<WorkOutcomes<'_>, TotalsError> {
+        WorkOutcomes::of(&self.account, self.facts.placed(), &self.sightings, pricing)
+    }
+
+    /// The files a place is decided from that could not be read: the files
+    /// `place_damaged_files` counts (ADR-109, ADR-112): the prompt and stamp
+    /// files, the records of the route, the run starts, the instructions, the
+    /// work placement files and the work mark files.
+    pub(crate) fn place_damaged(&self) -> &Damaged {
+        self.facts.placed().damaged()
+    }
+
+    /// How many work marks were left out of their chain and work declaration
+    /// files could not be read: neither decides a place (ADR-112), so they are
+    /// told beside a measure and withhold nothing.
+    pub(crate) fn work_damaged_beside(&self) -> u64 {
+        self.facts
+            .mark_damaged()
+            .count()
+            .saturating_add(self.facts.declaration_damaged().count())
+    }
+
+    /// What `outcomes` gives of the same judgement.
+    pub(crate) fn into_read_outcomes(self) -> ReadOutcomes {
+        ReadOutcomes {
+            account: self.account,
+            sightings: self.sightings,
+            work: Some(self.facts),
+            damaged: self.damaged,
+        }
+    }
+}
+
+/// The judgement of the whole ledger under the definition `under` gives, its
+/// commits placed in pieces of work as `outcomes` places them: what a use case
+/// that measures by piece of work reads, with the work facts always there.
+/// The caller has refused a range of one session before reading anything
+/// ([`refuse_session_under_work`]).
+///
+/// # Errors
+///
+/// As [`ReadOutcomesError`] says.
+pub(crate) fn judge_work(
+    ports: &OutcomePorts<'_>,
+    every_call: Calls,
+    damaged: Damaged,
+    under: UnderWork<'_>,
+    pricing: &Pricing<'_>,
+) -> Result<WorkJudgement, ReadOutcomesError> {
+    place_and_judge(ports, every_call, damaged, None, under, pricing)
+}
+
+/// The sightings, the corrections and the time of judgement, with the files
+/// of the calls, the sightings and the corrections that could not be read.
+struct Evidence {
+    sightings: KeptSightings,
+    corrections: Corrections,
+    judged_at: Timestamp,
+    damaged: Damaged,
+}
+
+impl Evidence {
+    /// Reads them, adding the damaged files to those of the calls.
+    fn read(ports: &OutcomePorts<'_>, mut damaged: Damaged) -> Result<Evidence, ReadOutcomesError> {
+        let (sightings, damaged_sightings) = read_sightings(ports.sightings)?;
+        let (corrections, damaged_corrections) = read_corrections(ports.corrections)?;
+        damaged.absorb(damaged_sightings);
+        damaged.absorb(damaged_corrections);
+        let judged_at = ports.clock.now()?;
+        Ok(Evidence {
+            sightings,
+            corrections,
+            judged_at,
+            damaged,
+        })
+    }
+}
+
+/// How the repository answers whether it has a commit.
+fn presence_of<'p>(ports: &'p OutcomePorts<'_>) -> impl Fn(&CommitHash) -> Presence + Copy + 'p {
+    let repository = ports.repository;
+    move |commit: &CommitHash| repository.presence(commit)
+}
+
+/// Which reader answers which kind of evidence: Git the reachability and the
+/// revert, the hosting service a pull request, or [`Answer::Off`] when none is
+/// given.
+fn ask_of<'p>(
+    ports: &'p OutcomePorts<'_>,
+) -> impl Fn(&CommitHash, &Condition) -> Answer + Copy + 'p {
     let repository = ports.repository;
     let pull_requests = ports.pull_requests;
-    let ask = |commit: &CommitHash, condition: &Condition| match condition {
+    move |commit: &CommitHash, condition: &Condition| match condition {
         Condition::Reachable(target) => repository.reachable(commit, target),
         Condition::Reverted(reference) => repository.reverted(commit, reference),
         Condition::PullRequest(state) => match pull_requests {
             Some(reader) => reader.pull_request(commit, *state),
             None => Answer::Off,
         },
-    };
-    // Under the unit `work`, for a caller that places commits, the place facts
-    // are read once, before the commits are judged, their placement files
-    // named by the commits of the sightings and the corrections (ADR-114); the
-    // calls are every call of the ledger, borrowed before the account takes
-    // them. A caller that places no commit reads nothing about work.
-    let work = match (places, definition.unit()) {
-        (CommitsPlaced::Placed, Unit::Work) => {
-            let commits = KnownCommits::of(&every_sighting, &every_correction);
-            Some(ports.work.read(&every_call, &commits)?)
-        }
-        (CommitsPlaced::Placed, Unit::Run) | (CommitsPlaced::NotPlaced, _) => None,
-    };
+    }
+}
+
+/// The one way commits are placed and judged under the unit `work`, for
+/// [`judge`] and [`judge_work`] alike: the place facts are read once, before
+/// the commits are judged, their placement files named by the commits of the
+/// sightings and the corrections (ADR-114); the calls are every call of the
+/// ledger, borrowed before the account takes them; then the commits placed
+/// with no counted link are judged by the same rows, kept apart.
+fn place_and_judge(
+    ports: &OutcomePorts<'_>,
+    every_call: Calls,
+    damaged: Damaged,
+    session: Option<&SessionId>,
+    under: UnderWork<'_>,
+    pricing: &Pricing<'_>,
+) -> Result<WorkJudgement, ReadOutcomesError> {
+    let definition = under.definition();
+    let evidence = Evidence::read(ports, damaged)?;
+    let commits = KnownCommits::of(&evidence.sightings, &evidence.corrections);
+    let facts = ports.work.read(&every_call, &commits)?;
     let mut account = OutcomeAccount::of(
         every_call,
-        &every_sighting,
-        &every_correction,
+        &evidence.sightings,
+        &evidence.corrections,
         definition,
         session,
         pricing,
-        judged_at,
-        |commit| repository.presence(commit),
-        ask,
+        evidence.judged_at,
+        presence_of(ports),
+        ask_of(ports),
     )?;
-    if let Some(facts) = &work {
-        // The one entrance that says which commits are placed with no counted
-        // link; they are judged by the same rows, kept apart (ADR-114).
-        let only = PlacedOnly::of(facts.placed(), &account.linked(), account.estimates());
-        account.judge_placed(
-            &only,
-            &every_sighting,
-            definition,
-            |commit| repository.presence(commit),
-            ask,
-        );
-    }
-    Ok(ReadOutcomes {
+    // The one entrance that says which commits are placed with no counted
+    // link; they are judged by the same rows, kept apart (ADR-114).
+    let only = PlacedOnly::of(facts.placed(), &account.linked(), account.estimates());
+    account.judge_placed(
+        &only,
+        &evidence.sightings,
+        definition,
+        presence_of(ports),
+        ask_of(ports),
+    );
+    Ok(WorkJudgement {
         account,
-        sightings: every_sighting,
-        work,
-        damaged,
+        sightings: evidence.sightings,
+        facts,
+        damaged: evidence.damaged,
     })
 }
 

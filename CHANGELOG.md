@@ -10,6 +10,17 @@ and this project adheres to
 
 ### Added
 
+- `measure` under a definition of unit `work` measures by piece of work
+  (REQ-28, ADR-119). It refuses a session, bundles the calls into pieces of
+  work as `outcomes` does, and judges under bounds `work-1`: at most one
+  tenth each of the calls outside any piece of work, the calls with no
+  prompt id, the cost in the tie of an estimate and the cost not settled by
+  piece of work. A trusted measure gives the yield and the spread on the tie
+  of record, the range beside the pieces of work of part yield, and each
+  piece of work's figures by tie. The figures are written in
+  `checks_by_work` and `measure_by_work`, and `checks` and `measure` are
+  null; no version is raised. Under the unit `run` the output is as before.
+
 - A definition whose `estimates` is `excluded` says what it passed over
   (ADR-117): `outcomes` under the unit `work` writes, in `work`,
   `estimates_passed_over` with the commits (linked, and with no link) and

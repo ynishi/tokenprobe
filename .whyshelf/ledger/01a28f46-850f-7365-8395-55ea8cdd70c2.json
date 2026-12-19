@@ -1,0 +1,102 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797700093117,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29e700f8e37db0702131046022fb31d0ebebff64",
+      "hash": "sha256:b3dabbaef12a94982c2ba4d4c13933dd43af4b9fb948d0b905ef73a01616ab78",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aaa37288a50"
+    },
+    {
+      "address": "8784a9c425a06823fbb752b1e01a5d8fe079008a",
+      "hash": "sha256:6fed929e83eae129c3a8f0ef8a3da082e6630367c549293a2921b784a62d658c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aac4c0c430a"
+    },
+    {
+      "address": "1194d85096c4ab20ea38571fa359dba39e2bdc34",
+      "hash": "sha256:d30e54de289cad8a5490b27ef616f24b14b4f877762c97f3b42aeee20e159c2a",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abba8339881"
+    },
+    {
+      "address": "f887ab71a2f04ff2f99c8d1a0251c6591b0bf212",
+      "hash": "sha256:72fd273ce38decdef252d35686e78276c720cdedc5d5c2036bd3218a6fe66e8f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abea7091cd7"
+    },
+    {
+      "address": "d565049c56ec032f4b59857618b6fc6b728960c8",
+      "hash": "sha256:50f52af11357a884f39fe24cc60ef245175c9960e388db7fbe7307cb7700e818",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2849f-57b3-704f-99fd-34c997b53eec"
+    }
+  ],
+  "id": "01a28f46-850f-7365-8395-55ea8cdd70c2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It decides the measure by piece of work under the unit work: its checks, bounds work-1 of one tenth each, the yield on the tie of record, and its own members. It amends ADR-114 and ADR-116 and closes part 4 of ADR-107. The maintainer approved REQ-28 on 2026-12-19 (a measure by piece of work with the shares outside work and with no prompt id), was shown the old and the new text of ADR-114 and ADR-116, and said on 2026-12-18 that a design given is approved (\"if I said the design should be so, that is already the approval\"). The design was reviewed in two rounds and the code in one, its findings corrected; the whole test run passes.",
+  "revision": "499b53ddd304011a4387a3d5bf92cb176fc96bf0",
+  "seen": "sha256:645d4c8599f97891167c60edd1a3d798fbfcc8eaaf1c93fe2455babd92362b09",
+  "seen_address": "0799a48f335a7d9acceec6ab22374e8859d72374",
+  "subject": "01a28f07-33ae-7000-b403-8365c2ddc320",
+  "v": 1,
+  "verb": "approve"
+}

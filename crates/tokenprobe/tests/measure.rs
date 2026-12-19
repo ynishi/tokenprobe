@@ -947,3 +947,193 @@ fn a_withheld_measure_with_three_reasons_is_written_in_place_with_its_measure_nu
     );
     assert!(run.stdout.contains(&written), "{}", run.stdout);
 }
+
+// ---- a measure by piece of work (ADR-119) ---------------------------------------
+
+/// The definition of `built` in format 2, of unit `work`, written beside it.
+fn of_unit_work(definition: &Path) -> PathBuf {
+    let text = fs::read_to_string(definition).expect("the definition is read");
+    let first = "\"v\": 1,";
+    assert!(text.contains(first), "the definition is of format 1");
+    let by_work = definition.with_file_name("definition-by-work.json");
+    let text = text.replace(first, "\"v\": 2,\n  \"unit\": \"work\",");
+    fs::write(&by_work, text).expect("written");
+    by_work
+}
+
+#[test]
+fn a_definition_of_unit_work_measures_by_piece_of_work_in_members_of_its_own() {
+    let (ledger, repo, definition) = built("by-work", Events::AsTheyAre, Grandchild::OnMain);
+    let by_work = of_unit_work(&definition);
+    let doc = withheld(&measured(&ledger, &repo, &by_work, true, &[]));
+    // The definition is named as under the unit `run`; the bounds name the
+    // reading by work.
+    assert_eq!(doc["definition"]["unit"], Value::Null);
+    assert_eq!(doc["bounds"]["version"], "work-1");
+    assert_eq!(doc["bounds"]["share_at_most"]["numerator"], 1);
+    assert_eq!(doc["bounds"]["share_at_most"]["denominator"], 10);
+    // The members of a measure by run are null; the figures by work are in
+    // members of their own.
+    assert_eq!(doc["checks"], Value::Null);
+    assert_eq!(doc["measure_by_work"], Value::Null);
+    let checks = &doc["checks_by_work"];
+    assert_eq!(checks["calls"], 4);
+    assert_eq!(checks["disagreeing"], 0);
+    assert_eq!(checks["commits_judged"], 3);
+    assert_eq!(checks["commits_placed"], 0);
+    assert_eq!(checks["unreadable_records"], 0);
+    assert_eq!(checks["work_damaged_files"], 0);
+    assert_eq!(checks["cost"], "0.01");
+    // No call of the case is in a piece of work: every one is outside, for a
+    // reason or for having no prompt id, and its cost is not settled by work.
+    let outside = checks["calls_outside_work"].as_u64().expect("a count");
+    let no_prompt = checks["calls_no_prompt"].as_u64().expect("a count");
+    assert_eq!(outside + no_prompt, 4);
+    assert_eq!(checks["unsettled_work_cost"], "0.01");
+    // The definition excludes estimates: none were counted, which is not 0.
+    assert_eq!(checks["estimate_tie_cost"], Value::Null);
+    assert!(checks["estimates_passed_over"].is_object(), "{checks}");
+    assert!(checks.get("unsettled_cost").is_none(), "{checks}");
+    let kinds = reason_kinds(&doc);
+    assert!(kinds.contains(&"unsettled_work"), "{kinds:?}");
+    assert!(!kinds.contains(&"unsettled"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"outside_work") || kinds.contains(&"no_prompt_id"),
+        "{kinds:?}"
+    );
+}
+
+/// The request ids of the four calls of the case.
+const REQUESTS: [&str; 4] = [
+    "req_ee0200000000000000000001",
+    "req_ee0200000000000000000002",
+    "req_ee0200000000000000000003",
+    "req_ee0200000000000000000004",
+];
+
+/// `work place` with `arguments`, sent by `person` with the basis `stated`,
+/// which is kept.
+fn placed_by_statement(ledger: &Path, arguments: &[&str]) {
+    let mut all = vec!["work", "place", "--writer", "person", "--basis", "stated"];
+    all.extend_from_slice(arguments);
+    let doc = document(&in_ledger(ledger, true, &all), 0);
+    assert_eq!(doc["result"], "kept", "{doc}");
+}
+
+/// Every call of the case is put in the piece of work `w-measured` by a
+/// statement (the tie `record`), with the two commits on main: the measure by
+/// piece of work is within `work-1` and offered, with exit code 0.
+#[test]
+fn a_ledger_whose_calls_are_tied_to_work_by_record_gives_the_measure_by_work() {
+    let (ledger, repo, definition) =
+        built("by-work-trusted", Events::AsTheyAre, Grandchild::OnMain);
+    let by_work = of_unit_work(&definition);
+    document(
+        &in_ledger(&ledger, true, &["work", "declare", "w-measured"]),
+        0,
+    );
+    for request in REQUESTS {
+        placed_by_statement(
+            &ledger,
+            &[
+                "--session",
+                SESSION,
+                "--call",
+                request,
+                "--work",
+                "w-measured",
+            ],
+        );
+    }
+    for commit in [&repo.on_main, &repo.also_main] {
+        placed_by_statement(
+            &ledger,
+            &[
+                "--repository",
+                text_of(&repo.dir),
+                "--commit",
+                commit,
+                "--work",
+                "w-measured",
+            ],
+        );
+    }
+    let doc = document(&measured(&ledger, &repo, &by_work, true, &[]), 0);
+    assert_eq!(doc["bounds"]["version"], "work-1");
+    assert_eq!(doc["trusted"], true, "{doc}");
+    assert_eq!(doc["reasons"], serde_json::json!([]));
+    assert_eq!(doc["checks"], Value::Null);
+    assert_eq!(doc["measure"], Value::Null);
+    let checks = &doc["checks_by_work"];
+    assert_eq!(checks["calls"], 4);
+    assert_eq!(checks["calls_outside_work"], 0);
+    assert_eq!(checks["calls_no_prompt"], 0);
+    assert_eq!(checks["unsettled_work_cost"], "0");
+    let set = &doc["measure_by_work"];
+    assert!(set.is_object(), "{doc}");
+    assert_eq!(set["yield"]["denominator"], "0.01");
+    assert_eq!(set["yield"]["numerator"], "0.01");
+    assert_eq!(set["spread"]["works"], 1);
+    assert_eq!(set["spread"]["works_without_record_call"], 0);
+    let works = set["works"].as_array().expect("a list");
+    assert_eq!(works.len(), 1, "{set}");
+    assert_eq!(works[0]["work"], "w-measured");
+    assert_eq!(works[0]["part"], "yield");
+    assert_eq!(works[0]["record"]["calls"], 4);
+    // The definition excludes estimates: the estimate tie is not counted.
+    assert_eq!(works[0]["estimate"], Value::Null);
+    let text = measured(&ledger, &repo, &by_work, false, &[]);
+    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
+    assert!(
+        text.stdout.lines().any(|line| line == "trusted: yes"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn a_definition_of_unit_run_writes_no_member_by_work() {
+    let (ledger, repo, definition) = built("by-run", Events::AsTheyAre, Grandchild::OnMain);
+    let doc = document(&measured(&ledger, &repo, &definition, true, &[]), 0);
+    assert_eq!(doc["bounds"]["version"], "1");
+    assert!(doc.get("checks_by_work").is_none(), "{doc}");
+    assert!(doc.get("measure_by_work").is_none(), "{doc}");
+}
+
+#[test]
+fn one_session_under_a_definition_of_unit_work_is_refused() {
+    let (ledger, repo, definition) =
+        built("by-work-session", Events::AsTheyAre, Grandchild::OnMain);
+    let by_work = of_unit_work(&definition);
+    let run = measured(&ledger, &repo, &by_work, true, &["--session", SESSION]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("unit work"), "{}", run.stderr);
+}
+
+#[test]
+fn the_text_of_a_measure_by_work_names_its_bounds_and_its_checks() {
+    let (ledger, repo, definition) = built("by-work-text", Events::AsTheyAre, Grandchild::OnMain);
+    let by_work = of_unit_work(&definition);
+    let run = measured(&ledger, &repo, &by_work, false, &[]);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("bounds: version work-1: ")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        lines.contains(&"checks by piece of work:"),
+        "{}",
+        run.stdout
+    );
+    assert!(!lines.contains(&"checks:"), "{}", run.stdout);
+    let said = said_reasons(&run);
+    assert!(
+        said.iter().any(|line| line
+            .ends_with("of the reported cost is not settled by work, more than the bounds allow")),
+        "{said:?}"
+    );
+}

@@ -1203,9 +1203,20 @@ pub(crate) struct FakeWorkStore {
     /// just before a put of a mark of its name (its scope and the mark it
     /// follows).
     racing: Mutex<Vec<KeptWorkMark>>,
+    /// The stamp files every read finds and cannot read.
+    unread_stamps: Vec<DamagedFile>,
 }
 
 impl FakeWorkStore {
+    /// This store, whose every read of the stamps also finds `unread`, files
+    /// it cannot read.
+    pub(crate) fn with_unread_stamps(self, unread: Vec<DamagedFile>) -> Self {
+        Self {
+            unread_stamps: unread,
+            ..self
+        }
+    }
+
     /// This store, in which another writer puts `marks` after a mark was
     /// checked: each is found under its name when the mark of that name is put.
     pub(crate) fn racing(self, marks: Vec<KeptWorkMark>) -> Self {
@@ -1312,7 +1323,11 @@ impl WorkStore for FakeWorkStore {
     }
 
     fn stamps(&self) -> Result<Found<PromptStamp>, StoreError> {
-        Ok(Found::intact(locked(&self.stamps).clone()))
+        let mut damaged = Damaged::default();
+        for file in &self.unread_stamps {
+            damaged.push(file.clone());
+        }
+        Ok(Found::new(locked(&self.stamps).clone(), damaged))
     }
 }
 
@@ -1571,6 +1586,21 @@ impl NoWorkFacts {
             placements,
             ..Self::default()
         }
+    }
+
+    /// The store of prompt submissions, for a test to keep a submission in.
+    pub(crate) fn submission_store(&self) -> &FakeSubmissionStore {
+        &self.submissions
+    }
+
+    /// The store of work marks and stamps, for a test to keep a stamp in.
+    pub(crate) fn work_store(&self) -> &FakeWorkStore {
+        &self.work
+    }
+
+    /// The store of the records of the route, for a test to keep a tie in.
+    pub(crate) fn record_store(&self) -> &FakeRecordStore {
+        &self.records
     }
 
     /// The ports over these stores.
