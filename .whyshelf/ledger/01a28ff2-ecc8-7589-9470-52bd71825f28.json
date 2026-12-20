@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797711391482,
+  "expires": null,
+  "frame": [
+    {
+      "address": "75946dbef4b15e72a0d3dff8242c790ea931acb6",
+      "hash": "sha256:b03980fbeccf2d574e863232526e55fabfa0536e2471404c35a6e2f22c4d1ac0",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02"
+    },
+    {
+      "address": "5bff99b44b64840e5344df9f51ac0b67670c8087",
+      "hash": "sha256:fbbccf96c41459ad8be0f2e3806b9afa0afa5a0c329e0785082ee4c7a4bd7611",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "50"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb096f292e93"
+    },
+    {
+      "address": "33d43d74e00045fa21fefc5bc8ec1a5e2b8c3afe",
+      "hash": "sha256:d770836121e39e10b6488cd26913c10542675504908126f777ff944f88a8668f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "56"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0fe8bc0a84"
+    }
+  ],
+  "id": "01a28ff2-ecc8-7589-9470-52bd71825f28",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling (REQ-41 to REQ-62) and approved, in this session, the plan that retires, replaces or relinks the decisions and terms that stood on the removed requirements. Reviewed by an independent agent twice (reject, then pass); just spec-check passes.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:0732d3b4b1a49c7a0a30c5227544b0e12bd8f553ffcf228f6750ef19008ed465",
+  "seen_address": "66212658981ef0da24b4ba069657f08fb06e4a62",
+  "subject": "01a28242-eca3-749c-a2b1-346ca7f2687a",
+  "v": 1,
+  "verb": "approve"
+}

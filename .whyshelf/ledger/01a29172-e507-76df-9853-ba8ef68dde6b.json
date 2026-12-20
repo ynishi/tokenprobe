@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0f53953a4f0d77b3bb1a27431e54315315ebd991",
+      "hash": "sha256:c15ed423860a9d564730cb6a4af4db7f792c1e34fe7803befb24b3f5833e4d67",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "3c61732a3b1c154ab544ff9a65275c8b1605d068",
+      "hash": "sha256:d604a909e03c769fc1c5008ecf944fa6d2de7910df96f37a44b0bddfb16816ce",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    }
+  ],
+  "id": "01a29172-e507-76df-9853-ba8ef68dde6b",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:57186583037b4bbc095a64499586639d81bc1ebf13c47ea5279df49f1031e9ee",
+  "seen_address": "65ebe001567bb533f77b0256cd587464898ad892",
+  "subject": "01a28a07-6509-75a9-9e1c-8d9c86e8f688",
+  "v": 1,
+  "verb": "approve"
+}

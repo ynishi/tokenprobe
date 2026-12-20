@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797707575888,
+  "expires": null,
+  "frame": [],
+  "id": "01a28fb8-b329-741a-8b4b-5114decb3ee0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling: a chart of accounts, labels on calls and tool calls, labels given again afterwards, and what each rests on; adding up, books, reports and outcomes are left to other tools. The maintainer approved the rewrite of the requirements in this session.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:3645aeedd94368ce5f4494b177c7946a3b447d3b2094d871a73992a3f2cfeac4",
+  "seen_address": "63848982df434e181e7bf53d84cca778a70ed2a4",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb0e58fae943",
+  "v": 1,
+  "verb": "approve"
+}

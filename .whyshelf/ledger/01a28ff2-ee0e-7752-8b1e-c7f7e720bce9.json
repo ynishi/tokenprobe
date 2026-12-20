@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797711392028,
+  "expires": null,
+  "frame": [
+    {
+      "address": "61f834ef7e78e4b23f1c59ac0e5a901ecb13208f",
+      "hash": "sha256:0ce75fd0fc47ad615047092712df7937eff52b7e284533ad6e4db31118db6377",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "47"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb069cf76ec0"
+    },
+    {
+      "address": "25e5d1023d7ca2f8bd3fbc72d1fcd585d8d575ad",
+      "hash": "sha256:463b4687d70e7d6f910a9821989ad7f963e8e38fc33f07b5cf3d7fe8446a9e74",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "54"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0dfcf4b8d8"
+    }
+  ],
+  "id": "01a28ff2-ee0e-7752-8b1e-c7f7e720bce9",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling (REQ-41 to REQ-62) and approved, in this session, the plan that retires, replaces or relinks the decisions and terms that stood on the removed requirements. Reviewed by an independent agent twice (reject, then pass); just spec-check passes.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:ac317b2223a7c029df767d440726e719246a13a80c45b7cc3b0ba5a680ef0908",
+  "seen_address": "37aa13721a6023076652a4723e12d58db1aef806",
+  "subject": "01a28fda-fd48-7440-acf9-6629364ccca4",
+  "v": 1,
+  "verb": "approve"
+}

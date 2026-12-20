@@ -5,7 +5,7 @@ chosen: "The trace id of an exported span is the first 16 bytes of the SHA-256 o
 kind: "decision"
 materials: ["Trace definition of opentelemetry-proto (https://raw.githubusercontent.com/open-telemetry/opentelemetry-proto/main/opentelemetry/proto/trace/v1/trace.proto), read 2026-12-02: a trace id is 16 bytes, a span id 8 bytes, and an id of all zero bytes or of another length is invalid; the file of the main branch carries no version tag", "Decision of the maintainer, 2026-12-02: the trace id is made from the session id and the span id from the request id, each by SHA-256, with no random source"]
 rejected: ["Random ids", "One trace for each call", "One trace for the whole ledger"]
-serves: ["REQ-39"]
+serves: ["REQ-56"]
 title: "Trace and span ids are derived from the session id and the request id"
 ---
 ## Grounds

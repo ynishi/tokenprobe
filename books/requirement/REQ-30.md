@@ -2,7 +2,7 @@
 id: "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
 key: "REQ-30"
 area: "evidence"
-basis: ["Measured: five runs, every call matched one to one"]
+basis: ["Measured: in short runs of a few calls each, every call matched one to one"]
 title: "Reconciliation matches the calls of the two paths by request id and reports every difference with its reason"
 ---
 ## Requirement

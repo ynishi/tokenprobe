@@ -5,7 +5,7 @@ chosen: "Input excludes cache. Cache writes also carry their split by lifetime"
 kind: "decision"
 materials: ["Measured: this is the form the provider returns"]
 rejected: ["Hold input as the total including cache, as the OpenTelemetry GenAI conventions define it"]
-serves: ["REQ-1", "REQ-5", "REQ-39"]
+serves: ["REQ-1", "REQ-5", "REQ-56"]
 title: "Tokens are held as four kinds that do not overlap, and converted to the other side's convention on export"
 ---
 ## Grounds

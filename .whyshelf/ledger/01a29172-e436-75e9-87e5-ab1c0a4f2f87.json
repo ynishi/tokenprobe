@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [
+    {
+      "address": "84a38a09f8e808b1a2d9d6c24f0d9d2a00264756",
+      "hash": "sha256:a15dcbbc7a6b732c8f2655983e2f07f0217156b80a2a278b541b152358068690",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2318a-3c83-75ea-8d4c-ec55a8f4cd13"
+    },
+    {
+      "address": "14188835c62c06cde6233fecd2eeec00c6a4a284",
+      "hash": "sha256:dc73c8241ca03fbc767c679898c894119e12ca1b5222f2aea42c545e5e97ae86",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "126"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28fda-fd48-7440-acf9-66277c8470b8"
+    }
+  ],
+  "id": "01a29172-e436-75e9-87e5-ab1c0a4f2f87",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:ecd0b0e08ce80380f3c17ed31d0796bd7c349232b5fd1e4a87777a94fbe528de",
+  "seen_address": "699df900179066a3187d01fc1334d5f9ab3a053c",
+  "subject": "01a23f1a-3432-7779-bf32-1ee719fdf644",
+  "v": 1,
+  "verb": "approve"
+}

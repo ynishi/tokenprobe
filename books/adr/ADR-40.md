@@ -6,7 +6,7 @@ chosen: "A fact about a call is an observation: what one path (the provider's ev
 kind: "decision"
 materials: ["Decision of the maintainer, 2026-12-02", "Reconciliation matches the calls of the two paths (REQ-30), and the provider deletes transcripts after about 30 days by default", "Review of the design of the first stage, 2026-12-02: whether a second observation with different content ever arrives has not been measured"]
 rejected: ["One stored record per call, with the two paths merged when they are received"]
-serves: ["REQ-2", "REQ-7", "REQ-27", "REQ-30"]
+serves: ["REQ-2", "REQ-7", "REQ-30"]
 title: "The ledger's facts are observations, one per path a call was received by, and a call is put together from them"
 ---
 ## Grounds

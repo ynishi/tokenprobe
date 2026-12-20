@@ -6,7 +6,7 @@ chosen: "The mark of a journal keeps, as its position, the number of its entries
 kind: "decision"
 materials: ["Decision of the maintainer, 2026-12-12: the position is compared on the entry whole, not on its commit alone", "ADR-61: a commit alone is not a position; measured, the newest commit at a mark appeared twice in the journal", "Reasoned, 2026-12-12: a reading that starts one entry late after an entry that moved HEAD to the commit it was on (`checkout -b`), or one entry early when such an entry is the one kept, passes a comparison of the commit; the early one then counts the kept entry as added. Compared whole, both are a lost position", "Reasoned, 2026-12-12: neither comparison tells a reading one entry off when two equal entries lie next to each other, as after two checkouts of one branch, nor a journal whose older entries expired so that an equal entry came to the position kept"]
 rejected: ["Compare the commit only, as ADR-61 first said: a reading one entry off next to an entry whose old and new value are one commit passes, and an entry kept before the call is then taken as added", "Keep and compare the two newest entries: the mark doubles, the first entry of a journal needs a case of its own, and three equal entries next to each other still pass"]
-serves: ["REQ-10", "REQ-11", "REQ-12"]
+serves: ["REQ-45", "REQ-46", "REQ-47"]
 title: "The position kept in a journal of HEAD is the number of its entries and its newest entry whole, and a position whose entry is not that entry is lost"
 ---
 ## Decision

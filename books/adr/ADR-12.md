@@ -3,8 +3,8 @@ id: "01a2318a-3c83-75ea-8d4c-ec4bfff1b39e"
 key: "ADR-12"
 chosen: "Off by default. Without it the commit's hash still comes from the provider event. The trailer is for keeping the link after the hash changes"
 kind: "decision"
-materials: ["ADR-1", "Measured: the session id is in the environment of the tool's subprocesses", "Measured (git 2.53.0): a trailer survives rebase, cherry-pick and an amend that keeps the message", "Measured (2026-12-13, 3 public repositories, 90 pull requests squashed on the hosting service, ADR-28): of 8 trailer lines of the branches' commits, 2 were in the squash commit's trailer block, 6 were absent and 0 were only in the body; such a trailer is an estimate (ADR-28)"]
-serves: ["REQ-11", "REQ-38"]
+materials: ["ADR-1", "Measured: the session id is in the environment of the tool's subprocesses", "Measured (git 2.53.0): a trailer survives rebase, cherry-pick and an amend that keeps the message", "Measured (2026-12-13, public repositories, pull requests squashed on the hosting service, ADR-28): of the trailer lines of the branches' commits, a few were in the squash commit's trailer block, the rest were absent and none were only in the body; such a trailer is an estimate (ADR-28)"]
+serves: ["REQ-46", "REQ-38"]
 title: "Commits are not marked with a trailer unless the user turns it on"
 ---
 ## Grounds

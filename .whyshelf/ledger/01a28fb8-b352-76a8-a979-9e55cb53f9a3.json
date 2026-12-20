@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797707575888,
+  "expires": null,
+  "frame": [
+    {
+      "address": "54bae21b41c19cc74a24603e6d5f66d8cffc5f42",
+      "hash": "sha256:1697e5eea49ffc35db735e262f75c9cf5ed8d06e7bdf1e3a39e865492262e496",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "75946dbef4b15e72a0d3dff8242c790ea931acb6",
+      "hash": "sha256:b03980fbeccf2d574e863232526e55fabfa0536e2471404c35a6e2f22c4d1ac0",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02"
+    }
+  ],
+  "id": "01a28fb8-b352-76a8-a979-9e55cb53f9a3",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling: a chart of accounts, labels on calls and tool calls, labels given again afterwards, and what each rests on; adding up, books, reports and outcomes are left to other tools. The maintainer approved the rewrite of the requirements in this session.",
+  "revision": "767470fb9348f042e2a646519cec9ab501f5d01e",
+  "seen": "sha256:53c7a9e71cc5c871d0f782eaca1cd85212bf8ee6517699b1e1fd18b518b04da1",
+  "seen_address": "1b68be10928999e79202d6f8cfd6a94ebe110ef3",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de",
+  "v": 1,
+  "verb": "approve"
+}

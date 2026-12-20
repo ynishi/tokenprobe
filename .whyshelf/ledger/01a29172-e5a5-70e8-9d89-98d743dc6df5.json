@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797736554975,
+  "expires": null,
+  "frame": [
+    {
+      "address": "169e99b657c1a2741b85f1b51c0c01c1ce3da4cb",
+      "hash": "sha256:feac8031b1345bc9695371213b76585515c5f135a30f1ba1c066027d031a7e90",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "121"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28fda-fd48-7440-acf9-6622adbed5d1"
+    }
+  ],
+  "id": "01a29172-e5a5-70e8-9d89-98d743dc6df5",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-20 that values measured on the maintainer's machine are not written in the public repository, in figures or in words; the documents now say what was checked and what was found, with their meaning kept. Reviewed by independent agents until they passed; the number guard and just spec-check pass.",
+  "revision": "df0907e5ac86f4f731b5841cadce2d24ec8ea122",
+  "seen": "sha256:53850c154ce291166b13e92087702a3c91924c86602d416f3f793623c85f7fe8",
+  "seen_address": "f4826f580c564a6e25ced3c420414228e749ea61",
+  "subject": "01a28fda-fd48-7440-acf9-663d1f250e65",
+  "v": 1,
+  "verb": "approve"
+}

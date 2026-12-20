@@ -6,7 +6,7 @@ chosen: "A commit sighting (what the hook saw after one tool call) is kept as re
 kind: "decision"
 materials: ["Decision of the maintainer, 2026-12-04", "ADR-40: a fact about a call is an observation, and a call is worked out from observations"]
 rejected: ["Store an artifact fact about a commit, with its kind and strength, when the hook runs: the strength depends on other calls' spans, which are known only when the ledger is read"]
-serves: ["REQ-7", "REQ-10", "REQ-11"]
+serves: ["REQ-7", "REQ-45", "REQ-46"]
 title: "What the hook saw is an observation; an artifact fact about a commit it saw is worked out from observations, as a call is"
 ---
 ## Decision

@@ -6,7 +6,7 @@ chosen: "When ADR-43 is applied to commit sightings identified by the id of thei
 kind: "decision"
 materials: ["Decision of the maintainer, 2026-12-12: the time seen is not compared, and ADR-43 holds for marks as for sightings", "ADR-60: a sighting without the id of its tool call is identified by what it holds other than the time it was seen", "ADR-40: the time of receipt is not a field of a fact", "ADR-61: a mark is keyed by the session and the id of the tool call"]
 rejected: ["Compare the time seen too: a hook set twice, in two settings, sees one call twice moments apart, and every link would carry a mark that says nothing", "Keep the later of two marks: a fact would change after it was received (ADR-38)"]
-serves: ["REQ-7", "REQ-27"]
+serves: ["REQ-7"]
 title: "Two commit sightings of one tool call differ only in what they say, not in when they were seen; two marks of one tool call are compared the same way"
 ---
 ## Decision

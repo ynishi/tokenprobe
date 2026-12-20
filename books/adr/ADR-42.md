@@ -5,7 +5,7 @@ chosen: "When something received cannot be turned into an observation, the ledge
 kind: "decision"
 materials: ["Decision of the maintainer, 2026-12-02", "Measured: the data received from the provider includes fields that identify the user"]
 rejected: ["Always keep the bytes, so that they can be read again after the adapter is corrected", "Drop unreadable input without a record"]
-serves: ["REQ-31"]
+serves: ["REQ-54", "REQ-62"]
 title: "Input that cannot be read as a fact is recorded without its bytes, unless the user asks to keep them"
 ---
 ## Grounds

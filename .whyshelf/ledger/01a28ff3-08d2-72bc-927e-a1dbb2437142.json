@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1797711398890,
+  "id": "01a28ff3-08d2-72bc-927e-a1dbb2437142",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #167. The maintainer decided on 2026-12-19 that tokenprobe is narrowed to labelling (REQ-41 to REQ-62) and approved, in this session, the plan that retires, replaces or relinks the decisions and terms that stood on the removed requirements. Reviewed by an independent agent twice (reject, then pass); just spec-check passes.",
+  "seen": {
+    "hash": "sha256:101587588e1adaeee3eeb6dc6d0d0f313fba6995d1e74e402cbc84a9c0edca62",
+    "state": "at"
+  },
+  "subject": "01a27ff3-561f-7019-b456-5f646ac165b5",
+  "v": 1,
+  "verb": "retire"
+}
