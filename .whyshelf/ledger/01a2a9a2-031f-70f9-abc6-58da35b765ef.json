@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142296722,
+  "expires": null,
+  "frame": [],
+  "id": "01a2a9a2-031f-70f9-abc6-58da35b765ef",
+  "kind": "decision",
+  "reason": "The maintainer approved on 2026-12-24 the design of the chart of accounts: accounts are managed by the user or taken from a chart tokenprobe provides, the chart, its versions and its accounts have UUIDs, and a chart is shared by use or by copy.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+  "seen_address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de",
+  "v": 1,
+  "verb": "approve"
+}

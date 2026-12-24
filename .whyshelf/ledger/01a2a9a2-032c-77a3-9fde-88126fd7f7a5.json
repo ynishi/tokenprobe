@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142296722,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    }
+  ],
+  "id": "01a2a9a2-032c-77a3-9fde-88126fd7f7a5",
+  "kind": "decision",
+  "reason": "The maintainer approved on 2026-12-24 the design of the chart of accounts: accounts are managed by the user or taken from a chart tokenprobe provides, the chart, its versions and its accounts have UUIDs, and a chart is shared by use or by copy.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:5ba055dbda8c6bd908185a12f25ccaddffed5f02bf3cf0a920111eb5ac689a7b",
+  "seen_address": "dc9d0ce951bd57a131035a3fda6b7d5b8a555ee6",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb01268b6e67",
+  "v": 1,
+  "verb": "approve"
+}

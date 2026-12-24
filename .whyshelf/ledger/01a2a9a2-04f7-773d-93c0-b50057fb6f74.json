@@ -1,0 +1,84 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142297093,
+  "expires": null,
+  "frame": [
+    {
+      "address": "958c438014f28fca3444f20c30791914cb04a6ff",
+      "hash": "sha256:64e890654118f52c230a1696a2d0530af5ad6993c6c986e910748dcd45d1c2b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "50"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb096f292e93"
+    },
+    {
+      "address": "132f2dc25514af9f962a95aa69ffd5d5beda3270",
+      "hash": "sha256:e60289b9efc90dd62798dc85028d6c2661c915b6f0aa4840d8d8f301279f2920",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "51"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0a30b5f699"
+    },
+    {
+      "address": "0d8661e4b8b3bd4de901a3c96fcc4649a12be890",
+      "hash": "sha256:feb59abcc95a0050c39fe9750202492d2d91d9e02244436629b870255e5538b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "52"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0bb655544b"
+    },
+    {
+      "address": "47cdd766b6b4a61edfe7b46d84774faefb81d4d3",
+      "hash": "sha256:0e6fc5a919eed5bf99c06e58be791cb804c72fa246a8fdf159eb4e628778997f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "61"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb14e87e3a11"
+    }
+  ],
+  "id": "01a2a9a2-04f7-773d-93c0-b50057fb6f74",
+  "kind": "decision",
+  "reason": "The text of this document did not change. What it stands on changed with the chart of accounts (REQ-41, REQ-42, REQ-50), approved by the maintainer on 2026-12-24, and it still says what it said.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:3fc5d03ae47c25c6c79c16bd6a312e5181b95ac8cbf7df6a20f32d48d5d77e11",
+  "seen_address": "830995d40be59c6ff1a7bbdd78460eca467791ed",
+  "subject": "01a28fda-fd48-7440-acf9-6623e6fd9bdf",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142297093,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    }
+  ],
+  "id": "01a2a9a2-0496-72f1-b61b-0e2d9945aacf",
+  "kind": "decision",
+  "reason": "The text of this document did not change. What it stands on changed with the chart of accounts (REQ-41, REQ-42, REQ-50), approved by the maintainer on 2026-12-24, and it still says what it said.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:e60289b9efc90dd62798dc85028d6c2661c915b6f0aa4840d8d8f301279f2920",
+  "seen_address": "132f2dc25514af9f962a95aa69ffd5d5beda3270",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb0a30b5f699",
+  "v": 1,
+  "verb": "approve"
+}
