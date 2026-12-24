@@ -1,34 +1,29 @@
 //! What `links` prints: [`LinksOutput`], as JSON and as text (REQ-11, REQ-12,
-//! REQ-13, REQ-27, REQ-31; ADR-11, ADR-43, ADR-64, ADR-65, ADR-72, ADR-73,
+//! REQ-13, REQ-27, REQ-31; ADR-43, ADR-64, ADR-65, ADR-72, ADR-73,
 //! ADR-75, ADR-77).
 //!
 //! ```text
 //! LinkAccount ──LinksOutput::new──> LinksOutput ──┬─ serde_json ──> one JSON document
-//!   commits()  Linked ──> links[]     (links[].claims: each claim, with its evidence)
-//!              Unlinked ──> unlinked[] (unlinked[].claims: each run's claims)
-//!   share(), short_counts(), readings(), linked_without_calls()
-//!   runs()     all() ──> totals   part(p) ──> parts   runs() ──> runs[]
-//!   policy()   ──> estimates                                 └─ text()      ──> labelled lines
+//!   commits()  Linked ──> links[]                 └─ text()     ──> labelled lines
+//!                (links[].claims: each claim, with its evidence)
+//!              Unlinked ──> unlinked[]
+//!                (unlinked[].claims: each run's claims)
+//!   short_counts(), readings(), linked_without_calls(), unclaimed_corrections()
 //! ```
 //!
 //! What this module adds to the rules of [`super`]:
 //!
 //! - It decides nothing and counts nothing: a commit's judgement, the claims on
-//!   it, where its replacements lead, the share, every count and the part of
-//!   each run are values of the [`LinkAccount`], written as they are. A link and
-//!   a commit that is not linked are two lists because a judgement is one or the
-//!   other; the figures and the findings are those of `report`
-//!   ([`super::Figures`], [`super::FindingsOutput`]).
-//! - `estimates` is the switch the account was worked out under, written once as
-//!   `EstimatesName`, with the words of the definition file and of `outcomes`
-//!   (ADR-99); so is the name of the policy in the heading of each part of the
-//!   text.
+//!   it, where its replacements lead and every count are values of the
+//!   [`LinkAccount`], written as they are. A link and a commit that is not
+//!   linked are two lists because a judgement is one or the other.
+//! - Every link is written with its `strength`, a record or an estimate, and
+//!   none is left out for it: which of them to go by is the reader's (REQ-46).
+//!   No share of the commits and no figure of the calls is written (REQ-56).
 //! - A count by reason (`short_hashes`, `journals_unread`) has a member for
 //!   every reason the core lists in `wire_names`, 0 included: a 0 here is a
 //!   count that was made and was 0. What could not be counted at all is a
 //!   `readings` member of its own.
-//! - A ratio is its two numbers, `null` when the commits judged are none, and
-//!   the text says `(no commit)`.
 //! - A claim is written once, under `claims`, with the evidence it rests on
 //!   whatever the judgement, the claim that only names the commit included. In a
 //!   link, `claims` are the claims of the one run the commit is linked to; in a
@@ -43,13 +38,7 @@
 //!   read from the core's `Settled::settles`; `made_by` is `wire_names::made_by`
 //!   of what made the link.
 //! - The `run` of `removed_by_correction` is the run of the link that was
-//!   removed, and the text says so (`removed link to`), where it says `would be
-//!   linked to` for the run of the other reasons that have one.
-//! - The two runs of `estimate_not_counted` are told apart by what they are:
-//!   its `run` is the run the commit would be linked to, as a `run` of a link
-//!   is written (with `in_ledger`, and the parent of an agent that is in the
-//!   ledger), and the `run` of each entry of `claims` is the run the hook named,
-//!   as a `kind` and, for an agent, its `id`.
+//!   removed, and the text says so (`removed link to`).
 //! - The `strength` of a claim is the strength of its evidence alone, before the
 //!   spans are compared: that an entry is held by another call's span too is
 //!   said by the reason `spans_overlap`, and not by the `strength` of a claim.
@@ -70,33 +59,25 @@ use tokenprobe::domain::link::correction::{
 };
 use tokenprobe::domain::link::evidence::{Evidence, Strength};
 use tokenprobe::domain::link::links::{
-    Differing, Drawn, EvidencePolicy, Judgement, LinkedRun, Readings, RunClaims, SharedEntry,
-    ShortCounts, ShortReason, UnlinkedReason,
+    Differing, Drawn, Judgement, LinkedRun, Readings, RunClaims, SharedEntry, ShortCounts,
+    ShortReason, UnlinkedReason,
 };
 use tokenprobe::domain::link::replacement::{Followed, Replacement, Stop};
-use tokenprobe::domain::link::share::{LinkShare, SharePart};
 use tokenprobe::domain::link::sighting::SightingName;
-use tokenprobe::domain::link_account::{LinkAccount, RunPart, UnlinkedRun};
+use tokenprobe::domain::link_account::LinkAccount;
 use tokenprobe::domain::nonempty::NonEmpty;
 use tokenprobe::domain::observation::{Run, RunRef, SeenPlace, SeenRun};
-use tokenprobe::domain::reconcile::Ratio;
-use tokenprobe::domain::totals::{ScopeView, TotalsError};
 use tokenprobe::infra::wire_names;
 
 use super::{
-    ComputedStatus, CostOutput, DamagedFilesOutput, EstimatesName, Figures, FindingsOutput,
-    Location, Moment, NOTICE, ParentName, RatioOutput, RunName, TimeConvention, Unreadable,
-    figure_lines, ledger_line,
+    DamagedFilesOutput, Location, Moment, ParentName, RunName, TimeConvention, Unreadable,
+    ledger_line,
 };
 
-/// The version of the document of `links`: 5, since the part of a run may be
-/// `not_observed`, and the part with no link no longer holds a run of a session
-/// the ledger holds no commit sighting of (ADR-89), since `seen_at` and
-/// `made_at` are RFC 3339 in UTC and no longer nanoseconds (ADR-92), since the
-/// parts and a run's `part` are written `linked`, `no_link` and `not_observed`,
-/// where version 3 wrote `with_link` and `without_link` (ADR-96), and since the
-/// member `evidence` is `estimates`, and its values `records_only` and
-/// `with_estimates` are `excluded` and `counted` (ADR-99).
+/// The version of the document of `links`: 5, since `seen_at` and `made_at` are
+/// RFC 3339 in UTC and no longer nanoseconds (ADR-92), and since every link is
+/// listed whatever its strength, with no share, no figure of the calls and no
+/// run.
 const LINKS_VERSION: u8 = 5;
 
 /// The result of `links`.
@@ -105,82 +86,15 @@ pub(crate) struct LinksOutput {
     v: u8,
     ledger: Location,
     session: Option<String>,
-    estimates: EstimatesName,
     conventions: TimeConvention,
-    share: ShareOutput,
     links: Vec<LinkOutput>,
     unlinked: Vec<UnlinkedOutput>,
     linked_without_calls: u64,
     corrections_of_unclaimed_commits: u64,
     short_hashes: ShortHashesOutput,
     readings: ReadingsOutput,
-    totals: ScopeOutput,
-    parts: PartsOutput,
-    runs: Vec<LinkRunOutput>,
     unreadable_records: u64,
     damaged_files: DamagedFilesOutput,
-    cost: CostOutput,
-}
-
-// ---- the share ---------------------------------------------------------------
-
-/// The share of the commits judged, by record, by estimate and not linked.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct ShareOutput {
-    commits: u64,
-    record: SharePartOutput,
-    estimate: SharePartOutput,
-    unlinked: SharePartOutput,
-}
-
-/// One part of the share: how many commits, and as a ratio of those judged,
-/// `null` when none was judged, and how many of them a correction decided.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct SharePartOutput {
-    count: u64,
-    ratio: Option<RatioOutput>,
-    by_correction: u64,
-}
-
-impl SharePartOutput {
-    fn of(share: &LinkShare, part: SharePart) -> Self {
-        Self {
-            count: share.count(part),
-            ratio: share.ratio(part).map(ratio_output),
-            by_correction: share.by_correction(part),
-        }
-    }
-
-    /// `linked by record: 1 of 5`, or `linked by record: 0 (no commit)`, and
-    /// `(1 by a correction)` after it when a correction decided any.
-    fn line(&self, label: &str) -> String {
-        let mut line = match &self.ratio {
-            Some(ratio) => format!("{label}: {} of {}", ratio.numerator, ratio.denominator),
-            None => format!("{label}: {} (no commit)", self.count),
-        };
-        if self.by_correction > 0 {
-            line.push_str(&format!(" ({} by a correction)", self.by_correction));
-        }
-        line
-    }
-}
-
-fn ratio_output(ratio: Ratio) -> RatioOutput {
-    RatioOutput {
-        numerator: ratio.numerator(),
-        denominator: ratio.denominator(),
-    }
-}
-
-impl ShareOutput {
-    fn of(share: &LinkShare) -> Self {
-        Self {
-            commits: share.total(),
-            record: SharePartOutput::of(share, SharePart::Record),
-            estimate: SharePartOutput::of(share, SharePart::Estimate),
-            unlinked: SharePartOutput::of(share, SharePart::Unlinked),
-        }
-    }
 }
 
 // ---- runs and claims ---------------------------------------------------------
@@ -598,9 +512,6 @@ impl Serialize for FollowedOutput {
                             .collect();
                         map.serialize_entry("afters", &afters)?;
                     }
-                    Stop::Uncounted { at: _, next } => {
-                        map.serialize_entry("next", &ReplacementOutput::of(next))?;
-                    }
                     Stop::Returns { at: _ } => {}
                 }
                 through
@@ -613,7 +524,7 @@ impl Serialize for FollowedOutput {
 
 impl FollowedOutput {
     /// `stands`, `replaced, now <hash> (2 replacements)`, `fork at <hash>`,
-    /// `not followed past <hash> (estimate)`, `returns to <hash>`.
+    /// `returns to <hash>`.
     fn words(&self) -> String {
         match &self.0 {
             Followed::Stands { now, through } => match through.len() {
@@ -623,11 +534,6 @@ impl FollowedOutput {
             },
             Followed::Stopped { stop, through: _ } => match stop {
                 Stop::Forked { at, .. } => format!("fork at {}", at.as_str()),
-                Stop::Uncounted { at, next } => format!(
-                    "not followed past {} ({})",
-                    at.as_str(),
-                    wire_names::strength(next.strength())
-                ),
                 Stop::Returns { at } => format!("returns to {}", at.as_str()),
             },
         }
@@ -931,11 +837,8 @@ enum ReasonMembers {
     Entries(Vec<SharedEntryOutput>),
     /// The runs of the ledger the hook's run matches.
     LedgerRuns(Vec<RunName>),
-    /// The run the commit would be linked to.
-    Run(LinkedRunOutput),
     /// The run of the link that was removed: the commit was linked to it, and no
-    /// longer is. It is written as `run`, as `Run` is, and the text says it was
-    /// removed and not that it would be linked to.
+    /// longer is. It is written as `run`.
     RemovedRun(LinkedRunOutput),
 }
 
@@ -960,9 +863,7 @@ impl UnlinkedBody {
             ReasonMembers::None => {}
             ReasonMembers::Entries(entries) => map.serialize_entry("entries", entries)?,
             ReasonMembers::LedgerRuns(runs) => map.serialize_entry("ledger_runs", runs)?,
-            ReasonMembers::Run(run) | ReasonMembers::RemovedRun(run) => {
-                map.serialize_entry("run", run)?;
-            }
+            ReasonMembers::RemovedRun(run) => map.serialize_entry("run", run)?,
         }
         map.serialize_entry("claims", &self.claims)
     }
@@ -1011,9 +912,6 @@ const fn reason_label(reason: &UnlinkedReason) -> &'static str {
         UnlinkedReason::RunAmbiguous { .. } => {
             "the run that claims it matches two or more runs of the ledger"
         }
-        UnlinkedReason::EstimateNotCounted { .. } => {
-            "it rests on an estimate, and estimates do not count"
-        }
     }
 }
 
@@ -1051,10 +949,6 @@ fn rule_parts(reason: &UnlinkedReason) -> (ReasonMembers, Vec<RunClaimsOutput>) 
             ReasonMembers::LedgerRuns(ledger_runs_of(first, rest)),
             vec![RunClaimsOutput::of_seen(seen, drawn)],
         ),
-        UnlinkedReason::EstimateNotCounted { run, drawn } => (
-            ReasonMembers::Run(LinkedRunOutput::of(run)),
-            vec![RunClaimsOutput::of_linked(run, drawn)],
-        ),
     }
 }
 
@@ -1090,18 +984,10 @@ impl UnlinkedBody {
     /// The corrections leave the commit unlinked, for the reason `unlinks` says
     /// (named by `wire_names::corrected_reason`, the one place a reason of the
     /// corrections is named), the correction `by` being the one that decided it.
-    fn of_correction(by: &KeptCorrection, unlinks: Unlinks<'_>, policy: EvidencePolicy) -> Self {
+    fn of_correction(by: &KeptCorrection, unlinks: Unlinks<'_>) -> Self {
         let said = CorrectionOutput::of(by).words;
         let reason = wire_names::corrected_reason(unlinks.why());
         match unlinks {
-            // The corrections say a run made the commit, and an estimate does
-            // not count under `policy`.
-            Unlinks::NotCounted { run, replaced } => Self {
-                reason,
-                members: ReasonMembers::Run(LinkedRunOutput::of(run)),
-                claims: claims_of_judgement(replaced),
-                words: format!("{said}, an estimate not counted ({})", policy_label(policy)),
-            },
             // The corrections say a run made the commit, and it is two or more
             // runs of the ledger.
             Unlinks::RunAmbiguous {
@@ -1168,9 +1054,6 @@ impl UnlinkedOutput {
                     named.join("; ")
                 ));
             }
-            ReasonMembers::Run(run) => {
-                lines.push(format!("  would be linked to: {}", run.words()));
-            }
             ReasonMembers::RemovedRun(run) => {
                 lines.push(format!("  removed link to: {}", run.words()));
             }
@@ -1195,12 +1078,7 @@ impl Item {
     /// What the core decided of `commit`, written as it is: the link the rule or
     /// the corrections made, or the reason it has none, as `Settled::settles`
     /// tells them.
-    fn of(
-        commit: &CommitHash,
-        settled: &Settled,
-        followed: &Followed,
-        policy: EvidencePolicy,
-    ) -> Item {
+    fn of(commit: &CommitHash, settled: &Settled, followed: &Followed) -> Item {
         match settled.settles() {
             Settles::Linked(made) => Item::Link(LinkOutput::new(
                 commit,
@@ -1217,7 +1095,7 @@ impl Item {
             Settles::Unlinked(Unmade::Corrections { by, unlinks }) => {
                 Item::Unlinked(UnlinkedOutput::new(
                     commit,
-                    UnlinkedBody::of_correction(by, unlinks, policy),
+                    UnlinkedBody::of_correction(by, unlinks),
                     settled,
                     followed,
                 ))
@@ -1357,109 +1235,6 @@ impl ReadingsOutput {
     }
 }
 
-// ---- the calls, split by whether their run has a link ------------------------------
-
-/// The figures of a scope of calls: the whole range, or the runs with a link, or
-/// the runs without: what `report` writes of its whole range, in one object.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(super) struct ScopeOutput {
-    calls: u64,
-    without_prompt: u64,
-    #[serde(flatten)]
-    pub(super) figures: Figures,
-    findings: FindingsOutput,
-}
-
-impl ScopeOutput {
-    pub(super) fn of(view: ScopeView<'_>) -> Result<Self, TotalsError> {
-        let totals = view.totals();
-        Ok(Self {
-            calls: totals.calls(),
-            without_prompt: totals.without_prompt(),
-            figures: Figures::of(view)?,
-            findings: FindingsOutput::of(totals.tokens().findings()),
-        })
-    }
-
-    /// `calls: 2`, the figures, the findings and the calls without a prompt id,
-    /// each line starting with `indent`.
-    pub(super) fn lines(&self, lines: &mut Vec<String>, indent: &str) {
-        lines.push(format!("{indent}calls: {}", self.calls));
-        figure_lines(lines, &self.figures, indent);
-        let findings = self.findings.nonzero();
-        if findings.is_empty() {
-            lines.push(format!("{indent}findings: no findings"));
-        } else {
-            lines.push(format!("{indent}findings:"));
-            for (label, number) in findings {
-                lines.push(format!("{indent}  {label}: {number}"));
-            }
-        }
-        lines.push(format!(
-            "{indent}calls without a prompt id: {}",
-            self.without_prompt
-        ));
-    }
-}
-
-/// The calls of the runs with a link, of the runs without and of the runs not
-/// observed, named as `wire_names::run_part` names the three.
-#[derive(Debug, PartialEq, Eq)]
-struct PartsOutput {
-    linked: ScopeOutput,
-    no_link: ScopeOutput,
-    not_observed: ScopeOutput,
-}
-
-impl Serialize for PartsOutput {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(3))?;
-        map.serialize_entry(wire_names::run_part(RunPart::WithLink), &self.linked)?;
-        map.serialize_entry(
-            wire_names::run_part(RunPart::Unlinked(UnlinkedRun::Sighted)),
-            &self.no_link,
-        )?;
-        map.serialize_entry(
-            wire_names::run_part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
-            &self.not_observed,
-        )?;
-        map.end()
-    }
-}
-
-/// One run, the part the core put it in and its figures.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct LinkRunOutput {
-    session: String,
-    run: RunName,
-    part: &'static str,
-    /// The run's figures, built as those of a part and of the whole are.
-    #[serde(flatten)]
-    scope: ScopeOutput,
-    /// What the text says of the part, from the same value as `part`.
-    #[serde(skip)]
-    kind: RunPart,
-}
-
-/// What the text says of whether a run has a link. The match is exhaustive, so a
-/// part the core adds does not compile until it has a label here.
-const fn part_label(part: RunPart) -> &'static str {
-    match part {
-        RunPart::WithLink => "with a link",
-        RunPart::Unlinked(UnlinkedRun::Sighted) => "without a link",
-        RunPart::Unlinked(UnlinkedRun::NotObserved) => "not observed",
-    }
-}
-
-/// What the text calls a policy, as it names it in a heading. The match is
-/// exhaustive.
-const fn policy_label(policy: EvidencePolicy) -> &'static str {
-    match policy {
-        EvidencePolicy::RecordsOnly => "records only",
-        EvidencePolicy::WithEstimates => "records and estimates",
-    }
-}
-
 impl LinksOutput {
     /// The output for the range of one session (or of all) that `account` holds,
     /// with what could not be counted beside it.
@@ -1468,57 +1243,29 @@ impl LinksOutput {
         session: Option<&SessionId>,
         account: &LinkAccount,
         unreadable: Unreadable<'_>,
-    ) -> Result<Self, TotalsError> {
+    ) -> Self {
         let mut links = Vec::new();
         let mut unlinked = Vec::new();
-        let policy = account.policy();
         for judged in account.commits() {
-            match Item::of(judged.commit(), judged.settled(), judged.followed(), policy) {
+            match Item::of(judged.commit(), judged.settled(), judged.followed()) {
                 Item::Link(item) => links.push(item),
                 Item::Unlinked(item) => unlinked.push(item),
             }
         }
-        let split = account.runs();
-        let mut runs = Vec::new();
-        for (run, part, view) in split.runs() {
-            runs.push(LinkRunOutput {
-                session: run.session().as_str().to_owned(),
-                run: RunName::of(run.place()),
-                part: wire_names::run_part(part),
-                scope: ScopeOutput::of(view)?,
-                kind: part,
-            });
-        }
-        let all = split.all();
-        Ok(Self {
+        Self {
             v: LINKS_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            estimates: EstimatesName(policy),
             conventions: TimeConvention::new(),
-            share: ShareOutput::of(account.share()),
             links,
             unlinked,
             linked_without_calls: account.linked_without_calls(),
             corrections_of_unclaimed_commits: account.unclaimed_corrections(),
             short_hashes: ShortHashesOutput::of(account.short_counts()),
             readings: ReadingsOutput::of(account.readings()),
-            totals: ScopeOutput::of(all)?,
-            parts: PartsOutput {
-                linked: ScopeOutput::of(split.part(RunPart::WithLink))?,
-                no_link: ScopeOutput::of(split.part(RunPart::Unlinked(UnlinkedRun::Sighted)))?,
-                not_observed: ScopeOutput::of(
-                    split.part(RunPart::Unlinked(UnlinkedRun::NotObserved)),
-                )?,
-            },
-            runs,
             unreadable_records: unreadable.records,
             damaged_files: DamagedFilesOutput::of(unreadable.damaged),
-            cost: CostOutput {
-                computed: ComputedStatus::of(&all.cost()),
-                notice: NOTICE,
-            },
-        })
+        }
     }
 
     /// The output as plain text, one labelled line each, without a final line
@@ -1530,19 +1277,6 @@ impl LinksOutput {
                 None => "session: all".to_owned(),
                 Some(id) => format!("session: {id}"),
             },
-            format!(
-                "evidence: {}{}",
-                policy_label(self.estimates.0),
-                if self.estimates.0 == EvidencePolicy::WithEstimates {
-                    " (--estimates)"
-                } else {
-                    ""
-                }
-            ),
-            format!("commits: {}", self.share.commits),
-            self.share.record.line("linked by record"),
-            self.share.estimate.line("linked by estimate"),
-            self.share.unlinked.line("not linked"),
         ];
         for link in &self.links {
             link.lines(&mut lines);
@@ -1560,40 +1294,8 @@ impl LinksOutput {
         ));
         lines.push(self.short_hashes.line());
         self.readings.lines(&mut lines);
-        self.totals.lines(&mut lines, "");
-        for (part, scope) in [
-            (RunPart::WithLink, &self.parts.linked),
-            (RunPart::Unlinked(UnlinkedRun::Sighted), &self.parts.no_link),
-            (
-                RunPart::Unlinked(UnlinkedRun::NotObserved),
-                &self.parts.not_observed,
-            ),
-        ] {
-            lines.push(format!(
-                "runs {} ({}):",
-                part_label(part),
-                policy_label(self.estimates.0)
-            ));
-            scope.lines(&mut lines, "  ");
-        }
-        match &self.totals.figures.computed_cost {
-            // The computed cost is a line of the figures, above; the table it
-            // came from is named once, here (ADR-47).
-            Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
-            None => lines.push(self.cost.computed.line()),
-        }
-        lines.push(format!("notice: {}", self.cost.notice));
         lines.push(format!("unreadable records: {}", self.unreadable_records));
         self.damaged_files.lines(&mut lines);
-        for run in &self.runs {
-            lines.push(format!(
-                "run: {} (session {}): {}",
-                run.run.text(),
-                run.session,
-                part_label(run.kind)
-            ));
-            run.scope.lines(&mut lines, "  ");
-        }
         lines.join("\n")
     }
 }
@@ -1615,13 +1317,10 @@ mod tests {
 
     /// Only the ends of following that need no `Replacement` are written here: a
     /// `Replacement` has no public constructor, so a test outside the core cannot
-    /// make a `through` that is not empty, nor the `Uncounted` end, which holds
-    /// one. Those are pinned, as the bytes the program writes and as its text,
-    /// by `tests/links.rs`: `a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count`
-    /// (uncounted), `an_amend_chain_is_followed_to_the_commit_that_stands_now`
-    /// (stands after one and two replacements) and
-    /// `where_following_stopped_is_written_as_bytes_and_as_text_for_every_end`
-    /// (a fork and an uncounted end after a replacement, and returns).
+    /// make a `through` that is not empty. Those are pinned, as the bytes the
+    /// program writes and as its text, by `tests/links.rs`:
+    /// `an_amend_chain_is_followed_to_the_commit_that_stands_now` and
+    /// `where_following_stopped_is_written_as_bytes_and_as_text_for_every_end`.
     #[test]
     fn every_end_of_following_is_written_with_its_members_and_said_so() {
         let cases: Vec<(Followed, String, String)> = vec![

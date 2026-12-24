@@ -24,6 +24,8 @@
 //!       | Moved { old }        HEAD moved to a commit that was there; no commit made (ADR-70)
 //!       | Other { old }        anything else, an entry the edge cannot tell included;
 //!                              no old for the first entry
+//!
+//! Presence: Present | Missing | Unreadable(why)   what a repository says of a commit
 //! ```
 //!
 //! Invariants:
@@ -81,6 +83,17 @@ fn is_lower_hex(text: &str) -> bool {
 /// Whether the byte is one of `0-9` and `a-f`.
 fn is_lower_hex_digit(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+}
+
+/// Whether a commit is in the repository asked of it (ADR-145).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    /// It is there.
+    Present,
+    /// It is not.
+    Missing,
+    /// The repository could not say; the words say why.
+    Unreadable(String),
 }
 
 /// The name of a git object: 40 lowercase hexadecimal characters (REQ-10).

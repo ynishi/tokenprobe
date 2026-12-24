@@ -232,9 +232,6 @@ pub enum BeforeTool {
         /// to find the worktree and never kept.
         dir: Option<WorkingDir>,
     },
-    /// tokenprobe's tool that states work done or dropped (ADR-112): no
-    /// repository is opened, no git is run.
-    WorkSay,
 }
 
 impl BeforeInput {
@@ -322,7 +319,6 @@ impl BeforeInput {
                 tool: *tool,
                 worktree: worktree_of(dir.as_ref()),
             },
-            BeforeTool::WorkSay => TiedCall::WorkSay,
         };
         Ok(ToolCallTie::new(
             key,

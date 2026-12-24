@@ -121,7 +121,7 @@ fn expected_settings() -> Value {
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     let before_entry = json!([{
-        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop",
         "hooks": [{ "type": "command", "command": hook_command(), "timeout": 10 }]
     }]);
     let prompt_entry = json!([{

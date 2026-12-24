@@ -20,7 +20,6 @@ use tokenprobe::domain::attributes::Attributes;
 use tokenprobe::domain::commit::{
     Candidate, CommitHash, EntryKind, HashLookup, JournalEntry, ObjectHash, ShortHash,
 };
-use tokenprobe::domain::cost::Decimal;
 use tokenprobe::domain::ids::{AgentId, ModelId, PromptId, RequestId, SessionId, ToolCallId};
 use tokenprobe::domain::journal::{
     HeadMarks, JournalId, JournalMark, JournalPlace, JournalsNow, Position, Tail,
@@ -54,8 +53,6 @@ const TWICE: &str = "a7777777777777777";
 /// An agent id no run of the ledger has.
 const NO_CALLS: &str = "a9999999999999999";
 
-const NOTICE: &str = "Neither the reported cost nor a computed cost is a bill.";
-
 /// What `conventions.time` says of every time the document writes.
 const TIME_SENTENCE: &str = "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one";
 
@@ -66,15 +63,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tokenprobe-core/tests/fixtures/claude_code"
-    ))
-    .join(name)
-}
-
-/// The made-up price table `name` of the core's fixtures.
-fn prices_fixture(name: &str) -> PathBuf {
-    Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tokenprobe-core/tests/fixtures/prices"
     ))
     .join(name)
 }
@@ -159,12 +147,6 @@ fn imported(name: &str, case: &str) -> PathBuf {
 
 fn links(ledger: &Path, arguments: &[&str]) -> Value {
     let mut all = vec!["links"];
-    all.extend_from_slice(arguments);
-    document(&in_ledger(ledger, true, &all))
-}
-
-fn report(ledger: &Path, arguments: &[&str]) -> Value {
-    let mut all = vec!["report"];
     all.extend_from_slice(arguments);
     document(&in_ledger(ledger, true, &all))
 }
@@ -489,18 +471,10 @@ fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
     let doc = links(&ledger, &[]);
     assert_eq!(doc["v"], 5);
     assert_eq!(doc["session"], Value::Null);
-    assert_eq!(doc["estimates"], "excluded");
     assert_eq!(
         doc["conventions"],
         serde_json::json!({"time": TIME_SENTENCE})
     );
-    // `conventions` is written right after `estimates`, in the order of the text.
-    let raw = in_ledger(&ledger, true, &["links"]).stdout;
-    let estimates = raw.find(r#""estimates":"excluded""#).expect("estimates");
-    let conventions = raw.find(r#""conventions":"#).expect("conventions");
-    let share = raw.find(r#""share":"#).expect("share");
-    assert!(estimates < conventions && conventions < share, "{raw}");
-
     let link = item(&doc, "links", '1');
     assert_eq!(link["made_by"], "sightings");
     assert_eq!(link["run"], main_run(SESSION_A));
@@ -521,69 +495,76 @@ fn a_record_is_a_link_to_the_run_that_made_it_with_what_it_rests_on() {
         link["now"],
         serde_json::json!({"state": "stands", "commit": hash('1'), "through": []})
     );
-    // The share is over the commits sightings claim, each once.
-    assert_eq!(doc["share"]["commits"], 8);
-    assert_eq!(doc["share"]["record"]["count"], 3);
-    assert_eq!(
-        doc["share"]["record"]["ratio"],
-        serde_json::json!({"numerator": 3, "denominator": 8})
-    );
-    assert_eq!(doc["share"]["estimate"]["count"], 0);
-    assert_eq!(doc["share"]["unlinked"]["count"], 5);
-    assert_eq!(doc["cost"]["notice"], NOTICE);
 }
 
 #[test]
-fn an_estimate_is_not_a_link_by_default_and_is_one_with_estimates_and_the_output_says_so() {
+fn an_estimate_is_a_link_that_says_its_strength_and_no_share_is_written() {
     let ledger = reasons_ledger("estimate");
-    let records = links(&ledger, &[]);
-    let counted = item(&records, "unlinked", '2');
-    assert_eq!(counted["reason"], "estimate_not_counted");
-    // The run it would be linked to, as a link writes a run, with its parent.
+    let doc = links(&ledger, &[]);
+    let link = item(&doc, "links", '2');
+    assert_eq!(link["evidence"], "added_only");
+    assert_eq!(link["strength"], "estimate");
+    // The run it is linked to, with its parent.
     assert_eq!(
-        counted["run"],
+        link["run"],
         serde_json::json!({
             "in_ledger": true, "session": SESSION_A, "kind": "agent",
             "id": AGENT_A, "parent": {"kind": "main"}
         })
     );
-    // The run each claim names, as the hook named it: no `in_ledger`, no parent.
     assert_eq!(
-        counted["claims"],
+        link["claims"],
         serde_json::json!([{
-            "session": SESSION_A,
-            "run": {"kind": "agent", "id": AGENT_A},
-            "claims": [{
-                "sighting": {"session": SESSION_A, "call": "toolu_a2"},
-                "evidence": "added_only",
-                "strength": "estimate",
-                "entries": [{"journal": "01".repeat(32), "place": 4}],
-                "differing": []
-            }]
+            "sighting": {"session": SESSION_A, "call": "toolu_a2"},
+            "evidence": "added_only",
+            "strength": "estimate",
+            "entries": [{"journal": "01".repeat(32), "place": 4}],
+            "differing": []
         }])
     );
-
-    let estimates = links(&ledger, &["--estimates"]);
-    assert_eq!(estimates["estimates"], "counted");
-    let link = item(&estimates, "links", '2');
-    assert_eq!(link["evidence"], "added_only");
-    assert_eq!(link["strength"], "estimate");
-    assert_eq!(estimates["share"]["estimate"]["count"], 2);
-    assert_eq!(estimates["share"]["record"]["count"], 3);
-    assert_eq!(estimates["share"]["unlinked"]["count"], 3);
-    let lines = text_lines(&ledger, &["--estimates"]);
-    assert!(lines.contains(&"evidence: records and estimates (--estimates)".to_owned()));
-    let lines = text_lines(&ledger, &[]);
-    assert!(lines.contains(&"evidence: records only".to_owned()));
+    // Every commit is in one of the two lists, and nothing is added up of the
+    // calls or of the commits (REQ-56).
+    assert_eq!(
+        commits_of(&doc, "links"),
+        ['1', '2', '6', '7', '8'].map(hash).to_vec()
+    );
+    assert_eq!(
+        commits_of(&doc, "unlinked"),
+        ['3', '4', '5'].map(hash).to_vec()
+    );
+    let mut members: Vec<&str> = doc
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [
+            "conventions",
+            "corrections_of_unclaimed_commits",
+            "damaged_files",
+            "ledger",
+            "linked_without_calls",
+            "links",
+            "readings",
+            "session",
+            "short_hashes",
+            "unlinked",
+            "unreadable_records",
+            "v"
+        ]
+    );
 }
 
 #[test]
 fn the_text_of_a_link_the_rule_made_is_one_line_with_the_run_the_strength_and_the_evidence() {
     let ledger = reasons_ledger("link_lines");
-    // A record the sightings name and add.
-    let records = links(&ledger, &[]);
-    assert_eq!(item(&records, "links", '1')["made_by"], "sightings");
+    let doc = links(&ledger, &[]);
     let lines = text_lines(&ledger, &[]);
+    // A record: the sightings name the commit and add it.
+    assert_eq!(item(&doc, "links", '1')["made_by"], "sightings");
     assert_eq!(
         link_line(&lines, '1'),
         format!(
@@ -592,11 +573,8 @@ fn the_text_of_a_link_the_rule_made_is_one_line_with_the_run_the_strength_and_th
             hash('1')
         )
     );
-    // An estimate, a link only with `--estimates`: the sightings add the commit
-    // and do not name it.
-    let estimates = links(&ledger, &["--estimates"]);
-    assert_eq!(item(&estimates, "links", '2')["made_by"], "sightings");
-    let lines = text_lines(&ledger, &["--estimates"]);
+    // An estimate: the sightings add the commit and do not name it.
+    assert_eq!(item(&doc, "links", '2')["made_by"], "sightings");
     assert_eq!(
         link_line(&lines, '2'),
         format!(
@@ -647,7 +625,7 @@ fn an_entry_in_the_spans_of_two_calls_leaves_the_commit_unlinked_with_every_clai
 #[test]
 fn two_runs_that_claim_a_commit_leave_it_unlinked_whatever_the_evidence() {
     let ledger = reasons_ledger("several_runs");
-    let doc = links(&ledger, &["--estimates"]);
+    let doc = links(&ledger, &[]);
     let several = item(&doc, "unlinked", '4');
     assert_eq!(several["reason"], "several_runs");
     let claims = several["claims"].as_array().expect("claims");
@@ -689,40 +667,27 @@ fn a_run_that_matches_two_runs_of_the_ledger_leaves_the_commit_unlinked() {
 }
 
 #[test]
-fn an_estimate_that_does_not_count_says_where_it_would_link_and_what_claimed_it() {
-    let ledger = reasons_ledger("not_counted");
+fn a_call_with_no_id_is_named_by_its_run_and_the_moment_in_the_json_and_in_the_text() {
+    let ledger = reasons_ledger("no_call_id");
     let doc = links(&ledger, &[]);
-    // Commit 6 was seen by a call with no id: it is named by its run and the time.
-    let named_only = item(&doc, "unlinked", '6');
-    assert_eq!(named_only["reason"], "estimate_not_counted");
+    let named_only = item(&doc, "links", '6');
     assert_eq!(named_only["run"], main_run(SESSION_A));
-    let claim = &named_only["claims"][0]["claims"][0];
+    let claim = &named_only["claims"][0];
     assert_eq!(claim["evidence"], "named_only");
     assert_eq!(claim["sighting"]["session"], SESSION_A);
     assert_eq!(
         claim["sighting"]["run"],
         serde_json::json!({"kind": "main"})
     );
+    assert!(claim["sighting"].get("call").is_none());
     // The time is an RFC 3339 moment in UTC, the form `conventions.time` states,
     // and it is the instant the hook's clock gave (consecutive nanoseconds from
     // 1_700_000_000_000_000_000, so the fraction has nine digits).
     let seen_at = claim["sighting"]["seen_at"].as_str().expect("a moment");
-    assert!(seen_at.ends_with('Z'), "{seen_at}");
     let seen = parse_time(seen_at).expect("an RFC 3339 moment");
     assert_eq!(time_text(seen), seen_at);
     assert!(seen.as_unix_nanos() >= 1_700_000_000_000_000_000);
     assert!(seen_at.starts_with("2023-11-14T22:13:20"), "{seen_at}");
-    assert!(claim["sighting"].get("call").is_none());
-}
-
-#[test]
-fn the_text_of_links_writes_the_moment_the_json_writes() {
-    let ledger = reasons_ledger("not_counted_text");
-    let doc = links(&ledger, &[]);
-    let named_only = item(&doc, "unlinked", '6');
-    let seen_at = named_only["claims"][0]["claims"][0]["sighting"]["seen_at"]
-        .as_str()
-        .expect("a moment");
     let wanted = format!("a call with no id, seen at {seen_at} in main (session {SESSION_A})");
     let lines = text_lines(&ledger, &[]);
     assert!(
@@ -743,13 +708,6 @@ fn a_link_to_a_run_the_ledger_has_no_calls_of_is_kept_and_told_apart() {
         })
     );
     assert_eq!(doc["linked_without_calls"], 1);
-    // No call to put in a part: the run is in none.
-    let in_runs = doc["runs"]
-        .as_array()
-        .expect("runs")
-        .iter()
-        .any(|run| run["run"]["id"] == NO_CALLS);
-    assert!(!in_runs);
     let lines = text_lines(&ledger, &[]);
     assert!(lines.contains(&"links to runs with no calls: 1".to_owned()));
 }
@@ -793,22 +751,6 @@ fn the_range_of_a_session_has_the_commits_a_sighting_of_it_claims_judged_over_th
             }
         }
     }
-    // A commit two sessions claim is in the share of each: the shares of the
-    // sessions do not add up to the share of the whole ledger.
-    let commits = |doc: &Value| number(&doc["share"]["commits"]);
-    assert_eq!(commits(&whole), 8);
-    assert_eq!(commits(&in_a), 7);
-    assert_eq!(commits(&in_b), 2);
-    assert_ne!(commits(&in_a) + commits(&in_b), commits(&whole));
-    // Only the calls of the session are in the range.
-    let sessions: Vec<&str> = in_b["runs"]
-        .as_array()
-        .expect("runs")
-        .iter()
-        .map(|run| run["session"].as_str().expect("a session"))
-        .collect();
-    assert!(!sessions.is_empty());
-    assert!(sessions.iter().all(|found| *found == SESSION_B));
 }
 
 #[test]
@@ -822,12 +764,13 @@ fn a_commit_a_session_only_names_stays_in_its_range_when_another_sessions_calls_
     hook.keep(call(&main_b, "toolu_y2", &[], adding(vec![made('a')])));
 
     let whole = links(&ledger, &[]);
-    assert_eq!(whole["share"]["commits"], 1);
+    assert!(commits_of(&whole, "links").is_empty());
+    assert_eq!(commits_of(&whole, "unlinked"), vec![hash('a')]);
     assert_eq!(item(&whole, "unlinked", 'a')["reason"], "spans_overlap");
 
     for (id, other) in [(SESSION_A, SESSION_B), (SESSION_B, SESSION_A)] {
         let doc = links(&ledger, &["--session", id]);
-        assert_eq!(doc["share"]["commits"], 1, "{id}");
+        assert_eq!(commits_of(&doc, "unlinked"), vec![hash('a')], "{id}");
         let overlap = item(&doc, "unlinked", 'a');
         assert_eq!(overlap["reason"], "spans_overlap", "{id}");
         // The holders of the entry are the two calls of session B.
@@ -854,11 +797,9 @@ fn a_commit_a_session_only_names_stays_in_its_range_when_another_sessions_calls_
         assert_eq!(by_session[1].0, SESSION_B);
         assert_eq!(by_session[1].1["evidence"], "added_only");
     }
-    // One commit in the whole ledger, and in the range of each of the sessions.
-    assert_eq!(
-        links(&ledger, &["--session", "no-such-session"])["share"]["commits"],
-        0
-    );
+    let of_none = links(&ledger, &["--session", "no-such-session"]);
+    assert!(commits_of(&of_none, "links").is_empty());
+    assert!(commits_of(&of_none, "unlinked").is_empty());
 }
 
 #[test]
@@ -1021,36 +962,10 @@ fn a_commit_that_two_commits_replaced_is_a_fork_whatever_their_strength() {
 }
 
 #[test]
-fn a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count() {
-    let ledger = amends_ledger("amend_uncounted");
-    let records = links(&ledger, &[]);
+fn a_replacement_that_is_an_estimate_is_followed_and_says_its_strength() {
+    let ledger = amends_ledger("amend_estimate");
     assert_eq!(
-        item(&records, "links", '6')["now"],
-        serde_json::json!({
-            "state": "uncounted",
-            "at": hash('6'),
-            "next": {"before": hash('6'), "after": hash('7'), "strength": "estimate"},
-            "through": []
-        })
-    );
-    // The members are written in this order, and the text says the strength of
-    // the replacement that was not followed.
-    assert_eq!(
-        raw_now(&ledger, &[], '6'),
-        format!(
-            r#"{{"state":"uncounted","at":"{}","next":{},"through":[]}}"#,
-            hash('6'),
-            step('6', '7', "estimate")
-        )
-    );
-    let lines = text_lines(&ledger, &[]);
-    assert_eq!(
-        now_line(&lines, '6'),
-        format!("  now: not followed past {} (estimate)", hash('6'))
-    );
-    let estimates = links(&ledger, &["--estimates"]);
-    assert_eq!(
-        item(&estimates, "links", '6')["now"],
+        item(&links(&ledger, &[]), "links", '6')["now"],
         serde_json::json!({
             "state": "stands",
             "commit": hash('7'),
@@ -1066,7 +981,7 @@ fn a_replacement_that_is_an_estimate_is_not_followed_unless_estimates_count() {
 /// |---------|-----------------------|
 /// | a, b | b amended a in one call, and a amended b in another: the chain comes back |
 /// | 1, 2, 3, 4 | 1 was made, 2 amended it, and both 3 and 4 amended 2: a fork after one step |
-/// | 5, 6, 7 | 5 was made, 6 amended it, and 7 amended 6 but was added and not named: not counted after one step |
+/// | 5, 6, 7 | 5 was made, 6 amended it, and 7 amended 6 but was added and not named: a record, then an estimate |
 /// | c, d, e | c was made, d amended it and e amended d: a chain of two steps |
 fn stops_ledger(name: &str) -> PathBuf {
     let ledger = imported(name, "two_sessions");
@@ -1136,16 +1051,16 @@ fn where_following_stopped_is_written_as_bytes_and_as_text_for_every_end() {
             ),
             format!("  now: fork at {}", hash('2')),
         ),
-        // A replacement not counted, after one step, keeps the step.
+        // A replacement that is an estimate is followed, and the step says it.
         (
             '5',
             format!(
-                r#"{{"state":"uncounted","at":"{}","next":{},"through":[{}]}}"#,
-                hash('6'),
-                step('6', '7', "estimate"),
-                record('5', '6')
+                r#"{{"state":"stands","commit":"{}","through":[{},{}]}}"#,
+                hash('7'),
+                record('5', '6'),
+                step('6', '7', "estimate")
             ),
-            format!("  now: not followed past {} (estimate)", hash('6')),
+            format!("  now: replaced, now {} (2 replacements)", hash('7')),
         ),
         // The commit that stands, after one step and after two.
         (
@@ -1182,426 +1097,39 @@ fn where_following_stopped_is_written_as_bytes_and_as_text_for_every_end() {
     }
 }
 
-// ---- the parts and their sum ------------------------------------------------------
-
-/// The part of each run of `doc`, by session, kind and id.
-fn parts_of(doc: &Value) -> Vec<(String, String, String, String)> {
-    doc["runs"]
-        .as_array()
-        .expect("runs")
-        .iter()
-        .map(|run| {
-            let name = |member: &str| run["run"][member].as_str().unwrap_or("").to_owned();
-            (
-                run["session"].as_str().expect("a session").to_owned(),
-                name("kind"),
-                name("id"),
-                run["part"].as_str().expect("a part").to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn part(session_text: &str, kind: &str, id: &str, part: &str) -> (String, String, String, String) {
-    (
-        session_text.to_owned(),
-        kind.to_owned(),
-        id.to_owned(),
-        part.to_owned(),
-    )
-}
-
-/// The member `name` of the document in `stdout`, as the text the program wrote.
-fn raw_member(stdout: &str, name: &str) -> String {
-    let document: BTreeMap<String, Box<RawValue>> =
-        serde_json::from_str(stdout).expect("a document of members");
-    document[name].get().to_owned()
-}
-
-/// The word `"part":"…"` of the text of a run of `runs`, which is written after
-/// the run and before its figures.
-fn raw_part_of_run(run: &str) -> &str {
-    assert!(run.starts_with(r#"{"session":""#), "{run}");
-    let (_, after) = run
-        .split_once(r#"},"part":""#)
-        .unwrap_or_else(|| panic!("a run has a part after its run: {run}"));
-    let (word, rest) = after.split_once('"').expect("a word ends");
-    assert!(rest.starts_with(r#","calls":"#), "{run}");
-    word
-}
-
-/// A ledger where the hook was seen in session A only: A's main run made a
-/// commit, its agent made none, and no commit was seen in session B.
-fn seen_in_a_only(name: &str) -> PathBuf {
-    let ledger = imported(name, "two_sessions");
-    Hook::at(&ledger).keep(call(
-        &named(SESSION_A, None),
-        "toolu_a1",
-        &['1'],
-        adding(vec![made('1')]),
-    ));
-    ledger
-}
+// ---- a ledger with no sighting ---------------------------------------------------
 
 #[test]
-fn the_parts_and_the_part_of_each_run_are_written_in_this_order_and_these_words() {
-    let ledger = seen_in_a_only("parts_raw");
-    let stdout = in_ledger(&ledger, true, &["links"]).stdout;
-    // The members of `parts`, in the order written, and no other.
-    let parts = raw_member(&stdout, "parts");
-    members::assert_members_are(&parts, &["linked", "no_link", "not_observed"]);
-    // The part of each run is one of the three words, written after the run
-    // and before its figures, for a run with a link, one the hook was seen with
-    // that made none, and runs the hook was never seen with.
-    let doc = links(&ledger, &[]);
-    let written: Vec<String> = raw_items(&stdout, "runs")
-        .iter()
-        .map(|run| raw_part_of_run(run).to_owned())
-        .collect();
-    let expected = vec![
-        part(SESSION_A, "main", "", "linked"),
-        part(SESSION_A, "agent", AGENT_A, "no_link"),
-        part(SESSION_B, "main", "", "not_observed"),
-        part(SESSION_B, "agent", AGENT_B, "not_observed"),
-    ];
-    assert_eq!(parts_of(&doc), expected);
-    let words: Vec<String> = expected.into_iter().map(|found| found.3).collect();
-    assert_eq!(written, words);
-}
-
-#[test]
-fn a_run_with_a_counted_link_is_with_a_link_and_the_others_are_without_one() {
-    let ledger = reasons_ledger("parts");
-    let records = links(&ledger, &[]);
-    assert_eq!(
-        parts_of(&records),
-        vec![
-            part(SESSION_A, "main", "", "linked"),
-            part(SESSION_A, "agent", AGENT_A, "no_link"),
-            part(SESSION_A, "agent", TWICE, "no_link"),
-            part(SESSION_A, "agent", TWICE, "no_link"),
-            part(SESSION_B, "main", "", "no_link"),
-            part(SESSION_B, "agent", AGENT_B, "linked"),
-        ]
-    );
-    // An estimate counts as a link only when estimates count.
-    let estimates = links(&ledger, &["--estimates"]);
-    assert_eq!(
-        parts_of(&estimates),
-        vec![
-            part(SESSION_A, "main", "", "linked"),
-            part(SESSION_A, "agent", AGENT_A, "linked"),
-            part(SESSION_A, "agent", TWICE, "no_link"),
-            part(SESSION_A, "agent", TWICE, "no_link"),
-            part(SESSION_B, "main", "", "no_link"),
-            part(SESSION_B, "agent", AGENT_B, "linked"),
-        ]
-    );
-    // All of the cost of a run with a link is there, though the run also claimed
-    // a commit that is not linked (commit 3, of session A's main run).
-    let main_a = &records["runs"][0];
-    assert_eq!(main_a["part"], "linked");
-    assert!(number(&main_a["calls"]) > 0);
-}
-
-/// Every integer of `value`, by its path.
-fn integers(value: &Value, path: &str, found: &mut BTreeMap<String, u64>) {
-    match value {
-        Value::Number(count) => {
-            found.insert(path.to_owned(), count.as_u64().expect("an integer"));
-        }
-        Value::Object(members) => {
-            for (name, member) in members {
-                integers(member, &format!("{path}/{name}"), found);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Every amount of `value` (a decimal string, as an amount of a cost is written),
-/// by its path.
-fn amounts(value: &Value, path: &str, found: &mut BTreeMap<String, Decimal>) {
-    if let Value::Object(members) = value {
-        for (name, member) in members {
-            let here = format!("{path}/{name}");
-            match (name.as_str(), member) {
-                ("amount", Value::String(text)) => {
-                    found.insert(here, text.parse().expect("a decimal"));
-                }
-                _ => amounts(member, &here, found),
-            }
-        }
-    }
-}
-
-/// The parts add up to the whole, in everything the whole holds.
-fn assert_the_parts_add_up(doc: &Value, what: &str) {
-    let whole = &doc["totals"];
-    let parts = [
-        &doc["parts"]["linked"],
-        &doc["parts"]["no_link"],
-        &doc["parts"]["not_observed"],
-    ];
-
-    let mut expected = BTreeMap::new();
-    integers(whole, "", &mut expected);
-    let mut found: BTreeMap<String, u64> = BTreeMap::new();
-    for part in parts {
-        let mut of_part = BTreeMap::new();
-        integers(part, "", &mut of_part);
-        for (path, count) in of_part {
-            *found.entry(path).or_default() += count;
-        }
-    }
-    assert_eq!(
-        found, expected,
-        "{what}: the counts of the parts and of the whole"
-    );
-
-    let mut expected = BTreeMap::new();
-    amounts(whole, "", &mut expected);
-    let mut found: BTreeMap<String, Decimal> = BTreeMap::new();
-    for part in parts {
-        let mut of_part = BTreeMap::new();
-        amounts(part, "", &mut of_part);
-        for (path, amount) in of_part {
-            let sum = found
-                .get(&path)
-                .map_or(Ok(amount.clone()), |held| held.checked_add(&amount))
-                .expect("fits");
-            found.insert(path, sum);
-        }
-    }
-    assert_eq!(
-        found, expected,
-        "{what}: the amounts of the parts and of the whole"
-    );
-
-    // The runs add up to the parts, too.
-    let mut by_part: BTreeMap<String, u64> = BTreeMap::new();
-    for run in doc["runs"].as_array().expect("runs") {
-        let part = run["part"].as_str().expect("a part").to_owned();
-        *by_part.entry(part).or_default() += number(&run["calls"]);
-    }
-    for name in ["linked", "no_link", "not_observed"] {
-        let calls = by_part.get(name).copied().unwrap_or(0);
-        assert_eq!(
-            calls,
-            number(&doc["parts"][name]["calls"]),
-            "{what}: {name}"
-        );
-    }
-}
-
-/// The whole of `links` is what `report` says of the same ledger.
-fn assert_the_whole_is_the_report(links_doc: &Value, report_doc: &Value, what: &str) {
-    let whole = &links_doc["totals"];
-    assert_eq!(whole["calls"], report_doc["calls"], "{what}: calls");
-    assert_eq!(
-        whole["without_prompt"], report_doc["without_prompt"],
-        "{what}"
-    );
-    assert_eq!(
-        whole["findings"], report_doc["findings"],
-        "{what}: findings"
-    );
-    for figure in [
-        "tokens",
-        "cache_write_split",
-        "reported_cost",
-        "computed_cost",
-    ] {
-        assert_eq!(
-            whole.get(figure),
-            report_doc["totals"].get(figure),
-            "{what}: {figure}"
-        );
-    }
-    assert_eq!(links_doc["cost"], report_doc["cost"], "{what}: cost");
-    assert_eq!(
-        links_doc["session"], report_doc["session"],
-        "{what}: session"
-    );
-}
-
-#[test]
-fn the_cost_of_the_runs_with_and_without_a_link_adds_up_to_the_report() {
-    let ledger = reasons_ledger("sum");
-    let prices = prices_fixture("example-2026-12.json");
-    for arguments in [
-        vec![],
-        vec!["--estimates"],
-        vec!["--prices", text_of(&prices)],
-        vec!["--session", SESSION_A],
-        vec![
-            "--session",
-            SESSION_B,
-            "--estimates",
-            "--prices",
-            text_of(&prices),
-        ],
-        vec!["--session", "no-such-session"],
-    ] {
-        let what = arguments.join(" ");
-        let linked = links(&ledger, &arguments);
-        // `report` takes the same `--session` and `--prices`, and no `--estimates`.
-        let same: Vec<&str> = arguments
-            .iter()
-            .copied()
-            .filter(|argument| *argument != "--estimates")
-            .collect();
-        let reported = report(&ledger, &same);
-        assert_the_parts_add_up(&linked, &what);
-        assert_the_whole_is_the_report(&linked, &reported, &what);
-    }
-}
-
-#[test]
-fn a_ledger_with_no_sighting_has_no_commit_and_every_run_not_observed() {
+fn a_ledger_with_no_sighting_has_no_link_and_no_commit_that_is_not_linked() {
     let ledger = imported("no_sightings", "two_sessions");
     let doc = links(&ledger, &[]);
-    assert_eq!(doc["share"]["commits"], 0);
-    for part in ["record", "estimate", "unlinked"] {
-        assert_eq!(doc["share"][part]["count"], 0, "{part}");
-        assert_eq!(doc["share"][part]["ratio"], Value::Null, "{part}");
-    }
     assert_eq!(doc["links"], serde_json::json!([]));
     assert_eq!(doc["unlinked"], serde_json::json!([]));
     assert_eq!(doc["linked_without_calls"], 0);
-    let parts = parts_of(&doc);
-    assert_eq!(parts.len(), 4);
-    // No sighting of any session exists, so no run can be said to have no link.
-    assert!(parts.iter().all(|found| found.3 == "not_observed"));
-    assert_eq!(doc["parts"]["linked"]["calls"], 0);
-    assert_eq!(doc["parts"]["no_link"]["calls"], 0);
-    assert!(doc["parts"]["not_observed"]["calls"].as_u64().unwrap_or(0) > 0);
-    assert_the_parts_add_up(&doc, "no sighting");
-    assert_the_whole_is_the_report(&doc, &report(&ledger, &[]), "no sighting");
-
-    let lines = text_lines(&ledger, &[]);
-    assert!(lines.contains(&"commits: 0".to_owned()));
-    assert!(lines.contains(&"linked by record: 0 (no commit)".to_owned()));
-    assert!(lines.contains(&"linked by estimate: 0 (no commit)".to_owned()));
-    assert!(lines.contains(&"not linked: 0 (no commit)".to_owned()));
 }
 
 // ---- the text and the JSON say the same -------------------------------------------
 
 #[test]
-fn the_text_says_what_the_json_says() {
+fn the_text_has_a_line_for_each_link_and_each_commit_not_linked_and_no_figure_of_the_calls() {
     let ledger = reasons_ledger("text");
     let doc = links(&ledger, &[]);
     let lines = text_lines(&ledger, &[]);
-    let line = |wanted: &str| -> String {
-        lines
+    assert!(lines.contains(&"session: all".to_owned()));
+    assert!(lines.contains(&"links to runs with no calls: 1".to_owned()));
+    for (list, start) in [("links", "link: "), ("unlinked", "not linked: ")] {
+        let written: Vec<String> = lines
             .iter()
-            .find(|line| line.starts_with(wanted))
-            .unwrap_or_else(|| panic!("no line {wanted}: {lines:?}"))
-            .clone()
-    };
-    assert_eq!(line("session:"), "session: all");
-    assert_eq!(
-        line("commits:"),
-        format!("commits: {}", doc["share"]["commits"])
-    );
-    let share = |part: &str| {
-        let ratio = &doc["share"][part]["ratio"];
-        format!("{} of {}", ratio["numerator"], ratio["denominator"])
-    };
-    assert_eq!(
-        line("linked by record:"),
-        format!("linked by record: {}", share("record"))
-    );
-    assert_eq!(
-        line("linked by estimate:"),
-        format!("linked by estimate: {}", share("estimate"))
-    );
-    assert_eq!(
-        line("not linked:"),
-        format!("not linked: {}", share("unlinked"))
-    );
-    assert_eq!(line("calls:"), format!("calls: {}", doc["totals"]["calls"]));
-    assert_eq!(
-        line("links to runs with no calls:"),
-        format!(
-            "links to runs with no calls: {}",
-            doc["linked_without_calls"]
-        )
-    );
-    assert_eq!(line("notice:"), format!("notice: {NOTICE}"));
-    // A line for each link and each commit that is not linked.
-    let links_in_text = lines
-        .iter()
-        .filter(|line| line.starts_with("link: "))
-        .count();
-    let unlinked_in_text = lines
-        .iter()
-        .filter(|line| line.starts_with("not linked: ") && line.contains(": "))
-        .filter(|line| line.len() > "not linked: ".len() + 40)
-        .count();
-    assert_eq!(links_in_text, doc["links"].as_array().expect("links").len());
-    assert_eq!(
-        unlinked_in_text,
-        doc["unlinked"].as_array().expect("unlinked").len()
-    );
-    // Every run has its part, in words.
-    for run in doc["runs"].as_array().expect("runs") {
-        let part = match run["part"].as_str().expect("a part") {
-            "linked" => "with a link",
-            "no_link" => "without a link",
-            "not_observed" => "not observed",
-            other => panic!("a part this test does not know: {other}"),
-        };
-        let session = run["session"].as_str().expect("a session");
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains(&format!("(session {session}): {part}"))),
-            "{session} {part}"
-        );
+            .filter_map(|line| line.strip_prefix(start))
+            .filter_map(|rest| rest.get(..40))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(written, commits_of(&doc, list), "{list}");
     }
-    // Each run's block is the one a part has: its calls, figures, findings and
-    // the calls without a prompt id, in the order of the runs of the JSON.
-    let starts: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.starts_with("run: "))
-        .map(|(at, _)| at)
-        .collect();
-    let runs = doc["runs"].as_array().expect("runs");
-    assert_eq!(starts.len(), runs.len());
-    for (at, run) in starts.iter().zip(runs) {
-        let end = lines[*at + 1..]
-            .iter()
-            .position(|line| !line.starts_with("  "))
-            .map_or(lines.len(), |found| *at + 1 + found);
-        let block = &lines[*at + 1..end];
-        assert_eq!(block[0], format!("  calls: {}", run["calls"]));
+    for start in ["calls:", "tokens:", "cost", "commits:"] {
         assert!(
-            block.contains(&"  findings: no findings".to_owned())
-                || block.contains(&"  findings:".to_owned()),
-            "{block:?}"
-        );
-        assert_eq!(
-            block.last().expect("a line"),
-            &format!("  calls without a prompt id: {}", run["without_prompt"])
-        );
-    }
-    // The calls of each part, the line after the heading of the part.
-    for (heading, part) in [
-        ("runs with a link (records only):", "linked"),
-        ("runs without a link (records only):", "no_link"),
-        ("runs not observed (records only):", "not_observed"),
-    ] {
-        let at = lines
-            .iter()
-            .position(|line| line == heading)
-            .unwrap_or_else(|| panic!("no heading {heading}"));
-        assert_eq!(
-            lines[at + 1],
-            format!("  calls: {}", doc["parts"][part]["calls"]),
-            "{part}"
+            !lines.iter().any(|line| line.starts_with(start)),
+            "{start}: {lines:?}"
         );
     }
 }
@@ -1626,27 +1154,8 @@ fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_created() {
 }
 
 #[test]
-fn a_price_table_that_is_wrong_is_refused_before_the_ledger_is_looked_for() {
-    let missing = fresh_dir("table_first").join("no-ledger");
-    let table = fresh_dir("table_first_file").join("prices.json");
-    fs::write(&table, "this is not a price table").expect("written");
-    let run = in_ledger(&missing, true, &["links", "--prices", text_of(&table)]);
-    let line = failure(&run);
-    // The error is the table's, not that there is no ledger, and nothing is made.
-    assert!(line.contains("price table"), "{line}");
-    assert!(!line.contains("not a ledger"), "{line}");
-    assert!(!missing.exists());
-}
-
-#[test]
-fn a_price_table_that_is_wrong_is_refused_and_so_is_a_session_id_that_is_not_valid() {
+fn a_session_id_that_is_not_valid_is_refused() {
     let ledger = reasons_ledger("refused");
-    let table = fresh_dir("refused_table").join("prices.json");
-    fs::write(&table, "this is not a price table").expect("written");
-    let run = in_ledger(&ledger, true, &["links", "--prices", text_of(&table)]);
-    let line = failure(&run);
-    assert!(line.contains("price table"), "{line}");
-
     let run = in_ledger(&ledger, true, &["links", "--session", ""]);
     let line = failure(&run);
     assert!(line.contains("--session"), "{line}");

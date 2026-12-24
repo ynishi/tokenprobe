@@ -131,8 +131,7 @@ impl ImportReport {
     ///
     /// It counts facts handed to the intake by this import, repeats of a fact
     /// the ledger already holds included. The report of the ledger counts
-    /// calls instead ([`RunTotals::without_prompt`](crate::domain::totals::RunTotals::without_prompt)); the two are not the same
-    /// number.
+    /// calls instead; the two are not the same number.
     pub fn without_prompt(&self) -> u64 {
         self.without_prompt
     }

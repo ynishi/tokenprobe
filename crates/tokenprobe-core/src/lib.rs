@@ -1,4 +1,4 @@
-//! Core (SDK) of tokenprobe: Trace what agent work cost to what it produced, with every number carrying its evidence
+//! Core (SDK) of tokenprobe: Label every call of agent work with its account and its piece of work, with the evidence for each label
 //!
 //! Three layers, inner to outer. `arch-lint.toml` at the workspace root states
 //! them, and `cargo test` (`tests/architecture.rs`) fails when code breaks them.

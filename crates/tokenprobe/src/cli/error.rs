@@ -16,9 +16,9 @@
 //!   ([`super::location`]).
 //! - `Session`: the id given to `--session` is not an id the ledger accepts.
 //!   Give it as the session's transcript file is named.
-//! - `NotALedger`: `report`, `reconcile`, `links`, `outcomes`, `measure`,
-//!   `correct`, `label`, `classes` or `export` was pointed at a directory that is
-//!   not a ledger: it does not exist, or holds no `ledger.json` (ADR-85). The one line names the directory and says so.
+//! - `NotALedger`: a command other than `import`, `listen` and `hook` was
+//!   pointed at a directory that is not a ledger: it does not exist, or holds no
+//!   `ledger.json` (ADR-85). The one line names the directory and says so.
 //!   Nothing is made in it. Check the path, or run `import`, which makes a
 //!   ledger.
 //! - `Open`: the directory or a directory of its tree cannot be created or read,
@@ -28,47 +28,21 @@
 //!   the tree: a stray or damaged entry in it is reported by the command that
 //!   reads it (`Calls` and `Unreadable` below), naming it; a file that cannot be
 //!   read back is mostly not an error but a damaged file, counted beside the
-//!   figures (ADR-85).
+//!   output (ADR-85).
 //! - `Import`: the path is not a transcript file or a directory, cannot be
 //!   read, or what was read cannot be stored. The source says which.
 //! - `Calls`, `Unreadable` and `Submissions`: a step of the read failed (the
 //!   operating system refused a file, or an entry of the layout is one it does
 //!   not allow). The source names it. A file of a fact that cannot be read back
-//!   is not this: it is a damaged file, counted and listed beside the figures,
-//!   and the read goes on (ADR-85). `Submissions` is of `report --by prompt`,
-//!   which reads the prompt submissions beside the calls.
-//! - `Links`: the same of what `links` reads, which is the calls, the commit
-//!   sightings (two that are of one identity) and the corrections (corrections
-//!   that are not one chain), or a sum of the calls that does not fit. The
-//!   source says which, as the module doc of `tokenprobe::app::links` does. A
+//!   is not this: it is a damaged file, counted and listed in the output, and
+//!   the read goes on (ADR-85). `Submissions` is of `report`, which reads the
+//!   prompt submissions beside the calls.
+//! - `Links`: the same of what `links` and `work export` read, which is the
+//!   calls, the commit sightings (two that are of one identity) and the
+//!   corrections (corrections that are not one chain). The source says
+//!   which, as the module doc of `tokenprobe::app::links` does. A
 //!   sighting or correction file that cannot be read back is not this: it is
 //!   a damaged file, as a file of a fact is.
-//! - `Outcomes`: the same of what `outcomes` reads, as `Links`, or the clock
-//!   that gives the time of the judgement. Evidence that cannot be read is not
-//!   an error: the commit is `unknown`, with the reason.
-//! - `ClassedOutcomes`: the same of what `outcomes` with rules reads, which is
-//!   what `Outcomes` and `Classes` read, in one read of the ledger.
-//! - `Measure`: the same of what `measure` reads, as `Outcomes`, or the count
-//!   of unreadable records, or a sum of the measure that does not fit; and
-//!   `measure --session` with a definition of unit `work`, which the core
-//!   refuses before it reads anything of the ledger (ADR-119). Figures that
-//!   cannot be trusted are not an error: the answer is no, with the reasons,
-//!   and the code is 1.
-//! - `Definition`: the file given to `--definition` cannot be read, or is not an
-//!   outcome definition. The message names the file and the member.
-//! - `DefinitionChoice`: `outcomes` or `measure` reached the reading of the
-//!   definition with neither `--definition` nor `--template`, or both. The
-//!   argument parser (an `ArgGroup`) refuses that first, as a usage error with
-//!   exit code 2, so this is only what is left should one ever get through.
-//! - `SessionUnderWorkUnit`: `outcomes --session` with a definition of unit
-//!   `work` (ADR-111). It is found before the ledger is opened.
-//! - `WorkExportUnderRunUnit`: `work export` with a definition of unit `run`
-//!   (ADR-111). It is found before the ledger is opened, and nothing is
-//!   written.
-//! - `GitHubRepository`: the text given to `--github` is not `OWNER/NAME`.
-//! - `WorkExportUnjudged`: `work export` under a definition of unit `work`
-//!   was given no facts of work by the judgement. It cannot happen, and is a
-//!   defect of tokenprobe if it does.
 //! - `Commit`, `Agent`: the hash given to `correct` or to
 //!   `work place --commit` is not 40 lowercase hexadecimal characters, or the
 //!   id given to `--agent` is not an id the ledger accepts. They are found
@@ -99,9 +73,8 @@
 //!   ledger), or a store or the clock failed. Nothing is written when the ledger
 //!   does not accept the label.
 //! - `LabelRecorded`: the label was written, and the labels could not be read
-//!   again to show it; as `Recorded` is for a correction. The message says to
-//!   look at the labels `classes` writes (under any rules) before running the
-//!   command again.
+//!   again to show it; as `Recorded` is for a correction. The message says that
+//!   running the command again adds the same label once more.
 //! - `WorkId` and `WorkLabel`: the id or the label given to `work` is not an id
 //!   (empty, too long, or with a control character). Found before the ledger is
 //!   opened.
@@ -134,49 +107,30 @@
 //! - `WorkDeclare`: the declaration is not recorded (another label, or a store
 //!   or the clock failed). `WorkDeclared`: it was written and cannot be read
 //!   back.
-//! - `WorkSay`: the work statement is not recorded (no start or declaration
-//!   made the work known, its statements are not one chain, another command
-//!   made a statement of it at the same time, or a store or the clock failed);
-//!   nothing is written. `WorkSaid`: it was written and cannot be read back.
-//!   `WorkStatements`: the work statements cannot be listed (`work status`); a
-//!   statement file that cannot be read is no error, but a damaged file the
-//!   output counts.
 //! - `WorkMarks`: the work marks cannot be read (`work status`).
 //!   `WorkDeclarations`: the work declarations cannot be listed (`work
 //!   status`); a declaration file that cannot be read is no error, but a
 //!   damaged file the output counts. `WorkFacts`:
 //!   the calls of the whole ledger, the prompt submissions, the prompt stamps,
-//!   the records of runs or the work marks cannot be read (`report --by
-//!   work`). `PlaceFacts`: the calls of the whole ledger, the prompt
+//!   the records of runs or the work marks cannot be read (`work export`).
+//!   `PlaceFacts`: the calls of the whole ledger, the prompt
 //!   submissions, the prompt stamps, the records of runs (tool call records,
 //!   run starts, call instructions) or the work placements cannot be listed
 //!   (`export --format json`, the sorted entries); the work marks and the work
 //!   declarations are not read for them, so marks that are not one chain do
 //!   not stop them.
 //! - `Classes`: what `classes` reads cannot be read (the calls, or the labels as
-//!   for `Label`), or a sum does not fit.
+//!   for `Label`).
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
 //!   classification. The message names the file and the member.
 //! - `RulesChoice`: `classes` reached the reading of the rules with neither
-//!   `--rules` nor `--template`. Neither or both of them for `classes`, and both
-//!   `--rules` and `--rules-template` of `outcomes`, never reach it: the argument
-//!   parser refuses them first, as a usage error (exit code 2). `outcomes`
-//!   without either option classifies nothing, but for `outcomes --sorted`, which
-//!   the parser also refuses without one (and the reading of the rules, asked for
-//!   by `--sorted`, would fail with this error too).
-//! - `PriceTable`: the file given to `--prices` cannot be read, or is not a
-//!   price table. The message names the file and, for a member that is wrong,
-//!   the member and the entry it is in; what each case means and how to fix it
-//!   is in the module doc of `tokenprobe::infra::prices`. The table is never
-//!   used in part.
-//! - `Totals`: a sum does not fit in its type; the counts come from a wrong
-//!   field, or, with a price table, a price or a count is of the wrong size
-//!   (the source says `a computed cost failed`).
+//!   `--rules` nor `--template`, or both. The argument parser refuses that
+//!   first, as a usage error (exit code 2).
 //! - `GenAi`: `export --format otel-genai` cannot make a span of a call. The
 //!   source says which, and names the call by its request id: the input of a
-//!   call with its cache does not fit 64 bits, a computed cost does not fit, or a
-//!   call happened before 1970. Nothing has been written. What each means is in
-//!   the module doc of `tokenprobe::infra::otel_genai`.
+//!   call with its cache does not fit 64 bits, or a call happened before 1970.
+//!   Nothing has been written. What each means is in the module doc of
+//!   `tokenprobe::infra::otel_genai`.
 //! - `Runtime`, `Signals`, `Bind` and `Serve`: `listen` could not build its
 //!   runtime, install the handlers of the stop signals, listen on the port
 //!   (in use, or not allowed: choose another with `--port`) or keep serving.
@@ -198,32 +152,25 @@ use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
-use tokenprobe::app::classed_outcomes::ReadClassedError;
 use tokenprobe::app::classes::ReadClassesError;
 use tokenprobe::app::correction::CorrectError;
 use tokenprobe::app::hook::HookError;
 use tokenprobe::app::import::ImportError;
 use tokenprobe::app::label::LabelError;
 use tokenprobe::app::links::ReadLinksError;
-use tokenprobe::app::measure::ReadMeasureError;
-use tokenprobe::app::outcomes::ReadOutcomesError;
 use tokenprobe::app::ports::StoreError;
 use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::app::work::{
-    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, SayError, WorkError,
+    DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, WorkError,
 };
 use tokenprobe::domain::placement::PlacementRefused;
 
 use super::work::LineProblem;
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
-use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::classes::ClassesFileError;
-use tokenprobe::infra::definition::DefinitionFileError;
-use tokenprobe::infra::github::RepositoryNameError;
 use tokenprobe::infra::ledger::OpenError;
 use tokenprobe::infra::otel_genai::OtelError;
-use tokenprobe::infra::prices::PriceFileError;
 
 use super::location::LocationError;
 
@@ -271,47 +218,6 @@ pub(crate) enum CliError {
     /// The links cannot be read from the ledger.
     #[error("the ledger's links cannot be read")]
     Links(#[source] ReadLinksError),
-    /// The outcomes cannot be worked out from the ledger.
-    #[error("the ledger's outcomes cannot be worked out")]
-    Outcomes(#[source] ReadOutcomesError),
-    /// The outcomes and the classes of the calls cannot be worked out from the
-    /// ledger (`outcomes` with rules, which reads it once).
-    #[error("the ledger's outcomes and classes cannot be worked out")]
-    ClassedOutcomes(#[source] ReadClassedError),
-    /// The measure cannot be worked out from the ledger.
-    #[error("the ledger's measure cannot be worked out")]
-    Measure(#[source] ReadMeasureError),
-    /// The outcome definition cannot be read or is not valid. The error says it
-    /// whole.
-    #[error(transparent)]
-    Definition(#[from] DefinitionFileError),
-    /// Neither `--definition` nor `--template` was given, or both were.
-    #[error("give one of --definition FILE and --template NAME")]
-    DefinitionChoice,
-    /// `--session` was given with a definition of unit `work`: a piece of work
-    /// spans sessions, so what came of it is not told for one session
-    /// (ADR-111).
-    #[error(
-        "--session cannot be given with a definition of unit work: a piece of work spans sessions; leave --session out, or use a definition of unit run"
-    )]
-    SessionUnderWorkUnit,
-    /// `work export` was given a definition of unit `run`: the part of a piece
-    /// of work is defined only under the unit `work` (ADR-111).
-    #[error(
-        "work export cannot be given a definition of unit run: the part of a piece of work is judged only under a definition of unit work; give one of unit work, or leave the definition out"
-    )]
-    WorkExportUnderRunUnit,
-    /// A judgement under a definition of unit `work` gave `work export` no
-    /// facts of work or no outcomes of work. It cannot happen: a definition of
-    /// unit `run` is refused before the ledger is opened, and the judge reads
-    /// both under the unit `work`. It is a defect of tokenprobe, told as one.
-    #[error(
-        "the judgement under a definition of unit work gave no facts of work; this is a defect of tokenprobe, please report it"
-    )]
-    WorkExportUnjudged,
-    /// The repository given to `--github` is not `OWNER/NAME`.
-    #[error("the repository given to --github is not valid")]
-    GitHubRepository(#[source] RepositoryNameError),
     /// The commit given to `correct` or to `work place --commit` is not a full
     /// hash.
     #[error("the commit given is not a full hash")]
@@ -343,9 +249,8 @@ pub(crate) enum CliError {
     Label(#[source] LabelError),
     /// The label is recorded, and the labels cannot be read again to show it.
     #[error(
-        "the label is recorded, but what was recorded cannot be read back; look at the labels \
-         `tokenprobe classes` writes before running the command again, which adds the same \
-         label once more"
+        "the label is recorded, but what was recorded cannot be read back; running the command \
+         again adds the same label once more"
     )]
     LabelRecorded(#[source] LabelError),
     /// The id given to `work` is not one the ledger accepts.
@@ -426,22 +331,9 @@ pub(crate) enum CliError {
          the command again with the same label changes nothing"
     )]
     WorkDeclared(#[source] DeclareError),
-    /// The work statement is not recorded: the ledger does not accept it, or
-    /// what it is checked against cannot be read before it is written.
-    #[error("the work statement is not recorded")]
-    WorkSay(#[source] SayError),
-    /// The work statement is recorded, and it cannot be read back.
-    #[error(
-        "the work statement is recorded, but what was recorded cannot be read back; running \
-         the command again with the same word changes nothing"
-    )]
-    WorkSaid(#[source] SayError),
-    /// The work statements cannot be read from the ledger (`work status`).
-    #[error("the ledger's work statements cannot be read")]
-    WorkStatements(#[source] ReadWorkError),
     /// What the ledger holds about work (the prompt submissions, the prompt
     /// stamps, the records of runs and the work marks) cannot be read:
-    /// `report --by work`.
+    /// `work export`.
     #[error("what the ledger holds about work cannot be read")]
     WorkFacts(#[source] ReadWorkError),
     /// The calls of the whole ledger, the prompt submissions, the prompt
@@ -462,26 +354,14 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Rules(#[from] ClassesFileError),
     /// Neither or both of a rules file and a template were given.
-    #[error("give one of {file} FILE and {template} NAME")]
-    RulesChoice {
-        /// The option of a file.
-        file: &'static str,
-        /// The option of a template.
-        template: &'static str,
-    },
+    #[error("give one of --rules FILE and --template NAME")]
+    RulesChoice,
     /// The records of unreadable input cannot be counted.
     #[error("the ledger's records of unreadable input cannot be counted")]
     Unreadable(#[source] StoreError),
-    /// The prompt submissions cannot be read from the ledger (`report --by
-    /// prompt`).
+    /// The prompt submissions cannot be read from the ledger (`report`).
     #[error("the ledger's prompt submissions cannot be read")]
     Submissions(#[source] StoreError),
-    /// The price table cannot be read or is not valid. The error says it whole.
-    #[error(transparent)]
-    PriceTable(#[from] PriceFileError),
-    /// A total cannot be formed.
-    #[error("a total cannot be formed")]
-    Totals(#[from] TotalsError),
     /// The calls cannot be made into spans of the OpenTelemetry GenAI
     /// conventions.
     #[error("the calls cannot be exported as OpenTelemetry GenAI spans")]
@@ -559,12 +439,12 @@ mod tests {
     }
 
     #[test]
-    fn a_label_written_and_not_read_back_points_to_the_labels_of_classes() {
+    fn a_label_written_and_not_read_back_says_that_it_is_recorded() {
         let error = CliError::LabelRecorded(LabelError::Lost);
         assert!(
             error
                 .line()
-                .starts_with("the label is recorded, but what was recorded cannot be read back; look at the labels `tokenprobe classes` writes"),
+                .starts_with("the label is recorded, but what was recorded cannot be read back; running the command again adds"),
             "{}",
             error.line()
         );
@@ -604,26 +484,6 @@ mod tests {
         assert_eq!(
             error.line(),
             "127.0.0.1:4318 cannot be listened on: address in use"
-        );
-    }
-
-    #[test]
-    fn a_price_table_error_is_its_own_message_then_its_causes() {
-        let error = CliError::from(PriceFileError::Io {
-            path: PathBuf::from("t.json"),
-            source: io::Error::other("denied"),
-        });
-        assert_eq!(
-            error.line(),
-            "the price table t.json cannot be read: denied"
-        );
-        let error = CliError::from(PriceFileError::Format {
-            path: PathBuf::from("t.json"),
-            reason: "`v` is 2, and this reader reads only 1".to_owned(),
-        });
-        assert_eq!(
-            error.line(),
-            "the price table t.json has the wrong form: `v` is 2, and this reader reads only 1"
         );
     }
 

@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
         assert_eq!(
             lines[2]["result"]["tools"].as_array().map(Vec::len),
-            Some(5)
+            Some(4)
         );
         assert_eq!(lines[3]["error"]["code"], json!(METHOD_NOT_FOUND));
         assert_eq!(lines[4]["error"]["code"], json!(rpc::PARSE_ERROR));
@@ -176,7 +176,6 @@ mod tests {
             ("work_start", r#"{"id":"w"}"#),
             ("work_continue", r#"{"id":"w"}"#),
             ("work_stop", "{}"),
-            ("work_say", r#"{"id":"w","says":"done"}"#),
         ] {
             let line = format!(
                 r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#

@@ -19,11 +19,9 @@ use tokenprobe_core::domain::instruction::Answers;
 use tokenprobe_core::domain::measured::{AbsentReason, Measured};
 use tokenprobe_core::domain::observation::{Parent, Run, RunRef};
 use tokenprobe_core::domain::place::{InstructionStopWord, RunStop};
-use tokenprobe_core::domain::price::Pricing;
 use tokenprobe_core::domain::tie::Read;
 use tokenprobe_core::domain::time::Timestamp;
 use tokenprobe_core::domain::tokens::{CacheWriteSplit, TokenCounts};
-use tokenprobe_core::domain::totals::Totals;
 use tokenprobe_core::domain::work::CallWork;
 use tokenprobe_core::infra::fact_store::files::FileLedger;
 use tokenprobe_core::infra::ledger::{Ledger, open};
@@ -127,13 +125,9 @@ fn run_in(id: &str, place: RunRef) -> Run {
     Run::new(session(id), place)
 }
 
-/// The sum of the counts of the calls of `run`.
-fn total_of(calls: &Calls, run: &Run) -> TokenCounts {
-    calls
-        .of_run(run)
-        .fold(TokenCounts::new(0, 0, 0, 0), |sum, call| {
-            sum.checked_add(&tokens_of(call)).expect("no overflow")
-        })
+/// The counts of each call of `run`, in the order of the calls.
+fn tokens_in_run(calls: &Calls, run: &Run) -> Vec<TokenCounts> {
+    calls.of_run(run).map(tokens_of).collect()
 }
 
 /// The stored fact files of the ledger in `dir`, as JSON.
@@ -236,19 +230,22 @@ fn a_main_session_with_a_subagent_and_a_nested_one_has_three_runs_in_one_session
     assert_eq!(call_of(&calls, &request("ee02", 3)).run(), &child);
     assert_eq!(call_of(&calls, &request("ee02", 4)).run(), &grandchild);
 
-    // The totals of each run are the sums of its own calls.
+    // Each run has its own calls and no other's.
     let id = "e1000000-0000-4000-8000-000000000000";
     assert_eq!(
-        total_of(&calls, &run_in(id, main)),
-        TokenCounts::new(1, 2, 3, 4)
+        tokens_in_run(&calls, &run_in(id, main)),
+        [TokenCounts::new(1, 2, 3, 4)]
     );
     assert_eq!(
-        total_of(&calls, &run_in(id, child)),
-        TokenCounts::new(110, 220, 330, 440)
+        tokens_in_run(&calls, &run_in(id, child)),
+        [
+            TokenCounts::new(10, 20, 30, 40),
+            TokenCounts::new(100, 200, 300, 400)
+        ]
     );
     assert_eq!(
-        total_of(&calls, &run_in(id, grandchild)),
-        TokenCounts::new(1000, 2000, 3000, 4000)
+        tokens_in_run(&calls, &run_in(id, grandchild)),
+        [TokenCounts::new(1000, 2000, 3000, 4000)]
     );
 
     // One session across the three files.
@@ -264,7 +261,7 @@ const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
 
 #[test]
-fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger() {
+fn the_main_runs_of_two_sessions_are_two_runs_of_the_whole_ledger() {
     let (ledger, _, report) = imported("two_sessions", "two_sessions");
     assert_eq!(report.ingest().created(), 5);
     assert_eq!(report.unreadable(), 0);
@@ -274,7 +271,6 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
 
     let calls = calls_of(&ledger);
     assert_eq!(calls.len(), 5);
-    let totals = Totals::of(&calls, &Pricing::NoTable).expect("totals");
 
     let main_a = run_in(SESSION_A, RunRef::Main);
     let agent_a = run_in(
@@ -286,63 +282,19 @@ fn the_main_runs_of_two_sessions_are_two_runs_in_the_totals_of_the_whole_ledger(
         SESSION_B,
         RunRef::from_ids(Some(agent("a6666666666666666")), None).expect("a run"),
     );
-    // By session, and within a session the main run first.
-    let runs: Vec<&Run> = totals.runs().map(|(run, _)| run).collect();
-    assert_eq!(runs, [&main_a, &agent_a, &main_b, &agent_b]);
+    let one = |n: u64| TokenCounts::new(n, 2 * n, 3 * n, 4 * n);
+    assert_eq!(tokens_in_run(&calls, &main_a), [one(1), one(10)]);
+    assert_eq!(tokens_in_run(&calls, &agent_a), [one(100)]);
+    assert_eq!(tokens_in_run(&calls, &main_b), [one(1000)]);
+    assert_eq!(tokens_in_run(&calls, &agent_b), [one(10000)]);
 
-    let figures = |wanted: &Run| {
-        let (_, view) = totals
-            .runs()
-            .find(|(run, _)| *run == wanted)
-            .expect("the run is there");
-        (view.totals().calls(), *view.totals().tokens().value())
-    };
-    assert_eq!(figures(&main_a), (2, TokenCounts::new(11, 22, 33, 44)));
-    assert_eq!(figures(&agent_a), (1, TokenCounts::new(100, 200, 300, 400)));
-    assert_eq!(
-        figures(&main_b),
-        (1, TokenCounts::new(1000, 2000, 3000, 4000))
-    );
-    assert_eq!(
-        figures(&agent_b),
-        (1, TokenCounts::new(10000, 20000, 30000, 40000))
-    );
-    // `of_run` keeps the two main runs apart as well.
-    assert_eq!(total_of(&calls, &main_a), TokenCounts::new(11, 22, 33, 44));
-    assert_eq!(
-        total_of(&calls, &main_b),
-        TokenCounts::new(1000, 2000, 3000, 4000)
-    );
-
-    // The runs add up to the whole.
-    let all = totals.all().totals();
-    assert_eq!(all.calls(), 5);
-    assert_eq!(all.without_prompt(), 0);
-    assert_eq!(
-        all.tokens().value(),
-        &TokenCounts::new(11111, 22222, 33333, 44444)
-    );
-    assert_eq!(all.tokens().counted(), 5);
-    let summed = totals
-        .runs()
-        .map(|(_, view)| view.totals())
-        .fold(TokenCounts::new(0, 0, 0, 0), |sum, run_totals| {
-            sum.checked_add(run_totals.tokens().value()).expect("fits")
-        });
-    assert_eq!(&summed, all.tokens().value());
-
-    // One session is two runs.
+    // One session is its two runs.
     let only_a = ledger
         .calls(&Scope::Session(session(SESSION_A)))
         .expect("calls");
-    let totals_a = Totals::of(&only_a, &Pricing::NoTable).expect("totals");
-    let runs_a: Vec<&Run> = totals_a.runs().map(|(run, _)| run).collect();
-    assert_eq!(runs_a, [&main_a, &agent_a]);
-    assert_eq!(totals_a.all().totals().calls(), 3);
-    assert_eq!(
-        totals_a.all().totals().tokens().value(),
-        &TokenCounts::new(111, 222, 333, 444)
-    );
+    assert_eq!(only_a.len(), 3);
+    assert_eq!(tokens_in_run(&only_a, &main_a), [one(1), one(10)]);
+    assert_eq!(tokens_in_run(&only_a, &agent_a), [one(100)]);
 }
 
 #[test]

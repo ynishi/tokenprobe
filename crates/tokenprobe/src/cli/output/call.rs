@@ -1,19 +1,19 @@
 //! The values of a call as every line of a call writes them: the line of an
 //! export (`ExportCall`) and the line of a sorted entry (`SortedEntryLine`).
-//! `CallValues::of` is the one place they are made from a core `Call` and what
-//! a table made of it. Each line holds the five parts, flattened where its
+//! `CallValues::of` is the one place they are made from a core `Call` and its
+//! place. Each line holds the five parts, flattened where its
 //! members stand, so the two documents write the same bytes for the same call,
 //! member by member, and each line keeps its own order of the parts.
 //!
 //! ```text
-//! Call + CallCost + CallPlace ──CallValues::of──> CallValues
+//! Call + CallPlace ──CallValues::of──> CallValues
 //!                                       identity  request_id session run
 //!                                       origin    model occurred_at
 //!                                       prompt    prompt work placed
 //!                                       presence  presence
-//!                                       measures  tokens cache_write_split reported_cost computed_cost marks
+//!                                       measures  tokens cache_write_split reported_cost marks
 //!   ExportCall       kind identity origin prompt presence measures
-//!   SortedEntryLine  kind identity agent_types prompt origin presence class [outcome] measures
+//!   SortedEntryLine  kind identity agent_types prompt origin presence class measures
 //! ```
 //!
 //! Invariants:
@@ -24,8 +24,7 @@
 //! - A part is a struct with named fields, because a flattened value must be
 //!   one: `presence` is a one-field part for that reason.
 //! - `work` is the place the core's `PlaceFacts::place_of` says (the one place
-//!   that decides it, and the one `report --by work` sums), written in the
-//!   names of `report --by work`: so the lines of each part add up to that part.
+//!   that decides it), written in the names of `wire_names`.
 //!   `placed` is read from the same `CallPlace` as `work` (ADR-109), so the
 //!   route a line names is the one its part was decided by. The line's `prompt`
 //!   stays the id the call carried; `placed.prompt` is the prompt the route
@@ -41,15 +40,13 @@ use tokenprobe::domain::place::{
     CallPlace, End, InstructionStop, LateOf, RunStop, Step, Stop, ToolMark,
 };
 use tokenprobe::domain::placement::{Basis, ChainBreakage, PathSubject, SubjectKind};
-use tokenprobe::domain::price::CallCost;
 use tokenprobe::domain::prompt::OutsidePrompt;
-use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::domain::work::{CallWork, OutsideWork, PlacedBy, WorkId};
 use tokenprobe::infra::wire_names;
 
 use super::{
-    CallCostOutput, CostValue, FindingOutput, Moment, Observed, ParentName, PresenceName, RunName,
-    SplitValue, TokenValue, time_observed,
+    CostValue, FindingOutput, Moment, Observed, ParentName, PresenceName, RunName, SplitValue,
+    TokenValue, time_observed,
 };
 
 /// The values of one call that every line of a call writes, in the five runs
@@ -64,17 +61,12 @@ pub(super) struct CallValues {
 }
 
 impl CallValues {
-    /// The values of `call`, with what the run's `Pricing` made of it
-    /// (`cost`) and its place on the axis of work and the route to it (`place`,
-    /// which the core's `PlaceFacts::place_of` says). The time is written by `time_observed`, the
-    /// form the headers' `conventions.time` states. Fails as a sum of tokens
-    /// that does not fit fails (`TokenValue::of`, `FindingOutput::of`).
-    pub(super) fn of(
-        call: &Call,
-        cost: &CallCost<'_>,
-        place: &CallPlace<'_>,
-    ) -> Result<Self, TotalsError> {
-        Ok(Self {
+    /// The values of `call`, with its place on the axis of work and the route
+    /// to it (`place`, which the core's `PlaceFacts::place_of` says). The time
+    /// is written by `time_observed`, the form the headers' `conventions.time`
+    /// states.
+    pub(super) fn of(call: &Call, place: &CallPlace<'_>) -> Self {
+        Self {
             identity: CallIdentity {
                 request_id: call.request_id().as_str().to_owned(),
                 session: call.session().as_str().to_owned(),
@@ -85,7 +77,7 @@ impl CallValues {
                 occurred_at: time_observed(call.occurred_at()),
             },
             prompt: CallPrompt {
-                prompt: Observed::of(call.prompt(), |prompt| Ok(prompt.as_str().to_owned()))?,
+                prompt: Observed::from_measured(call.prompt(), |prompt| prompt.as_str().to_owned()),
                 work: WorkPlaceOutput::of(place.work()),
                 placed: PlacedOutput::of(place),
             },
@@ -93,21 +85,17 @@ impl CallValues {
                 presence: PresenceName::of(call.observed_by()),
             },
             measures: CallMeasures {
-                tokens: Observed::of(call.tokens(), TokenValue::of)?,
-                cache_write_split: Observed::of(call.cache_write_split(), |split| {
-                    Ok(SplitValue::of(split))
-                })?,
-                reported_cost: Observed::of(call.reported_cost(), |reported| {
-                    Ok(CostValue::of(reported.currency(), reported.amount()))
-                })?,
-                computed_cost: CallCostOutput::of(cost),
-                marks: call
-                    .findings()
-                    .iter()
-                    .map(FindingOutput::of)
-                    .collect::<Result<_, _>>()?,
+                tokens: Observed::from_measured(call.tokens(), TokenValue::of),
+                cache_write_split: Observed::from_measured(
+                    call.cache_write_split(),
+                    SplitValue::of,
+                ),
+                reported_cost: Observed::from_measured(call.reported_cost(), |reported| {
+                    CostValue::of(reported.currency(), reported.amount())
+                }),
+                marks: call.findings().iter().map(FindingOutput::of).collect(),
             },
-        })
+        }
     }
 }
 
@@ -409,11 +397,9 @@ impl StoppedAtOutput {
 }
 
 /// A call's place on the axis of work, as every line of a call writes it:
-/// `part` is the name of the part of `report --by work` the call is summed in
-/// (`wire_names::work_part`), followed by the id of the work for `groups`, or
-/// by the reason for `outside` and `no_prompt`, in the words of the `reasons`
-/// of `report --by work`, or of the reasons a subagent's route reached no
-/// prompt.
+/// `part` is one of the three parts (`wire_names::work_part`), followed by the
+/// id of the work for `groups`, or by the reason for `outside` and `no_prompt`:
+/// why the prompt is in no work, or why a subagent's route reached no prompt.
 ///
 /// ```text
 /// {"part":"groups","work":"<work id>","tie":"record","by":"stamp"}
@@ -428,7 +414,7 @@ impl StoppedAtOutput {
 ///
 /// It holds the place itself, one variant for each part, so a part cannot be
 /// written with what follows another; the names are read from it when it is
-/// written, as `OutcomePlace` of the sorted entries is.
+/// written.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WorkPlaceOutput {
     /// The call is in this piece of work, put there by `by`.
@@ -484,17 +470,16 @@ impl WorkPlaceOutput {
 }
 
 impl Serialize for WorkPlaceOutput {
-    /// `part` is `wire_names::work_part` of the slot the place is summed in, so
-    /// a line and `report --by work` name a part alike; it and the members
+    /// `part` is `wire_names::work_part` of the place; it and the members
     /// after it are all read from the one place held. A call in a piece of
-    /// work writes the tie of the group it is summed in (`PlacedBy::tie`), what
+    /// work writes its tie (`PlacedBy::tie`), what
     /// put it there, and for a placement its basis; a call a placement put in
     /// no work writes the basis, and one whose placements are not one chain the
     /// kind of their subject (ADR-110).
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let place = self.place();
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("part", wire_names::work_part(&place.slot()))?;
+        map.serialize_entry("part", wire_names::work_part(&place))?;
         match place {
             CallWork::In { work, by } => {
                 map.serialize_entry("work", work.as_str())?;
@@ -637,13 +622,12 @@ impl CallPresence {
     }
 }
 
-/// What was measured of the call, what a table made of it, and its marks.
+/// What was measured of the call, and its marks.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct CallMeasures {
     tokens: Observed<TokenValue>,
     cache_write_split: Observed<SplitValue>,
     reported_cost: Observed<CostValue>,
-    computed_cost: CallCostOutput,
     marks: Vec<FindingOutput>,
 }
 
@@ -654,14 +638,12 @@ impl CallMeasures {
         tokens: Observed<TokenValue>,
         cache_write_split: Observed<SplitValue>,
         reported_cost: Observed<CostValue>,
-        computed_cost: CallCostOutput,
         marks: Vec<FindingOutput>,
     ) -> Self {
         Self {
             tokens,
             cache_write_split,
             reported_cost,
-            computed_cost,
             marks,
         }
     }

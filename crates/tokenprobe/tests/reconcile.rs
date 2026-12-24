@@ -420,12 +420,10 @@ fn two_paths_with_different_tokens_give_a_call_with_a_finding_and_both_values() 
     assert_eq!(finding["event"]["output"], 2);
     assert_eq!(finding["event"]["cache_read"], 3);
     assert_eq!(finding["event"]["cache_write"], 4);
-    assert_eq!(finding["event"]["total"], 14);
     assert_eq!(finding["transcript"]["input"], 1);
     assert_eq!(finding["transcript"]["output"], 2);
     assert_eq!(finding["transcript"]["cache_read"], 3);
     assert_eq!(finding["transcript"]["cache_write"], 4);
-    assert_eq!(finding["transcript"]["total"], 10);
 }
 
 #[test]
@@ -446,8 +444,8 @@ fn the_text_of_a_call_with_different_tokens_shows_both_values() {
     has_line(
         text,
         "  reason: event and transcript tokens differ: \
-         event input 5, output 2, cache read 3, cache write 4, total 14; \
-         transcript input 1, output 2, cache read 3, cache write 4, total 10",
+         event input 5, output 2, cache read 3, cache write 4; \
+         transcript input 1, output 2, cache read 3, cache write 4",
     );
 }
 
@@ -1215,32 +1213,16 @@ fn the_text_of_a_fork_notes_where_the_response_was_copied_and_agrees() {
 }
 
 #[test]
-fn the_totals_of_a_report_count_a_copied_response_once_for_every_range() {
-    let alone = fixed_dir("fork-report-alone");
-    let records = fixed_dir("fork-report-alone-records");
-    import_path(&alone, &write_fork_record(&records, FORK_LOW));
-    assert_eq!(receive_new(&alone, &fork_event_body(FORK_LOW)), 1);
-    let alone_report = reported(&alone, &[]);
-    assert_eq!(alone_report["calls"], 1);
-
+fn a_report_counts_a_copied_response_once_for_every_range() {
     let ledgers = forked_ledgers("fork-report", FORK_LOW, FORK_HIGH);
     for (label, ledger) in &ledgers {
         for further in [Vec::new(), vec!["--session", FORK_LOW]] {
             let report = reported(ledger, &further);
             assert_eq!(report["calls"], 1, "{label} {further:?}");
-            assert_eq!(report["totals"], alone_report["totals"], "{label}");
-            assert_eq!(report["totals"]["tokens"]["counted"], 1);
-            assert_eq!(report["totals"]["tokens"]["value"]["input"], 10);
-            assert_eq!(report["totals"]["tokens"]["value"]["total"], 100);
             assert_eq!(report["findings"]["copied"], 1, "{label}");
-            // One run, the main run of the session the call is in.
-            let runs = report["runs"].as_array().expect("a list");
-            assert_eq!(runs.len(), 1, "{label}");
-            assert_eq!(runs[0]["session"], FORK_LOW, "{label}");
         }
         let in_fork = reported(ledger, &["--session", FORK_HIGH]);
         assert_eq!(in_fork["calls"], 0, "{label}");
-        assert_eq!(in_fork["totals"]["tokens"]["counted"], 0);
     }
 }
 
@@ -1733,7 +1715,7 @@ fn a_kind_the_list_does_not_know_and_no_kind_are_missing_from_the_record_and_the
 fn the_same_event_stands_by_the_kind_it_names_and_a_report_of_it_is_the_same() {
     // The same events, with and without the attribute that names a kind the
     // record does not carry: the answer differs by the kind, and what a report
-    // adds up does not.
+    // says does not.
     let with = fixed_dir("kinds-read-with");
     let without = fixed_dir("kinds-read-without");
     let events = |source: Option<&str>| body(vec![kind_event(1, KIND_SESSION, None, source)]);
@@ -1747,8 +1729,7 @@ fn the_same_event_stands_by_the_kind_it_names_and_a_report_of_it_is_the_same() {
     // The reports of the two are the same: a kind is not a value of a call.
     let report_with = reported(&with, &[]);
     let report_without = reported(&without, &[]);
-    assert_eq!(report_with["totals"], report_without["totals"]);
-    assert_eq!(report_with["runs"], report_without["runs"]);
+    assert_eq!(report_with["findings"], report_without["findings"]);
     assert_eq!(report_with["calls"], report_without["calls"]);
 }
 
@@ -1911,19 +1892,10 @@ fn a_report_and_an_export_count_a_call_outside_the_record_as_they_count_any_othe
     let report = reported(&ledger, &[]);
     let unnamed_report = reported(&other, &[]);
     assert_eq!(report["calls"], 5);
-    assert_eq!(report["totals"], unnamed_report["totals"]);
-    assert_eq!(report["runs"], unnamed_report["runs"]);
     assert_eq!(report["findings"], unnamed_report["findings"]);
-    // The four calls of the nested case and the call outside the record: the
-    // input of each is added.
-    assert_eq!(report["totals"]["tokens"]["counted"], 5);
     assert_eq!(
-        report["totals"]["tokens"]["value"]["input"],
-        1 + 10 + 100 + 1000 + 10
-    );
-    assert_eq!(
-        reported(&ledger, &["--session", NESTED_SESSION])["totals"],
-        report["totals"]
+        reported(&ledger, &["--session", NESTED_SESSION])["calls"],
+        report["calls"]
     );
 
     // An export has the calls as it had them, and names no kind and no standing.
@@ -2044,7 +2016,6 @@ fn a_run_with_a_subagent_a_compaction_and_a_fork_agrees_whichever_record_is_impo
         // The report counts the compaction as one of the 13 calls.
         let report = reported(&ledger, &[]);
         assert_eq!(report["calls"], 13, "{label}");
-        assert_eq!(report["totals"]["tokens"]["value"]["input"], 130, "{label}");
     }
     assert_eq!(documents[0], documents[1]);
 }

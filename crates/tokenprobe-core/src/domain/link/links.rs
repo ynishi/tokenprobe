@@ -1,6 +1,6 @@
 //! The sightings a store hands over, the links worked out from them and the
 //! calls of the ledger, and what could not be read (ADR-43, ADR-60, ADR-61,
-//! ADR-65, ADR-71, ADR-72, ADR-73, ADR-75, ADR-11; REQ-10, REQ-12, REQ-27,
+//! ADR-65, ADR-71, ADR-72, ADR-73, ADR-75; REQ-10, REQ-12, REQ-27,
 //! REQ-31).
 //!
 //! ```text
@@ -10,19 +10,18 @@
 //!
 //! ClaimIndex::of(sightings)                which commits are claimed, and by which runs
 //!
-//! Links::of(calls, sightings, corrections, policy)
+//! Links::of(calls, sightings, corrections)
 //!                                          worked out by the one rule, over the whole
 //!                                          ledger, and made only by `LinkAccount::of`
 //!   commits: CommitHash -> Settled         the rule's judgement, and what the corrections
 //!              the rule: Linked(Link { run, drawn, evidence })
-//!                        Unlinked(SpansOverlap | SeveralRuns | RunAmbiguous | EstimateNotCounted)
+//!                        Unlinked(SpansOverlap | SeveralRuns | RunAmbiguous)
 //!   shorts:  (SightingName, ShortClaim)*   printed short hashes that name no commit
 //!   readings: Readings                     what was not read
 //!   claims, readings by session            what a range of one session is chosen by
 //!   unclaimed                              corrections of commits no sighting claims
 //!
 //! resolve(seen, ledger runs)   --> the run of the ledger a hook's run is
-//! bind(seen, strength, ..)     --> that run, counted or not under the policy
 //!
 //! Links::within(session)                   the commits a sighting of the session claims,
 //!                                          and those a correction naming a run of the
@@ -64,9 +63,10 @@
 //!   run, is decided by [`ClaimIndex`] alone; the commits [`Links`] judges are
 //!   the keys of the one [`ClaimIndex`] it holds. In a claim's judgement this is
 //!   the one place a sighting's claims are read.
-//! - Whether a hook's run is a run of the ledger, and whether what it rests on
-//!   counts under the policy, is `resolve` and `bind` alone, for the rule and
-//!   for a correction.
+//! - Which run of the ledger a hook's run is, is `resolve` alone, for the rule
+//!   and for a correction.
+//! - An estimate makes a link as a record does; the strength is written with
+//!   the link, and the reader chooses whether estimates count (REQ-46).
 //!
 //! # Errors
 //!
@@ -89,7 +89,7 @@ use crate::domain::nonempty::NonEmpty;
 use crate::domain::observation::{Run, RunMatch, SeenRun};
 
 use super::correction::{Corrections, Decision, MadeLink, Settled, settle};
-use super::evidence::{Evidence, ShortClaim, SightingClaims, Strength};
+use super::evidence::{Evidence, ShortClaim, SightingClaims};
 use super::sighting::{
     CallKey, CommitSighting, JournalsRead, SightingContent, SightingField, SightingIdentity,
     SightingName,
@@ -256,15 +256,6 @@ impl KeptSightings {
     pub fn iter(&self) -> std::slice::Iter<'_, Claimed> {
         self.0.iter()
     }
-
-    /// Whether a sighting of `session` is kept: the hook was seen at work in it.
-    /// A session that has none was not seen by the hook, or made no commit and
-    /// named no short hash there (ADR-75), and the sightings cannot tell which.
-    pub fn has_session(&self, session: &SessionId) -> bool {
-        self.0
-            .iter()
-            .any(|claimed| claimed.kept().sighting().content().run().session() == session)
-    }
 }
 
 impl Claimed {
@@ -290,58 +281,22 @@ pub enum KeptSightingsError {
     SameIdentity(SightingName),
 }
 
-/// Whether estimates count (ADR-11). Records only is the default of a template.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EvidencePolicy {
-    /// Only a record counts.
-    RecordsOnly,
-    /// A record and an estimate count.
-    WithEstimates,
-}
-
-impl EvidencePolicy {
-    /// Both policies, in the order the output lists them.
-    pub const ALL: [EvidencePolicy; 2] =
-        [EvidencePolicy::RecordsOnly, EvidencePolicy::WithEstimates];
-}
-
-/// Whether evidence of one strength counts under a policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Admission {
-    /// It counts.
-    Admitted,
-    /// It does not count.
-    Excluded,
-}
-
-impl EvidencePolicy {
-    /// Whether evidence of this strength counts: the one place (ADR-11).
-    pub fn admit(self, strength: Strength) -> Admission {
-        match (self, strength) {
-            (Self::RecordsOnly, Strength::Record) => Admission::Admitted,
-            (Self::RecordsOnly, Strength::Estimate) => Admission::Excluded,
-            (Self::WithEstimates, Strength::Record | Strength::Estimate) => Admission::Admitted,
-        }
-    }
-}
-
 /// The links worked out from the calls of the ledger and the sightings, or the
 /// part of them a range of one session chooses (ADR-77).
 ///
 /// Each commit claimed is judged once, by the first of these that holds:
 ///
-/// | # | an entry it rests on is in another span | runs that claim it | the ledger's runs for the claiming run | the strongest evidence counts | judgement |
-/// |---|---|---|---|---|---|
-/// | 1 | yes | | | | `Unlinked(SpansOverlap)` |
-/// | 2 | no | two or more | | | `Unlinked(SeveralRuns)` |
-/// | 3 | no | one | several | | `Unlinked(RunAmbiguous)` |
-/// | 4 | no | one | one, or none | no | `Unlinked(EstimateNotCounted)` |
-/// | 5 | no | one | one, or none | yes | `Linked` |
+/// | # | an entry it rests on is in another span | runs that claim it | the ledger's runs for the claiming run | judgement |
+/// |---|---|---|---|---|
+/// | 1 | yes | | | `Unlinked(SpansOverlap)` |
+/// | 2 | no | two or more | | `Unlinked(SeveralRuns)` |
+/// | 3 | no | one | several | `Unlinked(RunAmbiguous)` |
+/// | 4 | no | one | one, or none | `Linked` |
 ///
 /// A run with no calls in the ledger is kept as a link and told apart
 /// ([`LinkedRun::NoCalls`], ADR-65).
 ///
-/// They are worked out by one rule (ADR-61, ADR-65, ADR-70, ADR-72, ADR-11)
+/// They are worked out by one rule (ADR-61, ADR-65, ADR-70, ADR-72)
 /// over every call and every sighting of the ledger, and by
 /// [`LinkAccount::of`](crate::domain::link_account::LinkAccount::of) alone.
 /// [`KeptSightings`] is in an order that does not depend on how the sightings
@@ -355,7 +310,6 @@ impl EvidencePolicy {
 pub struct Links {
     commits: BTreeMap<CommitHash, Settled>,
     shorts: Vec<(SightingName, ShortClaim)>,
-    policy: EvidencePolicy,
     readings: Readings,
     /// Which commits are claimed and by whom, for the whole ledger: what a range
     /// is chosen by.
@@ -377,7 +331,6 @@ impl Links {
         calls: &Calls,
         sightings: &KeptSightings,
         corrections: &Corrections,
-        policy: EvidencePolicy,
     ) -> Links {
         let index = SpanIndex::of(sightings);
         let ledger = ledger_runs(calls);
@@ -399,9 +352,9 @@ impl Links {
         }
         let mut commits = BTreeMap::new();
         for (commit, claimants) in claims.claimants() {
-            let rule = judge_commit(claimants, &index, &ledger, policy);
+            let rule = judge_commit(claimants, &index, &ledger);
             let chain = corrections.chain(commit).to_vec();
-            commits.insert(commit.clone(), settle(rule, chain, &ledger, policy));
+            commits.insert(commit.clone(), settle(rule, chain, &ledger));
         }
         let mut unclaimed: BTreeMap<SessionId, u64> = BTreeMap::new();
         for (commit, chain) in corrections.iter() {
@@ -415,7 +368,6 @@ impl Links {
         Links {
             commits,
             shorts,
-            policy,
             readings,
             claims,
             unclaimed,
@@ -459,7 +411,6 @@ impl Links {
         Links {
             commits,
             shorts,
-            policy: self.policy,
             readings: readings.cloned().unwrap_or_default(),
             claims: self.claims.clone(),
             unclaimed: self
@@ -479,9 +430,8 @@ impl Links {
         &self.commits
     }
 
-    /// How many corrections there are of commits no sighting claims: they are in
-    /// no share (ADR-73), and are counted here so that they are not dropped
-    /// unseen.
+    /// How many corrections there are of commits no sighting claims: they are
+    /// on no commit, and are counted here so that they are not dropped unseen.
     pub fn unclaimed(&self) -> u64 {
         self.unclaimed
             .values()
@@ -496,25 +446,8 @@ impl Links {
         &self.shorts
     }
 
-    /// The policy the links were worked out under, to be stated with them.
-    pub fn policy(&self) -> EvidencePolicy {
-        self.policy
-    }
-
-    /// The ledger's runs that have a link, after the corrections.
-    pub fn linked_runs(&self) -> BTreeSet<&Run> {
-        self.commits
-            .values()
-            .filter_map(|settled| match settled.linked() {
-                Some((LinkedRun::Ledger(run), _)) => Some(run),
-                Some((LinkedRun::NoCalls(_), _)) | None => None,
-            })
-            .collect()
-    }
-
     /// How many commits are linked to a run that has no calls in the ledger
-    /// (ADR-65), after the corrections: links that [`Links::linked_runs`] does
-    /// not hold.
+    /// (ADR-65), after the corrections.
     pub fn linked_without_calls(&self) -> u64 {
         let mut linked = 0;
         for settled in self.commits.values() {
@@ -748,13 +681,6 @@ pub enum UnlinkedReason {
         first: Run,
         /// The others, in that order; there is at least one.
         rest: NonEmpty<Run>,
-        /// Every claim of the run on the commit.
-        drawn: NonEmpty<Drawn>,
-    },
-    /// The evidence is an estimate and estimates do not count (ADR-11).
-    EstimateNotCounted {
-        /// The run the commit would be linked to.
-        run: LinkedRun,
         /// Every claim of the run on the commit.
         drawn: NonEmpty<Drawn>,
     },
@@ -1023,48 +949,9 @@ pub(super) fn resolve<'a>(seen: &SeenRun, ledger: impl IntoIterator<Item = &'a R
     }
 }
 
-/// A hook's run put to the runs of the ledger and to the policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Bound {
-    /// The run, and evidence of this strength counts.
-    Counted(LinkedRun),
-    /// The run, and evidence of this strength does not count.
-    NotCounted(LinkedRun),
-    /// The hook's run is two or more runs of the ledger.
-    Ambiguous {
-        /// The first, in the order of [`Run`].
-        first: Run,
-        /// The others, in that order.
-        rest: NonEmpty<Run>,
-    },
-}
-
-/// A hook's run `seen`, resolved against `ledger`, and whether evidence of
-/// `strength` counts under `policy`: the one place both are decided, for the
-/// rule and for a correction.
-pub(super) fn bind(
-    seen: &SeenRun,
-    strength: Strength,
-    ledger: &BTreeSet<Run>,
-    policy: EvidencePolicy,
-) -> Bound {
-    match resolve(seen, ledger) {
-        Resolved::Ambiguous { first, rest } => Bound::Ambiguous { first, rest },
-        Resolved::Run(run) => match policy.admit(strength) {
-            Admission::Admitted => Bound::Counted(run),
-            Admission::Excluded => Bound::NotCounted(run),
-        },
-    }
-}
-
 /// What the rule says of one commit: the first of the rows of [`Links`] that
 /// holds. It is called by [`Links::of`] alone.
-fn judge_commit(
-    claimants: &Claimants,
-    index: &SpanIndex,
-    ledger: &BTreeSet<Run>,
-    policy: EvidencePolicy,
-) -> Judgement {
+fn judge_commit(claimants: &Claimants, index: &SpanIndex, ledger: &BTreeSet<Run>) -> Judgement {
     let first = &claimants.first;
     let rest = &claimants.rest;
     let mut shared: Vec<SharedEntry> = Vec::new();
@@ -1095,30 +982,27 @@ fn judge_commit(
             first: first.clone().into_claims(),
             rest,
         }),
-        None => judge_run(first, ledger, policy),
+        None => judge_run(first, ledger),
     }
 }
 
 /// What the rule says of a commit that one run claims, with the run matched to
-/// the ledger and the strongest evidence put to the policy, by `bind`.
-fn judge_run(claims: &RunDrawn, ledger: &BTreeSet<Run>, policy: EvidencePolicy) -> Judgement {
+/// the ledger by `resolve`. The evidence of the link is the strongest claim's.
+fn judge_run(claims: &RunDrawn, ledger: &BTreeSet<Run>) -> Judgement {
     let evidence = strongest(&claims.first, &claims.rest).evidence.clone();
     let drawn = claims.clone().into_drawn();
-    match bind(&claims.run, evidence.strength(), ledger, policy) {
-        Bound::Ambiguous { first, rest } => Judgement::Unlinked(UnlinkedReason::RunAmbiguous {
+    match resolve(&claims.run, ledger) {
+        Resolved::Ambiguous { first, rest } => Judgement::Unlinked(UnlinkedReason::RunAmbiguous {
             seen: claims.run.clone(),
             first,
             rest,
             drawn,
         }),
-        Bound::Counted(run) => Judgement::Linked(Link {
+        Resolved::Run(run) => Judgement::Linked(Link {
             run,
             drawn,
             evidence,
         }),
-        Bound::NotCounted(run) => {
-            Judgement::Unlinked(UnlinkedReason::EstimateNotCounted { run, drawn })
-        }
     }
 }
 
@@ -1460,6 +1344,7 @@ mod tests {
     use crate::domain::commit::fixtures::{checked_out, commit, made, object, short_of};
     use crate::domain::commit::{Candidate, HashLookup};
     use crate::domain::journal::{JournalMark, NoPositionAtMark, NotRead, NowState, Tail};
+    use crate::domain::link::evidence::Strength;
     use crate::domain::link::sighting::{CallEnd, CallSpan, Printed};
     use crate::domain::observation::RunRef;
     use crate::domain::time::Timestamp;
@@ -1479,13 +1364,8 @@ mod tests {
         identified(run, id, succeeded(&[3]), CallSpan::NoMark)
     }
 
-    fn links_of(contents: Vec<SightingContent>, calls: &Calls, policy: EvidencePolicy) -> Links {
-        Links::of(
-            calls,
-            &kept_sightings(contents),
-            &Corrections::default(),
-            policy,
-        )
+    fn links_of(contents: Vec<SightingContent>, calls: &Calls) -> Links {
+        Links::of(calls, &kept_sightings(contents), &Corrections::default())
     }
 
     // ---- KeptSighting -----------------------------------------------------
@@ -1657,10 +1537,9 @@ mod tests {
             KeptSightings::new(all).expect("different contents")
         };
         let calls = ledger(&[("s1", RunRef::Main)]);
-        let policy = EvidencePolicy::WithEstimates;
         let none = Corrections::default();
-        let forward = Links::of(&calls, &given(vec![a.clone(), b.clone()]), &none, policy);
-        let backward = Links::of(&calls, &given(vec![b, a]), &none, policy);
+        let forward = Links::of(&calls, &given(vec![a.clone(), b.clone()]), &none);
+        let backward = Links::of(&calls, &given(vec![b, a]), &none);
 
         assert_eq!(forward.commits(), backward.commits());
         assert_ne!(forward.shorts(), backward.shorts());
@@ -1675,23 +1554,6 @@ mod tests {
         assert_eq!(forward.shorts().len(), 2);
     }
 
-    // ---- EvidencePolicy ---------------------------------------------------
-
-    #[test]
-    fn a_policy_counts_a_record_always_and_an_estimate_only_when_estimates_count() {
-        use Admission::{Admitted, Excluded};
-        let cases = [
-            (EvidencePolicy::RecordsOnly, Strength::Record, Admitted),
-            (EvidencePolicy::RecordsOnly, Strength::Estimate, Excluded),
-            (EvidencePolicy::WithEstimates, Strength::Record, Admitted),
-            (EvidencePolicy::WithEstimates, Strength::Estimate, Admitted),
-        ];
-        assert_eq!(cases.len(), 4);
-        for (policy, strength, expected) in cases {
-            assert_eq!(policy.admit(strength), expected, "{policy:?}, {strength:?}");
-        }
-    }
-
     // ---- Links::of --------------------------------------------------------
 
     /// What the rule said of one commit, without what it rests on.
@@ -1702,8 +1564,6 @@ mod tests {
         Ambiguous,
         LinkedLedger,
         LinkedNoCalls,
-        NotCountedLedger,
-        NotCountedNoCalls,
     }
 
     fn verdict(judgement: &Judgement) -> Verdict {
@@ -1715,10 +1575,6 @@ mod tests {
             Judgement::Unlinked(UnlinkedReason::SpansOverlap { .. }) => Verdict::Overlap,
             Judgement::Unlinked(UnlinkedReason::SeveralRuns { .. }) => Verdict::SeveralRuns,
             Judgement::Unlinked(UnlinkedReason::RunAmbiguous { .. }) => Verdict::Ambiguous,
-            Judgement::Unlinked(UnlinkedReason::EstimateNotCounted { run, .. }) => match run {
-                LinkedRun::Ledger(_) => Verdict::NotCountedLedger,
-                LinkedRun::NoCalls(_) => Verdict::NotCountedNoCalls,
-            },
         }
     }
 
@@ -1749,54 +1605,23 @@ mod tests {
             let entry = vec![made(Some(2), 3)];
             identified(&s2, "t2", succeeded(&[]), adding(entry))
         };
-        use EvidencePolicy::{RecordsOnly, WithEstimates};
         use Verdict::*;
         let rows = vec![
-            (
-                vec![record(&s1, "t1"), held_by_another()],
-                &one,
-                RecordsOnly,
-                Overlap,
-            ),
+            (vec![record(&s1, "t1"), held_by_another()], &one, Overlap),
             (
                 vec![estimate(&s1, "t1"), estimate(&s2, "t2")],
                 &one,
-                RecordsOnly,
                 SeveralRuns,
             ),
-            (
-                vec![record(&agent1, "t1")],
-                &several,
-                RecordsOnly,
-                Ambiguous,
-            ),
-            (vec![record(&s1, "t1")], &one, RecordsOnly, LinkedLedger),
-            (vec![record(&s1, "t1")], &one, WithEstimates, LinkedLedger),
-            (
-                vec![estimate(&s1, "t1")],
-                &one,
-                RecordsOnly,
-                NotCountedLedger,
-            ),
-            (vec![estimate(&s1, "t1")], &one, WithEstimates, LinkedLedger),
-            (vec![record(&s1, "t1")], &none, RecordsOnly, LinkedNoCalls),
-            (vec![record(&s1, "t1")], &none, WithEstimates, LinkedNoCalls),
-            (
-                vec![estimate(&s1, "t1")],
-                &none,
-                RecordsOnly,
-                NotCountedNoCalls,
-            ),
-            (
-                vec![estimate(&s1, "t1")],
-                &none,
-                WithEstimates,
-                LinkedNoCalls,
-            ),
+            (vec![record(&agent1, "t1")], &several, Ambiguous),
+            (vec![record(&s1, "t1")], &one, LinkedLedger),
+            (vec![estimate(&s1, "t1")], &one, LinkedLedger),
+            (vec![record(&s1, "t1")], &none, LinkedNoCalls),
+            (vec![estimate(&s1, "t1")], &none, LinkedNoCalls),
         ];
-        assert_eq!(rows.len(), 11);
-        for (index, (contents, calls, policy, expected)) in rows.into_iter().enumerate() {
-            let links = links_of(contents, calls, policy);
+        assert_eq!(rows.len(), 7);
+        for (index, (contents, calls, expected)) in rows.into_iter().enumerate() {
+            let links = links_of(contents, calls);
             assert_eq!(links.commits().len(), 1, "row {}", index + 1);
             let got = verdict(judged(&links, 3));
             assert_eq!(got, expected, "row {}", index + 1);
@@ -1808,7 +1633,7 @@ mod tests {
         let s1 = seen("s1");
         let calls = ledger(&[("s1", RunRef::Main)]);
         let sightings = vec![estimate(&s1, "t2"), record(&s1, "t1")];
-        let links = links_of(sightings, &calls, EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &calls);
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked: {:?}", judged(&links, 3));
         };
@@ -1823,7 +1648,7 @@ mod tests {
         let calls = ledger(&[("s1", RunRef::Main)]);
         // The estimate comes first in the order of the sightings.
         let sightings = vec![estimate(&s1, "t1"), record(&s1, "t2")];
-        let links = links_of(sightings, &calls, EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &calls);
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked: {:?}", judged(&links, 3));
         };
@@ -1843,17 +1668,16 @@ mod tests {
         let calls = ledger(&[("s1", RunRef::Main)]);
         let added = || identified(&s1, "t1", succeeded(&[]), adding(vec![made(Some(2), 3)]));
         let named = |id: &str| identified(&s1, id, succeeded(&[3]), CallSpan::NoMark);
-        let policy = EvidencePolicy::WithEstimates;
 
         // "t1" comes first: its evidence, held and not named, is chosen.
-        let links = links_of(vec![named("t2"), added()], &calls, policy);
+        let links = links_of(vec![named("t2"), added()], &calls);
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked");
         };
         assert!(matches!(link.evidence(), Evidence::AddedOnly(_)));
 
         // "t0" comes first: the evidence that only names the commit is chosen.
-        let links = links_of(vec![named("t0"), added()], &calls, policy);
+        let links = links_of(vec![named("t0"), added()], &calls);
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked");
         };
@@ -1866,7 +1690,7 @@ mod tests {
         let calls = ledger(&[("s1", RunRef::Main)]);
         let first = record(&s1, "t1");
         let second = identified(&s1, "t2", succeeded(&[]), adding(vec![made(Some(2), 3)]));
-        let links = links_of(vec![first, second], &calls, EvidencePolicy::WithEstimates);
+        let links = links_of(vec![first, second], &calls);
         let Judgement::Unlinked(UnlinkedReason::SpansOverlap {
             entries: shared, ..
         }) = judged(&links, 3)
@@ -1881,11 +1705,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_only_names_a_commit_stops_the_record_of_another_run_under_records_only() {
+    fn a_run_that_only_names_a_commit_stops_the_record_of_another_run() {
         let (s1, s2) = (seen("s1"), seen("s2"));
         let calls = ledger(&[("s1", RunRef::Main), ("s2", RunRef::Main)]);
         let sightings = vec![record(&s1, "t1"), estimate(&s2, "t2")];
-        let links = links_of(sightings, &calls, EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &calls);
         assert_eq!(verdict(judged(&links, 3)), Verdict::SeveralRuns);
         let Judgement::Unlinked(UnlinkedReason::SeveralRuns { first, rest }) = judged(&links, 3)
         else {
@@ -1907,12 +1731,7 @@ mod tests {
         );
         let kept_one = KeptSighting::new(first, vec![later]).expect("one identity");
         let sightings = KeptSightings::new(vec![kept_one]).expect("each identity once");
-        let links = Links::of(
-            &calls,
-            &sightings,
-            &Corrections::default(),
-            EvidencePolicy::WithEstimates,
-        );
+        let links = Links::of(&calls, &sightings, &Corrections::default());
         let Judgement::Linked(link) = judged(&links, 3) else {
             panic!("not linked");
         };
@@ -1920,30 +1739,6 @@ mod tests {
         let name = SightingName::Identified(CallKey::new(session("s1"), tool("t1")));
         assert_eq!(link.drawn().as_slice()[0].differing(), &received);
         assert_eq!(link.drawn().as_slice()[0].from(), &name);
-    }
-
-    #[test]
-    fn only_a_run_of_the_ledger_that_has_a_link_is_a_linked_run() {
-        let (s1, s2, s3) = (seen("s1"), seen("s2"), seen("s3"));
-        let calls = ledger(&[("s1", RunRef::Main), ("s3", RunRef::Main)]);
-        let made_by = |byte: u8, run: &SeenRun, id: &str| {
-            let entry = vec![made(Some(2), byte)];
-            identified(run, id, succeeded(&[byte]), adding(entry))
-        };
-        // Commit 3 is linked to a run of the ledger; commit 4 to a run the
-        // ledger has no calls of; commit 5 is claimed by two runs.
-        let sightings = vec![
-            made_by(3, &s1, "t1"),
-            made_by(4, &s2, "t2"),
-            made_by(5, &s1, "t3"),
-            identified(&s3, "t4", succeeded(&[5]), CallSpan::NoMark),
-        ];
-        let links = links_of(sightings, &calls, EvidencePolicy::WithEstimates);
-        let expected = Run::new(session("s1"), RunRef::Main);
-        assert_eq!(links.linked_runs(), BTreeSet::from([&expected]));
-        assert_eq!(verdict(judged(&links, 3)), Verdict::LinkedLedger);
-        assert_eq!(verdict(judged(&links, 4)), Verdict::LinkedNoCalls);
-        assert_eq!(verdict(judged(&links, 5)), Verdict::SeveralRuns);
     }
 
     #[test]
@@ -1961,10 +1756,10 @@ mod tests {
             made_by(4, &s1, "t2"),
             made_by(5, &s3, "t3"),
             estimate_of(6, &s1, "t4"),
+            estimate_of(6, &s2, "t5"),
         ];
-        let links = links_of(sightings, &calls, EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &calls);
         assert_eq!(links.linked_without_calls(), 2);
-        assert_eq!(links.linked_runs().len(), 1);
         assert_eq!(links.within(&session("s2")).linked_without_calls(), 1);
         assert_eq!(links.within(&session("s1")).linked_without_calls(), 0);
     }
@@ -1984,11 +1779,7 @@ mod tests {
         };
 
         // One run: two of its calls hold the one entry.
-        let links = links_of(
-            vec![record(&s1, "t1"), held(&s1, "t2")],
-            &calls,
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&s1, "t1"), held(&s1, "t2")], &calls);
         let Judgement::Unlinked(UnlinkedReason::SpansOverlap { claims, .. }) = judged(&links, 3)
         else {
             panic!("not an overlap: {:?}", judged(&links, 3));
@@ -2003,7 +1794,6 @@ mod tests {
         let links = links_of(
             vec![held(&s2, "t3"), record(&s1, "t1"), held(&s2, "t4")],
             &calls,
-            EvidencePolicy::RecordsOnly,
         );
         let Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims }) =
             judged(&links, 3)
@@ -2032,11 +1822,7 @@ mod tests {
         let (s1, s2) = (seen("s1"), seen("s2"));
         let held = |id: &str| identified(&s2, id, succeeded(&[]), adding(vec![made(Some(2), 3)]));
         let calls = ledger(&[("s1", RunRef::Main), ("s2", RunRef::Main)]);
-        let links = links_of(
-            vec![estimate(&s1, "t1"), held("t2"), held("t3")],
-            &calls,
-            EvidencePolicy::WithEstimates,
-        );
+        let links = links_of(vec![estimate(&s1, "t1"), held("t2"), held("t3")], &calls);
         let Judgement::Unlinked(UnlinkedReason::SpansOverlap { entries, claims }) =
             judged(&links, 3)
         else {
@@ -2090,7 +1876,7 @@ mod tests {
     fn the_range_of_a_session_keeps_the_commits_a_sighting_of_it_claims_with_the_judgement_of_the_whole()
      {
         let (calls, contents) = two_sessions_of_sightings();
-        let whole = links_of(contents, &calls, EvidencePolicy::RecordsOnly);
+        let whole = links_of(contents, &calls);
         assert_eq!(whole.commits().len(), 2);
         assert_eq!(verdict(judged(&whole, 3)), Verdict::Overlap);
 
@@ -2108,13 +1894,12 @@ mod tests {
                 assert_eq!(judgement, &whole.commits()[commit]);
             }
         }
-        assert_eq!(in_s1.policy(), whole.policy());
     }
 
     #[test]
     fn the_range_of_a_session_keeps_the_short_hashes_and_the_readings_of_its_sightings() {
         let (calls, contents) = two_sessions_of_sightings();
-        let whole = links_of(contents.clone(), &calls, EvidencePolicy::RecordsOnly);
+        let whole = links_of(contents.clone(), &calls);
         assert_eq!(whole.shorts().len(), 3);
         let counts =
             |readings: &Readings| (readings.no_call_id(), readings.no_mark(), readings.read());
@@ -2161,7 +1946,7 @@ mod tests {
             unidentified(&s2, succeeded(&[3])),
             identified(&s1, "t3", succeeded(&[]), CallSpan::MarkElsewhere),
         ];
-        let links = links_of(contents, &two_runs(), EvidencePolicy::RecordsOnly);
+        let links = links_of(contents, &two_runs());
         let parts = [links.within(&session("s1")), links.within(&session("s2"))];
         let sum = |count: fn(&Readings) -> u64| -> u64 {
             parts.iter().map(|part| count(part.readings())).sum()
@@ -2190,7 +1975,7 @@ mod tests {
     #[test]
     fn a_range_kept_to_the_same_session_again_is_the_same_range() {
         let (calls, contents) = two_sessions_of_sightings();
-        let whole = links_of(contents, &calls, EvidencePolicy::WithEstimates);
+        let whole = links_of(contents, &calls);
         for id in ["s1", "s2", "s9"] {
             let once = whole.within(&session(id));
             assert_eq!(once.within(&session(id)), once, "{id}");
@@ -2227,20 +2012,12 @@ mod tests {
     fn a_fast_forward_into_another_worktree_leaves_the_commit_with_the_run_that_made_it() {
         let (x, m) = (seen("s1"), seen("s2"));
         let fast_forward = in_other_worktree(&m, "t2", &[], vec![checked_out(Some(2), 3)]);
-        let links = links_of(
-            vec![record(&x, "t1"), fast_forward],
-            &two_runs(),
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), fast_forward], &two_runs());
         assert_eq!(linked_to(&links, 3, "s1"), Strength::Record);
 
         // Were the entry read as a commit made, two runs would claim it.
         let as_made = in_other_worktree(&m, "t2", &[], vec![made(Some(2), 3)]);
-        let links = links_of(
-            vec![record(&x, "t1"), as_made],
-            &two_runs(),
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), as_made], &two_runs());
         assert_eq!(verdict(judged(&links, 3)), Verdict::SeveralRuns);
     }
 
@@ -2255,11 +2032,7 @@ mod tests {
         let read = Tail::Entries(vec![made(Some(2), 3), checked_out(Some(3), 3)]);
         let spans = spans_from(vec![(1, at_four)], vec![], vec![(1, read)]);
         let checkout = identified(&m, "t2", succeeded(&[]), CallSpan::Journals(spans));
-        let links = links_of(
-            vec![record(&x, "t1"), checkout],
-            &two_runs(),
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), checkout], &two_runs());
         assert_eq!(linked_to(&links, 3, "s1"), Strength::Record);
     }
 
@@ -2280,7 +2053,6 @@ mod tests {
         let links = links_of(
             vec![record(&x, "t1"), quiet_commit, reset_call],
             &two_runs(),
-            EvidencePolicy::WithEstimates,
         );
         // The reset moved HEAD to commit 3 and made none, so run M claims
         // nothing and commit 3 stays with run X, on the one claim of "t1".
@@ -2303,20 +2075,12 @@ mod tests {
 
         // Read, the journal holds the entry in the span of the other call too.
         let read = overlapping(gained(vec![made(Some(2), 3)]));
-        let links = links_of(
-            vec![record(&x, "t1"), read],
-            &calls,
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), read], &calls);
         assert_eq!(verdict(judged(&links, 3)), Verdict::Overlap);
 
         // Found unreadable after the call, the journal gives that call no span.
         let unread = overlapping(Tail::Unreadable);
-        let links = links_of(
-            vec![record(&x, "t1"), unread],
-            &calls,
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), unread], &calls);
         assert_eq!(linked_to(&links, 3, "s1"), Strength::Record);
     }
 
@@ -2329,11 +2093,7 @@ mod tests {
             succeeded(&[]),
             CallSpan::Journals(spans(vec![(1, Tail::WorktreeGone)])),
         );
-        let links = links_of(
-            vec![record(&x, "t1"), removed],
-            &two_runs(),
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(vec![record(&x, "t1"), removed], &two_runs());
         assert_eq!(linked_to(&links, 3, "s1"), Strength::Record);
         let gone = Unread::Kept(NotRead::WorktreeGone);
         assert_eq!(links.readings().unread().get(&gone), Some(&1));
@@ -2345,13 +2105,10 @@ mod tests {
         let calls = ledger(&[("s1", RunRef::Main)]);
         let span = CallSpan::Journals(spans(vec![(1, Tail::Off)]));
         let named = identified(&x, "t1", succeeded(&[3]), span);
-        let links = links_of(vec![named.clone()], &calls, EvidencePolicy::WithEstimates);
+        let links = links_of(vec![named], &calls);
         assert_eq!(linked_to(&links, 3, "s1"), Strength::Estimate);
         let off = Unread::Kept(NotRead::OffNow);
         assert_eq!(links.readings().unread().get(&off), Some(&1));
-
-        let links = links_of(vec![named], &calls, EvidencePolicy::RecordsOnly);
-        assert_eq!(verdict(judged(&links, 3)), Verdict::NotCountedLedger);
     }
 
     // ---- Links::shorts ------------------------------------------------------
@@ -2393,7 +2150,7 @@ mod tests {
         let calls = ledger(&[]);
         for (printed, expected) in cases {
             let content = unidentified(&seen("s1"), CallEnd::Succeeded(vec![printed]));
-            let links = links_of(vec![content], &calls, EvidencePolicy::RecordsOnly);
+            let links = links_of(vec![content], &calls);
             assert!(links.commits().is_empty());
             let claims: Vec<&ShortClaim> = links.shorts().iter().map(|(_, claim)| claim).collect();
             assert_eq!(claims, vec![&expected]);
@@ -2410,7 +2167,7 @@ mod tests {
             unidentified(&s1, end([31, 32])),
             identified(&s1, "t1", end([11, 12]), CallSpan::NoMark),
         ];
-        let links = links_of(sightings, &ledger(&[]), EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &ledger(&[]));
         let order: Vec<String> = links
             .shorts()
             .iter()
@@ -2435,7 +2192,7 @@ mod tests {
             identified(&s1, "t1", end(), CallSpan::NoMark),
             identified(&s2, "t2", end(), CallSpan::NoMark),
         ];
-        let links = links_of(sightings, &ledger(&[]), EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &ledger(&[]));
         assert_eq!(links.shorts().len(), 2);
         assert_ne!(links.shorts()[0].0, links.shorts()[1].0);
         assert_eq!(links.shorts()[0].1, links.shorts()[1].1);
@@ -2603,7 +2360,7 @@ mod tests {
         let calls = ledger(&[]);
         for (printed, reason) in cases {
             let content = unidentified(&seen("s1"), CallEnd::Succeeded(vec![printed]));
-            let links = links_of(vec![content], &calls, EvidencePolicy::RecordsOnly);
+            let links = links_of(vec![content], &calls);
             let counts = ShortCounts::of(&links);
             assert_eq!(
                 counts.by_reason(),
@@ -2621,7 +2378,7 @@ mod tests {
             identified(&s1, "t1", end(), CallSpan::NoMark),
             identified(&s2, "t2", end(), CallSpan::NoMark),
         ];
-        let links = links_of(sightings, &ledger(&[]), EvidencePolicy::RecordsOnly);
+        let links = links_of(sightings, &ledger(&[]));
         let counts = ShortCounts::of(&links);
         assert_eq!(
             counts.by_reason(),
@@ -2633,11 +2390,7 @@ mod tests {
     fn no_short_hash_gives_no_count() {
         let s1 = seen("s1");
         let sightings = vec![record(&s1, "t1")];
-        let links = links_of(
-            sightings,
-            &ledger(&[("s1", RunRef::Main)]),
-            EvidencePolicy::RecordsOnly,
-        );
+        let links = links_of(sightings, &ledger(&[("s1", RunRef::Main)]));
         assert!(ShortCounts::of(&links).by_reason().is_empty());
     }
 
@@ -2683,51 +2436,31 @@ mod tests {
             estimate_of(5, &s2, "t3"),
         ]);
         let index = ClaimIndex::of(&sightings);
-        let links = Links::of(
-            &two_runs(),
-            &sightings,
-            &Corrections::default(),
-            EvidencePolicy::WithEstimates,
-        );
+        let links = Links::of(&two_runs(), &sightings, &Corrections::default());
         let claimed: Vec<&CommitHash> = index.claimants().map(|(commit, _)| commit).collect();
         let judged: Vec<&CommitHash> = links.commits().keys().collect();
         assert_eq!(claimed, judged);
     }
 
-    // ---- bind ---------------------------------------------------------------------
+    // ---- resolve ------------------------------------------------------------------
 
     #[test]
-    fn a_hook_run_is_resolved_and_then_counted_by_the_policy() {
+    fn a_hook_run_is_resolved_to_the_run_of_the_ledger_it_is() {
         let one = ledger_runs(&ledger(&[("s1", RunRef::Main)]));
         let several = ledger_runs(&ledger(&[
             ("s1", agent_run("a1", None)),
             ("s1", agent_run("a1", Some("p"))),
         ]));
-        let main = seen("s1");
-        let main_run = Run::new(session("s1"), RunRef::Main);
         let agent = seen_agent("s1", "a1");
-        use EvidencePolicy::{RecordsOnly, WithEstimates};
-        use Strength::{Estimate, Record};
+        let main_run = Run::new(session("s1"), RunRef::Main);
         assert_eq!(
-            bind(&main, Record, &one, RecordsOnly),
-            Bound::Counted(LinkedRun::Ledger(main_run.clone()))
+            resolve(&seen("s1"), &one),
+            Resolved::Run(LinkedRun::Ledger(main_run))
         );
         assert_eq!(
-            bind(&main, Estimate, &one, RecordsOnly),
-            Bound::NotCounted(LinkedRun::Ledger(main_run.clone()))
+            resolve(&seen("s9"), &one),
+            Resolved::Run(LinkedRun::NoCalls(seen("s9")))
         );
-        assert_eq!(
-            bind(&main, Estimate, &one, WithEstimates),
-            Bound::Counted(LinkedRun::Ledger(main_run))
-        );
-        assert_eq!(
-            bind(&seen("s9"), Record, &one, RecordsOnly),
-            Bound::Counted(LinkedRun::NoCalls(seen("s9")))
-        );
-        assert!(matches!(
-            bind(&agent, Record, &several, RecordsOnly),
-            Bound::Ambiguous { .. }
-        ));
         assert!(matches!(
             resolve(&agent, &several),
             Resolved::Ambiguous { .. }

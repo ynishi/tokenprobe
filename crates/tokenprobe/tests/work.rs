@@ -1,6 +1,6 @@
-//! `work` and `report --by work`, run as the program: a piece of work is named
+//! `work`, run as the program: a piece of work is named
 //! with a mark, the hook stamps each prompt with the work open when it is
-//! submitted, and the calls of the prompt are bundled into that work (REQ-40;
+//! submitted, and the calls of the prompt are placed in that work (REQ-40;
 //! ADR-106).
 //!
 //! The ledgers are made from the fixture `two_prompts`: seven calls of one
@@ -18,9 +18,8 @@
 //! another run.
 //!
 //! The lines of a call of `export --format json` and of `classes --sorted` say
-//! the part of `report --by work` each call is summed in and the path it was
-//! placed through, and the lines of each part add up to that part (ADR-101,
-//! ADR-106, ADR-108, ADR-109).
+//! where each call stands on the axis of work and the path it was placed
+//! through, in the same bytes (ADR-101, ADR-106, ADR-108, ADR-109).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -160,12 +159,6 @@ impl Case {
         assert_eq!(run.code, Some(0));
         assert_eq!(run.stdout, "");
         assert_eq!(run.stderr, "");
-    }
-
-    /// How many calls of the main run carry the prompt id `prompt`: the calls
-    /// placed by it as their own (ADR-109).
-    fn main_calls_of_prompt(&self, prompt: &str) -> u64 {
-        u64::try_from(self.export(&[]).of_main_prompt(prompt).len()).expect("a count")
     }
 
     /// Runs `tokenprobe --ledger <the ledger> <arguments>` in the directory of
@@ -327,29 +320,20 @@ impl Case {
         }
     }
 
-    /// `report --by work --json`.
-    fn by_work(&self) -> Value {
-        self.json(&["report", "--by", "work"])
-    }
-
-    /// How many calls `report --by prompt` puts in the prompt `prompt`.
-    fn calls_of_prompt(&self, prompt: &str) -> u64 {
-        let report = self.json(&["report", "--by", "prompt"]);
-        report["prompts"]["groups"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .find(|group| group["prompt"] == prompt)
-            .unwrap_or_else(|| panic!("no group of the prompt {prompt}"))["calls"]
-            .as_u64()
-            .expect("a count")
-    }
-
     /// `export --format json` with `further` options, which succeeds.
     fn export(&self, further: &[&str]) -> Lines {
         let mut arguments = vec!["export", "--format", "json"];
         arguments.extend_from_slice(further);
         self.lines(&arguments)
+    }
+
+    /// The line of the work `id` of `work export`.
+    fn work_line(&self, id: &str) -> Value {
+        self.lines(&["work", "export"])
+            .calls
+            .into_iter()
+            .find(|line| line["kind"] == "work" && line["work"] == id)
+            .unwrap_or_else(|| panic!("no line of the work {id}"))
     }
 
     /// `classes --template conventional --sorted`, which succeeds.
@@ -406,6 +390,16 @@ impl Lines {
             .into_iter()
             .filter(|line| line["run"]["kind"] == "main")
             .collect()
+    }
+
+    /// Checks that the prompt `prompt` has calls of the main run and that the
+    /// `work` of each is `work`.
+    fn assert_main_prompt_in(&self, prompt: &str, work: &Value) {
+        let lines = self.of_main_prompt(prompt);
+        assert!(!lines.is_empty(), "{prompt}");
+        for line in lines {
+            assert_eq!(line["work"], *work, "{line}");
+        }
     }
 
     /// The line of the call `request`.
@@ -515,7 +509,7 @@ fn assert_placed(line: &Value, run_reason: bool) {
             assert!(placed_as_a_call_of_the_main_run(line), "{line}");
             assert_eq!(placed["prompt"], Value::Null, "{line}");
         }
-        other => panic!("{other:?} is not a part of report --by work: {line}"),
+        other => panic!("{other:?} is not a place on the axis of work: {line}"),
     }
     // A call of the main run is placed by its own prompt id, through no run.
     if line["run"]["kind"] == "main" {
@@ -557,45 +551,6 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
-}
-
-/// The kinds of token a line and a block of a report both write.
-const TOKEN_KINDS: [&str; 5] = ["input", "output", "cache_read", "cache_write", "total"];
-
-/// The figures of some calls that the lines and `report --by work` are
-/// compared on: how many calls, each kind of token, and the reported cost in
-/// billionths.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Figures {
-    calls: u64,
-    tokens: [u64; 5],
-    reported: u64,
-}
-
-impl Figures {
-    /// Adds the call of `line`: a value that is absent adds nothing, as the
-    /// report leaves it out of its sum.
-    fn add(&mut self, line: &Value) {
-        self.calls += 1;
-        for (at, kind) in TOKEN_KINDS.iter().enumerate() {
-            self.tokens[at] += line["tokens"]["value"][kind].as_u64().unwrap_or(0);
-        }
-        self.reported += nanos(line["reported_cost"]["value"]["amount"].as_str());
-    }
-
-    /// The figures of a block of `report --by work`: a group, `outside` or
-    /// `no_prompt`.
-    fn of_block(block: &Value) -> Self {
-        let mut tokens = [0; 5];
-        for (at, kind) in TOKEN_KINDS.iter().enumerate() {
-            tokens[at] = block["tokens"]["value"][kind].as_u64().unwrap_or(0);
-        }
-        Self {
-            calls: block["calls"].as_u64().expect("a count"),
-            tokens,
-            reported: nanos(block["reported_cost"]["value"]["amount"].as_str()),
-        }
-    }
 }
 
 /// The names of the members of an object, in the order of the names: a
@@ -646,36 +601,36 @@ fn written_member_names(written: &str) -> Vec<String> {
         .0
 }
 
-/// Checks that each reason `reasons` (an object of counts, as a report writes
-/// it) names is counted as often among the lines (`counted`), and that the
-/// lines name no other reason.
-fn assert_reasons(mut counted: BTreeMap<String, u64>, reasons: &Value) {
-    for (reason, count) in reasons.as_object().expect("the reasons") {
-        assert_eq!(
-            counted.remove(reason).unwrap_or(0),
-            count.as_u64().expect("a count"),
-            "{reason}"
-        );
-    }
-    assert!(
-        counted.is_empty(),
-        "reasons the report has not: {counted:?}"
-    );
-}
+/// The words of the reasons a route of a subagent's run reached no prompt
+/// (ADR-109).
+const RUN_REASONS: [&str; 18] = [
+    "run_start_not_seen",
+    "run_start_not_carried",
+    "run_start_disputed",
+    "run_start_loops",
+    "tool_call_not_seen",
+    "tie_disputed",
+    "tool_use_disputed",
+    "tool_call_run_disagrees",
+    "tool_call_prompt_not_carried",
+    "tool_call_prompt_unreadable",
+    "tool_call_prompts_disagree",
+    "instruction_not_seen",
+    "instruction_disputed",
+    "instruction_prompt_not_carried",
+    "instruction_not_confirmed",
+    "instruction_from_run",
+    "instruction_not_reached",
+    "instruction_opening_not_unique",
+];
 
-/// Checks that the lines of `export --format json` say, for each call, the part
-/// of `report --by work` it is summed in: the lines of each part add up to that
-/// part in each figure compared and by reason, the reasons of a prompt in no
-/// work (`reasons`) and of a run's path that reached no prompt (`run_reasons`,
-/// with the runs of each in `runs`) add up to the calls outside, the work of a
-/// line is its part and its id or reason only, every line says the path it was
-/// placed through, and `classes --sorted` writes the same bytes of `work` and
-/// `placed` for the same call. The export stops at nothing, and its standard
-/// error holds no notice but the one of the files a place is decided from, when
-/// any could not be read. Gives the lines of the export.
-fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
-    let report = case.by_work();
-    let by_prompt = case.json(&["report", "--by", "prompt"]);
+/// The lines of `export --format json`, each checked: its `work` has the
+/// members of its part and no other, its `placed` says the route it was placed
+/// through, and `classes --sorted` writes the same bytes of `work` and `placed`
+/// for the same call. The export stops at nothing, and its standard error holds
+/// no notice but the one of the files a place is decided from, when any could
+/// not be read.
+fn checked_export(case: &Case) -> Lines {
     let export = case.export(&[]);
     match export.end["place_damaged_files"]["count"]
         .as_u64()
@@ -692,185 +647,16 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
             assert!(export.stderr.starts_with(&notice), "{}", export.stderr);
         }
     }
-    assert_eq!(export.end["calls"], report["calls"]);
-    let run_words = report["work"]["outside"]["run_reasons"]
-        .as_object()
-        .expect("the reasons of a run's path");
-    // Every reason of a run's path is written, 0 included (ADR-109).
-    assert_eq!(run_words.len(), 18, "{report}");
-    assert_eq!(
-        member_names(&report["work"]["outside"]["runs"]),
-        member_names(&report["work"]["outside"]["run_reasons"])
-    );
-
-    // A group's calls are compared tie by tie, and the parts of its record by
-    // what put them there: the two ties are never one figure (ADR-110).
-    let mut groups: BTreeMap<(String, String), Figures> = BTreeMap::new();
-    let mut record_by: BTreeMap<(String, String), Figures> = BTreeMap::new();
-    let mut outside = Figures::default();
-    let mut no_prompt = Figures::default();
-    let mut outside_reasons: BTreeMap<String, u64> = BTreeMap::new();
-    let mut run_reasons: BTreeMap<String, u64> = BTreeMap::new();
-    let mut runs: BTreeMap<String, std::collections::BTreeSet<(String, String)>> = BTreeMap::new();
-    let mut placed_none: BTreeMap<String, u64> = BTreeMap::new();
-    let mut placement_broken: BTreeMap<String, u64> = BTreeMap::new();
-    let mut no_prompt_reasons: BTreeMap<String, u64> = BTreeMap::new();
+    assert_eq!(export.end["calls"], export.calls.len());
     for line in &export.calls {
-        let work = &line["work"];
-        let reason = || work["reason"].as_str().expect("a reason").to_owned();
+        assert_work(line);
         let base = base_work(line);
         let run_reason = base["part"] == "outside"
             && base["reason"]
                 .as_str()
-                .is_some_and(|word| run_words.contains_key(word));
-        match work["part"].as_str() {
-            Some("groups") => {
-                let id = work["work"].as_str().expect("a work id").to_owned();
-                let tie = work["tie"].as_str().expect("a tie").to_owned();
-                let by = match work["by"].as_str() {
-                    Some(by @ ("stamp" | "tool_mark")) => {
-                        assert_eq!(member_names(work), ["by", "part", "tie", "work"], "{line}");
-                        assert_eq!(tie, "record", "{line}");
-                        assert!(line["placed"]["late"].is_null(), "{line}");
-                        // A call is put in work by a tool's mark only when a
-                        // mark of a tool reaches the prompt of its route.
-                        if by == "tool_mark" {
-                            assert_ne!(line["placed"]["marks"], json!([]), "{line}");
-                        }
-                        by.to_owned()
-                    }
-                    Some("placement") => {
-                        assert_eq!(
-                            member_names(work),
-                            ["basis", "by", "part", "tie", "work"],
-                            "{line}"
-                        );
-                        let basis = work["basis"].as_str().expect("a basis").to_owned();
-                        // Only a placement of basis estimate is summed in
-                        // the estimate.
-                        assert_eq!(tie == "estimate", basis == "estimate", "{line}");
-                        assert!(line["placed"]["late"]["writer"].is_string(), "{line}");
-                        basis
-                    }
-                    other => panic!("{other:?} is not what puts a call in work: {line}"),
-                };
-                if tie == "record" {
-                    record_by.entry((id.clone(), by)).or_default().add(line);
-                }
-                groups.entry((id, tie)).or_default().add(line);
-            }
-            Some("outside") if reason() == "placed_none" => {
-                assert_eq!(member_names(work), ["basis", "part", "reason"], "{line}");
-                outside.add(line);
-                let basis = work["basis"].as_str().expect("a basis").to_owned();
-                *placed_none.entry(basis).or_insert(0) += 1;
-            }
-            Some("outside") if reason() == "placement_broken" => {
-                assert_eq!(member_names(work), ["part", "reason", "subject"], "{line}");
-                assert!(line["placed"]["late"]["broken"].is_string(), "{line}");
-                outside.add(line);
-                let subject = work["subject"].as_str().expect("a subject").to_owned();
-                *placement_broken.entry(subject).or_insert(0) += 1;
-            }
-            Some("outside") => {
-                assert_eq!(member_names(work), ["part", "reason"], "{line}");
-                assert!(line["placed"]["late"].is_null(), "{line}");
-                outside.add(line);
-                let word = reason();
-                if run_words.contains_key(&word) {
-                    // Only a call of a subagent's run has a route that can stop.
-                    assert_eq!(line["run"]["kind"], "agent", "{line}");
-                    let run = (
-                        line["session"].as_str().expect("a session").to_owned(),
-                        line["run"]["id"].as_str().expect("an agent id").to_owned(),
-                    );
-                    runs.entry(word.clone()).or_default().insert(run);
-                    *run_reasons.entry(word).or_insert(0) += 1;
-                } else {
-                    *outside_reasons.entry(word).or_insert(0) += 1;
-                }
-            }
-            Some("no_prompt") => {
-                assert_eq!(member_names(work), ["part", "reason"], "{line}");
-                // A call with no prompt id has no prompt: never 0, never another
-                // piece of work. Only a call placed as a call of the main run is
-                // here: one of the main run, or a response of the main run
-                // copied into a subagent's file.
-                assert_eq!(line["prompt"]["value"], Value::Null, "{line}");
-                assert!(placed_as_a_call_of_the_main_run(line), "{line}");
-                no_prompt.add(line);
-                *no_prompt_reasons.entry(reason()).or_insert(0) += 1;
-            }
-            other => panic!("{other:?} is not a part of report --by work: {line}"),
-        }
+                .is_some_and(|word| RUN_REASONS.contains(&word));
         assert_placed(line, run_reason);
     }
-    let counted = |of: &BTreeMap<String, u64>| of.values().sum::<u64>();
-    // The four parts of the calls outside add up to them (ADR-110).
-    assert_eq!(
-        counted(&outside_reasons)
-            + counted(&run_reasons)
-            + counted(&placed_none)
-            + counted(&placement_broken),
-        report["work"]["outside"]["calls"]
-            .as_u64()
-            .expect("a count")
-    );
-    assert_reasons(
-        placed_none,
-        &report["work"]["outside"]["placed_none"]["calls"],
-    );
-    assert_reasons(
-        placement_broken,
-        &report["work"]["outside"]["placement_broken"]["calls"],
-    );
-    let run_counts: BTreeMap<String, u64> = runs
-        .into_iter()
-        .map(|(word, runs)| (word, u64::try_from(runs.len()).expect("a count")))
-        .collect();
-    assert_reasons(run_reasons, &report["work"]["outside"]["run_reasons"]);
-    assert_reasons(run_counts, &report["work"]["outside"]["runs"]);
-
-    // Each tie of a group, and each part of its record, is the sum of its
-    // lines; a tie or part with no call is written with 0 and has no line.
-    let mut reported: BTreeMap<(String, String), Figures> = BTreeMap::new();
-    let mut reported_by: BTreeMap<(String, String), Figures> = BTreeMap::new();
-    for group in report["work"]["groups"].as_array().expect("a list") {
-        let id = group["work"].as_str().expect("a work id").to_owned();
-        // No figure of a group adds the record and the estimate (REQ-4).
-        assert_eq!(group.get("calls"), None, "{group}");
-        assert_eq!(group.get("tokens"), None, "{group}");
-        let mut by_calls = 0;
-        for (by, block) in group["record"]["by"].as_object().expect("the parts") {
-            let figures = Figures::of_block(block);
-            by_calls += figures.calls;
-            if figures.calls > 0 {
-                reported_by.insert((id.clone(), by.clone()), figures);
-            }
-        }
-        assert_eq!(
-            member_names(&group["record"]["by"]),
-            ["stamp", "stated", "test", "tool_mark"],
-            "{group}"
-        );
-        assert_eq!(Value::from(by_calls), group["record"]["calls"], "{group}");
-        for tie in ["record", "estimate"] {
-            let figures = Figures::of_block(&group[tie]);
-            if figures.calls > 0 {
-                reported.insert((id.clone(), tie.to_owned()), figures);
-            }
-        }
-    }
-    assert_eq!(groups, reported);
-    assert_eq!(record_by, reported_by);
-    assert_eq!(outside, Figures::of_block(&report["work"]["outside"]));
-    assert_eq!(no_prompt, Figures::of_block(&report["work"]["no_prompt"]));
-    assert_reasons(outside_reasons, &report["work"]["outside"]["reasons"]);
-    // The path that carried no prompt id, as `report --by prompt` counts it.
-    assert_reasons(
-        no_prompt_reasons,
-        &by_prompt["prompts"]["outside"]["reasons"],
-    );
 
     // The sorted entries write the same bytes for the same call, and the same
     // notice as the export, or none when the export has none.
@@ -888,34 +674,61 @@ fn assert_the_lines_add_up_to_report_by_work(case: &Case) -> Lines {
     export
 }
 
-/// A decimal amount as the documents write it (`0.019`), in billionths; 0 for a
-/// part that counted no cost, whose amount is null.
-fn nanos(amount: Option<&str>) -> u64 {
-    let Some(text) = amount else {
-        return 0;
-    };
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    assert!(fraction.len() <= 9, "{text}");
-    let padded = format!("{fraction:0<9}");
-    whole.parse::<u64>().expect("digits") * 1_000_000_000 + padded.parse::<u64>().expect("digits")
-}
-
-/// The calls of the three parts of a document of `report --by work`: in the
-/// groups (their record and their estimate), outside every piece of work, and
-/// without a prompt id.
-fn parts(report: &Value) -> (u64, u64, u64) {
-    let count = |value: &Value| value.as_u64().expect("a count");
-    let in_groups = report["work"]["groups"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|group| count(&group["record"]["calls"]) + count(&group["estimate"]["calls"]))
-        .sum();
-    (
-        in_groups,
-        count(&report["work"]["outside"]["calls"]),
-        count(&report["work"]["no_prompt"]["calls"]),
-    )
+/// Checks that the `work` of `line` has the members of its part, and that what
+/// it says agrees with the run and the placement of the line.
+fn assert_work(line: &Value) {
+    let work = &line["work"];
+    let names = member_names(work);
+    let late = &line["placed"]["late"];
+    match (work["part"].as_str(), work["reason"].as_str()) {
+        (Some("groups"), None) => match work["by"].as_str() {
+            Some(by @ ("stamp" | "tool_mark")) => {
+                assert_eq!(names, ["by", "part", "tie", "work"], "{line}");
+                assert_eq!(work["tie"], "record", "{line}");
+                assert!(late.is_null(), "{line}");
+                // A call is put in work by a tool's mark only when a mark of a
+                // tool reaches the prompt of its route.
+                if by == "tool_mark" {
+                    assert_ne!(line["placed"]["marks"], json!([]), "{line}");
+                }
+            }
+            Some("placement") => {
+                assert_eq!(names, ["basis", "by", "part", "tie", "work"], "{line}");
+                // Only a placement of basis estimate gives the tie estimate
+                // (REQ-4).
+                assert_eq!(
+                    work["tie"] == "estimate",
+                    work["basis"] == "estimate",
+                    "{line}"
+                );
+                assert!(late["writer"].is_string(), "{line}");
+            }
+            other => panic!("{other:?} is not what puts a call in work: {line}"),
+        },
+        (Some("outside"), Some("placed_none")) => {
+            assert_eq!(names, ["basis", "part", "reason"], "{line}");
+        }
+        (Some("outside"), Some("placement_broken")) => {
+            assert_eq!(names, ["part", "reason", "subject"], "{line}");
+            assert!(late["broken"].is_string(), "{line}");
+        }
+        (Some("outside"), Some(word)) => {
+            assert_eq!(names, ["part", "reason"], "{line}");
+            assert!(late.is_null(), "{line}");
+            // Only a call of a subagent's run has a route that can stop.
+            if RUN_REASONS.contains(&word) {
+                assert_eq!(line["run"]["kind"], "agent", "{line}");
+            }
+        }
+        (Some("no_prompt"), Some(_)) => {
+            assert_eq!(names, ["part", "reason"], "{line}");
+            // Only a call placed as a call of the main run is here: one of the
+            // main run, or a response of it copied into a subagent's file.
+            assert_eq!(line["prompt"]["value"], Value::Null, "{line}");
+            assert!(placed_as_a_call_of_the_main_run(line), "{line}");
+        }
+        other => panic!("{other:?} is not a place on the axis of work: {line}"),
+    }
 }
 
 #[test]
@@ -946,81 +759,30 @@ fn the_calls_of_a_prompt_are_in_the_work_open_when_it_was_submitted() {
     assert_eq!(stopped["closed"], "issue-12");
     case.submit(SECOND_PROMPT);
 
-    let report = case.by_work();
-    let groups = report["work"]["groups"].as_array().expect("a list");
-    assert_eq!(groups.len(), 1, "{report}");
-    let group = &groups[0];
-    assert_eq!(group["work"], "issue-12");
-    assert_eq!(group["label"], "fix");
-    assert_eq!(group["open"], false);
-    assert_eq!(group["prompts"], 1);
-    assert_eq!(group["sessions"], json!([SESSION]));
-    // The work holds the calls of the main run of the prompt submitted under
-    // it, and no other. The call of the subagent carries that prompt's id too,
-    // but its record does not name the tool call that started its run: it is
-    // not placed by the id it carries (ADR-109).
-    let first = case.main_calls_of_prompt(FIRST_PROMPT);
-    assert_eq!(case.calls_of_prompt(FIRST_PROMPT), first + 1);
-    let second = case.calls_of_prompt(SECOND_PROMPT);
-    assert_eq!(case.main_calls_of_prompt(SECOND_PROMPT), second);
-    assert_eq!(group["record"]["calls"], first);
-    // The prompt submitted after the stop is in no work, and says why; the
-    // call of the subagent is outside too, by where its path stopped.
-    let outside = &report["work"]["outside"];
-    assert_eq!(outside["reasons"]["stamped_none"], second);
-    assert_eq!(outside["prompts"]["stamped_none"], 1);
-    assert_eq!(outside["run_reasons"]["run_start_not_carried"], 1);
-    assert_eq!(outside["runs"]["run_start_not_carried"], 1);
-    assert_eq!(outside["calls"], second + 1);
-    // The calls with no prompt id are apart: their work is not observed.
-    assert_eq!(
-        report["work"]["no_prompt"]["calls"],
-        report["without_prompt"]
-    );
-    // The parts add up to the whole, and the whole is what `report` says.
-    let (in_groups, outside_calls, unknown) = parts(&report);
-    assert_eq!(in_groups + outside_calls + unknown, 7);
-    assert_eq!(report["calls"], 7);
-    // Not the calls alone: every kind of token and the reported cost of the three
-    // parts add up to the totals, which are the fixture's own figures. A group
-    // has no figure of its own: its two ties are (ADR-110).
-    let blocks = [
-        &group["record"],
-        &group["estimate"],
-        outside,
-        &report["work"]["no_prompt"],
-    ];
-    for kind in ["input", "output", "cache_read", "cache_write", "total"] {
-        // A block with no `tokens` member is a wrong shape, never a 0.
-        let of = |block: &Value| {
-            let tokens = block.get("tokens").unwrap_or_else(|| panic!("{block}"));
-            tokens["value"][kind].as_u64().unwrap_or(0)
-        };
-        let sum: u64 = blocks.iter().map(|block| of(block)).sum();
-        assert_eq!(sum, of(&report["totals"]), "{kind}");
-    }
-    assert_eq!(report["totals"]["tokens"]["value"]["total"], 111_396);
-    let cost = |block: &Value| nanos(block["reported_cost"]["value"]["amount"].as_str());
-    let sum: u64 = blocks.iter().map(|block| cost(block)).sum();
-    assert_eq!(sum, cost(&report["totals"]));
-    assert_eq!(sum, 19_000_000, "0.019 usd, as the fixture's report says");
-    let counted = |block: &Value| block["reported_cost"]["counted"].as_u64().unwrap_or(0);
-    let sum: u64 = blocks.iter().map(|block| counted(block)).sum();
-    assert_eq!(sum, counted(&report["totals"]));
-    assert_eq!(report["work"]["findings"]["work_without_calls"], json!([]));
-    assert_eq!(report["work"]["findings"]["open_work"], json!([]));
+    // The calls of the main run of the prompt submitted under the work are in
+    // it. The call of the subagent carries that prompt's id too, but its record
+    // does not name the tool call that started its run: it is not placed by the
+    // id it carries, and says where its path stopped (ADR-109).
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(FIRST_PROMPT, &stamped_in("issue-12"));
+    let of_agent = export.of_request(TWO_PROMPTS_AGENT_CALL);
+    assert_eq!(of_agent["prompt"]["value"], FIRST_PROMPT);
+    assert_eq!(of_agent["work"], outside("run_start_not_carried"));
+    // The prompt submitted after the stop is in no work, and says why.
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("stamped_none"));
+    // Every call is on a line, those with no prompt id among them.
+    assert_eq!(export.calls.len(), 7);
 
-    // The text names the work with its label.
-    let text = case.run(&["report", "--by", "work"], &[], b"");
-    assert_eq!(text.code, Some(0), "{}", text.stderr);
-    assert!(
-        text.stdout
-            .lines()
-            .any(|line| line.starts_with("work issue-12 \"fix\"  prompts: 1  sessions: 1")),
-        "{}",
-        text.stdout
-    );
-    assert!(text.stdout.contains("by work: 1 piece of work with calls"));
+    let work = case.work_line("issue-12");
+    assert_eq!(work["label"], "fix");
+    assert_eq!(work["open"], false);
+    let says: Vec<&Value> = work["marks"]
+        .as_array()
+        .expect("the marks")
+        .iter()
+        .map(|mark| &mark["says"])
+        .collect();
+    assert_eq!(says, ["start", "stop"]);
 }
 
 #[test]
@@ -1034,23 +796,12 @@ fn a_prompt_already_submitted_keeps_its_stamp_when_work_starts_later() {
     // Received again after the start: the first stamp stays.
     case.submit(FIRST_PROMPT);
 
-    let report = case.by_work();
-    assert_eq!(report["work"]["groups"], json!([]));
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["stamped_none"],
-        case.main_calls_of_prompt(FIRST_PROMPT)
-    );
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(FIRST_PROMPT, &outside("stamped_none"));
     // The second prompt has calls and no hook ran for it.
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["submission_not_seen"],
-        case.calls_of_prompt(SECOND_PROMPT)
-    );
-    // The work is open and has no call: named, and never a group.
-    assert_eq!(
-        report["work"]["findings"]["work_without_calls"],
-        json!(["late"])
-    );
-    assert_eq!(report["work"]["findings"]["open_work"][0]["work"], "late");
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("submission_not_seen"));
+    // The work is open and has no call.
+    assert_eq!(case.work_line("late")["open"], true);
 }
 
 #[test]
@@ -1063,34 +814,10 @@ fn the_variable_names_work_and_a_scope_that_names_another_disagrees() {
     case.json(&["work", "start", "other", "--session", SESSION]);
     case.submit_in(&case.root, SECOND_PROMPT, &[("TOKENPROBE_WORK", "task-9")]);
 
-    let report = case.by_work();
-    let groups = report["work"]["groups"].as_array().expect("a list");
-    assert_eq!(groups.len(), 1, "{report}");
-    assert_eq!(groups[0]["work"], "task-9");
-    assert_eq!(groups[0]["label"], Value::Null);
-    assert_eq!(
-        groups[0]["record"]["calls"],
-        case.main_calls_of_prompt(FIRST_PROMPT)
-    );
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(FIRST_PROMPT, &stamped_in("task-9"));
     // The second prompt was named two pieces of work: it is in neither.
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["sources_disagree"],
-        case.calls_of_prompt(SECOND_PROMPT)
-    );
-    let disagreements = report["work"]["findings"]["disagreements"]
-        .as_array()
-        .expect("a list");
-    assert_eq!(disagreements.len(), 1);
-    assert_eq!(disagreements[0]["prompt"], SECOND_PROMPT);
-    assert_eq!(
-        disagreements[0]["named"],
-        json!([
-            {"work": "other", "from": ["session_scope"]},
-            {"work": "task-9", "from": ["variable"]},
-        ])
-    );
-    let (in_groups, outside, unknown) = parts(&report);
-    assert_eq!(in_groups + outside + unknown, 7);
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("sources_disagree"));
 }
 
 #[test]
@@ -1211,19 +938,10 @@ fn work_started_in_a_worktree_takes_the_prompts_of_every_session_submitted_there
     // A directory that is not in it is not.
     case.submit_in(&elsewhere, SECOND_PROMPT, &[]);
 
-    let report = case.by_work();
-    let groups = report["work"]["groups"].as_array().expect("a list");
-    assert_eq!(groups.len(), 1, "{report}");
-    assert_eq!(groups[0]["work"], "t1");
-    assert_eq!(groups[0]["open"], true);
-    assert_eq!(
-        groups[0]["record"]["calls"],
-        case.main_calls_of_prompt(FIRST_PROMPT)
-    );
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["stamped_none"],
-        case.calls_of_prompt(SECOND_PROMPT)
-    );
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(FIRST_PROMPT, &stamped_in("t1"));
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("stamped_none"));
+    assert_eq!(case.work_line("t1")["open"], true);
 
     // Outside every repository there is no worktree to name.
     let outside = fresh_dir("worktree_outside_repository");
@@ -1242,18 +960,18 @@ fn work_started_in_a_worktree_takes_the_prompts_of_every_session_submitted_there
 }
 
 #[test]
-fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up_to_it() {
+fn each_line_says_where_its_call_stands_on_the_axis_of_work() {
     let Some(case) = Case::new("lines") else {
         return;
     };
 
     // No prompt submitted: every call with a prompt id is outside, not seen.
-    assert_the_lines_add_up_to_report_by_work(&case);
+    checked_export(&case);
 
     case.json(&["work", "start", "issue-12", "--session", SESSION]);
     case.submit(FIRST_PROMPT);
     case.json(&["work", "stop", "--session", SESSION]);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     for line in export.of_main_prompt(FIRST_PROMPT) {
         assert_eq!(
             line["work"],
@@ -1283,7 +1001,7 @@ fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up
 
     // The second prompt in a second piece of work.
     case.submit_in(&case.root, SECOND_PROMPT, &[("TOKENPROBE_WORK", "task-9")]);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     for line in export.of_prompt(SECOND_PROMPT) {
         assert_eq!(
             line["work"],
@@ -1317,7 +1035,7 @@ fn each_line_says_the_part_of_report_by_work_its_call_is_in_and_the_lines_add_up
         assert!(
             header["conventions"]["work"]
                 .as_str()
-                .is_some_and(|text| text.starts_with("the part of report --by work")),
+                .is_some_and(|text| text.starts_with("where the call stands on the axis of work")),
             "{header}"
         );
         assert!(
@@ -1342,7 +1060,7 @@ fn a_prompt_stamped_with_no_work_is_outside_on_its_lines_too() {
     };
 
     case.submit(FIRST_PROMPT);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let first = export.of_main_prompt(FIRST_PROMPT);
     assert!(!first.is_empty());
     for line in first {
@@ -1411,17 +1129,12 @@ fn a_ledger_no_hook_wrote_into_puts_each_call_of_the_main_run_with_a_prompt_id_o
             fs::remove_dir_all(&dir).expect("the directory is removed");
         }
     }
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let of_agent = export.of_request(TWO_PROMPTS_AGENT_CALL);
     assert_eq!(of_agent["prompt"]["value"], FIRST_PROMPT);
     assert_eq!(
         of_agent["work"],
         json!({"part": "outside", "reason": "run_start_not_seen"})
-    );
-    let report = case.by_work();
-    assert_eq!(
-        report["work"]["outside"]["run_reasons"]["run_start_not_seen"],
-        1
     );
 }
 
@@ -1486,16 +1199,6 @@ fn a_stamp_file_that_cannot_be_read_is_named_apart_and_its_calls_are_on_the_line
     assert_eq!(sorted.end["damaged_files"]["count"], 0);
     assert!(sorted.stderr.contains(notice), "{}", sorted.stderr);
     assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
-
-    // And `report --by work` counts them where the lines put them.
-    let run = case.run(&["--json", "report", "--by", "work"], &[], b"");
-    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    let report: Value = serde_json::from_str(&run.stdout).expect("a document");
-    assert_eq!(report["work"]["damaged_files"]["count"], 1);
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["stamp_missing"],
-        u64::try_from(first.len()).expect("a count")
-    );
 }
 
 #[test]
@@ -1538,22 +1241,6 @@ fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_
     );
     assert_eq!(written_work(&sorted.stdout), written_work(&export.stdout));
 
-    // `report --by work` counts them in the work, as the lines do.
-    let run = case.run(&["--json", "report", "--by", "work"], &[], b"");
-    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    let report: Value = serde_json::from_str(&run.stdout).expect("a document");
-    assert_eq!(report["work"]["damaged_files"]["count"], 1);
-    let group = report["work"]["groups"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .find(|group| group["work"] == "issue-12")
-        .expect("the group of the work");
-    assert_eq!(
-        group["record"]["calls"],
-        u64::try_from(first.len()).expect("a count")
-    );
-
     // With no readable stamp, the prompt that cannot be read is not seen: its
     // calls are under `submission_not_seen`, and not `stamp_missing`.
     let stamps = files_under(&case.ledger.join("stamps"));
@@ -1572,7 +1259,7 @@ fn a_prompt_file_that_cannot_be_read_leaves_a_prompt_whose_stamp_is_read_in_its_
 }
 
 #[test]
-fn marks_that_are_not_one_chain_stop_report_by_work_and_not_the_lines() {
+fn marks_that_are_not_one_chain_do_not_stop_the_lines() {
     let Some(case) = Case::new("lines_broken_marks") else {
         return;
     };
@@ -1585,10 +1272,6 @@ fn marks_that_are_not_one_chain_stop_report_by_work_and_not_the_lines() {
     // The start is moved out: the stop follows a mark that is not there, and
     // the chain of the scope does not reach it.
     fs::remove_file(&start[0]).expect("the start is removed");
-
-    let refused = case.run(&["--json", "report", "--by", "work"], &[], b"");
-    assert_ne!(refused.code, Some(0), "{}", refused.stdout);
-    assert_eq!(refused.stdout, "");
 
     // The lines read no mark: the stamp written under the start still places
     // the calls of its prompt.
@@ -1614,11 +1297,9 @@ const TOOL_MARK_CALL: &str = "toolu_c7000000000000000000091";
 /// ADR-112: a ledger of a command's marks and of a tool's mark. The first
 /// prompt is in the work the command started, by its stamp; the second,
 /// submitted after the command stopped that work, is in the work a tool's mark
-/// made inside it started, every call of its main run, by `tool_mark`. The
-/// lines of each part add up to that part of `report --by work`, the parts of
-/// a group's record by what put the calls there included.
+/// made inside it started, every call of its main run, by `tool_mark`.
 #[test]
-fn the_lines_add_up_to_report_by_work_with_a_commands_mark_and_a_tools_mark() {
+fn a_commands_mark_places_by_the_stamp_and_a_tools_mark_by_the_mark() {
     let Some(case) = Case::new("command_and_tool_marks") else {
         return;
     };
@@ -1633,42 +1314,13 @@ fn the_lines_add_up_to_report_by_work_with_a_commands_mark_and_a_tools_mark() {
         json!({ "id": "by-tool" }),
     );
 
-    let first = case.main_calls_of_prompt(FIRST_PROMPT);
-    let second = case.main_calls_of_prompt(SECOND_PROMPT);
-    assert!(first > 0 && second > 0, "{first} {second}");
-    let report = case.by_work();
-    let command = group_of(&report, "by-command");
-    assert_eq!(command["record"]["calls"], first, "{report}");
-    assert_eq!(command["record"]["by"]["stamp"]["calls"], first, "{report}");
-    assert_eq!(command["record"]["by"]["tool_mark"]["calls"], 0, "{report}");
-    let tool = group_of(&report, "by-tool");
-    assert_eq!(tool["open"], true, "{report}");
-    assert_eq!(tool["record"]["calls"], second, "{report}");
-    assert_eq!(
-        tool["record"]["by"]["tool_mark"]["calls"], second,
-        "{report}"
-    );
-    assert_eq!(tool["record"]["by"]["stamp"]["calls"], 0, "{report}");
-    // The second prompt is no longer outside for its stamp of no work, and the
-    // tool's mark reached its prompt.
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["stamped_none"], 0,
-        "{report}"
-    );
-    for (reason, count) in report["work"]["findings"]["tool_marks_unplaced"]
-        .as_object()
-        .expect("the reasons")
-    {
-        assert_eq!(count, 0, "{reason}");
-    }
-
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     for line in export.of_main_prompt(FIRST_PROMPT) {
         assert_eq!(line["work"], stamped_in("by-command"), "{line}");
         assert_eq!(line["placed"]["marks"], json!([]), "{line}");
     }
     let lines = export.of_main_prompt(SECOND_PROMPT);
-    assert_eq!(u64::try_from(lines.len()).expect("a count"), second);
+    assert!(!lines.is_empty());
     for line in lines {
         assert_eq!(
             line["work"],
@@ -1683,31 +1335,11 @@ fn the_lines_add_up_to_report_by_work_with_a_commands_mark_and_a_tools_mark() {
     }
 }
 
-/// The keys of the marks a source `tool_mark` names in an item of `named`,
-/// each checked to be the hexadecimal text of a key.
-fn named_mark_keys(named: &Value) -> Vec<String> {
-    let keys: Vec<String> = named["marks"]
-        .as_array()
-        .expect("the keys of the marks")
-        .iter()
-        .map(|key| key.as_str().expect("a key is a text").to_owned())
-        .collect();
-    for key in &keys {
-        assert!(
-            !key.is_empty() && key.chars().all(|c| c.is_ascii_hexdigit()),
-            "{key}"
-        );
-    }
-    keys
-}
-
 /// ADR-112: the stamp names the work a command started, and a tool's mark made
 /// inside the same prompt names other work. The prompt is in neither, for
-/// `marks_disagree`, and `findings.disagreements` lists it with its reason and
-/// what each source named: the stamp's source by its word, the tool's mark by
-/// `tool_mark` and the key of the mark.
+/// `marks_disagree`, and each line names the mark that reached its prompt.
 #[test]
-fn a_stamp_and_a_tools_mark_that_name_different_work_put_the_prompt_outside_with_both() {
+fn a_stamp_and_a_tools_mark_that_name_different_work_put_the_prompt_outside() {
     let Some(case) = Case::new("stamp_and_tool_mark_disagree") else {
         return;
     };
@@ -1721,41 +1353,15 @@ fn a_stamp_and_a_tools_mark_that_name_different_work_put_the_prompt_outside_with
         json!({ "id": "by-tool" }),
     );
 
-    let report = case.by_work();
-    let second = case.calls_of_prompt(SECOND_PROMPT);
-    assert!(second > 0);
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["marks_disagree"], second,
-        "{report}"
-    );
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["sources_disagree"], 0,
-        "{report}"
-    );
-    let disagreements = report["work"]["findings"]["disagreements"]
-        .as_array()
-        .expect("a list");
-    assert_eq!(disagreements.len(), 1, "{report}");
-    let disagreement = &disagreements[0];
-    assert_eq!(disagreement["session"], SESSION);
-    assert_eq!(disagreement["prompt"], SECOND_PROMPT);
-    assert_eq!(disagreement["reason"], "marks_disagree");
-    let named = disagreement["named"].as_array().expect("a list");
-    assert_eq!(named.len(), 2, "{disagreement}");
-    assert_eq!(
-        named[0],
-        json!({"work": "by-command", "from": ["session_scope"]}),
-        "{disagreement}"
-    );
-    assert_eq!(named[1]["work"], "by-tool", "{disagreement}");
-    assert_eq!(named[1]["from"], json!(["tool_mark"]), "{disagreement}");
-    assert_eq!(named_mark_keys(&named[1]).len(), 1, "{disagreement}");
-    assert_eq!(
-        report["work"]["findings"]["held_back"],
-        json!([]),
-        "{report}"
-    );
-    assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("marks_disagree"));
+    for line in export.of_main_prompt(SECOND_PROMPT) {
+        assert_eq!(
+            line["placed"]["marks"],
+            json!([{"call": TOOL_MARK_CALL, "says": "start", "work": "by-tool"}]),
+            "{line}"
+        );
+    }
 }
 
 /// A variable of the work that is not an id: the stamp does not decide.
@@ -1763,9 +1369,9 @@ const NOT_AN_ID: &str = "two\twords";
 
 /// ADR-112: the stamp of the prompt did not decide (`stamp_undecided`) and a
 /// tool's mark made inside it named work. The prompt keeps the stamp's reason,
-/// and `findings.held_back` lists the work the mark named.
+/// and its lines name the mark.
 #[test]
-fn the_work_a_tools_mark_names_in_a_prompt_whose_stamp_did_not_decide_is_held_back() {
+fn a_tools_mark_in_a_prompt_whose_stamp_did_not_decide_does_not_place_it() {
     let Some(case) = Case::new("tool_mark_held_back") else {
         return;
     };
@@ -1778,109 +1384,15 @@ fn the_work_a_tools_mark_names_in_a_prompt_whose_stamp_did_not_decide_is_held_ba
         json!({ "id": "held" }),
     );
 
-    let report = case.by_work();
-    let second = case.calls_of_prompt(SECOND_PROMPT);
-    assert!(second > 0);
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["stamp_undecided"], second,
-        "{report}"
-    );
-    assert_eq!(
-        report["work"]["outside"]["reasons"]["marks_disagree"], 0,
-        "{report}"
-    );
-    let held_back = report["work"]["findings"]["held_back"]
-        .as_array()
-        .expect("a list");
-    assert_eq!(held_back.len(), 1, "{report}");
-    assert_eq!(held_back[0]["prompt"], SECOND_PROMPT);
-    assert_eq!(held_back[0]["reason"], "stamp_undecided");
-    let named = held_back[0]["named"].as_array().expect("a list");
-    assert_eq!(named.len(), 1, "{report}");
-    assert_eq!(named[0]["work"], "held");
-    assert_eq!(named[0]["from"], json!(["tool_mark"]));
-    assert_eq!(named_mark_keys(&named[0]).len(), 1);
-    assert_eq!(
-        report["work"]["findings"]["disagreements"],
-        json!([]),
-        "{report}"
-    );
-    assert_the_lines_add_up_to_report_by_work(&case);
-}
-
-/// A subagent the ledger has no start of.
-const UNSEEN_AGENT: &str = "a7777777777777777";
-
-/// ADR-112: a tool's mark made inside a subagent whose transcript was never
-/// imported is kept in its scope's chain, and its tool call's route reaches no
-/// prompt: `findings.tool_marks_unplaced` counts it under the reason the route
-/// stopped (`tool_call_not_seen`: the transcript's tool use is not there), of
-/// the whole ledger.
-#[test]
-fn a_tools_mark_whose_call_reaches_no_prompt_is_counted_unplaced() {
-    let Some(case) = Case::new("tool_mark_unplaced") else {
-        return;
-    };
-    case.submit(FIRST_PROMPT);
-    case.submit(SECOND_PROMPT);
-    let answer = case.tool_answer(
-        Some(UNSEEN_AGENT),
-        "work_start",
-        "toolu_c7000000000000000000092",
-        SECOND_PROMPT,
-        json!({ "id": "lost" }),
-    );
-    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
-    assert_eq!(
-        case.json(&["work", "status", "--session", SESSION])["open"]["work"],
-        "lost"
-    );
-
-    let report = case.by_work();
-    let unplaced = report["work"]["findings"]["tool_marks_unplaced"]
-        .as_object()
-        .expect("the reasons");
-    let counted: Vec<(&String, &Value)> = unplaced
-        .iter()
-        .filter(|(_, count)| **count != json!(0))
-        .collect();
-    assert_eq!(
-        counted,
-        [(&"tool_call_not_seen".to_owned(), &json!(1))],
-        "{report}"
-    );
-}
-
-/// ADR-112: a statement the `work say` command kept is found by the tool
-/// `work_say` that says the same: the tool answers without an error that it
-/// wrote nothing and that a command made the one kept.
-#[test]
-fn a_tools_statement_found_kept_by_a_command_says_it_wrote_nothing_and_who_did() {
-    let Some(case) = Case::new("tool_say_after_command") else {
-        return;
-    };
-    case.submit(FIRST_PROMPT);
-    case.json(&["work", "start", "said", "--session", SESSION]);
-    case.json(&["work", "say", "said", "done"]);
-    let statements = case.files_of("work_statements");
-    let answer = case.tool_answer(
-        None,
-        "work_say",
-        "toolu_c7000000000000000000093",
-        FIRST_PROMPT,
-        json!({ "id": "said", "says": "done" }),
-    );
-    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
-    let text = answer["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        text.lines().any(|line| line
-            == "this tool call wrote nothing: the statement kept, which says the same, was made \
-                by a `work say` command"),
-        "{text}"
-    );
-    assert_eq!(case.files_of("work_statements"), statements);
+    let export = checked_export(&case);
+    export.assert_main_prompt_in(SECOND_PROMPT, &outside("stamp_undecided"));
+    for line in export.of_main_prompt(SECOND_PROMPT) {
+        assert_eq!(
+            line["placed"]["marks"],
+            json!([{"call": TOOL_MARK_CALL, "says": "start", "work": "held"}]),
+            "{line}"
+        );
+    }
 }
 
 /// The subagent of the records the tests of a subagent's path write, and the
@@ -2062,46 +1574,6 @@ fn subagent_case(name: &str, to: &str, order: &[usize]) -> Option<Case> {
     Some(case)
 }
 
-/// The text of `report --by work` says, among the calls outside any work, the
-/// calls and the runs of each of the 18 reasons a subagent's route stopped for,
-/// 0 included, with `stopped` among them as `reason 1`, and the calls of
-/// `no_prompt` under their heading.
-fn assert_the_text_of_the_outside_parts(case: &Case, stopped: Option<&str>, no_prompt: u64) {
-    let text = case.run(&["report", "--by", "work"], &[], b"");
-    assert_eq!(text.code, Some(0), "{}", text.stderr);
-    let lines: Vec<&str> = text.stdout.lines().collect();
-    let words_after = |prefix: &str| -> Vec<String> {
-        let line = lines
-            .iter()
-            .find_map(|line| line.strip_prefix(prefix))
-            .unwrap_or_else(|| panic!("no line {prefix:?}: {}", text.stdout));
-        line.split(", ").map(str::to_owned).collect()
-    };
-    for prefix in [
-        "  calls of a subagent's run whose route reached no prompt, by reason: ",
-        "  runs by reason: ",
-    ] {
-        let words = words_after(prefix);
-        assert_eq!(words.len(), 18, "{words:?}");
-        assert!(
-            words.contains(&"run_start_not_seen 0".to_owned()),
-            "{words:?}"
-        );
-        if let Some(stopped) = stopped {
-            assert!(words.contains(&format!("{stopped} 1")), "{words:?}");
-        }
-    }
-    let heading = lines
-        .iter()
-        .position(|line| {
-            *line
-                == "no prompt id: calls placed as calls of a main run; the work of these calls is \
-                    not observed"
-        })
-        .unwrap_or_else(|| panic!("no heading of no_prompt: {}", text.stdout));
-    assert_eq!(lines[heading + 1], format!("  calls: {no_prompt}"));
-}
-
 /// The `placed` of a call placed through the start of [`AGENT`] by
 /// [`STARTED_BY`] in the first prompt, named by `from`.
 fn placed_by_start(from: &str) -> String {
@@ -2116,7 +1588,7 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
         return;
     };
 
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let work = |request: &str| export.of_request(request)["work"].clone();
     let groups = |id: &str| json!({"part": "groups", "tie": "record", "by": "stamp", "work":id});
     // The main run's calls, by their own prompt ids.
@@ -2163,28 +1635,6 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
         )
     );
 
-    // `report --by work` counts the prompts the calls were placed by.
-    let report = case.by_work();
-    let group = |id: &str| {
-        report["work"]["groups"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .find(|group| group["work"] == id)
-            .unwrap_or_else(|| panic!("no group {id}: {report}"))
-            .clone()
-    };
-    assert_eq!(group("w-first")["record"]["calls"], 3);
-    assert_eq!(group("w-first")["prompts"], 1);
-    assert_eq!(group("w-second")["record"]["calls"], 2);
-    assert_eq!(group("w-second")["prompts"], 1);
-    let outside = &report["work"]["outside"];
-    assert_eq!(outside["calls"], 1);
-    assert_eq!(outside["run_reasons"]["instruction_from_run"], 1);
-    assert_eq!(outside["runs"]["instruction_from_run"], 1);
-    assert_eq!(report["work"]["no_prompt"]["calls"], 0);
-    assert_the_text_of_the_outside_parts(&case, Some("instruction_from_run"), 0);
-
     // The order of the lines in the record changes no place.
     let Some(reordered) = subagent_case(
         "subagent_placed_reordered",
@@ -2193,7 +1643,7 @@ fn a_subagents_calls_are_in_the_work_of_the_instruction_they_answer() {
     ) else {
         return;
     };
-    let again = assert_the_lines_add_up_to_report_by_work(&reordered);
+    let again = checked_export(&reordered);
     assert_eq!(
         written_member(&again.stdout, "placed"),
         written_member(&export.stdout, "placed")
@@ -2209,7 +1659,7 @@ fn a_later_instruction_no_tool_call_of_the_main_run_sent_is_not_placed() {
         return;
     };
 
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let later = export.of_request(LATER);
     assert_eq!(
         later["work"],
@@ -2292,7 +1742,7 @@ fn a_copied_response_of_the_main_run_with_no_prompt_id_is_in_no_prompt() {
     case.json(&["work", "start", "w-first", "--session", SESSION]);
     case.submit(FIRST_PROMPT);
 
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     // The copy is a line of the subagent's run, placed as a call of the main
     // run that started it: by its own prompt id, and it carries none.
     let copied = export.of_request(COPIED);
@@ -2313,8 +1763,6 @@ fn a_copied_response_of_the_main_run_with_no_prompt_id_is_in_no_prompt() {
         export.of_request(OPENING)["work"],
         json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-first"})
     );
-    assert_eq!(case.by_work()["work"]["no_prompt"]["calls"], 1);
-    assert_the_text_of_the_outside_parts(&case, None, 1);
 }
 
 #[test]
@@ -2335,7 +1783,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
     let tie = fs::read_to_string(&ties[0]).expect("the tie is read");
     assert!(!tie.contains("placeholder"), "{tie}");
 
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let placed = written_member(&export.stdout, "placed");
     assert_eq!(placed[OPENING], placed_by_start("both"));
     assert_eq!(
@@ -2354,7 +1802,7 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
         SECOND_PROMPT,
         json!({"description": "placeholder", "prompt": "placeholder"}),
     );
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let placed = written_member(&export.stdout, "placed");
     for request in [OPENING, AFTER_RESULT] {
         assert_eq!(
@@ -2373,15 +1821,6 @@ fn the_hooks_record_of_the_tool_call_that_started_a_run_is_read_with_the_transcr
     assert_eq!(
         export.of_request(LATER)["work"],
         json!({"part": "groups", "tie": "record", "by": "stamp", "work":"w-second"})
-    );
-    let report = case.by_work();
-    assert_eq!(
-        report["work"]["outside"]["run_reasons"]["tool_call_prompts_disagree"],
-        2
-    );
-    assert_eq!(
-        report["work"]["outside"]["runs"]["tool_call_prompts_disagree"],
-        1
     );
 }
 
@@ -2420,16 +1859,6 @@ fn new_files(before: &[PathBuf], after: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The group of the work `id` of a document of `report --by work`.
-fn group_of<'r>(report: &'r Value, id: &str) -> &'r Value {
-    report["work"]["groups"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .find(|group| group["work"] == id)
-        .unwrap_or_else(|| panic!("no group {id}: {report}"))
-}
-
 /// The `work` of a line whose call a placement of `basis` put in `id`.
 fn placed_in(id: &str, basis: &str) -> Value {
     let tie = if basis == "estimate" {
@@ -2440,13 +1869,18 @@ fn placed_in(id: &str, basis: &str) -> Value {
     json!({"part": "groups", "work": id, "tie": tie, "by": "placement", "basis": basis})
 }
 
+/// The `work` of a line outside every piece of work for `reason`.
+fn outside(reason: &str) -> Value {
+    json!({"part": "outside", "reason": reason})
+}
+
 /// The `work` of a line whose call the stamp put in `id`.
 fn stamped_in(id: &str) -> Value {
     json!({"part": "groups", "work": id, "tie": "record", "by": "stamp"})
 }
 
 #[test]
-fn a_call_placed_by_an_estimate_is_in_the_estimate_of_its_group_and_never_in_its_record() {
+fn a_call_placed_by_an_estimate_says_so_and_keeps_the_place_it_had() {
     let Some(case) = Case::new("late_estimate") else {
         return;
     };
@@ -2526,7 +1960,7 @@ fn a_call_placed_by_an_estimate_is_in_the_estimate_of_its_group_and_never_in_its
     assert_eq!(placed["subject"], "call");
     assert_eq!(placed["work"], "issue-12");
 
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let line = export.of_request(TWO_PROMPTS_AGENT_CALL);
     assert_eq!(line["work"], placed_in("issue-12", "estimate"));
     let late = &line["placed"]["late"];
@@ -2548,25 +1982,6 @@ fn a_call_placed_by_an_estimate_is_in_the_estimate_of_its_group_and_never_in_its
         assert_eq!(line["work"], stamped_in("issue-12"));
     }
 
-    // The group says the record and the estimate apart, and never adds them
-    // into one figure (REQ-4, REQ-11).
-    let report = case.by_work();
-    let group = group_of(&report, "issue-12");
-    let stamped = case.main_calls_of_prompt(FIRST_PROMPT);
-    assert_eq!(group["label"], "fix");
-    assert_eq!(group["record"]["calls"], stamped);
-    assert_eq!(group["record"]["by"]["stamp"]["calls"], stamped);
-    assert_eq!(group["record"]["by"]["stated"]["calls"], 0);
-    assert_eq!(group["record"]["by"]["test"]["calls"], 0);
-    assert_eq!(group["estimate"]["calls"], 1);
-    assert_eq!(group.get("calls"), None, "{group}");
-    assert_eq!(
-        report["work"]["outside"]["run_reasons"]["run_start_not_carried"],
-        0
-    );
-    let (in_groups, outside, unknown) = parts(&report);
-    assert_eq!(in_groups + outside + unknown, 7);
-
     // The same send again is already kept, and writes nothing.
     let placements = case.files_of("work_placements");
     let keys = case.files_of("work_placement_keys");
@@ -2579,8 +1994,7 @@ fn a_call_placed_by_an_estimate_is_in_the_estimate_of_its_group_and_never_in_its
 }
 
 #[test]
-fn a_placement_of_basis_test_is_read_apart_in_the_record_and_a_line_that_is_not_one_writes_nothing()
-{
+fn a_placement_of_basis_test_says_its_basis_and_a_line_that_is_not_one_writes_nothing() {
     let Some(case) = Case::new("late_test_basis") else {
         return;
     };
@@ -2605,40 +2019,16 @@ fn a_placement_of_basis_test_is_read_apart_in_the_record_and_a_line_that_is_not_
     assert!(case.files_of("work_placements").is_empty());
     assert!(case.files_of("work_placement_keys").is_empty());
 
-    // A placement of basis `test` is summed in the record, and read apart in
-    // `record.by.test`; it is never in the estimate.
+    // A placement of basis `test` is a record, and says its basis.
     let (code, output, stderr) = case.place_stdin("checker", &[valid]);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(place_end(&output)["written"], "all");
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     assert_eq!(
         export.of_request(TWO_PROMPTS_AGENT_CALL)["work"],
         placed_in("check-1", "test")
     );
-    let report = case.by_work();
-    let group = group_of(&report, "check-1");
-    assert_eq!(group["label"], "probe");
-    assert_eq!(group["record"]["calls"], 1);
-    assert_eq!(group["record"]["by"]["test"]["calls"], 1);
-    assert_eq!(group["record"]["by"]["stamp"]["calls"], 0);
-    assert_eq!(group["record"]["by"]["stated"]["calls"], 0);
-    assert_eq!(group["estimate"]["calls"], 0);
-
-    // The text says the two ties of the group under their own headings.
-    let run = case.run(&["report", "--by", "work"], &[], b"");
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let lines: Vec<&str> = run.stdout.lines().collect();
-    assert!(
-        lines.contains(&"  by record (stamp, tool_mark, stated, test): calls: 1"),
-        "{}",
-        run.stdout
-    );
-    assert!(lines.contains(&"    test: calls: 1"), "{}", run.stdout);
-    assert!(
-        lines.contains(&"  by estimate, never added to the record: calls: 0"),
-        "{}",
-        run.stdout
-    );
+    assert_eq!(case.work_line("check-1")["label"], "probe");
 }
 
 #[test]
@@ -2680,7 +2070,7 @@ fn a_reader_sending_its_placements_again_never_writes_over_what_a_person_stated(
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(line_results(&output), [("already".to_owned(), Value::Null)]);
     assert_eq!(place_end(&output)["written"], "all");
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let first = export.of_main_prompt(FIRST_PROMPT);
     assert!(!first.is_empty());
     for line in first {
@@ -2769,7 +2159,7 @@ fn a_reader_sending_its_placements_again_never_writes_over_what_a_person_stated(
     assert_eq!(place_end(&output)["written"], "none");
     assert_eq!(case.files_of("work_placements"), placements);
     assert_eq!(case.files_of("work_placement_keys"), keys);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let second = export.of_main_prompt(SECOND_PROMPT);
     assert!(!second.is_empty());
     for line in second {
@@ -2827,7 +2217,7 @@ fn a_batch_says_what_each_line_came_to_and_how_much_of_it_was_written() {
         ]
     );
     assert_eq!(place_end(&output)["written"], "all");
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     for line in export.of_main_prompt(FIRST_PROMPT) {
         assert_eq!(
             line["work"],
@@ -2921,7 +2311,7 @@ fn a_batch_says_what_each_line_came_to_and_how_much_of_it_was_written() {
         );
         assert_eq!(place_end(&output)["written"], "part");
         assert!(!stderr.is_empty());
-        let export = assert_the_lines_add_up_to_report_by_work(&case);
+        let export = checked_export(&case);
         // The withdraw was written: the prompt is back at its place without
         // placements.
         for line in export.of_main_prompt(FIRST_PROMPT) {
@@ -2970,8 +2360,8 @@ fn placements_that_are_not_one_chain_put_their_subject_outside_by_name_and_stop_
     assert_eq!(of_call.len(), 1, "{of_call:?}");
     fs::write(&of_call[0], "{").expect("the placement file is damaged");
 
-    // Neither the lines nor the report stop; each subject is outside, named.
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    // The lines do not stop; each subject is outside, named.
+    let export = checked_export(&case);
     let main_first = export.of_main_prompt(FIRST_PROMPT);
     assert!(!main_first.is_empty());
     for line in &main_first {
@@ -3002,15 +2392,6 @@ fn placements_that_are_not_one_chain_put_their_subject_outside_by_name_and_stop_
         .as_str()
         .expect("a path");
     assert!(path.starts_with("work_placements/"), "{path}");
-
-    let report = case.by_work();
-    assert_eq!(report["work"]["damaged_files"]["count"], 1);
-    let broken = &report["work"]["outside"]["placement_broken"];
-    let main_calls = u64::try_from(main_first.len()).expect("a count");
-    assert_eq!(broken["calls"], json!({"call": 1, "prompt": main_calls}));
-    // The call whose route reaches no prompt is counted by its run.
-    assert_eq!(broken["prompts"], json!({"call": 0, "prompt": 1}));
-    assert_eq!(broken["runs"], json!({"call": 1, "prompt": 0}));
 
     // Nothing is put after a chain that is broken.
     let refused = case.refused(&[
@@ -3049,7 +2430,7 @@ fn a_placement_of_a_prompt_reaches_every_call_its_route_reaches_and_one_of_a_cal
     // The placement of the first prompt reaches the main run's call and the
     // calls of the subagent's run its tool call started.
     place(&["--prompt", FIRST_PROMPT], &["--work", "w-third"], &stated);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     for request in [MAIN_FIRST, OPENING, AFTER_RESULT] {
         let line = export.of_request(request);
         assert_eq!(line["work"], placed_in("w-third", "stated"), "{request}");
@@ -3070,7 +2451,7 @@ fn a_placement_of_a_prompt_reaches_every_call_its_route_reaches_and_one_of_a_cal
     );
     // A call whose route reaches no prompt is put in no work.
     place(&["--call", FROM_OTHER_RUN], &["--none"], &stated);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     let opening = export.of_request(OPENING);
     assert_eq!(opening["work"], placed_in("w-call", "estimate"));
     assert_eq!(opening["placed"]["late"]["subject"], "call");
@@ -3084,33 +2465,9 @@ fn a_placement_of_a_prompt_reaches_every_call_its_route_reaches_and_one_of_a_cal
         json!({"part": "outside", "reason": "placed_none", "basis": "stated"})
     );
 
-    let report = case.by_work();
-    let third = group_of(&report, "w-third");
-    assert_eq!(third["label"], "later");
-    assert_eq!(third["record"]["by"]["stated"]["calls"], 2);
-    assert_eq!(third["prompts"], 1);
-    let of_call = group_of(&report, "w-call");
-    assert_eq!(of_call["record"]["calls"], 0);
-    assert_eq!(of_call["estimate"]["calls"], 1);
-    // The prompt is in both groups: the prompts of groups are not added.
-    assert_eq!(of_call["prompts"], 1);
-    // Every call of the work the stamp named is placed elsewhere.
-    assert_eq!(
-        report["work"]["findings"]["work_without_calls"],
-        json!(["w-first"])
-    );
-    let none = &report["work"]["outside"]["placed_none"];
-    assert_eq!(none["calls"]["stated"], 1);
-    assert_eq!(none["prompts"]["stated"], 0);
-    assert_eq!(none["runs"]["stated"], 1);
-    assert_eq!(
-        report["work"]["outside"]["run_reasons"]["instruction_from_run"],
-        0
-    );
-
     // Withdrawn, the call's placement no longer holds: the prompt's does.
     place(&["--call", OPENING], &["--withdraw"], &stated);
-    let export = assert_the_lines_add_up_to_report_by_work(&case);
+    let export = checked_export(&case);
     assert_eq!(
         export.of_request(OPENING)["work"],
         placed_in("w-third", "stated")
@@ -3167,15 +2524,15 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
     ]);
     assert!(differs.contains("has the label s2, not docs"), "{differs}");
 
-    // A declared work with no call is named among the work without calls.
-    let report = case.by_work();
-    assert_eq!(
-        report["work"]["findings"]["work_without_calls"],
-        json!(["issue-12", "w-decl"])
-    );
+    // Both are in the document of the works, though no call is in either.
+    assert_eq!(case.work_line("issue-12")["open"], true);
+    let line = case.work_line("w-decl");
+    assert_eq!(line["label"], "s2");
+    assert_eq!(line["open"], false);
+    assert_eq!(line["marks"], json!([]));
 
     // A start with no label of a declared work: the work is shown with the
-    // declaration's label, by `work status` and among the open work.
+    // declaration's label, by `work status` and by `work export`.
     case.json(&["work", "start", "w-decl", "--session", OTHER_SESSION]);
     let status = case.json(&["work", "status", "--session", OTHER_SESSION]);
     assert_eq!(status["open"], json!({"work": "w-decl", "label": "s2"}));
@@ -3186,21 +2543,15 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
         "{}",
         text.stdout
     );
-    let report = case.by_work();
-    let open_work = report["work"]["findings"]["open_work"]
-        .as_array()
-        .expect("a list");
-    let decl = open_work
-        .iter()
-        .find(|open| open["work"] == "w-decl")
-        .unwrap_or_else(|| panic!("w-decl is not open: {report}"));
-    assert_eq!(decl["label"], "s2");
+    let line = case.work_line("w-decl");
+    assert_eq!(line["open"], true);
+    assert_eq!(line["label"], "s2");
     assert_eq!(
-        decl["scope"],
+        line["marks"][0]["scope"],
         json!({"kind": "session", "id": OTHER_SESSION})
     );
 
-    // Put in the declared work, the calls are its group, with its label.
+    // The calls can be put in the declared work.
     case.json(&[
         "work",
         "place",
@@ -3215,13 +2566,7 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
         "--basis",
         "stated",
     ]);
-    let report = case.by_work();
-    let group = group_of(&report, "w-decl");
-    assert_eq!(group["label"], "s2");
-    assert_eq!(
-        group["record"]["by"]["stated"]["calls"],
-        case.main_calls_of_prompt(FIRST_PROMPT)
-    );
+    checked_export(&case).assert_main_prompt_in(FIRST_PROMPT, &placed_in("w-decl", "stated"));
 
     // A declaration file that cannot be read decides no place: it is counted
     // with the mark files, not with the place facts' files, and the work is
@@ -3229,9 +2574,7 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
     let declarations = case.files_of("work_declarations");
     assert_eq!(declarations.len(), 1, "{declarations:?}");
     fs::write(&declarations[0], "{").expect("the declaration file is damaged");
-    let report = case.by_work();
-    assert_eq!(report["work"]["damaged_files"]["count"], 1);
-    assert_eq!(group_of(&report, "w-decl")["label"], Value::Null);
+    assert_eq!(case.work_line("w-decl")["label"], Value::Null);
     let export = case.export(&[]);
     assert_eq!(
         export.end["place_damaged_files"],
@@ -3244,75 +2587,6 @@ fn a_declared_work_has_its_label_opens_nothing_and_cannot_be_continued() {
     assert_eq!(status["open"], json!({"work": "w-decl", "label": null}));
     // `work status` counts the damaged declaration file with the mark files.
     assert_eq!(status["damaged_files"]["count"], 1);
-}
-
-/// ADR-111: `work say` keeps that a piece of work is done or dropped, of work
-/// a start or a declaration made known, one chain per work. The same word as
-/// the last statement is already kept; work nothing made known is refused and
-/// nothing is written; `work status` shows the last statement of the work it
-/// names, by the same id.
-#[test]
-fn a_statement_of_known_work_is_kept_once_and_shown_by_status() {
-    let Some(case) = Case::new("say") else {
-        return;
-    };
-
-    // Work nothing made known: refused, and no statement file is made.
-    let refused = case.refused(&["work", "say", "w-unknown", "done"]);
-    assert!(refused.contains("declare it with"), "{refused}");
-    assert!(case.files_of("work_statements").is_empty());
-
-    case.json(&["work", "declare", "w-say"]);
-    let first = case.json(&["work", "say", "w-say", "done"]);
-    assert_eq!(first["kept"], "new");
-    assert_eq!(first["statement"]["work"], "w-say");
-    assert_eq!(first["statement"]["says"], "done");
-    assert_eq!(first["statement"]["after"], Value::Null);
-
-    // The same word again writes nothing: the last statement is the one.
-    let again = case.json(&["work", "say", "w-say", "done"]);
-    assert_eq!(again["kept"], "already");
-    assert_eq!(again["statement"]["key"], first["statement"]["key"]);
-    assert_eq!(case.files_of("work_statements").len(), 1);
-
-    // Another word follows the last one, which stays.
-    let dropped = case.json(&["work", "say", "w-say", "dropped"]);
-    assert_eq!(dropped["kept"], "new");
-    assert_eq!(dropped["statement"]["after"], first["statement"]["key"]);
-    assert_eq!(case.files_of("work_statements").len(), 2);
-
-    // A start of the same work names it in the scope; status shows its last
-    // statement under the same id.
-    case.json(&["work", "start", "w-say", "--session", SESSION]);
-    let status = case.json(&["work", "status", "--session", SESSION]);
-    assert_eq!(status["open"]["work"], "w-say");
-    assert_eq!(status["stated"]["work"], "w-say");
-    assert_eq!(status["stated"]["last"]["says"], "dropped");
-    let text = case.run(&["work", "status", "--session", SESSION], &[], b"");
-    assert_eq!(text.code, Some(0), "{}", text.stderr);
-    assert!(
-        text.stdout.contains("last statement of w-say: dropped"),
-        "{}",
-        text.stdout
-    );
-
-    // Work a start made known, with no statement: none.
-    case.json(&["work", "start", "w-quiet", "--session", OTHER_SESSION]);
-    let quiet = case.json(&["work", "status", "--session", OTHER_SESSION]);
-    assert_eq!(quiet["stated"], json!({"work": "w-quiet", "last": null}));
-    let said = case.json(&["work", "say", "w-quiet", "done"]);
-    assert_eq!(said["kept"], "new");
-
-    // A statement file that cannot be read breaks its work's chain: status
-    // says so and counts the file, and nothing is put after it.
-    for file in case.files_of("work_statements") {
-        fs::write(&file, "{").expect("the statement file is damaged");
-    }
-    let broken = case.json(&["work", "status", "--session", SESSION]);
-    assert_eq!(broken["stated"]["last"], "broken");
-    assert_eq!(broken["damaged_files"]["count"], 3);
-    let refused = case.refused(&["work", "say", "w-say", "done"]);
-    assert!(refused.contains("not one chain"), "{refused}");
 }
 
 /// A repository at `dir` with one commit, made with the real git isolated

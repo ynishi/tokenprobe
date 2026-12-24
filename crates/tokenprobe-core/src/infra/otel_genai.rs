@@ -9,7 +9,7 @@
 //! code that writes it.
 //!
 //! ```text
-//! Calls + Pricing ──export──> a plan: one entry for each call, in the order of Calls::iter
+//! Calls ───────────export──> a plan: one entry for each call, in the order of Calls::iter
 //!                               │    time there   -> Planned::Span (conversion, ids, attributes)
 //!                               │    time absent  -> Planned::WithoutTime
 //!                               v
@@ -37,14 +37,14 @@
 //! - The names of the conventions are the constants listed in
 //!   [`GEN_AI_ATTRIBUTES`], and every other name is under [`NAMESPACE`]. The
 //!   tests read the lists, so a name is written once.
-//! - A line is a function of the calls and the pricing: the ids are digests and
+//! - A line is a function of the calls: the ids are digests and
 //!   there is no clock and no random source, so the same ledger gives the same
 //!   lines (ADR-54).
 //! - The names of the kinds the ledger has (a kind of mark, why a value is
-//!   absent, a kind of run, why a call is unpriced) are those of
+//!   absent, a kind of run) are those of
 //!   [`wire_names`]; this module names none of them itself.
 //! - Nothing is written that the ledger does not hold: no text of the work, no
-//!   path of a file, and no path of the ledger or of a price table.
+//!   path of a file, and no path of the ledger.
 //!
 //! # Errors
 //!
@@ -54,8 +54,6 @@
 //! - `Tokens`: the input of a call with its cache reads and cache writes is
 //!   more than 64 bits hold. Such a count is not real; look at the record it was
 //!   read from.
-//! - `Cost`: the cost computed for a call does not fit the decimal type. Look
-//!   at the prices of the table.
 //! - `BeforeEpoch`: the time of a call is before 1970-01-01, which the time of a
 //!   span cannot hold. Look at the record it was read from.
 //!
@@ -67,14 +65,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::domain::call::{Call, Calls};
-use crate::domain::cost::DecimalError;
 use crate::domain::hex::lower_hex;
 use crate::domain::measured::Measured;
 use crate::domain::observation::{Parent, RunRef};
-use crate::domain::price::{CallCost, Pricing, TableCost, TableRef};
 use crate::domain::time::Timestamp;
 use crate::domain::tokens::{TokenCounts, TokenError};
-use crate::infra::rfc3339::date_text;
 use crate::infra::wire_names;
 
 /// The version of the OpenTelemetry GenAI conventions the lines follow
@@ -216,25 +211,6 @@ attribute_names! {
     COST_REPORTED_CURRENCY = "cost.reported.currency",
     /// Why the cost the provider reported is absent.
     COST_REPORTED_ABSENT = "cost.reported.absent",
-    /// Whether a cost was computed for the call: priced, unpriced, or not
-    /// computed.
-    COST_COMPUTED_STATE = "cost.computed.state",
-    /// The cost computed for the call from a price table, in the currency of
-    /// the table.
-    COST_COMPUTED_AMOUNT = "cost.computed.amount",
-    /// Why the call is unpriced.
-    COST_COMPUTED_UNPRICED = "cost.computed.unpriced",
-    /// Why the value an unpriced call lacks is absent, for the reasons that rest
-    /// on one.
-    COST_COMPUTED_UNPRICED_CAUSE = "cost.computed.unpriced_cause",
-    /// The version of the price table a result of pricing came from.
-    PRICE_TABLE_VERSION = "price_table.version",
-    /// The date of that table.
-    PRICE_TABLE_DATE = "price_table.date",
-    /// The currency of that table.
-    PRICE_TABLE_CURRENCY = "price_table.currency",
-    /// The SHA-256 of the file of that table.
-    PRICE_TABLE_SHA256 = "price_table.sha256",
 }
 
 attribute_names! {
@@ -263,15 +239,6 @@ pub enum OtelError {
         /// Why.
         #[source]
         source: TokenError,
-    },
-    /// The cost computed for a call does not fit.
-    #[error("the cost of the call {request_id} cannot be computed")]
-    Cost {
-        /// The request id of the call.
-        request_id: String,
-        /// Why.
-        #[source]
-        source: DecimalError,
     },
     /// The time of a call is before the Unix epoch.
     #[error(
@@ -442,21 +409,12 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
-/// Makes the plan for the calls of a range, priced as `pricing` says.
-///
-/// A call that has no time is not priced: it is not a span, and pricing would
-/// return that it has no time before it computed anything.
-pub fn export(calls: &Calls, pricing: &Pricing<'_>) -> Result<GenAiExport, OtelError> {
+/// Makes the plan for the calls of a range.
+pub fn export(calls: &Calls) -> Result<GenAiExport, OtelError> {
     let mut plan = Vec::new();
     for call in calls.iter() {
         plan.push(match call.occurred_at() {
-            Measured::Present(at) => {
-                let cost = pricing.price(call).map_err(|source| OtelError::Cost {
-                    request_id: call.request_id().as_str().to_owned(),
-                    source,
-                })?;
-                Planned::Span(span_of(call, *at, &cost)?)
-            }
+            Measured::Present(at) => Planned::Span(span_of(call, *at)?),
             Measured::Absent(_) => Planned::WithoutTime,
         });
     }
@@ -487,7 +445,7 @@ pub fn export(calls: &Calls, pricing: &Pricing<'_>) -> Result<GenAiExport, OtelE
 
 // ---- one span --------------------------------------------------------------------
 
-fn span_of(call: &Call, at: Timestamp, cost: &CallCost<'_>) -> Result<Span, OtelError> {
+fn span_of(call: &Call, at: Timestamp) -> Result<Span, OtelError> {
     let nanos = u64::try_from(at.as_unix_nanos())
         .map_err(|_| OtelError::BeforeEpoch {
             request_id: call.request_id().as_str().to_owned(),
@@ -504,7 +462,7 @@ fn span_of(call: &Call, at: Timestamp, cost: &CallCost<'_>) -> Result<Span, Otel
     usage_attributes(&mut attributes, call)?;
     about_the_call(&mut attributes, call);
     cache_write_attributes(&mut attributes, call);
-    cost_attributes(&mut attributes, call, cost);
+    cost_attributes(&mut attributes, call);
     Ok(Span {
         trace_id: lower_hex(&trace_id(session)),
         span_id: lower_hex(&span_id(call.request_id().as_str())),
@@ -593,10 +551,9 @@ fn cache_write_attributes(attributes: &mut Vec<KeyValue>, call: &Call) {
     }
 }
 
-/// The cost the provider reported and what the table made of the call, each
-/// with the table it came from (ADR-47). An amount is a decimal string, never
-/// rounded (ADR-49).
-fn cost_attributes(attributes: &mut Vec<KeyValue>, call: &Call, cost: &CallCost<'_>) {
+/// The cost the provider reported, or why there is none (REQ-44, REQ-54). An
+/// amount is a decimal string, never rounded.
+fn cost_attributes(attributes: &mut Vec<KeyValue>, call: &Call) {
     match call.reported_cost() {
         Measured::Present(reported) => {
             attributes.push(text(COST_REPORTED_AMOUNT, &reported.amount().to_string()));
@@ -608,38 +565,6 @@ fn cost_attributes(attributes: &mut Vec<KeyValue>, call: &Call, cost: &CallCost<
         Measured::Absent(reason) => {
             attributes.push(text(COST_REPORTED_ABSENT, wire_names::absent(*reason)));
         }
-    }
-    attributes.push(text(COST_COMPUTED_STATE, wire_names::call_cost_state(cost)));
-    let table: Option<&TableRef> = match cost {
-        CallCost::NotComputed => None,
-        CallCost::Table(TableCost::Priced(priced)) => {
-            attributes.push(text(COST_COMPUTED_AMOUNT, &priced.amount().to_string()));
-            Some(priced.table())
-        }
-        CallCost::Table(TableCost::Unpriced(unpriced)) => {
-            attributes.push(text(
-                COST_COMPUTED_UNPRICED,
-                wire_names::unpriced(unpriced.reason().kind()),
-            ));
-            if let Some(cause) = unpriced.reason().absent_reason() {
-                attributes.push(text(
-                    COST_COMPUTED_UNPRICED_CAUSE,
-                    wire_names::absent(cause),
-                ));
-            }
-            Some(unpriced.table())
-        }
-    };
-    // The whole reference of the table, whenever there is one (ADR-47): the
-    // currency of a computed cost is the table's.
-    if let Some(table) = table {
-        attributes.push(text(PRICE_TABLE_VERSION, table.version().as_str()));
-        attributes.push(text(PRICE_TABLE_DATE, &date_text(table.date())));
-        attributes.push(text(
-            PRICE_TABLE_CURRENCY,
-            wire_names::currency(table.currency()),
-        ));
-        attributes.push(text(PRICE_TABLE_SHA256, &table.digest().to_hex()));
     }
 }
 
@@ -704,14 +629,9 @@ mod tests {
 
     use super::*;
     use crate::domain::call::Received;
-    use crate::domain::cost::{Currency, Decimal};
-    use crate::domain::ids::ModelId;
     use crate::domain::kind::EventKind;
     use crate::domain::measured::AbsentReason;
     use crate::domain::observation::fixtures::{FactSpec, agent};
-    use crate::domain::price::{
-        ModelPrices, Period, PriceEntry, PriceTable, TableDate, TableDigest, TableVersion,
-    };
 
     fn calls_of(specs: &[FactSpec]) -> Calls {
         Calls::from_evidence(
@@ -727,36 +647,6 @@ mod tests {
     /// An observation as received, its event not stating a kind.
     fn not_stated(observation: crate::domain::observation::Observation) -> Received {
         Received::new(observation, |_| EventKind::NotStated)
-    }
-
-    fn decimal(text: &str) -> Decimal {
-        text.parse().expect("valid decimal")
-    }
-
-    /// A table that prices `example-model-small` from the epoch on, with prices
-    /// per token that make a cost easy to work out by hand.
-    fn table() -> PriceTable {
-        PriceTable::new(
-            TableRef::new(
-                TableVersion::try_from("example-v").expect("valid version"),
-                TableDate::new(0).expect("in range"),
-                Currency::Usd,
-                TableDigest::from_sha256(&[0; 32]),
-            ),
-            vec![PriceEntry::new(
-                ModelId::try_from("example-model-small").expect("valid model id"),
-                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
-                ModelPrices::new(
-                    decimal("0.000001"),
-                    decimal("0.000004"),
-                    decimal("0.0000001"),
-                    decimal("0.00000125"),
-                    decimal("0.000002"),
-                )
-                .expect("prices within the scale limit"),
-            )],
-        )
-        .expect("a table")
     }
 
     /// The lines of an export as JSON values.
@@ -792,8 +682,8 @@ mod tests {
         json!({ "intValue": value })
     }
 
-    fn one_span(spec: FactSpec, pricing: &Pricing<'_>) -> Value {
-        let export = export(&calls_of(&[spec]), pricing).expect("exports");
+    fn one_span(spec: FactSpec) -> Value {
+        let export = export(&calls_of(&[spec])).expect("exports");
         let mut lines = lines_of(&export);
         assert_eq!(lines.len(), 1);
         lines.remove(0)
@@ -850,8 +740,7 @@ mod tests {
                 .split(2, 2),
             FactSpec::event("r4").no_prompt().tokens(10, 5, 3, 5),
         ];
-        let table = table();
-        let export = export(&calls_of(&specs), &Pricing::Table(&table)).expect("exports");
+        let export = export(&calls_of(&specs)).expect("exports");
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 4);
         for line in &lines {
@@ -873,10 +762,7 @@ mod tests {
 
     #[test]
     fn the_input_of_the_conventions_includes_the_cache_and_the_ledgers_input_is_kept() {
-        let line = one_span(
-            FactSpec::event("r1").tokens(10, 20, 300, 40).split(40, 0),
-            &Pricing::NoTable,
-        );
+        let line = one_span(FactSpec::event("r1").tokens(10, 20, 300, 40).split(40, 0));
         let span = span(&line);
         assert_eq!(
             attribute(span, USAGE_INPUT_TOKENS),
@@ -900,11 +786,8 @@ mod tests {
 
     #[test]
     fn the_scope_of_every_line_writes_the_conversion_the_version_and_how_the_time_is_made() {
-        let export = export(
-            &calls_of(&[FactSpec::event("r1"), FactSpec::event("r2")]),
-            &Pricing::NoTable,
-        )
-        .expect("exports");
+        let export =
+            export(&calls_of(&[FactSpec::event("r1"), FactSpec::event("r2")])).expect("exports");
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 2);
         for line in &lines {
@@ -933,10 +816,7 @@ mod tests {
 
     #[test]
     fn a_cache_count_of_0_is_not_written_and_one_that_is_not_0_is() {
-        let none = one_span(
-            FactSpec::event("r1").tokens(10, 20, 0, 0).split(0, 0),
-            &Pricing::NoTable,
-        );
+        let none = one_span(FactSpec::event("r1").tokens(10, 20, 0, 0).split(0, 0));
         assert_eq!(
             attribute(span(&none), USAGE_INPUT_TOKENS),
             Some(&integer("10"))
@@ -944,10 +824,7 @@ mod tests {
         assert_eq!(attribute(span(&none), USAGE_CACHE_READ_INPUT_TOKENS), None);
         assert_eq!(attribute(span(&none), USAGE_CACHE_WRITE_INPUT_TOKENS), None);
 
-        let reads = one_span(
-            FactSpec::event("r1").tokens(10, 20, 7, 0).split(0, 0),
-            &Pricing::NoTable,
-        );
+        let reads = one_span(FactSpec::event("r1").tokens(10, 20, 7, 0).split(0, 0));
         assert_eq!(
             attribute(span(&reads), USAGE_CACHE_READ_INPUT_TOKENS),
             Some(&integer("7"))
@@ -975,21 +852,17 @@ mod tests {
             FactSpec::transcript("m1", "r1")
                 .tokens(1, 2, 3, 4)
                 .split(2, 2),
-            &Pricing::NoTable,
         );
         assert!(attribute(span(&line), USAGE_INPUT_TOKENS).is_some());
 
-        let export = export(
-            &calls_of(&[
-                FactSpec::transcript("m1", "r1")
-                    .tokens(1, 2, 3, 4)
-                    .split(2, 2),
-                FactSpec::transcript("m2", "r1")
-                    .tokens(9, 2, 3, 4)
-                    .split(2, 2),
-            ]),
-            &Pricing::NoTable,
-        )
+        let export = export(&calls_of(&[
+            FactSpec::transcript("m1", "r1")
+                .tokens(1, 2, 3, 4)
+                .split(2, 2),
+            FactSpec::transcript("m2", "r1")
+                .tokens(9, 2, 3, 4)
+                .split(2, 2),
+        ]))
         .expect("exports");
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 1);
@@ -1019,7 +892,7 @@ mod tests {
     fn a_sum_that_does_not_fit_is_an_error_and_nothing_is_made() {
         let calls = calls_of(&[FactSpec::event("r1").tokens(u64::MAX, 0, 1, 0).split(0, 0)]);
         assert_eq!(
-            export(&calls, &Pricing::NoTable),
+            export(&calls),
             Err(OtelError::Tokens {
                 request_id: "r1".to_owned(),
                 source: TokenError::Overflow
@@ -1029,17 +902,14 @@ mod tests {
         let calls = calls_of(&[FactSpec::event("r1")
             .tokens(u64::MAX - 1, 0, 1, 0)
             .split(0, 0)]);
-        assert!(export(&calls, &Pricing::NoTable).is_ok());
+        assert!(export(&calls).is_ok());
     }
 
     // ---- the time (ADR-53) -----------------------------------------------------
 
     #[test]
     fn a_span_starts_and_ends_at_the_time_of_the_call() {
-        let line = one_span(
-            FactSpec::event("r1").at(1_796_184_001_000_000_000),
-            &Pricing::NoTable,
-        );
+        let line = one_span(FactSpec::event("r1").at(1_796_184_001_000_000_000));
         let span = span(&line);
         assert_eq!(span["startTimeUnixNano"], "1796184001000000000");
         assert_eq!(span["endTimeUnixNano"], "1796184001000000000");
@@ -1059,7 +929,7 @@ mod tests {
             no_time("r4"),
             FactSpec::event("r5"),
         ];
-        let export = export(&calls_of(&specs), &Pricing::NoTable).expect("exports");
+        let export = export(&calls_of(&specs)).expect("exports");
         assert_eq!(export.without_time(), 2);
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 3);
@@ -1081,7 +951,7 @@ mod tests {
     fn a_time_before_the_epoch_cannot_be_the_time_of_a_span() {
         let calls = calls_of(&[FactSpec::event("r1").at(-1)]);
         assert_eq!(
-            export(&calls, &Pricing::NoTable),
+            export(&calls),
             Err(OtelError::BeforeEpoch {
                 request_id: "r1".to_owned()
             })
@@ -1090,7 +960,7 @@ mod tests {
 
     #[test]
     fn no_calls_are_no_lines_and_none_left_out() {
-        let export = export(&calls_of(&[]), &Pricing::NoTable).expect("exports");
+        let export = export(&calls_of(&[])).expect("exports");
         assert_eq!(export.lines().count(), 0);
         assert_eq!(export.without_time(), 0);
     }
@@ -1104,7 +974,7 @@ mod tests {
             FactSpec::event("r2").session("s1"),
             FactSpec::event("r3").session("s2"),
         ];
-        let export = export(&calls_of(&specs), &Pricing::NoTable).expect("exports");
+        let export = export(&calls_of(&specs)).expect("exports");
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 3);
         let trace = |index: usize| span(&lines[index])["traceId"].as_str().expect("a text");
@@ -1130,8 +1000,8 @@ mod tests {
             FactSpec::event("r1").session("s1"),
             FactSpec::event("r2").session("s2"),
         ];
-        let first = lines_of(&export(&calls_of(&specs), &Pricing::NoTable).expect("exports"));
-        let second = lines_of(&export(&calls_of(&specs), &Pricing::NoTable).expect("exports"));
+        let first = lines_of(&export(&calls_of(&specs)).expect("exports"));
+        let second = lines_of(&export(&calls_of(&specs)).expect("exports"));
         assert_eq!(first, second);
     }
 
@@ -1160,7 +1030,6 @@ mod tests {
             FactSpec::event("r1")
                 .model("example-model-small")
                 .session("s1"),
-            &Pricing::NoTable,
         );
         let span = span(&line);
         assert_eq!(span["name"], "chat example-model-small");
@@ -1181,19 +1050,16 @@ mod tests {
 
     #[test]
     fn the_run_and_its_parent_are_written_as_kinds_and_ids() {
-        let main = one_span(FactSpec::event("r1"), &Pricing::NoTable);
+        let main = one_span(FactSpec::event("r1"));
         assert_eq!(attribute(span(&main), RUN_KIND), Some(&string("main")));
         for name in [RUN_AGENT_ID, RUN_PARENT_KIND, RUN_PARENT_AGENT_ID] {
             assert_eq!(attribute(span(&main), name), None, "{name}");
         }
 
-        let child = one_span(
-            FactSpec::event("r1").run(RunRef::Agent {
-                id: agent("a1"),
-                parent: Parent::Main,
-            }),
-            &Pricing::NoTable,
-        );
+        let child = one_span(FactSpec::event("r1").run(RunRef::Agent {
+            id: agent("a1"),
+            parent: Parent::Main,
+        }));
         assert_eq!(attribute(span(&child), RUN_KIND), Some(&string("agent")));
         assert_eq!(attribute(span(&child), RUN_AGENT_ID), Some(&string("a1")));
         assert_eq!(
@@ -1202,13 +1068,10 @@ mod tests {
         );
         assert_eq!(attribute(span(&child), RUN_PARENT_AGENT_ID), None);
 
-        let grandchild = one_span(
-            FactSpec::event("r1").run(RunRef::Agent {
-                id: agent("a2"),
-                parent: Parent::Agent(agent("a1")),
-            }),
-            &Pricing::NoTable,
-        );
+        let grandchild = one_span(FactSpec::event("r1").run(RunRef::Agent {
+            id: agent("a2"),
+            parent: Parent::Agent(agent("a1")),
+        }));
         assert_eq!(
             attribute(span(&grandchild), RUN_AGENT_ID),
             Some(&string("a2"))
@@ -1225,13 +1088,10 @@ mod tests {
 
     #[test]
     fn an_agent_named_main_is_an_agent_and_not_the_main_run() {
-        let line = one_span(
-            FactSpec::event("r1").run(RunRef::Agent {
-                id: agent("main"),
-                parent: Parent::Agent(agent("main")),
-            }),
-            &Pricing::NoTable,
-        );
+        let line = one_span(FactSpec::event("r1").run(RunRef::Agent {
+            id: agent("main"),
+            parent: Parent::Agent(agent("main")),
+        }));
         assert_eq!(attribute(span(&line), RUN_KIND), Some(&string("agent")));
         assert_eq!(attribute(span(&line), RUN_AGENT_ID), Some(&string("main")));
         assert_eq!(
@@ -1251,7 +1111,6 @@ mod tests {
                 .prompt("p1")
                 .tokens(10, 5, 3, 2)
                 .split(1, 1),
-            &Pricing::NoTable,
         );
         assert_eq!(attribute(span(&with), PROMPT_ID), Some(&string("p1")));
         assert_eq!(attribute(span(&with), PROMPT_ABSENT), None);
@@ -1279,7 +1138,6 @@ mod tests {
                 .no_prompt()
                 .tokens(10, 5, 3, 5)
                 .no_split(),
-            &Pricing::NoTable,
         );
         assert_eq!(attribute(span(&without), PROMPT_ID), None);
         assert_eq!(
@@ -1292,10 +1150,7 @@ mod tests {
             Some(&string("not_carried"))
         );
 
-        let mismatch = one_span(
-            FactSpec::event("r1").tokens(10, 5, 3, 5).split(1, 1),
-            &Pricing::NoTable,
-        );
+        let mismatch = one_span(FactSpec::event("r1").tokens(10, 5, 3, 5).split(1, 1));
         assert_eq!(
             attribute(span(&mismatch), MARKS),
             Some(&json!({"arrayValue": {"values": [{"stringValue": "split_mismatch"}]}}))
@@ -1320,180 +1175,12 @@ mod tests {
                 .map(|(spec, n)| spec.observation(n)),
         )
         .expect("no duplicate key");
-        let export = export(&calls, &Pricing::NoTable).expect("exports");
+        let export = export(&calls).expect("exports");
         let lines = lines_of(&export);
         assert_eq!(lines.len(), 1, "a copy is one call and one span");
         assert_eq!(
             attribute(span(&lines[0]), MARKS),
             Some(&json!({"arrayValue": {"values": [{"stringValue": "copied"}]}}))
-        );
-    }
-
-    // ---- the cost -------------------------------------------------------------------
-
-    #[test]
-    fn a_priced_call_has_its_computed_cost_exactly_and_the_table_it_came_from() {
-        let table = table();
-        let line = one_span(
-            FactSpec::event("r1")
-                .model("example-model-small")
-                .tokens(10, 20, 300, 40)
-                .split(40, 0)
-                .cost("0.5"),
-            &Pricing::Table(&table),
-        );
-        let span = span(&line);
-        // 10 input at 0.000001, 20 output at 0.000004, 300 cache reads at
-        // 0.0000001 and 40 cache writes of five minutes at 0.00000125.
-        assert_eq!(
-            attribute(span, COST_COMPUTED_AMOUNT),
-            Some(&string("0.00017"))
-        );
-        assert_eq!(
-            attribute(span, COST_COMPUTED_STATE),
-            Some(&string("priced"))
-        );
-        assert_eq!(attribute(span, COST_REPORTED_AMOUNT), Some(&string("0.5")));
-        assert_eq!(
-            attribute(span, COST_REPORTED_CURRENCY),
-            Some(&string("usd"))
-        );
-        assert_eq!(
-            attribute(span, PRICE_TABLE_CURRENCY),
-            Some(&string("usd")),
-            "the currency of the computed cost is the table's"
-        );
-        assert_eq!(
-            attribute(span, PRICE_TABLE_VERSION),
-            Some(&string("example-v"))
-        );
-        assert_eq!(
-            attribute(span, PRICE_TABLE_DATE),
-            Some(&string("1970-01-01"))
-        );
-        assert_eq!(
-            attribute(span, PRICE_TABLE_SHA256),
-            Some(&string(&"0".repeat(64)))
-        );
-        assert_eq!(attribute(span, COST_COMPUTED_UNPRICED), None);
-    }
-
-    #[test]
-    fn an_unpriced_call_has_its_reason_and_its_table_and_no_amount() {
-        let table = table();
-        let line = one_span(
-            FactSpec::event("r1").model("example-model-other"),
-            &Pricing::Table(&table),
-        );
-        let unpriced = span(&line);
-        assert_eq!(
-            attribute(unpriced, COST_COMPUTED_STATE),
-            Some(&string("unpriced"))
-        );
-        assert_eq!(
-            attribute(unpriced, COST_COMPUTED_UNPRICED),
-            Some(&string("model_not_in_table"))
-        );
-        assert_eq!(attribute(unpriced, COST_COMPUTED_UNPRICED_CAUSE), None);
-        assert_eq!(attribute(unpriced, COST_COMPUTED_AMOUNT), None);
-        // The call has no reported cost and no amount, and still has the whole
-        // reference of the table, its currency included (ADR-47).
-        assert_eq!(attribute(unpriced, COST_REPORTED_CURRENCY), None);
-        assert_eq!(
-            attribute(unpriced, PRICE_TABLE_VERSION),
-            Some(&string("example-v"))
-        );
-        assert_eq!(
-            attribute(unpriced, PRICE_TABLE_DATE),
-            Some(&string("1970-01-01"))
-        );
-        assert_eq!(
-            attribute(unpriced, PRICE_TABLE_CURRENCY),
-            Some(&string("usd"))
-        );
-        assert_eq!(
-            attribute(unpriced, PRICE_TABLE_SHA256),
-            Some(&string(&"0".repeat(64)))
-        );
-
-        // A reason that rests on an absent value says why it is absent.
-        let no_split = one_span(
-            FactSpec::event("r1")
-                .model("example-model-small")
-                .tokens(10, 5, 3, 2)
-                .no_split(),
-            &Pricing::Table(&table),
-        );
-        assert_eq!(
-            attribute(span(&no_split), COST_COMPUTED_UNPRICED),
-            Some(&string("split_absent"))
-        );
-        assert_eq!(
-            attribute(span(&no_split), COST_COMPUTED_UNPRICED_CAUSE),
-            Some(&string("not_carried"))
-        );
-    }
-
-    #[test]
-    fn without_a_table_the_cost_is_not_computed_and_there_is_no_table() {
-        let line = one_span(FactSpec::event("r1"), &Pricing::NoTable);
-        let span = span(&line);
-        assert_eq!(
-            attribute(span, COST_COMPUTED_STATE),
-            Some(&string("not_computed"))
-        );
-        for name in [
-            COST_COMPUTED_AMOUNT,
-            COST_COMPUTED_UNPRICED,
-            COST_REPORTED_CURRENCY,
-            PRICE_TABLE_VERSION,
-            PRICE_TABLE_DATE,
-            PRICE_TABLE_CURRENCY,
-            PRICE_TABLE_SHA256,
-        ] {
-            assert_eq!(attribute(span, name), None, "{name}");
-        }
-        // The cost the provider did not report is absent, and says so.
-        assert_eq!(attribute(span, COST_REPORTED_AMOUNT), None);
-        assert_eq!(
-            attribute(span, COST_REPORTED_ABSENT),
-            Some(&string("not_carried"))
-        );
-    }
-
-    #[test]
-    fn a_computed_cost_that_does_not_fit_is_an_error_even_when_other_calls_have_no_time() {
-        let big = "9".repeat(38);
-        let table = PriceTable::new(
-            TableRef::new(
-                TableVersion::try_from("example-v").expect("valid version"),
-                TableDate::new(0).expect("in range"),
-                Currency::Usd,
-                TableDigest::from_sha256(&[0; 32]),
-            ),
-            vec![PriceEntry::new(
-                ModelId::try_from("example-model-small").expect("valid model id"),
-                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
-                ModelPrices::new(
-                    decimal(&big),
-                    decimal(&big),
-                    decimal(&big),
-                    decimal(&big),
-                    decimal(&big),
-                )
-                .expect("prices within the scale limit"),
-            )],
-        )
-        .expect("a table");
-        let mut no_time = FactSpec::event("r1").model("example-model-small");
-        no_time.occurred_at = Measured::Absent(AbsentReason::NotCarried);
-        let calls = calls_of(&[no_time, FactSpec::event("r2").model("example-model-small")]);
-        assert_eq!(
-            export(&calls, &Pricing::Table(&table)),
-            Err(OtelError::Cost {
-                request_id: "r2".to_owned(),
-                source: DecimalError::Overflow
-            })
         );
     }
 }

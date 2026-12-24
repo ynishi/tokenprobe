@@ -3,6 +3,7 @@
 //! (#69, #70, #71).
 #![cfg(feature = "cli")]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,120 +90,38 @@ fn imported(name: &str) -> (PathBuf, PathBuf) {
     (dir, ledger)
 }
 
-fn number(value: &Value) -> u64 {
-    value.as_u64().expect("a count")
-}
-
-/// The calls of the kind named `kind` in a document of `classes`.
-fn calls_of_kind(doc: &Value, kind: &str) -> u64 {
-    number(
-        &doc["kinds"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .find(|item| item["kind"] == kind)
-            .unwrap_or_else(|| panic!("{kind} is listed"))["calls"],
-    )
-}
-
-fn assert_each_axis_adds_up(doc: &Value) {
-    let whole = number(&doc["totals"]["calls"]);
-    let kinds: u64 = doc["kinds"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|item| number(&item["calls"]))
-        .sum();
-    assert_eq!(kinds, whole);
-    let shares: u64 = ["direct", "indirect", "unclassified", "not_observed"]
-        .iter()
-        .map(|name| number(&doc["shares"][name]["calls"]))
-        .sum();
-    assert_eq!(shares, whole);
-}
-
-#[test]
-fn without_labels_the_template_leaves_every_call_unclassified_and_its_share_not_observed() {
-    let (_, ledger) = imported("unlabelled");
-    let doc = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--template", "conventional"],
-    ));
-    assert_eq!(doc["v"], 2);
-    assert_eq!(doc["rules"]["id"], "conventional");
-    assert_eq!(doc["rules"]["sha256"].as_str().map(str::len), Some(64));
-    let whole = number(&doc["totals"]["calls"]);
-    assert!(whole > 0);
-    assert_eq!(calls_of_kind(&doc, "unclassified"), whole);
-    // The ledger holds the session records alone: no event said what a call was
-    // for, so no row that reads the purpose can be told to hold or not. The
-    // calls are in a place of their own, and are not shown as direct.
-    assert_eq!(number(&doc["shares"]["not_observed"]["calls"]), whole);
-    assert_eq!(doc["shares"]["direct"]["calls"], 0);
-    assert_eq!(doc["shares"]["indirect"]["calls"], 0);
-    assert_eq!(doc["shares"]["unclassified"]["calls"], 0);
-    assert_eq!(calls_of_kind(&doc, "not_observed"), 0);
-    assert_each_axis_adds_up(&doc);
-    let report = document(&in_ledger(&ledger, true, &["report"]));
-    assert_eq!(doc["totals"]["tokens"], report["totals"]["tokens"]);
-    assert_eq!(doc["labels"], serde_json::json!({}));
-
-    // The text says the same, and says why.
-    let text = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
-    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
-    let lines: Vec<&str> = text.stdout.lines().collect();
-    assert!(lines.contains(&"share not_observed:"), "{}", text.stdout);
-    assert!(lines.contains(&"kind not_observed:"), "{}", text.stdout);
-    assert!(
-        lines.iter().any(|line| line
-            .starts_with("not observed: the purpose of a call, which only its event carries")),
-        "{}",
-        text.stdout
+/// `classes` with `source` (`--rules <FILE>` or `--template <NAME>`) and
+/// `--sorted`, which succeeds: its header, the lines of the calls and its end.
+fn sorted(ledger: &Path, source: [&str; 2]) -> (Value, Vec<Value>, Value) {
+    let run = in_ledger(
+        ledger,
+        false,
+        &["classes", source[0], source[1], "--sorted"],
     );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let mut lines: Vec<Value> = run
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line is one JSON value"))
+        .collect();
+    let end = lines.pop().expect("an end line");
+    let header = lines.remove(0);
+    assert!(!lines.is_empty(), "{}", run.stdout);
+    (header, lines, end)
 }
 
+const CONVENTIONAL: [&str; 2] = ["--template", "conventional"];
+
 #[test]
-fn the_json_names_what_the_kinds_were_read_with_and_the_label_of_each_session() {
-    let (_, ledger) = imported("sources_and_labels");
-    document(&in_ledger(
-        &ledger,
-        true,
-        &["label", "--session", SESSION_A, "feat"],
-    ));
-    document(&in_ledger(
-        &ledger,
-        true,
-        &["label", "--session", SESSION_A, "fix"],
-    ));
-    let doc = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--template", "conventional"],
-    ));
-    // The label a session has now, the last one, and only the sessions with one.
-    assert_eq!(doc["labels"], serde_json::json!({ SESSION_A: "fix" }));
-    // The kind sources are written as `reconcile` writes them.
-    let sources = doc["kind_sources"].as_array().expect("a list");
-    for source in sources {
-        assert!(source["adapter"]["name"].is_string(), "{source}");
-        assert!(source["adapter"]["version"].is_string(), "{source}");
-        assert!(source["measured_with"].is_string(), "{source}");
-    }
+fn the_header_names_what_the_kinds_were_read_with_as_reconcile_does() {
+    let (_, ledger) = imported("sources");
+    let (header, _, _) = sorted(&ledger, CONVENTIONAL);
+    let sources = header["kind_sources"].as_array().expect("a list");
+    assert!(!sources.is_empty());
     let reconcile = in_ledger(&ledger, true, &["reconcile"]);
     let reconciled: Value =
         serde_json::from_str(&reconcile.stdout).expect("standard output is one JSON document");
-    assert_eq!(doc["kind_sources"], reconciled["kind_sources"]);
-
-    let run = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
-    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert!(
-        run.stdout
-            .lines()
-            .any(|line| line == format!("label: the session {SESSION_A} is labelled fix")),
-        "{}",
-        run.stdout
-    );
+    assert_eq!(header["kind_sources"], reconciled["kind_sources"]);
 }
 
 #[test]
@@ -215,10 +134,9 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
         r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [{"when": {}, "kind": "a"}], "share_rules": []}"#,
     )
     .expect("written");
-    let cases: [(&[&str], &str); 4] = [
-        (&["classes", "--rules", text_of(&rules)], "names no member"),
+    let cases: [(&[&str], &str); 3] = [
         (
-            &["outcomes", "--template", "tag", "--rules", text_of(&rules)],
+            &["classes", "--rules", text_of(&rules), "--sorted"],
             "names no member",
         ),
         (
@@ -257,33 +175,15 @@ fn a_label_puts_the_calls_of_its_session_in_its_kind_and_the_last_label_counts()
     ));
     assert_eq!(second["label"]["follows"], first["label"]["key"]);
 
-    let doc = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--template", "conventional"],
-    ));
-    let only_a = document(&in_ledger(
-        &ledger,
-        true,
-        &[
-            "classes",
-            "--template",
-            "conventional",
-            "--session",
-            SESSION_A,
-        ],
-    ));
-    let calls_a = number(&only_a["totals"]["calls"]);
-    assert_eq!(calls_of_kind(&doc, "fix"), calls_a);
-    assert_eq!(calls_of_kind(&doc, "feat"), 0);
-    assert_each_axis_adds_up(&doc);
-    for run in doc["runs"].as_array().expect("a list") {
-        let expected = if run["session"] == SESSION_A {
+    let (_, entries, _) = sorted(&ledger, CONVENTIONAL);
+    assert!(entries.iter().any(|entry| entry["session"] == SESSION_A));
+    for entry in &entries {
+        let expected = if entry["session"] == SESSION_A {
             "fix"
         } else {
             "unclassified"
         };
-        assert_eq!(run["kind"], expected, "{run}");
+        assert_eq!(entry["class"]["kind"], expected, "{entry}");
     }
 }
 
@@ -305,47 +205,24 @@ fn a_rule_that_names_the_agent_s_type_covers_the_agents_and_not_the_main_runs() 
 "#,
     )
     .expect("written");
-    let doc = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--rules", text_of(&rules)],
-    ));
-    assert!(calls_of_kind(&doc, "delegated") > 0);
-    assert!(calls_of_kind(&doc, "unclassified") > 0);
-    assert_eq!(
-        number(&doc["shares"]["unclassified"]["calls"]),
-        number(&doc["totals"]["calls"])
-    );
-    for run in doc["runs"].as_array().expect("a list") {
-        let expected = if run["run"]["kind"] == "main" {
+    let (_, entries, _) = sorted(&ledger, ["--rules", text_of(&rules)]);
+    let mut kinds = BTreeSet::new();
+    for entry in &entries {
+        let expected = if entry["run"]["kind"] == "main" {
             "unclassified"
         } else {
             "delegated"
         };
-        assert_eq!(run["kind"], expected, "{run}");
+        assert_eq!(entry["class"]["kind"], expected, "{entry}");
+        assert_eq!(entry["class"]["share"], "unclassified", "{entry}");
+        kinds.insert(expected);
     }
-    assert_each_axis_adds_up(&doc);
+    assert_eq!(kinds.len(), 2);
 }
 
 #[test]
-fn the_text_names_the_rules_and_each_kind() {
+fn the_text_of_a_label_names_the_session_and_the_label() {
     let (_, ledger) = imported("text");
-    document(&in_ledger(
-        &ledger,
-        true,
-        &["label", "--session", SESSION_B, "docs"],
-    ));
-    let run = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
-    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert!(
-        run.stdout
-            .contains("rules: conventional version 1 (2026-12-13, sha256 ")
-    );
-    assert!(run.stdout.contains("kind docs:"));
-    assert!(run.stdout.contains("kind unclassified:"));
-    // Every place is written, a place with no call included.
-    assert!(run.stdout.contains("share direct:"));
-    assert!(run.stdout.contains("share not_observed:"));
     let label = in_ledger(&ledger, false, &["label", "--session", SESSION_B, "test"]);
     assert_eq!(label.code, Some(0));
     assert!(label.stdout.contains(&format!(
@@ -395,7 +272,7 @@ fn what_is_refused_writes_nothing_and_says_why() {
     let message = failure(&in_ledger(
         &ledger,
         true,
-        &["classes", "--rules", text_of(&rules)],
+        &["classes", "--rules", text_of(&rules), "--sorted"],
     ));
     assert!(message.contains("names no member"), "{message}");
     assert!(!ledger.join("labels").exists());
@@ -406,13 +283,14 @@ fn the_rules_and_the_template_are_one_choice_the_parser_enforces() {
     let (dir, ledger) = imported("choice");
     let rules = dir.join("rules.json");
     for arguments in [
-        &["classes"][..],
+        &["classes", "--sorted"][..],
         &[
             "classes",
             "--template",
             "conventional",
             "--rules",
             text_of(&rules),
+            "--sorted",
         ][..],
     ] {
         let run = in_ledger(&ledger, false, arguments);
@@ -446,7 +324,7 @@ fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
     let empty = dir.join("empty");
     fs::create_dir(&empty).expect("a directory");
     let cases: [&[&str]; 2] = [
-        &["classes", "--template", "conventional"],
+        &["classes", "--template", "conventional", "--sorted"],
         &["label", "--session", SESSION_A, "feat"],
     ];
     for path in [&absent, &empty] {
@@ -463,15 +341,8 @@ fn a_directory_that_is_not_a_ledger_is_refused_and_nothing_is_made_in_it() {
 }
 
 #[test]
-fn a_damaged_file_is_counted_beside_the_figures_in_the_text_and_the_json() {
+fn a_label_file_that_cannot_be_read_is_named_in_the_end_line_and_labels_nothing() {
     let (_, ledger) = imported("damaged");
-    let before = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--template", "conventional"],
-    ));
-    assert_eq!(before["damaged_files"]["count"], 0);
-    assert_eq!(before["damaged_files"]["files"], serde_json::json!([]));
     document(&in_ledger(
         &ledger,
         true,
@@ -492,30 +363,17 @@ fn a_damaged_file_is_counted_beside_the_figures_in_the_text_and_the_json() {
         }
     }
     assert_eq!(damaged.len(), 1);
-    let after = document(&in_ledger(
-        &ledger,
-        true,
-        &["classes", "--template", "conventional"],
-    ));
-    assert_eq!(after["damaged_files"]["count"], 1);
-    let files = after["damaged_files"]["files"].as_array().expect("a list");
-    assert_eq!(files.len(), 1);
-    let path = files[0]["path"].as_str().expect("a path");
+    let (_, entries, end) = sorted(&ledger, CONVENTIONAL);
+    assert_eq!(end["damaged_files"]["count"], 1);
+    let file = &end["damaged_files"]["files"][0];
+    let path = file["path"].as_str().expect("a path");
     assert!(path.starts_with("labels/"), "{path}");
-    assert!(files[0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
-    assert_eq!(after["labels"], serde_json::json!({}));
-    let text = in_ledger(&ledger, false, &["classes", "--template", "conventional"]);
-    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
     assert!(
-        text.stdout.lines().any(|line| line == "damaged files: 1"),
-        "{}",
-        text.stdout
+        file["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
     );
-    assert!(
-        text.stdout
-            .lines()
-            .any(|line| line.starts_with("  labels/")),
-        "{}",
-        text.stdout
-    );
+    for entry in &entries {
+        assert_eq!(entry["class"]["kind"], "unclassified", "{entry}");
+    }
 }

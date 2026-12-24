@@ -2,8 +2,6 @@
 //! read (REQ-39, ADR-50, ADR-52).
 //!
 //! ```text
-//! --prices FILE ─> Pricing    (read before the ledger is opened, by `files::read`;
-//!                              without it: no table)
 //! Ledger::read_calls(scope) ─> ReadCalls { calls, damaged }
 //!
 //! --format json
@@ -13,9 +11,9 @@
 //!                                        a commit's placement file that
 //!                                        cannot be read is counted only,
 //!                                        ADR-114)
-//!   ExportHeader (Pricing, the rule that located the ledger)        ─┐
+//!   ExportHeader (the rule that located the ledger)                 ─┐
 //!   for each call, in the order of Calls::iter:                      ├─> out, a line each
-//!       Pricing::price(call), PlaceFacts::place_of(call)             │
+//!       PlaceFacts::place_of(call)                                   │
 //!         ─> ExportCall::of                                          │
 //!   ExportEnd (Calls::len, the damaged files,                        │
 //!              the files a place is decided from not read)          ─┘
@@ -23,7 +21,7 @@
 //!   files a place is decided from not read ─> a notice of their own
 //!
 //! --format otel-genai
-//!   otel_genai::export(&Calls, &Pricing) ─> GenAiExport ─┬─ lines() ─> out, a line each
+//!   otel_genai::export(&Calls) ─> GenAiExport ─┬─ lines() ─> out, a line each
 //!                                                        ├─ without_time() ─> Finished::notices
 //!                                                        └─ damaged files ──> Finished::notices
 //! ```
@@ -32,11 +30,10 @@
 //!
 //! - It writes to the writer `main` handed to [`super::run`], as the rules of
 //!   [`super`] allow, and flushes it before it returns.
-//! - It decides nothing about a call. What a table made of a call, why a value
-//!   is absent and what was found about the call are the core's values
-//!   ([`tokenprobe::domain::price::Pricing::price`], `Measured`, `Findings`),
-//!   and the lines only write them. For `otel-genai` it decides still less: the
-//!   core makes the spans and says how many calls it left out
+//! - It decides nothing about a call. Why a value is absent and what was found
+//!   about the call are the core's values (`Measured`, `Findings`), and the
+//!   lines only write them. For `otel-genai` it decides still less: the core
+//!   makes the spans and says how many calls it left out
 //!   ([`tokenprobe::infra::otel_genai`]), and this module writes the spans and
 //!   puts the count in a notice.
 //! - The calls are written in the order of [`tokenprobe::domain::call::Calls::iter`],
@@ -64,10 +61,7 @@
 use std::io::Write;
 
 use serde::Serialize;
-use tokenprobe::domain::call::Call;
 use tokenprobe::domain::ids::SessionId;
-use tokenprobe::domain::price::{CallCost, Pricing};
-use tokenprobe::domain::totals::TotalsError;
 use tokenprobe::infra::ledger::Ledger;
 use tokenprobe::infra::otel_genai;
 
@@ -75,9 +69,7 @@ use super::location::Source;
 use super::output::{ExportCall, ExportEnd, ExportHeader};
 use super::{CliError, Finished, scope};
 
-/// Writes the calls of `session` (or of all sessions) in `ledger` to `out`,
-/// priced as `pricing` says, which was made from the table read before the
-/// ledger was opened.
+/// Writes the calls of `session` (or of all sessions) in `ledger` to `out`.
 ///
 /// `from` is the rule that decided where the ledger is; the ledger's path is
 /// not part of the output.
@@ -86,7 +78,6 @@ pub(super) fn run(
     ledger: &Ledger,
     from: Source,
     session: Option<&SessionId>,
-    pricing: &Pricing<'_>,
 ) -> Result<Finished, CliError> {
     let read = ledger
         .read_calls(&scope(session))
@@ -98,10 +89,9 @@ pub(super) fn run(
     // work marks and the work declarations are not read.
     let facts = ledger.place_facts().map_err(CliError::PlaceFacts)?;
 
-    write_line(out, &ExportHeader::new(from, session, pricing))?;
+    write_line(out, &ExportHeader::new(from, session))?;
     for call in calls.iter() {
-        let cost = priced(pricing, call)?;
-        write_line(out, &ExportCall::of(call, &cost, &facts.place_of(call))?)?;
+        write_line(out, &ExportCall::of(call, &facts.place_of(call)))?;
     }
     // A count of calls in memory fits a `u64`; the saturation only keeps the
     // conversion total.
@@ -114,24 +104,15 @@ pub(super) fn run(
     let mut finished = Finished::done(String::new());
     finished
         .notices
-        .extend(damaged_notice(read.damaged().count()));
+        .extend(damaged_notice(read.damaged().count(), IN_END_LINE));
     finished
         .notices
         .extend(place_damaged_notice(facts.damaged().count()));
     Ok(finished)
 }
 
-/// What `pricing` made of `call`: the cost a line of an export, and a line of the
-/// sorted entries ([`super::sorted`]), writes.
-pub(super) fn priced<'a>(pricing: &Pricing<'a>, call: &Call) -> Result<CallCost<'a>, CliError> {
-    pricing
-        .price(call)
-        .map_err(|error| CliError::Totals(TotalsError::ComputedCost(error)))
-}
-
 /// Writes the calls of `session` (or of all sessions) in `ledger` to `out` as
-/// the spans of the OpenTelemetry GenAI conventions, one line each, priced as
-/// `pricing` says.
+/// the spans of the OpenTelemetry GenAI conventions, one line each.
 ///
 /// The calls the core left out for having no time are one notice, and the files
 /// of the ledger that could not be read another, which `main` writes to
@@ -140,14 +121,13 @@ pub(super) fn run_otel_genai(
     out: &mut dyn Write,
     ledger: &Ledger,
     session: Option<&SessionId>,
-    pricing: &Pricing<'_>,
 ) -> Result<Finished, CliError> {
     let read = ledger
         .read_calls(&scope(session))
         .map_err(CliError::Calls)?;
     // The plan is made whole before a line is written, so a call that cannot be
     // converted leaves the output empty.
-    let export = otel_genai::export(read.calls(), pricing).map_err(CliError::GenAi)?;
+    let export = otel_genai::export(read.calls()).map_err(CliError::GenAi)?;
     for line in export.lines() {
         write_line(out, &line)?;
     }
@@ -160,29 +140,32 @@ pub(super) fn run_otel_genai(
     // The spans have no line to carry it, so the damaged files are a notice.
     finished
         .notices
-        .extend(damaged_notice(read.damaged().count()));
+        .extend(damaged_notice(read.damaged().count(), "report"));
     Ok(finished)
 }
 
 /// The sentence that says how many files of the ledger could not be read, so
 /// that the calls they held are not in the output; none when none is damaged.
-/// It says "the output", and not "the export", because `classes --sorted` and
-/// `outcomes --sorted` say it the same way ([`super::sorted`]) and write lines
-/// that are not an export.
-pub(super) fn damaged_notice(number: u64) -> Option<String> {
+/// It says "the output", and not "the export", because `classes --sorted` says
+/// it the same way ([`super::sorted`]) and writes lines that are not an export.
+/// `named_by` is what names the files: [`IN_END_LINE`], or `report` for the
+/// spans, which have no end line.
+pub(super) fn damaged_notice(number: u64, named_by: &str) -> Option<String> {
     match number {
         0 => None,
-        1 => Some(
+        1 => Some(format!(
             "1 file of the ledger could not be read, and what it held is not in the output; \
-             report names it"
-                .to_owned(),
-        ),
+             {named_by} names it"
+        )),
         number => Some(format!(
             "{number} files of the ledger could not be read, and what they held is not in \
-             the output; report names them"
+             the output; {named_by} names them"
         )),
     }
 }
+
+/// Where a document of lines names the files that could not be read.
+pub(super) const IN_END_LINE: &str = "damaged_files of the end line";
 
 /// The sentence that says how many files of the ledger a place is decided from
 /// could not be read (`place_damaged_files`: the prompt and stamp files, the
@@ -197,7 +180,7 @@ pub(super) fn damaged_notice(number: u64) -> Option<String> {
 /// cannot be read changes only a prompt with no readable stamp (the core's
 /// `PlaceFacts::place_of_prompt` reads the stamp first). It is apart from
 /// [`damaged_notice`]: these calls are in the output. `classes --sorted` and
-/// `outcomes --sorted` say it the same way ([`super::sorted`]).
+/// `work export` say it the same way ([`super::sorted`], [`super::work`]).
 pub(super) fn place_damaged_notice(number: u64) -> Option<String> {
     match number {
         0 => None,
@@ -206,7 +189,7 @@ pub(super) fn place_damaged_notice(number: u64) -> Option<String> {
              route needs what it held is written outside any work, under the reason of what \
              is missing (stamp_missing or submission_not_seen for a stamp, a record not \
              seen for a record of a route, placement_broken for a placement); \
-             report --by work names it"
+             place_damaged_files of the end line names it"
                 .to_owned(),
         ),
         number => Some(format!(
@@ -214,7 +197,7 @@ pub(super) fn place_damaged_notice(number: u64) -> Option<String> {
              whose route needs what one of them held is written outside any work, under the \
              reason of what is missing (stamp_missing or submission_not_seen for a stamp, a \
              record not seen for a record of a route, placement_broken for a placement); \
-             report --by work names them"
+             place_damaged_files of the end line names them"
         )),
     }
 }
@@ -254,10 +237,10 @@ mod tests {
                  whose route needs what one of them held is written outside any work, under \
                  the reason of what is missing (stamp_missing or submission_not_seen for a \
                  stamp, a record not seen for a record of a route, placement_broken for a \
-                 placement); report --by work names them"
+                 placement); place_damaged_files of the end line names them"
             )
         );
-        assert_ne!(place_damaged_notice(1), damaged_notice(1));
+        assert_ne!(place_damaged_notice(1), damaged_notice(1, IN_END_LINE));
     }
 
     #[test]

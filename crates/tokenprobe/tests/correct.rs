@@ -320,10 +320,9 @@ fn correction_path(ledger: &Path, key: &str) -> PathBuf {
 // ---- what a correction changes ---------------------------------------------------
 
 #[test]
-fn a_correction_that_a_run_made_a_commit_is_an_estimate_that_counts_only_with_estimates() {
+fn a_correction_that_a_run_made_a_commit_makes_an_estimate_that_keeps_what_it_replaced() {
     let ledger = ledger_of("made");
     let before = links(&ledger, &[]);
-    assert_eq!(number(&before["share"]["record"]["count"]), 2);
     assert_eq!(item(&before, "links", '1')["made_by"], "sightings");
 
     let kept = correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A));
@@ -354,36 +353,15 @@ fn a_correction_that_a_run_made_a_commit_is_an_estimate_that_counts_only_with_es
     let made = parse_time(made_at).expect("an RFC 3339 moment");
     assert_eq!(time_text(made), made_at);
 
-    // Records only: the run the correction names is an estimate, which does not
-    // count, and the rule's record is what it replaced.
+    // The commit is linked to the run, by the correction, an estimate; the
+    // rule's record is what it replaced.
     let after = links(&ledger, &[]);
-    let unlinked = item(&after, "unlinked", '1');
-    // One correction, one text for its time, in both documents.
-    assert_eq!(unlinked["correction"]["made_at"], made_at);
-    assert_eq!(unlinked["corrections"][0]["made_at"], made_at);
-    assert_eq!(unlinked["reason"], "correction_not_counted");
-    assert_eq!(unlinked["run"]["in_ledger"], true);
-    assert_eq!(unlinked["run"]["id"], AGENT_A);
-    assert_eq!(unlinked["correction"]["says"], "made");
-    assert_eq!(unlinked["corrections"].as_array().expect("a list").len(), 1);
-    assert_eq!(unlinked["replaced"]["made_by"], "sightings");
-    assert_eq!(unlinked["replaced"]["strength"], "record");
-    assert_eq!(
-        unlinked["replaced"]["claims"]
-            .as_array()
-            .expect("a list")
-            .len(),
-        1
-    );
-    assert_eq!(unlinked["claims"].as_array().expect("a list").len(), 1);
-    assert_eq!(number(&after["share"]["record"]["count"]), 1);
-    assert_eq!(number(&after["share"]["unlinked"]["count"]), 1);
-    assert_eq!(number(&after["share"]["unlinked"]["by_correction"]), 1);
     assert_eq!(number(&after["corrections_of_unclaimed_commits"]), 0);
-
-    // With estimates: the commit is linked to the run, by the correction.
-    let counted = links(&ledger, &["--estimates"]);
-    let link = item(&counted, "links", '1');
+    let link = item(&after, "links", '1');
+    // One correction, one text for its time, in both documents.
+    assert_eq!(link["correction"]["made_at"], made_at);
+    assert_eq!(link["corrections"][0]["made_at"], made_at);
+    assert_eq!(link["corrections"].as_array().expect("a list").len(), 1);
     assert_eq!(link["made_by"], "correction");
     assert_eq!(link["evidence"], "correction");
     assert_eq!(link["strength"], "estimate");
@@ -391,37 +369,27 @@ fn a_correction_that_a_run_made_a_commit_is_an_estimate_that_counts_only_with_es
     assert_eq!(link["claims"], json!([]));
     assert_eq!(link["correction"]["says"], "made");
     assert_eq!(link["replaced"]["made_by"], "sightings");
+    assert_eq!(link["replaced"]["strength"], "record");
     assert_eq!(
         link["replaced"]["claims"].as_array().expect("a list").len(),
         1
     );
-    assert_eq!(number(&counted["share"]["estimate"]["count"]), 1);
-    assert_eq!(number(&counted["share"]["estimate"]["by_correction"]), 1);
-    assert_eq!(number(&counted["share"]["record"]["by_correction"]), 0);
 }
 
 #[test]
-fn a_correction_that_a_run_did_not_make_a_commit_removes_the_link_under_every_policy() {
+fn a_correction_that_a_run_did_not_make_a_commit_removes_the_link() {
     let ledger = ledger_of("not_made");
     let said = document(&correct(&ledger, "not-made", '1', SESSION_A, None));
     assert_eq!(said["correction"]["says"], "not_made");
     assert_eq!(said["correction"]["run"], json!({"kind": "main"}));
 
-    for arguments in [&[][..], &["--estimates"][..]] {
-        let doc = links(&ledger, arguments);
-        let removed = item(&doc, "unlinked", '1');
-        assert_eq!(removed["reason"], "removed_by_correction", "{arguments:?}");
-        assert_eq!(removed["run"]["kind"], "main");
-        assert_eq!(removed["replaced"]["made_by"], "sightings");
-        assert_eq!(number(&doc["share"]["unlinked"]["by_correction"]), 1);
-        // The parts still add up to the totals.
-        let parts = number(&doc["parts"]["linked"]["calls"])
-            + number(&doc["parts"]["no_link"]["calls"])
-            + number(&doc["parts"]["not_observed"]["calls"]);
-        assert_eq!(parts, number(&doc["totals"]["calls"]));
-        // Commit 8, which no correction decides, is as it was.
-        assert_eq!(item(&doc, "links", '8')["made_by"], "sightings");
-    }
+    let doc = links(&ledger, &[]);
+    let removed = item(&doc, "unlinked", '1');
+    assert_eq!(removed["reason"], "removed_by_correction");
+    assert_eq!(removed["run"]["kind"], "main");
+    assert_eq!(removed["replaced"]["made_by"], "sightings");
+    // Commit 8, which no correction decides, is as it was.
+    assert_eq!(item(&doc, "links", '8')["made_by"], "sightings");
 }
 
 #[test]
@@ -468,8 +436,6 @@ fn a_correction_that_says_what_the_rule_says_checks_it_and_keeps_the_record() {
     assert_eq!(link["strength"], "record");
     assert_eq!(link["correction"]["says"], "made");
     assert!(link["replaced"].is_null());
-    assert_eq!(number(&doc["share"]["record"]["count"]), 2);
-    assert_eq!(number(&doc["share"]["record"]["by_correction"]), 0);
 }
 
 #[test]
@@ -480,7 +446,7 @@ fn the_same_words_twice_are_two_corrections_and_a_commit_decides_as_with_one() {
     assert_eq!(once["kept"], "new");
     assert_eq!(again["kept"], "new");
     assert_eq!(again["correction"]["after"], once["correction"]["key"]);
-    let doc = links(&ledger, &["--estimates"]);
+    let doc = links(&ledger, &[]);
     let link = item(&doc, "links", '1');
     assert_eq!(link["made_by"], "correction");
     assert_eq!(link["corrections"].as_array().expect("a list").len(), 2);
@@ -490,7 +456,7 @@ fn the_same_words_twice_are_two_corrections_and_a_commit_decides_as_with_one() {
 fn a_correction_of_a_run_with_no_calls_is_a_link_to_a_run_with_no_calls() {
     let ledger = ledger_of("no_calls");
     document(&correct(&ledger, "made", '1', SESSION_A, Some(NO_CALLS)));
-    let before = links(&ledger, &["--estimates"]);
+    let before = links(&ledger, &[]);
     // Commit 8 is already linked to that run, by its sighting.
     assert_eq!(number(&before["linked_without_calls"]), 2);
     let link = item(&before, "links", '1');
@@ -510,16 +476,12 @@ fn a_commit_a_correction_decides_is_in_the_range_of_the_session_of_its_run() {
             .collect()
     };
     // Session B has no sighting, so only a correction can put commit 1 in its
-    // range; and with estimates it is linked to the run of session B.
-    let in_b = links(&ledger, &["--session", SESSION_B, "--estimates"]);
+    // range; and it is linked to the run of session B.
+    let in_b = links(&ledger, &["--session", SESSION_B]);
     assert_eq!(commits(&in_b), vec![hash('1')]);
     assert_eq!(item(&in_b, "links", '1')["run"]["session"], SESSION_B);
-    // Records only, the correction names a run that cannot count: it decides the
-    // commit all the same, so it is in the range.
-    let default_b = links(&ledger, &["--session", SESSION_B]);
-    assert_eq!(commits(&default_b), vec![hash('1')]);
     // Session A claims the commit, and has it too.
-    let in_a = links(&ledger, &["--session", SESSION_A, "--estimates"]);
+    let in_a = links(&ledger, &["--session", SESSION_A]);
     assert!(commits(&in_a).contains(&hash('1')));
     // A session that neither claims it nor is named by a correction does not.
     let other = ledger_of("range_other");
@@ -700,8 +662,8 @@ fn a_correction_file_that_cannot_be_read_is_a_damaged_file_and_links_goes_on() {
             .is_some_and(|text| !text.is_empty()),
         "{doc}"
     );
-    // What the correction said is not counted: the rule's record stands.
-    assert_eq!(number(&doc["share"]["record"]["count"]), 2);
+    // What the correction said decides nothing: the rule's record stands.
+    assert_eq!(item(&doc, "links", '1')["made_by"], "sightings");
     assert_eq!(number(&doc["unreadable_records"]), 0);
 
     // The text says it too, as a count and then the file with its reason.
@@ -726,7 +688,7 @@ fn a_correction_that_follows_one_that_cannot_be_read_is_counted_with_it_and_link
     let key = |doc: &Value| doc["correction"]["key"].as_str().expect("a key").to_owned();
     fs::write(correction_path(&ledger, &key(&second)), "{").expect("damaged");
 
-    let doc = document(&in_ledger(&ledger, true, &["links", "--estimates"]));
+    let doc = document(&in_ledger(&ledger, true, &["links"]));
     // The damaged correction and the one that follows it are both counted.
     assert_eq!(number(&doc["damaged_files"]["count"]), 2, "{doc}");
     let named: Vec<&str> = doc["damaged_files"]["files"]
@@ -793,51 +755,17 @@ fn the_text_says_what_was_kept_and_when_and_links_says_it_after() {
         lines.contains(&"corrections of commits no sighting claims: 0"),
         "{lines:?}"
     );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.starts_with("not linked: ") && line.ends_with("(1 by a correction)")),
-        "{lines:?}"
-    );
     // What the rule judged and the correction replaced, as one whole line.
     let replaced = format!(
         "  replaced: linked to main (session {SESSION_A}) by record, named in the output and \
          added to a journal"
     );
     assert!(lines.contains(&replaced.as_str()), "{lines:?}");
-    // The run of a link that was removed is said to be removed, and not to be the
-    // run the commit would be linked to.
+    // The run of a link that was removed is said to be removed.
     assert!(
         lines
             .iter()
             .any(|line| line.starts_with("  removed link to: main (session ")),
-        "{lines:?}"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|line| line.starts_with("  would be linked to: ")),
-        "{lines:?}"
-    );
-}
-
-#[test]
-fn the_text_of_a_run_that_would_be_linked_says_so() {
-    let ledger = ledger_of("would_be");
-    document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
-    let text = in_ledger(&ledger, false, &["links"]);
-    assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
-    let lines: Vec<&str> = text.stdout.lines().collect();
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.starts_with("  would be linked to: agent ")),
-        "{lines:?}"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|line| line.starts_with("  removed link to: ")),
         "{lines:?}"
     );
 }
@@ -857,7 +785,7 @@ fn the_text_of_a_link_a_correction_made_is_one_line_and_says_what_it_replaced() 
     let ledger = ledger_of("link_line_made");
     let kept = document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
     let at = kept["correction"]["made_at"].as_str().expect("a time");
-    let lines = text_lines(&ledger, &["--estimates"]);
+    let lines = text_lines(&ledger, &[]);
     // The link the correction made, as an estimate, with no claim to rest on.
     let link = format!(
         "link: {} to agent {AGENT_A}, started by main (session {SESSION_A}): made by a \
@@ -895,25 +823,19 @@ fn the_text_of_a_link_a_correction_checked_ends_with_the_correction_that_checked
 // ---- a run that is two runs, and corrections that overlap ------------------------
 
 #[test]
-fn a_run_that_is_two_runs_of_the_ledger_is_recorded_and_left_unlinked_under_every_policy() {
+fn a_run_that_is_two_runs_of_the_ledger_is_recorded_and_left_unlinked() {
     let ledger = ambiguous_ledger("ambiguous");
     let said = document(&correct(&ledger, "made", '1', SESSION_A, Some(TWICE)));
     assert_eq!(said["kept"], "new");
-    for arguments in [&[][..], &["--estimates"][..]] {
-        let doc = links(&ledger, arguments);
-        let unlinked = item(&doc, "unlinked", '1');
-        assert_eq!(
-            unlinked["reason"], "correction_run_ambiguous",
-            "{arguments:?}"
-        );
-        assert_eq!(unlinked["ledger_runs"].as_array().expect("a list").len(), 2);
-        assert_eq!(
-            unlinked["correction"]["run"],
-            json!({"kind": "agent", "id": TWICE})
-        );
-        assert_eq!(unlinked["replaced"]["made_by"], "sightings");
-        assert_eq!(number(&doc["share"]["unlinked"]["by_correction"]), 1);
-    }
+    let doc = links(&ledger, &[]);
+    let unlinked = item(&doc, "unlinked", '1');
+    assert_eq!(unlinked["reason"], "correction_run_ambiguous");
+    assert_eq!(unlinked["ledger_runs"].as_array().expect("a list").len(), 2);
+    assert_eq!(
+        unlinked["correction"]["run"],
+        json!({"kind": "agent", "id": TWICE})
+    );
+    assert_eq!(unlinked["replaced"]["made_by"], "sightings");
     let text = in_ledger(&ledger, false, &["links"]);
     assert!(
         text.stdout
@@ -930,7 +852,7 @@ fn a_later_made_wins_and_a_different_run_does_not_cancel_another() {
     document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
     document(&correct(&ledger, "made", '1', SESSION_B, None));
     // The later `made` takes the place of the earlier one.
-    let doc = links(&ledger, &["--estimates"]);
+    let doc = links(&ledger, &[]);
     let link = item(&doc, "links", '1');
     assert_eq!(link["made_by"], "correction");
     assert_eq!(link["run"]["session"], SESSION_B);
@@ -944,12 +866,7 @@ fn a_later_made_wins_and_a_different_run_does_not_cancel_another() {
     document(&correct(&other, "made", '8', SESSION_B, None));
     document(&correct(&other, "not-made", '1', SESSION_A, None));
     document(&correct(&other, "made", '1', SESSION_A, Some(AGENT_A)));
-    let default = links(&other, &[]);
-    assert_eq!(
-        item(&default, "unlinked", '1')["reason"],
-        "correction_not_counted"
-    );
-    let counted = links(&other, &["--estimates"]);
+    let counted = links(&other, &[]);
     let link = item(&counted, "links", '1');
     assert_eq!(link["made_by"], "correction");
     assert_eq!(link["run"]["id"], AGENT_A);
@@ -959,7 +876,7 @@ fn a_later_made_wins_and_a_different_run_does_not_cancel_another() {
 }
 
 #[test]
-fn the_text_and_the_json_of_a_corrected_ledger_count_the_same() {
+fn the_text_of_a_corrected_ledger_has_a_line_for_each_commit_of_the_json() {
     let ledger = ledger_of("same_counts");
     document(&correct(&ledger, "made", '1', SESSION_A, Some(AGENT_A)));
     document(&correct(
@@ -969,43 +886,14 @@ fn the_text_and_the_json_of_a_corrected_ledger_count_the_same() {
         SESSION_A,
         Some(NO_CALLS),
     ));
-    for arguments in [&[][..], &["--estimates"][..]] {
-        let doc = links(&ledger, arguments);
-        let mut all = vec!["links"];
-        all.extend_from_slice(arguments);
-        let text = in_ledger(&ledger, false, &all);
-        assert_eq!(text.code, Some(0), "stderr: {}", text.stderr);
-        let lines: Vec<&str> = text.stdout.lines().collect();
-        let count = |prefix: &str| lines.iter().filter(|line| line.starts_with(prefix)).count();
+    let doc = links(&ledger, &[]);
+    let lines = text_lines(&ledger, &[]);
+    for (list, start) in [("links", "link: "), ("unlinked", "not linked: ")] {
+        let written = lines.iter().filter(|line| line.starts_with(start)).count();
         assert_eq!(
-            count("link: "),
-            doc["links"].as_array().expect("a list").len()
+            written,
+            doc[list].as_array().expect("a list").len(),
+            "{list}"
         );
-        let unlinked_in_text = lines
-            .iter()
-            .filter(|line| {
-                line.starts_with("not linked: ") && line.len() > "not linked: ".len() + 40
-            })
-            .count();
-        assert_eq!(
-            unlinked_in_text,
-            doc["unlinked"].as_array().expect("a list").len(),
-            "{arguments:?}"
-        );
-        // A part of the share says how many a correction decided, in the text as
-        // in the document.
-        for (part, label) in [
-            ("record", "linked by record: "),
-            ("estimate", "linked by estimate: "),
-            ("unlinked", "not linked: "),
-        ] {
-            let said = number(&doc["share"][part]["by_correction"]);
-            let line = lines
-                .iter()
-                .find(|line| line.starts_with(label) && line.contains(" of "))
-                .unwrap_or_else(|| panic!("no line {label}: {lines:?}"));
-            let suffix = format!("({said} by a correction)");
-            assert_eq!(line.ends_with(&suffix), said > 0, "{part}: {line}");
-        }
     }
 }

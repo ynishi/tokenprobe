@@ -1,15 +1,15 @@
 //! Dates and times as text: the one place the calendar is known.
 //!
 //! The domain carries a time as a count of nanoseconds ([`Timestamp`]) and a
-//! day as a count of days ([`TableDate`]) and knows no calendar. A file or a
+//! day as a count of days ([`RulesDate`]) and knows no calendar. A file or a
 //! record writes them as text, and this module turns that text into the counts,
 //! checks that the day exists, and writes a day back. Every adapter that reads
 //! or writes a date or a time uses it, so that the calendar is not known twice.
 //!
 //! ```text
 //! "2026-12-02T03:04:05.678Z" --parse_time--> Timestamp   (nanoseconds since 1970-01-01)
-//! "2026-12-01"               --parse_date--> TableDate   (days since 1970-01-01)
-//! TableDate                  --date_text---> "2026-12-01"
+//! "2026-12-01"               --parse_date--> RulesDate   (days since 1970-01-01)
+//! RulesDate                  --date_text---> "2026-12-01"
 //! Timestamp                  --time_text---> "2026-12-02T03:04:05.678Z"
 //! ```
 //!
@@ -26,7 +26,7 @@
 //! - A time that 64 bits of nanoseconds cannot hold (one before 1677-09-21T00:12:44Z
 //!   or after 2262-04-11T23:47:16Z, to the second) is refused: it is not read as
 //!   another time.
-//! - [`date_text`] and [`parse_date`] are inverse over every [`TableDate`].
+//! - [`date_text`] and [`parse_date`] are inverse over every [`RulesDate`].
 //!   [`time_text`] writes the time in the form [`parse_time`] reads, the
 //!   fraction only when there is one, and the two are inverse over every
 //!   [`Timestamp`] but the earliest.
@@ -43,7 +43,7 @@
 //!   month, a 24th hour), or the time does not fit 64 bits of nanoseconds.
 //! - `DateRange`: the day does not exist.
 
-use crate::domain::price::TableDate;
+use crate::domain::classify::RulesDate;
 use crate::domain::time::Timestamp;
 
 /// Why a text is not a time or a date.
@@ -217,7 +217,7 @@ pub fn parse_time(text: &str) -> Result<Timestamp, TimeTextError> {
 }
 
 /// The day written `YYYY-MM-DD`, or why the text is not one.
-pub fn parse_date(text: &str) -> Result<TableDate, TimeTextError> {
+pub fn parse_date(text: &str) -> Result<RulesDate, TimeTextError> {
     use TimeTextError::{DateRange, DateShape};
     let mut scan = Scan::new(text);
     let year = scan.digits(4).ok_or(DateShape)?;
@@ -232,12 +232,12 @@ pub fn parse_date(text: &str) -> Result<TableDate, TimeTextError> {
         return Err(DateRange);
     }
     let days = i32::try_from(days_from_civil(year, month, day)).map_err(|_| DateRange)?;
-    TableDate::new(days).map_err(|_| DateRange)
+    RulesDate::new(days).map_err(|_| DateRange)
 }
 
-/// The day written `YYYY-MM-DD`. It cannot fail: a [`TableDate`] is a day of
+/// The day written `YYYY-MM-DD`. It cannot fail: a [`RulesDate`] is a day of
 /// the four-digit years, and [`parse_date`] reads the text back to the same day.
-pub fn date_text(date: TableDate) -> String {
+pub fn date_text(date: RulesDate) -> String {
     let (year, month, day) = civil_from_days(i64::from(date.days_since_epoch()));
     format!("{year:04}-{month:02}-{day:02}")
 }
@@ -452,25 +452,25 @@ mod tests {
     }
 
     #[test]
-    fn the_first_and_the_last_day_a_table_can_have_are_the_ends_of_the_range() {
-        assert_eq!(days("0000-01-01"), TableDate::MIN_DAYS);
-        assert_eq!(days("9999-12-31"), TableDate::MAX_DAYS);
+    fn the_first_and_the_last_day_rules_can_have_are_the_ends_of_the_range() {
+        assert_eq!(days("0000-01-01"), RulesDate::MIN_DAYS);
+        assert_eq!(days("9999-12-31"), RulesDate::MAX_DAYS);
         assert_eq!(
-            date_text(TableDate::new(TableDate::MIN_DAYS).expect("in range")),
+            date_text(RulesDate::new(RulesDate::MIN_DAYS).expect("in range")),
             "0000-01-01"
         );
         assert_eq!(
-            date_text(TableDate::new(TableDate::MAX_DAYS).expect("in range")),
+            date_text(RulesDate::new(RulesDate::MAX_DAYS).expect("in range")),
             "9999-12-31"
         );
-        // One day beyond either end is not a date a table can have.
+        // One day beyond either end is not a date a set of rules can have.
         assert_eq!(
-            TableDate::new(TableDate::MIN_DAYS - 1),
-            Err(crate::domain::price::TableDateError::OutOfRange)
+            RulesDate::new(RulesDate::MIN_DAYS - 1),
+            Err(crate::domain::classify::RulesDateError::OutOfRange)
         );
         assert_eq!(
-            TableDate::new(TableDate::MAX_DAYS + 1),
-            Err(crate::domain::price::TableDateError::OutOfRange)
+            RulesDate::new(RulesDate::MAX_DAYS + 1),
+            Err(crate::domain::classify::RulesDateError::OutOfRange)
         );
     }
 
@@ -584,8 +584,8 @@ mod tests {
     fn days_across_the_range_and_around_its_turning_points_read_back_to_themselves_in_order() {
         let mut previous: Option<String> = None;
         let mut checked = 0u32;
-        for count in (TableDate::MIN_DAYS..=TableDate::MAX_DAYS).step_by(997) {
-            let date = TableDate::new(count).expect("in range");
+        for count in (RulesDate::MIN_DAYS..=RulesDate::MAX_DAYS).step_by(997) {
+            let date = RulesDate::new(count).expect("in range");
             let text = date_text(date);
             assert_eq!(text.len(), 10, "{text}");
             assert_eq!(parse_date(&text), Ok(date), "{text}");
@@ -599,15 +599,15 @@ mod tests {
         assert!(checked > 3_000);
         // Every day around the ends, the epoch and a century's leap day.
         for around in [
-            TableDate::MIN_DAYS + 800,
+            RulesDate::MIN_DAYS + 800,
             0,
             days("1900-03-01"),
             days("2000-03-01"),
             days("2100-03-01"),
-            TableDate::MAX_DAYS - 800,
+            RulesDate::MAX_DAYS - 800,
         ] {
             for count in around - 800..=around + 800 {
-                let date = TableDate::new(count).expect("in range");
+                let date = RulesDate::new(count).expect("in range");
                 assert_eq!(parse_date(&date_text(date)), Ok(date));
             }
         }

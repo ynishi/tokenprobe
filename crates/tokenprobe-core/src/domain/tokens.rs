@@ -2,31 +2,28 @@
 //!
 //! A call reports input, output, cache reads and cache writes. They are four
 //! numbers, never folded into fewer: cache reads are not input (REQ-5), and no
-//! function here adds cache into input. The sum of all four is
-//! [`TokenCounts::total`].
+//! function here adds one kind into another, or one call's counts to another's.
 //!
 //! ```text
 //! TokenCounts { input, output, cache_read, cache_write }
-//!    |-- total()            -> Result<u64, TokenError>   sum of the four
-//!    |-- checked_add(other) -> Result<TokenCounts, TokenError>
 //!    `-- diff(other)        -> Option<TokenDiff>         None when equal
 //!
 //! CacheWriteSplit { five_minutes, one_hour }   how cache writes divide by lifetime
-//!    |-- sum()              -> Result<u64, TokenError>
-//!    `-- checked_add(other) -> Result<CacheWriteSplit, TokenError>
+//!    `-- sum()              -> Result<u64, TokenError>
 //! ```
 //!
-//! Invariants: every count is a `u64`, and every sum is checked: a sum that
-//! does not fit is an error, never a wrapped or clipped number. [`TokenCounts::diff`]
-//! is the one place two token counts are compared for sameness.
+//! Invariants: every count is a `u64`, and the sum of a split is checked: one
+//! that does not fit is an error, never a wrapped or clipped number.
+//! [`TokenCounts::diff`] is the one place two token counts are compared for
+//! sameness.
 //!
 //! # Errors
 //!
-//! [`TokenError::Overflow`] means a sum would not fit in a `u64`. Real token
-//! counts are far below that, so it means a count read from the wrong field or
-//! a total over an implausible range: check the inputs rather than retrying.
+//! [`TokenError::Overflow`] means the sum of a split would not fit in a `u64`.
+//! Real token counts are far below that, so it means a count read from the wrong
+//! field: check the input rather than retrying.
 
-/// A sum of token counts that does not fit.
+/// A sum of a cache-write split that does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
     /// A sum would exceed `u64::MAX`.
@@ -76,37 +73,6 @@ impl TokenCounts {
         self.cache_write
     }
 
-    /// The sum of all four counts: the single "all tokens" figure.
-    pub fn total(&self) -> Result<u64, TokenError> {
-        self.input
-            .checked_add(self.output)
-            .and_then(|sum| sum.checked_add(self.cache_read))
-            .and_then(|sum| sum.checked_add(self.cache_write))
-            .ok_or(TokenError::Overflow)
-    }
-
-    /// Adds two counts kind by kind, so totals over many calls cannot wrap.
-    pub fn checked_add(&self, other: &TokenCounts) -> Result<TokenCounts, TokenError> {
-        Ok(Self {
-            input: self
-                .input
-                .checked_add(other.input)
-                .ok_or(TokenError::Overflow)?,
-            output: self
-                .output
-                .checked_add(other.output)
-                .ok_or(TokenError::Overflow)?,
-            cache_read: self
-                .cache_read
-                .checked_add(other.cache_read)
-                .ok_or(TokenError::Overflow)?,
-            cache_write: self
-                .cache_write
-                .checked_add(other.cache_write)
-                .ok_or(TokenError::Overflow)?,
-        })
-    }
-
     /// Compares the event's counts (`self`) with the transcript's (`other`).
     ///
     /// It is the one place two token counts are judged the same. `None` means
@@ -147,7 +113,7 @@ impl TokenDiff {
 
 /// How cache writes divide by how long the cache entry lives.
 ///
-/// The provider prices the two lifetimes differently, so the split is kept
+/// The provider charges the two lifetimes differently, so the split is kept
 /// beside the cache-write count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CacheWriteSplit {
@@ -180,20 +146,6 @@ impl CacheWriteSplit {
             .checked_add(self.one_hour)
             .ok_or(TokenError::Overflow)
     }
-
-    /// Adds two splits lifetime by lifetime, so totals cannot wrap.
-    pub fn checked_add(&self, other: &CacheWriteSplit) -> Result<CacheWriteSplit, TokenError> {
-        Ok(Self {
-            five_minutes: self
-                .five_minutes
-                .checked_add(other.five_minutes)
-                .ok_or(TokenError::Overflow)?,
-            one_hour: self
-                .one_hour
-                .checked_add(other.one_hour)
-                .ok_or(TokenError::Overflow)?,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -212,50 +164,6 @@ mod tests {
             ),
             (1, 2, 3, 4)
         );
-    }
-
-    #[test]
-    fn total_is_the_sum_of_the_four_kinds() {
-        assert_eq!(TokenCounts::new(1, 20, 300, 4000).total(), Ok(4321));
-    }
-
-    #[test]
-    fn total_of_zeros_is_zero() {
-        assert_eq!(TokenCounts::new(0, 0, 0, 0).total(), Ok(0));
-    }
-
-    #[test]
-    fn total_overflow_is_an_error() {
-        assert_eq!(
-            TokenCounts::new(u64::MAX, 1, 0, 0).total(),
-            Err(TokenError::Overflow)
-        );
-        assert_eq!(
-            TokenCounts::new(0, 0, 0, u64::MAX).total(),
-            Ok(u64::MAX),
-            "the largest value that still fits is not an overflow"
-        );
-    }
-
-    #[test]
-    fn checked_add_adds_kind_by_kind_and_does_not_mix_kinds() {
-        let sum = TokenCounts::new(1, 2, 3, 4)
-            .checked_add(&TokenCounts::new(10, 20, 30, 40))
-            .expect("fits");
-        assert_eq!(sum, TokenCounts::new(11, 22, 33, 44));
-    }
-
-    #[test]
-    fn checked_add_overflow_in_any_kind_is_an_error() {
-        let max = TokenCounts::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
-        for one in [
-            TokenCounts::new(1, 0, 0, 0),
-            TokenCounts::new(0, 1, 0, 0),
-            TokenCounts::new(0, 0, 1, 0),
-            TokenCounts::new(0, 0, 0, 1),
-        ] {
-            assert_eq!(max.checked_add(&one), Err(TokenError::Overflow));
-        }
     }
 
     #[test]
@@ -295,22 +203,6 @@ mod tests {
     fn split_sum_overflow_is_an_error() {
         assert_eq!(
             CacheWriteSplit::new(u64::MAX, 1).sum(),
-            Err(TokenError::Overflow)
-        );
-    }
-
-    #[test]
-    fn split_checked_add_adds_lifetime_by_lifetime() {
-        let sum = CacheWriteSplit::new(1, 2)
-            .checked_add(&CacheWriteSplit::new(10, 20))
-            .expect("fits");
-        assert_eq!((sum.five_minutes(), sum.one_hour()), (11, 22));
-    }
-
-    #[test]
-    fn split_checked_add_overflow_is_an_error() {
-        assert_eq!(
-            CacheWriteSplit::new(0, u64::MAX).checked_add(&CacheWriteSplit::new(0, 1)),
             Err(TokenError::Overflow)
         );
     }

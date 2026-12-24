@@ -9,13 +9,12 @@
 //!              "mcp__tokenprobe__work_start"     ─> Tied::WorkMark(Start)    (TiedCall::WorkMark
 //!              "mcp__tokenprobe__work_continue"  ─> Tied::WorkMark(Continue)  { tool, worktree })
 //!              "mcp__tokenprobe__work_stop"      ─> Tied::WorkMark(Stop)
-//!              "mcp__tokenprobe__work_say"       ─> Tied::WorkSay            (TiedCall::WorkSay)
 //!   (tokenprobe's names are infra::work_tools' qualified names; work_status
 //!    writes nothing and is not here)
 //!
 //! tied(name)      the tool `name` is, or none: not taken
 //! name_of(tool)   the name of a tool, for a matcher of the settings
-//! matcher()       the seven names joined by "|": the matcher of the hook before a tool call
+//! matcher()       the six names joined by "|": the matcher of the hook before a tool call
 //! ```
 //!
 //! The hook's reader, the settings and the transcript's reader all take the
@@ -41,14 +40,12 @@ pub(super) enum Tied {
     SubagentMessage,
     /// One of tokenprobe's three tools that mark work (ADR-112).
     WorkMark(MarkTool),
-    /// tokenprobe's tool that states work done or dropped (ADR-112).
-    WorkSay,
 }
 
 /// The names Claude Code gives the tools, as measured with v2.1.341 to v2.1.352
 /// (tokenprobe's tools with v2.1.351, non-interactive), and the tool each is:
 /// the one place they are written.
-const TIED_TOOLS: [(&str, Tied); 7] = [
+const TIED_TOOLS: [(&str, Tied); 6] = [
     ("Bash", Tied::Bash),
     ("Agent", Tied::SubagentStart),
     ("SendMessage", Tied::SubagentMessage),
@@ -58,7 +55,6 @@ const TIED_TOOLS: [(&str, Tied); 7] = [
         Tied::WorkMark(MarkTool::Continue),
     ),
     (WorkTool::Stop.qualified(), Tied::WorkMark(MarkTool::Stop)),
-    (WorkTool::Say.qualified(), Tied::WorkSay),
 ];
 
 /// The tool named `name`, if it is one whose calls are kept a record of.
@@ -102,7 +98,7 @@ mod tests {
         assert_eq!(
             matcher(),
             "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|\
-             mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say"
+             mcp__tokenprobe__work_stop"
         );
     }
 
@@ -115,7 +111,6 @@ mod tests {
                 WorkTool::Start => Some(Tied::WorkMark(MarkTool::Start)),
                 WorkTool::Continue => Some(Tied::WorkMark(MarkTool::Continue)),
                 WorkTool::Stop => Some(Tied::WorkMark(MarkTool::Stop)),
-                WorkTool::Say => Some(Tied::WorkSay),
                 WorkTool::Status => None,
             };
             assert_eq!(

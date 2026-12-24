@@ -214,13 +214,12 @@ mod tests {
     }
 
     #[test]
-    fn the_matcher_of_the_hook_before_a_tool_names_tokenprobe_s_four_tools() {
+    fn the_matcher_of_the_hook_before_a_tool_names_tokenprobe_s_three_marking_tools() {
         let (output, _) = run(4318, Some(Path::new("/opt/tools/bin/tokenprobe"))).expect("made");
         for name in [
             "mcp__tokenprobe__work_start",
             "mcp__tokenprobe__work_continue",
             "mcp__tokenprobe__work_stop",
-            "mcp__tokenprobe__work_say",
         ] {
             assert!(output.text().contains(name), "{name}: {}", output.text());
         }

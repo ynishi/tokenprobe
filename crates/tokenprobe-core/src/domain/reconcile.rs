@@ -36,7 +36,7 @@
 //! - A ratio has a denominator above zero: [`Ratio::of`] gives `None` for a
 //!   zero denominator, the only case it has no value.
 
-use super::call::{Calls, FindingCounts, ObservedBy, Standing, StandingCounts, Verdict};
+use super::call::{Calls, FindingCounts, Standing, StandingCounts, Verdict};
 
 /// A count over a count, kept as the two numbers rather than a float.
 ///
@@ -76,24 +76,11 @@ impl Ratio {
     }
 }
 
-/// Whether the event path holds any call of a range: when it holds none, the
-/// calls of the range were not received as events (none was listened to, or
-/// every one was lost; ADR-59 tells no cause apart), and every call of it is
-/// one the two paths disagree on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RangeEvents {
-    /// The events hold at least one call of the range.
-    Received,
-    /// The events hold no call of the range.
-    NoneReceived,
-}
-
 /// The agreement between the two paths over a range of calls (REQ-30).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciliation {
     standings: StandingCounts,
     findings: FindingCounts,
-    events: RangeEvents,
 }
 
 impl Reconciliation {
@@ -102,23 +89,12 @@ impl Reconciliation {
         let mut result = Reconciliation {
             standings: StandingCounts::default(),
             findings: FindingCounts::default(),
-            events: RangeEvents::NoneReceived,
         };
         for call in calls.iter() {
             result.standings.tally(call.standing());
             result.findings.tally(call.findings());
-            if matches!(call.observed_by(), ObservedBy::EventOnly | ObservedBy::Both) {
-                result.events = RangeEvents::Received;
-            }
         }
         result
-    }
-
-    /// Whether the events hold any call of the range ([`ObservedBy::EventOnly`]
-    /// or [`ObservedBy::Both`]). A range with no calls is
-    /// [`RangeEvents::NoneReceived`].
-    pub fn events(&self) -> RangeEvents {
-        self.events
     }
 
     /// What the range answers: [`Verdict::Disagree`] when a call stands where
@@ -642,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn the_totals_do_not_change_when_a_response_is_copied() {
+    fn the_standings_do_not_change_when_a_response_is_copied() {
         // A copy is one call, so the number of calls and of every figure is
         // the same with the copy as without it.
         let stored = [
@@ -656,51 +632,6 @@ mod tests {
         );
         assert_eq!(without.calls(), with.calls());
         assert_eq!(with.calls(), 1);
-    }
-
-    // ---- whether the events hold a call of the range --------------------
-
-    #[test]
-    fn a_range_the_events_hold_no_call_of_has_none_received() {
-        let r = reconcile(
-            &[
-                FactSpec::transcript("m1", "r1"),
-                FactSpec::transcript("m1", "r2"),
-            ],
-            &[],
-        );
-        assert_eq!(r.events(), RangeEvents::NoneReceived);
-    }
-
-    #[test]
-    fn one_call_only_the_events_hold_makes_the_range_received() {
-        let r = reconcile(
-            &[
-                FactSpec::transcript("m1", "r1"),
-                FactSpec::transcript("m1", "r2"),
-                FactSpec::event("r3"),
-            ],
-            &[],
-        );
-        assert_eq!(r.events(), RangeEvents::Received);
-    }
-
-    #[test]
-    fn one_call_both_paths_hold_makes_the_range_received() {
-        let r = reconcile(
-            &[
-                FactSpec::transcript("m1", "r1"),
-                FactSpec::event("r2"),
-                FactSpec::transcript("m1", "r2"),
-            ],
-            &[],
-        );
-        assert_eq!(r.events(), RangeEvents::Received);
-    }
-
-    #[test]
-    fn a_range_with_no_calls_has_none_received() {
-        assert_eq!(reconcile(&[], &[]).events(), RangeEvents::NoneReceived);
     }
 
     // ---- calls outside the record ---------------------------------------

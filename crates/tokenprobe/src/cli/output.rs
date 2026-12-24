@@ -18,16 +18,17 @@
 //! written as one JSON line whatever `--json` says, and it has no text. The
 //! lines of `export --format otel-genai` are not made here: they are the core's
 //! ([`tokenprobe::infra::otel_genai`]), written as they are. The document of
-//! `classes --sorted` and `outcomes --sorted` is a sequence of lines too
-//! (`output/sorted.rs`): [`SortedHeader`], one [`SortedEntryLine`] for each
-//! call and [`SortedEnd`], written as `export` writes its lines.
+//! `classes --sorted` is a sequence of lines too (`output/sorted.rs`):
+//! [`SortedHeader`], one [`SortedEntryLine`] for each call and [`SortedEnd`],
+//! written as `export` writes its lines. So is the document of `work export`
+//! (`output/works.rs`).
 //!
 //! ```text
 //! core values ──new──> an output type (one per kind of output) ──┬─ serde_json ──> one JSON document
 //!                                                                 └─ text()      ──> labelled lines
 //!
 //! a call ──ExportCall::of──> one line, written as soon as it is made
-//! a SortedEntry ──SortedEntryLine::of_classes | of_outcomes──> one line, likewise
+//! a SortedEntry ──SortedEntryLine::of──> one line, likewise
 //!        both lines take the values of the call from CallValues::of (output/call.rs)
 //! ```
 //!
@@ -38,35 +39,17 @@
 //!   member's members at its place.
 //! - A count is a JSON integer. A decimal amount is a JSON string, exactly as
 //!   the core prints it, so no float is ever made from money.
-//! - The `value` of a figure is `null` when no call was counted into it, and
-//!   the text says "none counted": an absent value is never shown as zero.
-//! - A name that both outputs show (where the location came from, and why a
-//!   cost is not computed) is defined once, on its type, and both outputs take
-//!   it from there.
-//! - Whether a cost was computed, from which table, for how many calls and with
-//!   how many left out and why, is read from the core's
-//!   [`tokenprobe::domain::totals::ScopeCost`] of each scope and written as it
-//!   is. A computed cost is written with the table it came from, in the same
-//!   form (`TableRefOutput`) for the whole report and for each run (ADR-47), and
-//!   its `value` is `null` when no call was priced. The text names the table
-//!   once. `cost.computed` says only the state. When no cost was computed, no
-//!   `computed_cost` member and no line of one is written.
-//! - A computed cost is never rounded (ADR-49): its amount is the decimal the
-//!   core prints.
+//! - A name that both outputs show (where the location came from) is defined
+//!   once, on its type, and both outputs take it from there.
 //! - A count by reason in `links` (the short hashes that name no commit, the
 //!   journals that gave no span) has a member for every reason the core lists in
 //!   `wire_names`, 0 included, because it is a count that was made; what could
-//!   not be counted is a member of its own. `estimates` is the switch the core
-//!   worked under, written once, and the part of a run is the one the core's
-//!   split gave it: the output decides neither.
-//! - Nothing here adds up or counts anything: the sums and the counts of calls
-//!   are the core's totals and its [`Reconciliation`], and a ratio is its two
-//!   numbers, never a quotient.
-//! - The entry of a run in `runs` starts with `session`, then `run`, and the
-//!   text of a run starts with a line that names both (see
-//!   [`tokenprobe::domain::observation::Run`]). The entry of a call in
-//!   `not_agreeing` and of `noted` has the same `session` and `run`, written the
-//!   same way.
+//!   not be counted is a member of its own.
+//! - No document adds up a token or a cost (REQ-56), and nothing here counts
+//!   calls: the counts of calls and of findings are the core's, and a ratio is
+//!   its two numbers, never a quotient.
+//! - The entry of a call in `not_agreeing` and in `noted` starts with the id of
+//!   the call, then its `session` and its `run`.
 //! - The kind of a call in `not_agreeing` and `noted` is written as the `state`
 //!   `wire_names::call_kind` names, with the `label` the provider wrote when the
 //!   core's kind has one; what the kinds were read with (`kind_sources`) is
@@ -86,44 +69,36 @@
 //!   from `wire_names` for the value it holds; no text compares or edits a held
 //!   name. A kind that carries members is held as the core's sum, never as a
 //!   struct of `Option`s or a copy of the sum. Not yet so, and left to a
-//!   follow-up: the `currency` of a cost, of a table and of `measure`,
-//!   `ComputedStatus` and `CallCostOutput` here; the `evidence`, `strength`,
-//!   `says`, `made_by`, `reason` and `part` of `links`; the `fields` of
+//!   follow-up: the `currency` of a cost here; the `evidence`, `strength`,
+//!   `says`, `made_by` and `reason` of `links`; the `fields` of
 //!   `FindingOutput::FieldsDiffer` (held as the words of `wire_names::call_field`)
 //!   and `FindingOutput` itself, a copy of the core's `Finding`; in
 //!   `output/links.rs` the `differing` of `ClaimOutput` (held as the words of
 //!   `wire_names::sighting_field`) and the copies `LinkedRunOutput` and
 //!   `LinkedPlace` (of `LinkedRun`), `SightingNameOutput` (of `SightingName`),
-//!   `ReplacedOutput` (of `Judgement`) and `ReasonMembers`; in
-//!   `output/classes.rs` the `kind` of `KindOutput` and of `RunKindOutput` and
-//!   the `by_kind` keys of `KindsOutput` (the kinds of a unit, `mixed` and
-//!   `no_calls` too); and the `kind`, `run_kind` and `share` of a place in
-//!   `classes` and the sorted entries.
+//!   `ReplacedOutput` (of `Judgement`) and `ReasonMembers`; and the `kind` and
+//!   `share` of a place in the sorted entries.
 //! - A value of a call in an export is written as the pair `value` and
 //!   `absent_reason` (`Observed`): the value and `null`, or `null` and the name of the reason
-//!   the core gives for its absence. Its cost is written as the core's
-//!   [`CallCost`] says (`CallCostOutput`), with the table of every computed
-//!   cost or reason, in the form `TableRefOutput` writes. The location of the
-//!   ledger is written as the rule that decided it and never as a path.
+//!   the core gives for its absence. Its cost is the one the provider reported
+//!   (REQ-44): a call with none has an absent cost, never 0 (REQ-54). The
+//!   location of the ledger is written as the rule that decided it and never as
+//!   a path.
 //! - The values of a call are made once, by `CallValues::of` (`output/call.rs`),
 //!   and both lines of a call (`ExportCall` and `SortedEntryLine`) hold its
 //!   parts, so the two documents write the same bytes for the same call. A line
 //!   lists no member of a call again. Its `work` is the place the core's
-//!   `PlaceFacts::place_of` says, the one `report --by work` sums, named by
+//!   `PlaceFacts::place_of` says, named by
 //!   `wire_names::{work_part, outside_work, run_stop, outside_prompt}`.
 //! - The end line of `export` and of the sorted entries keeps `damaged_files`
 //!   for the files whose facts are not among the lines, and writes the files
 //!   of the whole ledger a place is decided from that could not be read apart,
 //!   in `place_damaged_files` (the prompt, stamp, record, placement and work
 //!   mark files): the calls of their prompts are among the lines.
-//! - `report --by prompt` writes what the core's [`tokenprobe::domain::prompt::Prompts`]
-//!   decided and the figures of the one `Prompts::split`: which prompt a call is
-//!   in, why a call is outside every prompt, and which prompts were submitted
-//!   with no call are the core's, and the output decides none of them. The words of the prompt axis (`seen`,
-//!   `not_seen`, the three reasons, `observed`, `not_observed`) are
-//!   `wire_names::{submitted, outside_prompt, seen_without_calls}`, written in
-//!   the JSON and in the text alike. The members `prompts` and `conventions` are
-//!   there only under `--by prompt`, so the output without it is as it was.
+//! - `report` is the state of the intake and adds up no token and no cost
+//!   (REQ-62). Which prompts were submitted with no call, or that it is not
+//!   observed, is the core's [`SeenWithoutCalls`], named by
+//!   `wire_names::seen_without_calls` in the JSON and in the text alike.
 //! - A time is written by one value, `Moment`, in every document: RFC 3339 in
 //!   UTC through [`tokenprobe::infra::rfc3339::time_text`]. A document that
 //!   writes a `Moment` states the form with `TimeConvention`: a document of one
@@ -131,7 +106,7 @@
 //!   `conventions` of its header. No document writes a time without it. A call's
 //!   time that may be absent is `time_observed`, an `Observed<Moment>`. The test
 //!   `every_json_document_that_writes_a_time_states_its_form_as_the_export_does`
-//!   in `crates/tokenprobe/tests/outcomes.rs` runs every command that prints JSON
+//!   in `crates/tokenprobe/tests/works.rs` runs every command that prints JSON
 //!   and checks this rule; a command added to the program fails it until the
 //!   test walks it or lists it with a reason.
 
@@ -139,8 +114,6 @@ mod call;
 mod classes;
 mod correct;
 mod links;
-mod measure;
-mod outcomes;
 mod sorted;
 mod work;
 mod works;
@@ -151,28 +124,21 @@ use tokenprobe::app::import::ImportReport;
 use tokenprobe::app::kept::Kept;
 use tokenprobe::app::ports::KindSource;
 use tokenprobe::domain::call::{
-    Bearing, Call, Finding, FindingCounts, FindingKind, ObservedBy, SameResponse, Standing,
+    Bearing, Call, Calls, Finding, FindingCounts, FindingKind, ObservedBy, SameResponse, Standing,
 };
 use tokenprobe::domain::cost::{Currency, Decimal};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::kind::{CallKind, EventKind, KindLabel};
-use tokenprobe::domain::link::links::EvidencePolicy;
 use tokenprobe::domain::measured::{AbsentReason, Measured};
 use tokenprobe::domain::observation::{Parent, RunRef};
 use tokenprobe::domain::place::CallPlace;
-use tokenprobe::domain::price::{CallCost, Pricing, TableCost, TableRef, UnpricedKind};
-use tokenprobe::domain::prompt::{
-    OutsidePrompt, PromptGroup, PromptRef, PromptSlot, Prompts, SeenWithoutCalls, Submitted,
-};
+use tokenprobe::domain::prompt::{PromptRef, SeenWithoutCalls};
 use tokenprobe::domain::reconcile::Reconciliation;
 use tokenprobe::domain::time::Timestamp;
 use tokenprobe::domain::tokens::{CacheWriteSplit, TokenCounts};
-use tokenprobe::domain::totals::{
-    CallSplit, ComputedCostFigure, Figure, ScopeCost, ScopeView, Totals, TotalsError,
-};
 use tokenprobe::domain::uncounted::{Damaged, DamagedFile};
 use tokenprobe::infra::claude_code::HookSettings;
-use tokenprobe::infra::rfc3339::{date_text, time_text};
+use tokenprobe::infra::rfc3339::time_text;
 use tokenprobe::infra::wire_names;
 
 use call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
@@ -182,38 +148,23 @@ use super::error::CliError;
 use super::listen::Tally;
 use super::location::{Location, Source};
 
-pub(crate) use classes::{ClassesOutput, LabelOutput};
+pub(crate) use classes::LabelOutput;
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;
-pub(crate) use measure::MeasureOutput;
-pub(crate) use outcomes::{ByWork, OutcomesOutput};
-pub(crate) use sorted::{DefinitionHeader, SortedEnd, SortedEntryLine, SortedHeader};
+pub(crate) use sorted::{SortedEnd, SortedEntryLine, SortedHeader};
 pub(crate) use work::{
-    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkSayOutput, WorkSection, WorkStatusOutput,
-    place_lines_text, tool_mark_text, tool_say_text, tool_status_text,
+    WorkDeclareOutput, WorkOutput, WorkPlaceOutput, WorkStatusOutput, place_lines_text,
+    tool_mark_text, tool_status_text,
 };
-pub(crate) use works::{
-    CommitFacts, CommitLine, CommitOf, CommitsByPlace, DecidedCounts, TieCounts, WorkFacts,
-    WorkLine, WorksDefinition, WorksEnd, WorksHeader,
-};
+pub(crate) use works::{CommitLine, WorkLine, WorksEnd, WorksHeader};
 
-/// The version of every document that has not a version of its own: `classes`
-/// and `outcomes` are version 2, `links` is version 3, `correct` version 2 (each
-/// its own constant), the export is version 2 too (`EXPORT_VERSION`), and the
-/// sorted entries have theirs.
+/// The version of every document that has not a version of its own: `report`,
+/// `links`, `correct`, the export, the sorted entries and `work export` each
+/// have a constant.
 const VERSION: u8 = 1;
 
-/// The sentence every report carries about cost.
-const NOTICE: &str = "Neither the reported cost nor a computed cost is a bill.";
-
-/// `1 call`, `2 calls`.
-fn calls_phrase(number: u64) -> String {
-    if number == 1 {
-        "1 call".to_owned()
-    } else {
-        format!("{number} calls")
-    }
-}
+/// The sentence every document that writes a cost carries about it (REQ-44).
+const NOTICE: &str = "The reported cost is not a bill.";
 
 /// What could not be counted, as a command that reads facts tells it beside its
 /// figures: the records of unreadable input the ledger holds, and the files of
@@ -377,54 +328,26 @@ fn ledger_line(location: &Location) -> String {
 
 // ---- report -----------------------------------------------------------------
 
-/// The result of `report`.
+/// The version of the document of `report`: 2, since it is the state of the
+/// intake and holds no token, no cost and no run.
+const REPORT_VERSION: u8 = 2;
+
+/// The result of `report`: the state of the intake (REQ-62).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ReportOutput {
     v: u8,
     ledger: Location,
     session: Option<String>,
     calls: u64,
-    totals: Figures,
-    runs: Vec<RunOutput>,
-    /// The calls bundled by prompt: only under `--by prompt`, where the text
-    /// writes it in place of the run blocks and the JSON writes it after `runs`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prompts: Option<PromptsOutput>,
-    /// The calls bundled by piece of work: only under `--by work`, where the
-    /// text writes it in place of the run blocks and the JSON after `runs`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    work: Option<WorkSection>,
     findings: FindingsOutput,
     without_prompt: u64,
+    /// The prompts submitted with no call, or that this is not observed
+    /// (ADR-138).
+    seen_without_calls: SeenWithoutCallsOutput,
     unreadable_records: u64,
+    /// The files of the calls and of the prompt submissions that could not be
+    /// read.
     damaged_files: DamagedFilesOutput,
-    cost: CostOutput,
-    /// The form of the times the document writes: with `prompts`, which writes
-    /// the time of the first call of each prompt.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    conventions: Option<TimeConvention>,
-}
-
-/// The figures of a scope: the whole report, or one run. The three figures are
-/// always there; the computed cost is there when the core computed one for the
-/// scope, which it did for every scope or for none.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct Figures {
-    tokens: Counted<TokenValue>,
-    cache_write_split: Counted<SplitValue>,
-    reported_cost: Counted<CostValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    computed_cost: Option<ComputedCostOutput>,
-}
-
-/// A value with how many calls it adds up and how many it leaves out. The value
-/// is `None` (JSON `null`) when no call was counted: nothing was measured, and
-/// an empty sum is not a measurement of zero.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct Counted<T> {
-    value: Option<T>,
-    counted: u64,
-    absent: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -433,7 +356,6 @@ struct TokenValue {
     output: u64,
     cache_read: u64,
     cache_write: u64,
-    total: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -443,21 +365,20 @@ struct SplitValue {
 }
 
 impl TokenValue {
-    fn of(counts: &TokenCounts) -> Result<Self, TotalsError> {
-        Ok(Self {
+    fn of(counts: &TokenCounts) -> Self {
+        Self {
             input: counts.input(),
             output: counts.output(),
             cache_read: counts.cache_read(),
             cache_write: counts.cache_write(),
-            total: counts.total()?,
-        })
+        }
     }
 
-    /// `input 1, output 2, cache read 3, cache write 4, total 10`.
+    /// `input 1, output 2, cache read 3, cache write 4`.
     fn words(&self) -> String {
         format!(
-            "input {}, output {}, cache read {}, cache write {}, total {}",
-            self.input, self.output, self.cache_read, self.cache_write, self.total
+            "input {}, output {}, cache read {}, cache write {}",
+            self.input, self.output, self.cache_read, self.cache_write
         )
     }
 }
@@ -490,18 +411,6 @@ impl CostValue {
             amount: amount.to_string(),
         }
     }
-}
-
-/// One run: its session and its place in it (TERM-3), how many calls ran in
-/// it, its figures and the findings of its calls.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct RunOutput {
-    session: String,
-    run: RunName,
-    calls: u64,
-    #[serde(flatten)]
-    figures: Figures,
-    findings: FindingsOutput,
 }
 
 /// A run's place as the outputs write it: an object whose `kind` is the kind
@@ -552,244 +461,15 @@ impl Serialize for FindingsOutput {
     }
 }
 
-/// What the report says about cost besides the reported figure.
+/// What the header of a document whose lines write a cost says about it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct CostOutput {
-    computed: ComputedStatus,
     notice: &'static str,
 }
 
-/// Why a cost was not computed, as both outputs say it.
-const NO_PRICE_TABLE: &str = "no price table";
-
-/// Whether a cost was computed in this report: the state only, as the core's
-/// [`ScopeCost`] says it, and why not when it was not. The table a computed cost
-/// came from is written with each computed cost ([`ComputedCostOutput`]), not
-/// here.
-#[derive(Debug, PartialEq, Eq)]
-enum ComputedStatus {
-    /// A cost was computed: the state only.
-    Computed { state: &'static str },
-    /// No cost was computed, because no table was given: the state, and why.
-    NotComputed { state: &'static str },
-}
-
-impl Serialize for ComputedStatus {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        match self {
-            Self::Computed { state } => map.serialize_entry("state", state)?,
-            Self::NotComputed { state } => {
-                map.serialize_entry("state", state)?;
-                map.serialize_entry("reason", NO_PRICE_TABLE)?;
-            }
-        }
-        map.end()
-    }
-}
-
-impl ComputedStatus {
-    fn of(cost: &ScopeCost<'_>) -> Self {
-        let state = wire_names::scope_cost_state(cost);
-        match cost {
-            ScopeCost::NotComputed => Self::NotComputed { state },
-            ScopeCost::Computed { .. } => Self::Computed { state },
-        }
-    }
-
-    /// The state of a run that prices with `pricing`: the same as
-    /// [`ComputedStatus::of`] gives the cost of a scope priced with it.
-    fn of_pricing(pricing: &Pricing<'_>) -> Self {
-        let state = wire_names::pricing_state(pricing);
-        match pricing {
-            Pricing::NoTable => Self::NotComputed { state },
-            Pricing::Table(_) => Self::Computed { state },
-        }
-    }
-
-    /// The state as the text output says it.
-    fn words(&self) -> String {
-        match self {
-            Self::Computed { state } | Self::NotComputed { state } => state.replace('_', " "),
-        }
-    }
-
-    /// The line of the text output that says whether a cost was computed, for a
-    /// report that has no computed cost to show.
-    fn line(&self) -> String {
-        match self {
-            Self::Computed { .. } => format!("computed cost: {}", self.words()),
-            Self::NotComputed { .. } => {
-                format!("computed cost: {} ({NO_PRICE_TABLE})", self.words())
-            }
-        }
-    }
-}
-
-/// The table a computed cost was computed from (ADR-47): the one definition of
-/// how the outputs write a table's reference, for a total and for a run alike.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct TableRefOutput {
-    version: String,
-    date: String,
-    currency: &'static str,
-    sha256: String,
-}
-
-impl TableRefOutput {
-    fn of(table: &TableRef) -> Self {
-        Self {
-            version: table.version().as_str().to_owned(),
-            date: date_text(table.date()),
-            currency: wire_names::currency(table.currency()),
-            sha256: table.digest().to_hex(),
-        }
-    }
-
-    /// `example-2026-12 of 2026-12-01, usd, sha256 <64 hex>`.
-    fn words(&self) -> String {
-        format!(
-            "{} of {}, {}, sha256 {}",
-            self.version, self.date, self.currency, self.sha256
-        )
-    }
-}
-
-/// The computed cost of a scope: the table it came from, the sum over the calls
-/// that were priced with how many were and were not, and how many were not for
-/// each reason. The `value` is `null` when no call was priced.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct ComputedCostOutput {
-    table: TableRefOutput,
-    #[serde(flatten)]
-    figure: Counted<CostValue>,
-    unpriced: UnpricedOutput,
-}
-
-impl ComputedCostOutput {
-    fn of(table: &TableRef, computed: &ComputedCostFigure) -> Result<Self, TotalsError> {
-        Ok(Self {
-            table: TableRefOutput::of(table),
-            figure: counted(computed.figure(), |amount| {
-                Ok(CostValue::of(table.currency(), amount))
-            })?,
-            unpriced: UnpricedOutput(
-                UnpricedKind::ALL
-                    .into_iter()
-                    .map(|kind| (kind, computed.unpriced().get(kind)))
-                    .collect(),
-            ),
-        })
-    }
-
-    /// `computed cost: 0.0421 usd (3 calls counted, 1 not counted: model not in
-    /// table 1)`, starting with `indent`. A reason is listed only when some call
-    /// has it.
-    fn line(&self, indent: &str) -> String {
-        let reasons: Vec<String> = self
-            .unpriced
-            .nonzero()
-            .into_iter()
-            .map(|(label, number)| format!("{label} {number}"))
-            .collect();
-        let counts = format!(
-            "{} counted, {} not counted",
-            calls_phrase(self.figure.counted),
-            self.figure.absent
-        );
-        let phrase = if reasons.is_empty() {
-            format!("({counts})")
-        } else {
-            format!("({counts}: {})", reasons.join(", "))
-        };
-        match &self.figure.value {
-            None => format!("{indent}computed cost: none counted {phrase}"),
-            Some(value) => format!(
-                "{indent}computed cost: {} {} {phrase}",
-                value.amount, value.currency
-            ),
-        }
-    }
-}
-
-/// How many calls were not priced for each reason: one member per kind, in the
-/// order of [`UnpricedKind::ALL`], named by `wire_names::unpriced`.
-#[derive(Debug, PartialEq, Eq)]
-struct UnpricedOutput(Vec<(UnpricedKind, u64)>);
-
-impl Serialize for UnpricedOutput {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (kind, number) in &self.0 {
-            map.serialize_entry(wire_names::unpriced(*kind), number)?;
-        }
-        map.end()
-    }
-}
-
-/// What the text says of a reason a call is unpriced. The match is exhaustive,
-/// so a reason the core adds does not compile until it has a label here.
-const fn unpriced_label(kind: UnpricedKind) -> &'static str {
-    match kind {
-        UnpricedKind::TokensAbsent => "tokens absent",
-        UnpricedKind::TimeAbsent => "time absent",
-        UnpricedKind::ModelNotInTable => "model not in table",
-        UnpricedKind::NotInEffect => "not in effect",
-        UnpricedKind::SplitAbsent => "cache write split absent",
-        UnpricedKind::SplitMismatch => "cache write split does not add up",
-    }
-}
-
-impl UnpricedOutput {
-    /// The labels of the reasons that are not zero, with their counts.
-    fn nonzero(&self) -> Vec<(&'static str, u64)> {
-        self.0
-            .iter()
-            .filter(|(_, number)| *number > 0)
-            .map(|(kind, number)| (unpriced_label(*kind), *number))
-            .collect()
-    }
-}
-
-/// A figure of the core as an output figure: its value only when some call was
-/// counted into it.
-fn counted<V, T>(
-    figure: &Figure<V>,
-    make: impl FnOnce(&V) -> Result<T, TotalsError>,
-) -> Result<Counted<T>, TotalsError> {
-    let value = if figure.counted() == 0 {
-        None
-    } else {
-        Some(make(figure.value())?)
-    };
-    Ok(Counted {
-        value,
-        counted: figure.counted(),
-        absent: figure.absent(),
-    })
-}
-
-impl Figures {
-    /// The figures of a scope, with its computed cost when the core computed
-    /// one: what is written follows the core's [`ScopeCost`] and decides
-    /// nothing.
-    fn of(view: ScopeView<'_>) -> Result<Self, TotalsError> {
-        let totals = view.totals();
-        Ok(Self {
-            tokens: counted(totals.tokens(), TokenValue::of)?,
-            cache_write_split: counted(totals.cache_write_split(), |split| {
-                Ok(SplitValue::of(split))
-            })?,
-            reported_cost: counted(totals.reported_cost(), |cost| {
-                Ok(CostValue::of(cost.currency(), cost.amount()))
-            })?,
-            computed_cost: match view.cost() {
-                ScopeCost::NotComputed => None,
-                ScopeCost::Computed { table, figure } => {
-                    Some(ComputedCostOutput::of(table, figure)?)
-                }
-            },
-        })
+impl CostOutput {
+    fn new() -> Self {
+        Self { notice: NOTICE }
     }
 }
 
@@ -853,82 +533,37 @@ impl FindingsOutput {
 }
 
 impl ReportOutput {
-    /// The output for the calls of one session (or of all) that `totals` sum,
-    /// with what could not be counted beside them.
+    /// The state of the intake for the calls of one session (or of all):
+    /// `calls`, the prompts submitted with none of them (`without_calls`), and
+    /// what could not be read. `damaged_prompt_files` are the prompt files that
+    /// could not be read, which `unreadable` does not count.
     pub(crate) fn new(
         location: Location,
         session: Option<&SessionId>,
-        totals: &Totals,
+        calls: &Calls,
+        without_calls: SeenWithoutCalls,
         unreadable: Unreadable<'_>,
-    ) -> Result<Self, TotalsError> {
-        let mut runs = Vec::new();
-        for (run, view) in totals.runs() {
-            let run_totals = view.totals();
-            runs.push(RunOutput {
-                session: run.session().as_str().to_owned(),
-                run: RunName::of(run.place()),
-                calls: run_totals.calls(),
-                figures: Figures::of(view)?,
-                findings: FindingsOutput::of(run_totals.tokens().findings()),
-            });
-        }
-        let all = totals.all();
-        let all_totals = all.totals();
-        Ok(Self {
-            v: VERSION,
+        damaged_prompt_files: &Damaged,
+    ) -> Self {
+        Self {
+            v: REPORT_VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
-            calls: all_totals.calls(),
-            totals: Figures::of(all)?,
-            runs,
-            prompts: None,
-            work: None,
-            findings: FindingsOutput::of(all_totals.tokens().findings()),
-            without_prompt: all_totals.without_prompt(),
+            // A count of calls in memory fits a `u64`; the saturation only
+            // keeps the conversion total.
+            calls: u64::try_from(calls.len()).unwrap_or(u64::MAX),
+            findings: FindingsOutput::of(&FindingCounts::of(calls)),
+            without_prompt: calls.without_prompt(),
+            seen_without_calls: SeenWithoutCallsOutput(without_calls),
             unreadable_records: unreadable.records,
-            damaged_files: DamagedFilesOutput::of(unreadable.damaged),
-            cost: CostOutput {
-                computed: ComputedStatus::of(&all.cost()),
-                notice: NOTICE,
-            },
-            conventions: None,
-        })
-    }
-
-    /// The output of `report --by prompt`: what [`ReportOutput::new`] gives for
-    /// the same calls, and the calls bundled by prompt. `split` is the totals of
-    /// the same calls put in the place `prompts` gives each (`Prompts::split`), and
-    /// `damaged_prompt_files` are the prompt files that could not be read, which
-    /// `unreadable` does not count.
-    pub(crate) fn by_prompt<'a>(
-        location: Location,
-        session: Option<&SessionId>,
-        totals: &Totals,
-        unreadable: Unreadable<'_>,
-        prompts: &'a Prompts<'_>,
-        split: &CallSplit<PromptSlot<'a>>,
-        damaged_prompt_files: &Damaged,
-    ) -> Result<Self, TotalsError> {
-        let mut output = Self::new(location, session, totals, unreadable)?;
-        output.prompts = Some(PromptsOutput::of(prompts, split, damaged_prompt_files)?);
-        output.conventions = Some(TimeConvention::new());
-        Ok(output)
-    }
-
-    /// The output of `report --by work`: what [`ReportOutput::new`] gives for
-    /// the same calls, and the calls bundled by piece of work, which `section`
-    /// holds.
-    pub(crate) fn by_work(
-        location: Location,
-        session: Option<&SessionId>,
-        totals: &Totals,
-        unreadable: Unreadable<'_>,
-        section: WorkSection,
-    ) -> Result<Self, TotalsError> {
-        let mut output = Self::new(location, session, totals, unreadable)?;
-        output.work = Some(section);
-        output.conventions = Some(TimeConvention::new());
-        Ok(output)
+            damaged_files: DamagedFilesOutput::of_files(
+                unreadable
+                    .damaged
+                    .files()
+                    .iter()
+                    .chain(damaged_prompt_files.files()),
+            ),
+        }
     }
 
     /// The output as plain text, one labelled line each, without a final line
@@ -942,14 +577,6 @@ impl ReportOutput {
             },
             format!("calls: {}", self.calls),
         ];
-        figure_lines(&mut lines, &self.totals, "");
-        match &self.totals.computed_cost {
-            // The computed cost is a line of the figures, above; the table it
-            // came from is named once, here (ADR-47).
-            Some(computed) => lines.push(format!("price table: {}", computed.table.words())),
-            None => lines.push(self.cost.computed.line()),
-        }
-        lines.push(format!("notice: {}", self.cost.notice));
         let findings = self.findings.nonzero();
         if findings.is_empty() {
             lines.push("findings: no findings".to_owned());
@@ -963,176 +590,10 @@ impl ReportOutput {
             "calls without a prompt id: {}",
             self.without_prompt
         ));
+        self.seen_without_calls.lines(&mut lines);
         lines.push(format!("unreadable records: {}", self.unreadable_records));
         self.damaged_files.lines(&mut lines);
-        match (&self.prompts, &self.work) {
-            // The prompts, or the work, take the place of the run blocks; the
-            // JSON keeps both.
-            (Some(prompts), _) => prompts.lines(&mut lines),
-            (None, Some(work)) => work.lines(&mut lines),
-            (None, None) => {
-                for run in &self.runs {
-                    lines.push(format!("run: {} (session {})", run.run.text(), run.session));
-                    lines.push(format!("  calls: {}", run.calls));
-                    figure_lines(&mut lines, &run.figures, "  ");
-                    let findings = run.findings.nonzero();
-                    if !findings.is_empty() {
-                        lines.push("  findings:".to_owned());
-                        for (label, number) in findings {
-                            lines.push(format!("    {label}: {number}"));
-                        }
-                    }
-                }
-            }
-        }
         lines.join("\n")
-    }
-}
-
-/// `(4 calls counted, 0 not counted)`.
-fn counted_phrase<T>(figure: &Counted<T>) -> String {
-    format!(
-        "({} counted, {} not counted)",
-        calls_phrase(figure.counted),
-        figure.absent
-    )
-}
-
-/// The lines of a scope's three figures, each starting with `indent`. A figure
-/// that counted nothing is one line, `none counted`.
-fn figure_lines(lines: &mut Vec<String>, figures: &Figures, indent: &str) {
-    let tokens = &figures.tokens;
-    match &tokens.value {
-        None => lines.push(format!(
-            "{indent}tokens: none counted {}",
-            counted_phrase(tokens)
-        )),
-        Some(value) => {
-            lines.push(format!("{indent}tokens input: {}", value.input));
-            lines.push(format!("{indent}tokens output: {}", value.output));
-            lines.push(format!("{indent}tokens cache read: {}", value.cache_read));
-            lines.push(format!("{indent}tokens cache write: {}", value.cache_write));
-            lines.push(format!(
-                "{indent}tokens total: {} {}",
-                value.total,
-                counted_phrase(tokens)
-            ));
-        }
-    }
-    let split = &figures.cache_write_split;
-    lines.push(match &split.value {
-        None => format!(
-            "{indent}cache write split: none counted {}",
-            counted_phrase(split)
-        ),
-        Some(value) => format!(
-            "{indent}cache write split: 5 minutes {}, 1 hour {} {}",
-            value.five_minutes,
-            value.one_hour,
-            counted_phrase(split)
-        ),
-    });
-    let cost = &figures.reported_cost;
-    lines.push(match &cost.value {
-        None => format!(
-            "{indent}reported cost: none counted {}",
-            counted_phrase(cost)
-        ),
-        Some(value) => format!(
-            "{indent}reported cost: {} {} {}",
-            value.amount,
-            value.currency,
-            counted_phrase(cost)
-        ),
-    });
-    if let Some(computed) = &figures.computed_cost {
-        lines.push(computed.line(indent));
-    }
-}
-
-// ---- report --by prompt -------------------------------------------------------
-
-/// The calls of `report --by prompt` bundled by the prompt they answered: what
-/// the core's [`Prompts`] decided of each call, and the figures of the one
-/// [`Prompts::split`]. Nothing here places a call or counts one: the output writes
-/// what the core gave, with the words of `wire_names`.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct PromptsOutput {
-    submissions: SubmissionsOutput,
-    damaged_files: DamagedFilesOutput,
-    groups: Vec<GroupOutput>,
-    outside: OutsideOutput,
-    seen_without_calls: SeenWithoutCallsOutput,
-}
-
-/// How many readable prompt submissions the ledger holds for the range.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct SubmissionsOutput {
-    in_range: u64,
-}
-
-/// A prompt that has a call in range: its name, whether its submission was seen,
-/// the time of its first call (to order and to show: it places no call), its
-/// calls and their figures.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct GroupOutput {
-    session: String,
-    prompt: String,
-    submission: SubmissionName,
-    first_call_at: Option<Moment>,
-    calls: u64,
-    #[serde(flatten)]
-    figures: Figures,
-    findings: FindingsOutput,
-}
-
-/// Whether the submission of a prompt was seen, written as the name
-/// `wire_names::submitted` gives it.
-#[derive(Debug, PartialEq, Eq)]
-struct SubmissionName(Submitted);
-
-impl Serialize for SubmissionName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(wire_names::submitted(self.0))
-    }
-}
-
-/// The calls that carry no prompt id: how many for each reason, and one set of
-/// figures for all of them.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct OutsideOutput {
-    reasons: ReasonsOutput,
-    calls: u64,
-    #[serde(flatten)]
-    figures: Figures,
-    findings: FindingsOutput,
-}
-
-/// How many calls are outside every prompt for each reason: one member for each
-/// reason the core counted, 0 included, named by `wire_names::outside_prompt`.
-#[derive(Debug, PartialEq, Eq)]
-struct ReasonsOutput(Vec<(OutsidePrompt, u64)>);
-
-impl Serialize for ReasonsOutput {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (reason, number) in &self.0 {
-            map.serialize_entry(wire_names::outside_prompt(*reason), number)?;
-        }
-        map.end()
-    }
-}
-
-impl ReasonsOutput {
-    /// The reasons with their counts, as the text says them: `reason count`,
-    /// joined by a comma.
-    fn words(&self) -> String {
-        let mut counts = Vec::new();
-        for (reason, number) in &self.0 {
-            let name = wire_names::outside_prompt(*reason);
-            counts.push(format!("{name} {number}"));
-        }
-        counts.join(", ")
     }
 }
 
@@ -1180,90 +641,12 @@ impl Serialize for SeenWithoutCallsOutput {
     }
 }
 
-/// `1 prompt`, `2 prompts`.
-fn prompts_phrase(number: usize) -> String {
-    if number == 1 {
-        "1 prompt".to_owned()
-    } else {
-        format!("{number} prompts")
-    }
-}
-
-impl PromptsOutput {
-    /// What `prompts` and `split` say, with the prompt files that could not be
-    /// read. `split` must be of the calls `prompts` was made from.
-    fn of<'a>(
-        prompts: &'a Prompts<'_>,
-        split: &CallSplit<PromptSlot<'a>>,
-        damaged_prompt_files: &Damaged,
-    ) -> Result<Self, TotalsError> {
-        let mut groups = Vec::new();
-        for group in prompts.groups() {
-            let view = split.part(PromptSlot::In(group.prompt()));
-            groups.push(GroupOutput::of(group, view)?);
-        }
-        let outside = split.part(PromptSlot::Outside);
-        let outside_totals = outside.totals();
-        let reasons = prompts
-            .outside()
-            .iter()
-            .map(|(reason, number)| (*reason, *number))
-            .collect();
-        Ok(Self {
-            submissions: SubmissionsOutput {
-                in_range: prompts.submissions_in_range(),
-            },
-            damaged_files: DamagedFilesOutput::of(damaged_prompt_files),
-            groups,
-            outside: OutsideOutput {
-                reasons: ReasonsOutput(reasons),
-                calls: outside_totals.calls(),
-                figures: Figures::of(outside)?,
-                findings: FindingsOutput::of(outside_totals.tokens().findings()),
-            },
-            seen_without_calls: SeenWithoutCallsOutput(prompts.seen_without_calls().clone()),
-        })
-    }
-
-    /// The lines of the prompts section of the text, after the heading's lines:
-    /// the submissions, each prompt with a call, the calls outside and the
-    /// prompts submitted with no call.
+impl SeenWithoutCallsOutput {
+    /// The lines of the text: how many prompts were submitted with no call, or
+    /// that it is not observed, then each prompt.
     fn lines(&self, lines: &mut Vec<String>) {
-        lines.push(format!(
-            "prompt submissions: {} in range; damaged prompt files: {}, of the whole ledger",
-            self.submissions.in_range, self.damaged_files.count
-        ));
-        for file in &self.damaged_files.files {
-            lines.push(format!("  {}: {}", file.path, file.reason));
-        }
-        lines.push(format!(
-            "by prompt: {} with calls",
-            prompts_phrase(self.groups.len())
-        ));
-        for group in &self.groups {
-            let first = match group.first_call_at {
-                Some(at) => at.to_string(),
-                None => "no call carries a time".to_owned(),
-            };
-            lines.push(format!(
-                "prompt {} (session {})  submission: {}  first call: {first}",
-                group.prompt,
-                group.session,
-                wire_names::submitted(group.submission.0)
-            ));
-            lines.push(format!("  calls: {}", group.calls));
-            figure_lines(lines, &group.figures, "  ");
-            findings_lines(lines, &group.findings);
-        }
-        lines.push(format!(
-            "outside any prompt: {}",
-            self.outside.reasons.words()
-        ));
-        lines.push(format!("  calls: {}", self.outside.calls));
-        figure_lines(lines, &self.outside.figures, "  ");
-        findings_lines(lines, &self.outside.findings);
-        let state = wire_names::seen_without_calls(&self.seen_without_calls.0);
-        match &self.seen_without_calls.0 {
+        let state = wire_names::seen_without_calls(&self.0);
+        match &self.0 {
             SeenWithoutCalls::NotObserved { damaged_files } => {
                 lines.push(format!(
                     "submitted with no call in the ledger: {state}, no prompt submission in range \
@@ -1284,40 +667,6 @@ impl PromptsOutput {
                     lines.push(format!("  prompt {prompt} (session {session})"));
                 }
             }
-        }
-    }
-}
-
-impl GroupOutput {
-    /// The prompt `group` with the figures `view` holds of its calls.
-    fn of(group: &PromptGroup, view: ScopeView<'_>) -> Result<Self, TotalsError> {
-        let totals = view.totals();
-        Ok(Self {
-            session: group.prompt().session().as_str().to_owned(),
-            prompt: group.prompt().prompt().as_str().to_owned(),
-            submission: SubmissionName(group.submitted()),
-            first_call_at: group.first_call_at().map(Moment::of),
-            calls: totals.calls(),
-            figures: Figures::of(view)?,
-            findings: FindingsOutput::of(totals.tokens().findings()),
-        })
-    }
-}
-
-/// The findings of a block of the prompts section, under it and indented as the
-/// findings of a run are: nothing when none is not zero.
-fn findings_lines(lines: &mut Vec<String>, findings: &FindingsOutput) {
-    findings_lines_at(lines, findings, "  ");
-}
-
-/// The findings of a block, with the heading at `indent` and each kind two
-/// spaces further in: nothing when none is not zero.
-fn findings_lines_at(lines: &mut Vec<String>, findings: &FindingsOutput, indent: &str) {
-    let findings = findings.nonzero();
-    if !findings.is_empty() {
-        lines.push(format!("{indent}findings:"));
-        for (label, number) in findings {
-            lines.push(format!("{indent}  {label}: {number}"));
         }
     }
 }
@@ -1478,7 +827,7 @@ struct CallOutput {
     standing: StandingName,
     kind: KindName,
     /// Why the call's tokens are absent, or `None` (JSON `null`) when it has
-    /// them; the values themselves are in the call's reasons or in `report`.
+    /// them; the values themselves are in the call's reasons or in `export`.
     tokens_absent: Option<AbsentName>,
     reasons: Vec<FindingOutput>,
 }
@@ -1546,31 +895,6 @@ impl KeptName {
         match self.0 {
             Kept::New => format!("{what} kept"),
             Kept::Already => format!("{what} already kept"),
-        }
-    }
-}
-
-/// Whether the definition counted estimates, as the core holds it (ADR-11): the
-/// member `estimates` of `links`, of `outcomes`, of `measure` and of the header
-/// of the sorted entries of `outcomes`, written as `wire_names::estimates_switch`
-/// names it (ADR-99). The text of `outcomes` and `measure` says the name, and for
-/// records only what that means; the text of `links` has labels of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EstimatesName(EvidencePolicy);
-
-impl Serialize for EstimatesName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(wire_names::estimates_switch(self.0))
-    }
-}
-
-impl EstimatesName {
-    /// `estimates: excluded (records only)` or `estimates: counted`.
-    fn line(self) -> String {
-        let name = wire_names::estimates_switch(self.0);
-        match self.0 {
-            EvidencePolicy::RecordsOnly => format!("estimates: {name} (records only)"),
-            EvidencePolicy::WithEstimates => format!("estimates: {name}"),
         }
     }
 }
@@ -1668,11 +992,11 @@ impl FindingOutput {
         }
     }
 
-    fn of(finding: &Finding) -> Result<Self, TotalsError> {
-        Ok(match finding {
+    fn of(finding: &Finding) -> Self {
+        match finding {
             Finding::TokensDiffer(diff) => Self::TokensDiffer {
-                event: TokenValue::of(diff.event())?,
-                transcript: TokenValue::of(diff.transcript())?,
+                event: TokenValue::of(diff.event()),
+                transcript: TokenValue::of(diff.transcript()),
             },
             Finding::SplitDiffers { event, transcript } => Self::SplitDiffers {
                 event: SplitValue::of(event),
@@ -1691,7 +1015,7 @@ impl FindingOutput {
             Finding::SplitMismatch => Self::SplitMismatch,
             Finding::DifferingReceived => Self::DifferingReceived,
             Finding::Copied(same) => Self::Copied { same: same.clone() },
-        })
+        }
     }
 
     /// How the text introduces the finding of a call: a reason when it points
@@ -1753,8 +1077,8 @@ impl FindingOutput {
 }
 
 impl CallOutput {
-    fn of(call: &Call) -> Result<Self, TotalsError> {
-        Ok(Self {
+    fn of(call: &Call) -> Self {
+        Self {
             request_id: call.request_id().as_str().to_owned(),
             session: call.session().as_str().to_owned(),
             run: RunName::of(call.run()),
@@ -1765,12 +1089,8 @@ impl CallOutput {
                 Measured::Present(_) => None,
                 Measured::Absent(reason) => Some(AbsentName::of(*reason)),
             },
-            reasons: call
-                .findings()
-                .iter()
-                .map(FindingOutput::of)
-                .collect::<Result<_, _>>()?,
-        })
+            reasons: call.findings().iter().map(FindingOutput::of).collect(),
+        }
     }
 
     /// The lines of the call, the first starting at the left edge.
@@ -1806,11 +1126,11 @@ impl ReconcileOutput {
         not_agreeing: &[&Call],
         noted: &[&Call],
         unreadable: Unreadable<'_>,
-    ) -> Result<Self, TotalsError> {
-        let listed = |calls: &[&Call]| -> Result<Vec<CallOutput>, TotalsError> {
+    ) -> Self {
+        let listed = |calls: &[&Call]| -> Vec<CallOutput> {
             calls.iter().map(|call| CallOutput::of(call)).collect()
         };
-        Ok(Self {
+        Self {
             v: VERSION,
             ledger: location,
             session: session.map(|id| id.as_str().to_owned()),
@@ -1827,9 +1147,9 @@ impl ReconcileOutput {
             findings: FindingsOutput::of(reconciliation.findings()),
             unreadable_records: unreadable.records,
             damaged_files: DamagedFilesOutput::of(unreadable.damaged),
-            not_agreeing: listed(not_agreeing)?,
-            noted: listed(noted)?,
-        })
+            not_agreeing: listed(not_agreeing),
+            noted: listed(noted),
+        }
     }
 
     /// The output as plain text, one labelled line each, without a final line
@@ -1893,7 +1213,7 @@ const EXPORT_FORMAT: &str = "tokenprobe.calls";
 
 /// The version of the document `tokenprobe.calls`, which is the export. It is
 /// 2 because the time of a call went from nanoseconds in a string to RFC 3339
-/// (ADR-90).
+/// (ADR-90), and the lines hold no computed cost and no sum of the token kinds.
 const EXPORT_VERSION: u8 = 2;
 
 /// What the header says of the tokens of every call that follows (REQ-5).
@@ -1912,8 +1232,8 @@ const CALL_KIND: &str = "call";
 const END_KIND: &str = "end";
 
 /// The first line of an export: the version of the whole document, what the
-/// lines are, what the tokens and the times mean and whether a cost was
-/// computed.
+/// lines are, what the tokens and the times mean and that the cost is not a
+/// bill.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ExportHeader {
     v: u8,
@@ -1950,9 +1270,8 @@ impl TimeConvention {
     }
 }
 
-/// What the `work` of every call's line says: its part is the part of
-/// `report --by work` the call is summed in.
-const WORK_CONVENTION: &str = "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work";
+/// What the `work` of every call's line says.
+const WORK_CONVENTION: &str = "where the call stands on the axis of work, one of three: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie` (`record` or `estimate`), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate gives the tie `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read)";
 
 /// What the `placed` of every call's line says: the route the call was placed
 /// through (ADR-109). The sentence holds no "path": the headers write no path.
@@ -1985,8 +1304,8 @@ impl Conventions {
 
 impl ExportHeader {
     /// The header of an export of the calls of `session` (or of all), found at
-    /// the location that `from` decided, priced as `pricing` says.
-    pub(crate) fn new(from: Source, session: Option<&SessionId>, pricing: &Pricing<'_>) -> Self {
+    /// the location that `from` decided.
+    pub(crate) fn new(from: Source, session: Option<&SessionId>) -> Self {
         Self {
             v: EXPORT_VERSION,
             kind: HEADER_KIND,
@@ -1994,10 +1313,7 @@ impl ExportHeader {
             ledger: LedgerRule { from },
             session: session.map(|id| id.as_str().to_owned()),
             conventions: Conventions::of_calls(),
-            cost: CostOutput {
-                computed: ComputedStatus::of_pricing(pricing),
-                notice: NOTICE,
-            },
+            cost: CostOutput::new(),
         }
     }
 }
@@ -2027,20 +1343,6 @@ impl<T> Observed<T> {
                 absent_reason: Some(AbsentName::of(*reason)),
             },
         }
-    }
-
-    /// What [`Observed::from_measured`] makes, for a `make` that can fail: the
-    /// pair is the same, and the failure of `make` is the failure of the
-    /// whole.
-    fn of<V>(
-        measured: &Measured<V>,
-        make: impl FnOnce(&V) -> Result<T, TotalsError>,
-    ) -> Result<Self, TotalsError> {
-        let observed = Observed::from_measured(measured, make);
-        Ok(Self {
-            value: observed.value.transpose()?,
-            absent_reason: observed.absent_reason,
-        })
     }
 }
 
@@ -2077,84 +1379,8 @@ impl Serialize for Moment {
     }
 }
 
-/// What a table made of a call, as the core's [`CallCost`] says it: `state`
-/// names the case, and the members of that case follow. A computed cost, and the
-/// reason a call is unpriced, are written with the table (ADR-47); a call that
-/// no table was given for has no table and no value, and is not 0.
-#[derive(Debug, PartialEq, Eq)]
-enum CallCostOutput {
-    /// No table was given: the state only.
-    NotComputed { state: &'static str },
-    /// The call was priced: the table and the cost.
-    Priced {
-        state: &'static str,
-        table: TableRefOutput,
-        value: CostValue,
-    },
-    /// The call could not be priced: the table, the reason, and why the value
-    /// the reason rests on is absent when it rests on one.
-    Unpriced {
-        state: &'static str,
-        table: TableRefOutput,
-        reason: &'static str,
-        cause: Option<AbsentName>,
-    },
-}
-
-impl Serialize for CallCostOutput {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        match self {
-            Self::NotComputed { state } => map.serialize_entry("state", state)?,
-            Self::Priced {
-                state,
-                table,
-                value,
-            } => {
-                map.serialize_entry("state", state)?;
-                map.serialize_entry("table", table)?;
-                map.serialize_entry("value", value)?;
-            }
-            Self::Unpriced {
-                state,
-                table,
-                reason,
-                cause,
-            } => {
-                map.serialize_entry("state", state)?;
-                map.serialize_entry("table", table)?;
-                map.serialize_entry("reason", reason)?;
-                if let Some(cause) = cause {
-                    map.serialize_entry("cause", cause)?;
-                }
-            }
-        }
-        map.end()
-    }
-}
-
-impl CallCostOutput {
-    fn of(cost: &CallCost<'_>) -> Self {
-        let state = wire_names::call_cost_state(cost);
-        match cost {
-            CallCost::NotComputed => Self::NotComputed { state },
-            CallCost::Table(TableCost::Priced(computed)) => Self::Priced {
-                state,
-                table: TableRefOutput::of(computed.table()),
-                value: CostValue::of(computed.table().currency(), computed.amount()),
-            },
-            CallCost::Table(TableCost::Unpriced(unpriced)) => Self::Unpriced {
-                state,
-                table: TableRefOutput::of(unpriced.table()),
-                reason: wire_names::unpriced(unpriced.reason().kind()),
-                cause: unpriced.reason().absent_reason().map(AbsentName::of),
-            },
-        }
-    }
-}
-
 /// One call of an export: its values, each with the reason it is absent when it
-/// is, what a table made of it, and the marks it carries.
+/// is, and the marks it carries.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ExportCall {
     kind: &'static str,
@@ -2171,18 +1397,14 @@ pub(crate) struct ExportCall {
 }
 
 impl ExportCall {
-    /// The line of `call`, with what the run's [`Pricing`] made of it. A time is
+    /// The line of `call`. A time is
     /// written as RFC 3339 in UTC, the form the header's `conventions.time`
     /// states and the text the sorted entries write for the same call
     /// (`time_observed`); every nanosecond of it is in the fraction. `place` is
     /// the call's place on the axis of work and the path to it, which the
     /// core's `PlaceFacts::place_of` says.
-    pub(crate) fn of(
-        call: &Call,
-        cost: &CallCost<'_>,
-        place: &CallPlace<'_>,
-    ) -> Result<Self, TotalsError> {
-        Ok(Self::assemble(CallValues::of(call, cost, place)?))
+    pub(crate) fn of(call: &Call, place: &CallPlace<'_>) -> Self {
+        Self::assemble(CallValues::of(call, place))
     }
 
     /// The line of an export holding `values`: the one place the parts go into
@@ -2487,7 +1709,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use tokenprobe::domain::ids::AgentId;
-    use tokenprobe::domain::price::PriceTable;
+    use tokenprobe::domain::prompt::OutsidePrompt;
     use tokenprobe::domain::uncounted::DamagedFile;
     use tokenprobe::domain::work::{CallWork, PlacedBy, WorkId};
     use tokenprobe::infra::claude_code::hook_settings;
@@ -2511,21 +1733,12 @@ mod tests {
         })
     }
 
-    fn counted_of<T>(value: Option<T>, counted: u64, absent: u64) -> Counted<T> {
-        Counted {
-            value,
-            counted,
-            absent,
-        }
-    }
-
     fn tokens(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Option<TokenValue> {
         Some(TokenValue {
             input,
             output,
             cache_read,
             cache_write,
-            total: input + output + cache_read + cache_write,
         })
     }
 
@@ -2564,15 +1777,6 @@ mod tests {
         )
     }
 
-    fn computed() -> CostOutput {
-        CostOutput {
-            computed: ComputedStatus::NotComputed {
-                state: "not_computed",
-            },
-            notice: NOTICE,
-        }
-    }
-
     fn ledger(from: Source) -> Location {
         Location {
             path: Path::new("/tmp/ledger").to_path_buf(),
@@ -2582,50 +1786,21 @@ mod tests {
 
     fn fixed_report() -> ReportOutput {
         ReportOutput {
-            v: 1,
+            v: 2,
             ledger: ledger(Source::Argument),
             session: None,
             calls: 3,
-            totals: Figures {
-                tokens: counted_of(tokens(6, 5, 4, 8), 3, 0),
-                cache_write_split: counted_of(split(3, 3), 2, 1),
-                reported_cost: counted_of(cost("0.5"), 1, 2),
-                computed_cost: None,
-            },
-            runs: vec![
-                RunOutput {
-                    session: "s1".to_owned(),
-                    run: main_run(),
-                    calls: 2,
-                    figures: Figures {
-                        tokens: counted_of(tokens(1, 2, 3, 4), 2, 0),
-                        cache_write_split: counted_of(split(1, 1), 1, 1),
-                        reported_cost: counted_of(cost("0.5"), 1, 1),
-                        computed_cost: None,
-                    },
-                    findings: findings(1, 0),
-                },
-                RunOutput {
-                    session: "s2".to_owned(),
-                    run: agent_run("a1", Parent::Main),
-                    calls: 1,
-                    figures: Figures {
-                        tokens: counted_of(tokens(5, 3, 1, 4), 1, 0),
-                        cache_write_split: counted_of(split(2, 2), 1, 0),
-                        reported_cost: counted_of(None, 0, 1),
-                        computed_cost: None,
-                    },
-                    findings: findings(0, 1),
-                },
-            ],
-            prompts: None,
-            work: None,
             findings: findings(1, 1),
             without_prompt: 1,
-            unreadable_records: 0,
-            damaged_files: no_damage(),
-            cost: computed(),
-            conventions: None,
+            seen_without_calls: SeenWithoutCallsOutput(SeenWithoutCalls::Observed {
+                prompts: vec![PromptRef::new(
+                    SessionId::try_from("s1").expect("valid session id"),
+                    tokenprobe::domain::ids::PromptId::try_from("p1").expect("valid prompt id"),
+                )],
+                damaged_files: 1,
+            }),
+            unreadable_records: 2,
+            damaged_files: DamagedFilesOutput::of(&damage(&[("prompts/v1/a.json", "cut short")])),
         }
     }
 
@@ -2648,48 +1823,28 @@ mod tests {
 
     fn empty_report() -> ReportOutput {
         ReportOutput {
-            v: 1,
+            v: 2,
             ledger: ledger(Source::Default),
             session: Some("s1".to_owned()),
             calls: 0,
-            totals: Figures {
-                tokens: counted_of(None, 0, 0),
-                cache_write_split: counted_of(None, 0, 0),
-                reported_cost: counted_of(None, 0, 0),
-                computed_cost: None,
-            },
-            runs: Vec::new(),
-            prompts: None,
-            work: None,
             findings: findings(0, 0),
             without_prompt: 0,
+            seen_without_calls: SeenWithoutCallsOutput(SeenWithoutCalls::NotObserved {
+                damaged_files: 0,
+            }),
             unreadable_records: 0,
             damaged_files: no_damage(),
-            cost: computed(),
-            conventions: None,
         }
     }
 
     #[test]
     fn a_report_is_one_json_document_with_these_members_in_this_order() {
         let expected = concat!(
-            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"calls":3,"#,
-            r#""totals":{"tokens":{"value":{"input":6,"output":5,"cache_read":4,"cache_write":8,"total":23},"counted":3,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":3,"one_hour":3},"counted":2,"absent":1},"#,
-            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":2}},"#,
-            r#""runs":[{"session":"s1","run":{"kind":"main"},"calls":2,"#,
-            r#""tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"counted":2,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
-            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0}},"#,
-            r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
-            r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
-            r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
+            r#"{"v":2,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"calls":3,"#,
             r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
-            r#""without_prompt":1,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
-            r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+            r#""without_prompt":1,"#,
+            r#""seen_without_calls":{"state":"observed","damaged_files":1,"prompts":[{"session":"s1","prompt":"p1"}]},"#,
+            r#""unreadable_records":2,"damaged_files":{"count":1,"files":[{"path":"prompts/v1/a.json","reason":"cut short"}]}}"#,
         );
         assert_eq!(
             serde_json::to_string(&fixed_report()).expect("serializes"),
@@ -2727,16 +1882,13 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_that_counted_nothing_has_a_null_value_and_the_member_stays() {
+    fn a_report_with_no_submission_in_range_says_not_observed_and_not_an_empty_list() {
         let expected = concat!(
-            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"default"},"session":"s1","calls":0,"#,
-            r#""totals":{"tokens":{"value":null,"counted":0,"absent":0},"#,
-            r#""cache_write_split":{"value":null,"counted":0,"absent":0},"#,
-            r#""reported_cost":{"value":null,"counted":0,"absent":0}},"#,
-            r#""runs":[],"#,
+            r#"{"v":2,"ledger":{"path":"/tmp/ledger","from":"default"},"session":"s1","calls":0,"#,
             r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0},"#,
-            r#""without_prompt":0,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
-            r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+            r#""without_prompt":0,"#,
+            r#""seen_without_calls":{"state":"not_observed","damaged_files":0,"prompts":null},"#,
+            r#""unreadable_records":0,"damaged_files":{"count":0,"files":[]}}"#,
         );
         assert_eq!(
             serde_json::to_string(&empty_report()).expect("serializes"),
@@ -2760,344 +1912,26 @@ mod tests {
 ledger: /tmp/ledger (from argument)
 session: all
 calls: 3
-tokens input: 6
-tokens output: 5
-tokens cache read: 4
-tokens cache write: 8
-tokens total: 23 (3 calls counted, 0 not counted)
-cache write split: 5 minutes 3, 1 hour 3 (2 calls counted, 1 not counted)
-reported cost: 0.5 usd (1 call counted, 2 not counted)
-computed cost: not computed (no price table)
-notice: Neither the reported cost nor a computed cost is a bill.
 findings:
   event and transcript tokens differ: 1
   a differing observation was set apart: 1
 calls without a prompt id: 1
-unreadable records: 0
-damaged files: 0
-run: main (session s1)
-  calls: 2
-  tokens input: 1
-  tokens output: 2
-  tokens cache read: 3
-  tokens cache write: 4
-  tokens total: 10 (2 calls counted, 0 not counted)
-  cache write split: 5 minutes 1, 1 hour 1 (1 call counted, 1 not counted)
-  reported cost: 0.5 usd (1 call counted, 1 not counted)
-  findings:
-    event and transcript tokens differ: 1
-run: agent a1, started by main (session s2)
-  calls: 1
-  tokens input: 5
-  tokens output: 3
-  tokens cache read: 1
-  tokens cache write: 4
-  tokens total: 13 (1 call counted, 0 not counted)
-  cache write split: 5 minutes 2, 1 hour 2 (1 call counted, 0 not counted)
-  reported cost: none counted (0 calls counted, 1 not counted)
-  findings:
-    a differing observation was set apart: 1";
+submitted with no call in the ledger: observed, 1 of the submissions seen (damaged prompt files: 1)
+  prompt p1 (session s1)
+unreadable records: 2
+damaged files: 1
+  prompts/v1/a.json: cut short";
         assert_eq!(fixed_report().text(), expected);
-    }
-
-    #[test]
-    fn a_report_where_each_figure_counted_nothing_says_none_counted() {
         let expected = "\
 ledger: /tmp/ledger (from default)
 session: s1
 calls: 0
-tokens: none counted (0 calls counted, 0 not counted)
-cache write split: none counted (0 calls counted, 0 not counted)
-reported cost: none counted (0 calls counted, 0 not counted)
-computed cost: not computed (no price table)
-notice: Neither the reported cost nor a computed cost is a bill.
 findings: no findings
 calls without a prompt id: 0
+submitted with no call in the ledger: not_observed, no prompt submission in range (damaged prompt files: 0)
 unreadable records: 0
 damaged files: 0";
         assert_eq!(empty_report().text(), expected);
-    }
-
-    // ---- a report with a computed cost ------------------------------------------
-
-    /// 64 hexadecimal digits, as the digest of a table is written.
-    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    fn table_ref() -> TableRefOutput {
-        TableRefOutput {
-            version: "example-2026-12".to_owned(),
-            date: "2026-12-01".to_owned(),
-            currency: "usd",
-            sha256: SHA.to_owned(),
-        }
-    }
-
-    /// A computed cost; `unpriced` is the number of calls for each reason, in
-    /// the order of `UnpricedKind::ALL`.
-    fn computed_cost(
-        amount: Option<&str>,
-        counted: u64,
-        absent: u64,
-        unpriced: [u64; 6],
-    ) -> ComputedCostOutput {
-        ComputedCostOutput {
-            table: table_ref(),
-            figure: counted_of(amount.and_then(cost), counted, absent),
-            unpriced: UnpricedOutput(UnpricedKind::ALL.into_iter().zip(unpriced).collect()),
-        }
-    }
-
-    /// `fixed_report` with a computed cost in the totals and in each run: the
-    /// first run priced both its calls, the second had one call and could not.
-    fn computed_report() -> ReportOutput {
-        let mut report = fixed_report();
-        report.totals.computed_cost = Some(computed_cost(Some("0.04"), 2, 1, [0, 0, 1, 0, 0, 0]));
-        report.runs[0].figures.computed_cost = Some(computed_cost(Some("0.04"), 2, 0, [0; 6]));
-        report.runs[1].figures.computed_cost = Some(computed_cost(None, 0, 1, [0, 0, 1, 0, 0, 0]));
-        report.cost.computed = ComputedStatus::Computed { state: "computed" };
-        report
-    }
-
-    #[test]
-    fn a_report_with_a_computed_cost_writes_it_with_its_table_in_the_totals_and_in_each_run() {
-        let table = format!(
-            r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"{SHA}"}}"#
-        );
-        let expected = concat!(
-            r#"{"v":1,"ledger":{"path":"/tmp/ledger","from":"argument"},"session":null,"calls":3,"#,
-            r#""totals":{"tokens":{"value":{"input":6,"output":5,"cache_read":4,"cache_write":8,"total":23},"counted":3,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":3,"one_hour":3},"counted":2,"absent":1},"#,
-            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":2},"#,
-            r#""computed_cost":{"table":TABLE,"value":{"currency":"usd","amount":"0.04"},"counted":2,"absent":1,"unpriced":{ONE}}},"#,
-            r#""runs":[{"session":"s1","run":{"kind":"main"},"calls":2,"#,
-            r#""tokens":{"value":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"counted":2,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":1,"one_hour":1},"counted":1,"absent":1},"#,
-            r#""reported_cost":{"value":{"currency":"usd","amount":"0.5"},"counted":1,"absent":1},"#,
-            r#""computed_cost":{"table":TABLE,"value":{"currency":"usd","amount":"0.04"},"counted":2,"absent":0,"unpriced":{NONE}},"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":0,"copied":0}},"#,
-            r#"{"session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"calls":1,"#,
-            r#""tokens":{"value":{"input":5,"output":3,"cache_read":1,"cache_write":4,"total":13},"counted":1,"absent":0},"#,
-            r#""cache_write_split":{"value":{"five_minutes":2,"one_hour":2},"counted":1,"absent":0},"#,
-            r#""reported_cost":{"value":null,"counted":0,"absent":1},"#,
-            r#""computed_cost":{"table":TABLE,"value":null,"counted":0,"absent":1,"unpriced":{ONE}},"#,
-            r#""findings":{"tokens_differ":0,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0}}],"#,
-            r#""findings":{"tokens_differ":1,"split_differs":0,"several_transcript_observations":0,"fields_differ":0,"split_mismatch":0,"differing_received":1,"copied":0},"#,
-            r#""without_prompt":1,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},"#,
-            r#""cost":{"computed":{"state":"computed"},"notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
-        )
-        .replace("TABLE", &table)
-        // `NONE` first: it holds `ONE`.
-        .replace(
-            "NONE",
-            r#""tokens_absent":0,"time_absent":0,"model_not_in_table":0,"not_in_effect":0,"split_absent":0,"split_mismatch":0"#,
-        )
-        .replace(
-            "ONE",
-            r#""tokens_absent":0,"time_absent":0,"model_not_in_table":1,"not_in_effect":0,"split_absent":0,"split_mismatch":0"#,
-        );
-        assert_eq!(
-            serde_json::to_string(&computed_report()).expect("serializes"),
-            expected
-        );
-    }
-
-    #[test]
-    fn a_report_with_a_computed_cost_as_text_names_the_table_once() {
-        let expected = "\
-ledger: /tmp/ledger (from argument)
-session: all
-calls: 3
-tokens input: 6
-tokens output: 5
-tokens cache read: 4
-tokens cache write: 8
-tokens total: 23 (3 calls counted, 0 not counted)
-cache write split: 5 minutes 3, 1 hour 3 (2 calls counted, 1 not counted)
-reported cost: 0.5 usd (1 call counted, 2 not counted)
-computed cost: 0.04 usd (2 calls counted, 1 not counted: model not in table 1)
-price table: example-2026-12 of 2026-12-01, usd, sha256 SHA
-notice: Neither the reported cost nor a computed cost is a bill.
-findings:
-  event and transcript tokens differ: 1
-  a differing observation was set apart: 1
-calls without a prompt id: 1
-unreadable records: 0
-damaged files: 0
-run: main (session s1)
-  calls: 2
-  tokens input: 1
-  tokens output: 2
-  tokens cache read: 3
-  tokens cache write: 4
-  tokens total: 10 (2 calls counted, 0 not counted)
-  cache write split: 5 minutes 1, 1 hour 1 (1 call counted, 1 not counted)
-  reported cost: 0.5 usd (1 call counted, 1 not counted)
-  computed cost: 0.04 usd (2 calls counted, 0 not counted)
-  findings:
-    event and transcript tokens differ: 1
-run: agent a1, started by main (session s2)
-  calls: 1
-  tokens input: 5
-  tokens output: 3
-  tokens cache read: 1
-  tokens cache write: 4
-  tokens total: 13 (1 call counted, 0 not counted)
-  cache write split: 5 minutes 2, 1 hour 2 (1 call counted, 0 not counted)
-  reported cost: none counted (0 calls counted, 1 not counted)
-  computed cost: none counted (0 calls counted, 1 not counted: model not in table 1)
-  findings:
-    a differing observation was set apart: 1"
-            .replace("SHA", SHA);
-        let text = computed_report().text();
-        assert_eq!(text, expected);
-        // The table is named in one line, and the name is not repeated per run.
-        assert_eq!(text.matches("price table:").count(), 1);
-        assert_eq!(text.matches(SHA).count(), 1);
-    }
-
-    #[test]
-    fn the_reasons_a_call_is_unpriced_are_written_in_the_order_they_are_tried() {
-        let reasons = UnpricedOutput(UnpricedKind::ALL.into_iter().zip(1..).collect());
-        assert_eq!(
-            serde_json::to_string(&reasons).expect("serializes"),
-            concat!(
-                r#"{"tokens_absent":1,"time_absent":2,"model_not_in_table":3,"#,
-                r#""not_in_effect":4,"split_absent":5,"split_mismatch":6}"#
-            )
-        );
-        // Each reason has a label of its own, and a count of 0 is not listed.
-        let labels: Vec<&str> = reasons
-            .nonzero()
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
-        assert_eq!(labels.len(), UnpricedKind::ALL.len());
-        assert!(
-            labels
-                .iter()
-                .all(|label| labels.iter().filter(|other| other == &label).count() == 1)
-        );
-        let none = UnpricedOutput(UnpricedKind::ALL.into_iter().zip([0; 6]).collect());
-        assert!(none.nonzero().is_empty());
-    }
-
-    #[test]
-    fn the_line_of_a_computed_cost_lists_each_reason_that_has_a_call() {
-        let many = computed_cost(Some("1.5"), 1, 5, [1, 0, 2, 0, 0, 2]);
-        assert_eq!(
-            many.line("  "),
-            "  computed cost: 1.5 usd (1 call counted, 5 not counted: tokens absent 1, model not in table 2, cache write split does not add up 2)"
-        );
-        let none = computed_cost(None, 0, 0, [0; 6]);
-        assert_eq!(
-            none.line(""),
-            "computed cost: none counted (0 calls counted, 0 not counted)"
-        );
-    }
-
-    #[test]
-    fn a_state_that_is_computed_has_no_reason_and_one_that_is_not_has_one() {
-        let computed = ComputedStatus::of(&ScopeCost::Computed {
-            table: &reference(),
-            figure: &empty_figure(),
-        });
-        assert_eq!(
-            serde_json::to_string(&computed).expect("serializes"),
-            r#"{"state":"computed"}"#
-        );
-        let not_computed = ComputedStatus::of(&ScopeCost::NotComputed);
-        assert_eq!(
-            serde_json::to_string(&not_computed).expect("serializes"),
-            r#"{"state":"not_computed","reason":"no price table"}"#
-        );
-        assert_eq!(not_computed.words(), "not computed");
-    }
-
-    /// A table reference as the core makes one, for the output to write.
-    fn reference() -> TableRef {
-        use tokenprobe::domain::cost::Currency;
-        use tokenprobe::domain::price::{TableDate, TableDigest, TableVersion};
-        let mut digest = [0u8; 32];
-        digest[0] = 0xab;
-        digest[31] = 0x0f;
-        TableRef::new(
-            TableVersion::try_from("example-2026-12").expect("valid version"),
-            TableDate::new(20_788).expect("in range"),
-            Currency::Usd,
-            TableDigest::from_sha256(&digest),
-        )
-    }
-
-    /// A table of one entry, as the core makes one.
-    fn price_table() -> PriceTable {
-        use tokenprobe::domain::price::{ModelPrices, Period, PriceEntry};
-        use tokenprobe::domain::time::Timestamp;
-        let prices = ModelPrices::new(
-            "1".parse().expect("valid"),
-            "1".parse().expect("valid"),
-            "1".parse().expect("valid"),
-            "1".parse().expect("valid"),
-            "1".parse().expect("valid"),
-        )
-        .expect("prices within the limit");
-        PriceTable::new(
-            reference(),
-            vec![PriceEntry::new(
-                tokenprobe::domain::ids::ModelId::try_from("example-model-small")
-                    .expect("valid model id"),
-                Period::new(Timestamp::from_unix_nanos(0), None).expect("a period"),
-                prices,
-            )],
-        )
-        .expect("a table")
-    }
-
-    /// The computed cost of no calls, as the core makes it.
-    fn empty_figure() -> ComputedCostFigure {
-        use tokenprobe::domain::call::Calls;
-        let table = price_table();
-        let calls = Calls::from_evidence(Vec::new(), Vec::new()).expect("no calls");
-        let totals = Totals::of(&calls, &Pricing::Table(&table)).expect("fits");
-        match totals.all().cost() {
-            ScopeCost::Computed { figure, .. } => figure.clone(),
-            ScopeCost::NotComputed => panic!("a table was given"),
-        }
-    }
-
-    #[test]
-    fn the_table_of_a_computed_cost_is_written_from_the_core_s_reference() {
-        let written = TableRefOutput::of(&reference());
-        // The first byte is 0xab, the last 0x0f, and the 30 between are 0.
-        let sha = format!("ab{}0f", "00".repeat(30));
-        assert_eq!(sha.len(), 64);
-        assert_eq!(
-            serde_json::to_string(&written).expect("serializes"),
-            format!(
-                r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"{sha}"}}"#
-            )
-        );
-        assert_eq!(
-            written.words(),
-            format!("example-2026-12 of 2026-12-01, usd, sha256 {sha}")
-        );
-    }
-
-    #[test]
-    fn a_computed_cost_of_no_calls_has_a_null_value_and_names_its_table() {
-        let figure = empty_figure();
-        let written = ComputedCostOutput::of(&reference(), &figure).expect("fits");
-        assert_eq!(written.figure.value, None);
-        assert_eq!((written.figure.counted, written.figure.absent), (0, 0));
-        assert_eq!(written.table, TableRefOutput::of(&reference()));
-        assert!(written.unpriced.nonzero().is_empty());
-    }
-
-    #[test]
-    fn the_digest_of_a_table_is_written_as_the_core_writes_it() {
-        let reference = reference();
-        let written = TableRefOutput::of(&reference);
-        assert_eq!(written.sha256, reference.digest().to_hex());
-        assert_eq!(written.sha256.len(), 64);
     }
 
     fn fixed_import() -> ImportOutput {
@@ -3333,8 +2167,8 @@ lines not about a call: 7 of other kinds, 8 without a call key, 6 error response
             r#"{"request_id":"r3","session":"s1","run":{"kind":"main"},"presence":"transcript_only","standing":"in_disagreement","kind":{"state":"no_event"},"tokens_absent":"ambiguous_transcript","reasons":[{"kind":"several_transcript_observations","count":2}]},"#,
             r#"{"request_id":"r4","session":"s2","run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"presence":"both","standing":"in_disagreement","kind":{"state":"not_stated"},"tokens_absent":null,"#,
             r#""reasons":[{"kind":"tokens_differ","#,
-            r#""event":{"input":1,"output":2,"cache_read":3,"cache_write":4,"total":10},"#,
-            r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4,"total":14}}]}],"#,
+            r#""event":{"input":1,"output":2,"cache_read":3,"cache_write":4},"#,
+            r#""transcript":{"input":5,"output":2,"cache_read":3,"cache_write":4}}]}],"#,
             r#""noted":[{"request_id":"r5","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","kind":{"state":"unlisted","label":"example-kind"},"tokens_absent":null,"reasons":[{"kind":"copied","direction":"from_event","sessions":["sb"]}]},"#,
             r#"{"request_id":"r6","session":"s1","run":{"kind":"main"},"presence":"both","standing":"agreeing_marked","kind":{"state":"not_stated"},"tokens_absent":null,"reasons":[{"kind":"copied","direction":"unknown","sessions":["sb","sc"]}]},"#,
             r#"{"request_id":"r7","session":"s1","run":{"kind":"main"},"presence":"event_only","standing":"outside_record","kind":{"state":"unrecorded","label":"example-upkeep"},"tokens_absent":null,"reasons":[]}]}"#,
@@ -3529,7 +2363,7 @@ call: r4
   seen by: event and transcript
   standing: in disagreement
   kind: not stated
-  reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4, total 10; transcript input 5, output 2, cache read 3, cache write 4, total 14
+  reason: event and transcript tokens differ: event input 1, output 2, cache read 3, cache write 4; transcript input 5, output 2, cache read 3, cache write 4
 calls noted:
 call: r5
   session: s1
@@ -3651,38 +2485,6 @@ open connections: cut short";
         }
     }
 
-    fn priced_cost(amount: &str) -> CallCostOutput {
-        CallCostOutput::Priced {
-            state: "priced",
-            table: TableRefOutput::of(&reference()),
-            value: cost(amount).expect("a value"),
-        }
-    }
-
-    fn unpriced_cost(reason: &'static str, cause: Option<AbsentReason>) -> CallCostOutput {
-        CallCostOutput::Unpriced {
-            state: "unpriced",
-            table: TableRefOutput::of(&reference()),
-            reason,
-            cause: cause.map(AbsentName),
-        }
-    }
-
-    fn not_computed_cost() -> CallCostOutput {
-        CallCostOutput::NotComputed {
-            state: "not_computed",
-        }
-    }
-
-    /// The table of `reference`, as the lines of an export write it: the first
-    /// byte of its digest is 0xab, the last 0x0f, and the 30 between are 0.
-    fn table_json() -> String {
-        format!(
-            r#"{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":"ab{}0f"}}"#,
-            "00".repeat(30)
-        )
-    }
-
     fn a_call_with_every_value() -> ExportCall {
         ExportCall::assemble(CallValues {
             identity: CallIdentity::new("req_ex01", "s1", main_run()),
@@ -3714,7 +2516,6 @@ open connections: cut short";
                     value: cost("0.000123"),
                     absent_reason: None,
                 },
-                priced_cost("0.00021"),
                 Vec::new(),
             ),
         })
@@ -3738,7 +2539,6 @@ open connections: cut short";
                 missing(AbsentReason::AmbiguousTranscript),
                 missing(AbsentReason::AmbiguousTranscript),
                 missing(AbsentReason::NotCarried),
-                unpriced_cost("tokens_absent", Some(AbsentReason::AmbiguousTranscript)),
                 vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
             ),
         })
@@ -3749,32 +2549,29 @@ open connections: cut short";
         let conventions = concat!(
             r#""conventions":{"input":"excludes cache reads and cache writes","#,
             r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
-            r#""work":"the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work","#,
+            r#""work":"where the call stands on the axis of work, one of three: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie` (`record` or `estimate`), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate gives the tie `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read)","#,
             r#""placed":"the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"},"#,
         );
-        let without = ExportHeader::new(Source::Argument, None, &Pricing::NoTable);
+        let without = ExportHeader::new(Source::Argument, None);
         assert_eq!(
             serde_json::to_string(&without).expect("serializes"),
             [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"argument"},"session":null,"#,
                 conventions,
-                r#""cost":{"computed":{"state":"not_computed","reason":"no price table"},"#,
-                r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+                r#""cost":{"notice":"The reported cost is not a bill."}}"#,
             ]
             .concat()
         );
-        let table = price_table();
         let session = SessionId::try_from("s1").expect("valid session id");
-        let with = ExportHeader::new(Source::Environment, Some(&session), &Pricing::Table(&table));
+        let with = ExportHeader::new(Source::Environment, Some(&session));
         assert_eq!(
             serde_json::to_string(&with).expect("serializes"),
             [
                 r#"{"v":2,"kind":"header","format":"tokenprobe.calls","#,
                 r#""ledger":{"from":"environment"},"session":"s1","#,
                 conventions,
-                r#""cost":{"computed":{"state":"computed"},"#,
-                r#""notice":"Neither the reported cost nor a computed cost is a bill."}}"#,
+                r#""cost":{"notice":"The reported cost is not a bill."}}"#,
             ]
             .concat()
         );
@@ -3790,13 +2587,11 @@ open connections: cut short";
             r#""work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"#,
             r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""presence":"both","#,
-            r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40,"total":370},"absent_reason":null},"#,
+            r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
-            r#""computed_cost":{"state":"priced","table":TABLE,"value":{"currency":"usd","amount":"0.00021"}},"#,
             r#""marks":[]}"#,
-        )
-        .replace("TABLE", &table_json());
+        );
         assert_eq!(
             serde_json::to_string(&a_call_with_every_value()).expect("serializes"),
             expected
@@ -3817,10 +2612,8 @@ open connections: cut short";
             r#""tokens":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"ambiguous_transcript"},"#,
             r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
-            r#""computed_cost":{"state":"unpriced","table":TABLE,"reason":"tokens_absent","cause":"ambiguous_transcript"},"#,
             r#""marks":[{"kind":"several_transcript_observations","count":2}]}"#,
-        )
-        .replace("TABLE", &table_json());
+        );
         assert_eq!(
             serde_json::to_string(&a_call_with_absent_values()).expect("serializes"),
             expected
@@ -3828,14 +2621,9 @@ open connections: cut short";
     }
 
     #[test]
-    fn a_measured_is_turned_into_the_pair_in_one_place_and_of_gives_the_same_pair() {
+    fn a_measured_is_turned_into_the_pair_of_a_value_and_a_reason() {
         let present_time = Measured::Present(Timestamp::from_unix_nanos(1_767_225_600_000_000_000));
         let absent_time: Measured<Timestamp> = Measured::Absent(AbsentReason::NotCarried);
-        for measured in [&present_time, &absent_time] {
-            let infallible = Observed::from_measured(measured, |at| at.as_unix_nanos());
-            let fallible = Observed::of(measured, |at| Ok(at.as_unix_nanos())).expect("makes");
-            assert_eq!(infallible, fallible);
-        }
         let absent = Observed::from_measured(&absent_time, |at| at.as_unix_nanos());
         assert_eq!(absent.value, None);
         assert_eq!(
@@ -3897,11 +2685,7 @@ open connections: cut short";
         );
         let line = |nanos| {
             let call = a_call_at(nanos);
-            serde_json::to_value(
-                ExportCall::of(&call, &CallCost::NotComputed, &facts.place_of(&call))
-                    .expect("a line"),
-            )
-            .expect("serializes")
+            serde_json::to_value(ExportCall::of(&call, &facts.place_of(&call))).expect("serializes")
         };
         assert_eq!(
             line(1_767_225_600_000_000_001)["occurred_at"]["value"],
@@ -3937,32 +2721,6 @@ open connections: cut short";
         let conventions = serde_json::to_value(Conventions::of_calls()).expect("serializes");
         assert_eq!(convention["time"], conventions["time"]);
         assert_eq!(convention.as_object().expect("an object").len(), 1);
-    }
-
-    #[test]
-    fn what_a_table_made_of_a_call_is_written_by_its_state() {
-        assert_eq!(
-            serde_json::to_string(&not_computed_cost()).expect("serializes"),
-            r#"{"state":"not_computed"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&unpriced_cost("model_not_in_table", None)).expect("serializes"),
-            format!(
-                r#"{{"state":"unpriced","table":{},"reason":"model_not_in_table"}}"#,
-                table_json()
-            )
-        );
-        assert_eq!(
-            serde_json::to_string(&unpriced_cost(
-                "time_absent",
-                Some(AbsentReason::NotCarried)
-            ))
-            .expect("serializes"),
-            format!(
-                r#"{{"state":"unpriced","table":{},"reason":"time_absent","cause":"not_carried"}}"#,
-                table_json()
-            )
-        );
     }
 
     #[test]
@@ -4027,7 +2785,7 @@ open connections: cut short";
         // and send it a message (ADR-109); after one, only Bash.
         let before_entry = r#"[
       {
-        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say",
+        "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop",
         "hooks": [
           {
             "type": "command",
@@ -4096,7 +2854,7 @@ claude mcp add --scope user tokenprobe -- tokenprobe mcp
 # When you change from an earlier tokenprobe: first replace every tokenprobe that reads the ledger, then these settings, then import the transcripts again."
         );
         assert_eq!(output.text(), expected);
-        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|mcp__tokenprobe__work_say","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
+        let before_compact = r#"[{"matcher":"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let compact = r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
         let prompt_compact =
             r#"[{"hooks":[{"type":"command","command":"tokenprobe hook","timeout":10}]}]"#;
