@@ -1,11 +1,14 @@
-//! Classification: each call put on two axes, the kind of work and direct or
-//! indirect, by rules that have a version, what no rule covers left
-//! unclassified, and what a rule reads that no event observed put in a place of
-//! its own, not observed (REQ-22, REQ-23, REQ-25, REQ-26, REQ-31; ADR-27,
-//! ADR-89, ADR-134, ADR-137).
+//! Labelling: each call given one account of a chart, by rules that have a
+//! version, what no rule covers left unclassified, and what a rule reads that no
+//! event observed put in a place of its own, not observed (REQ-41, REQ-50,
+//! REQ-51, REQ-25, REQ-31; ADR-89, ADR-122, ADR-134, ADR-137, ADR-147).
 //!
 //! ```text
-//! ClassRules { reference, kinds, kind rows, share rows }
+//! WrittenRules { reference, chart id, rows: condition -> account id }
+//!   ClassRules::of(written, chart)   each row's account read in the chart
+//!     an active account   -> given as it is
+//!     a merged account    -> the one it was merged into, the first kept beside it
+//!     a retired account, one the chart never had, another chart -> refused
 //!
 //! a call ─> Purpose::of(call kind)   NotObserved | NotStated | Stated(label)
 //!        ─> CallTraits { run, agent names, model, purpose, label }
@@ -15,11 +18,11 @@
 //!     NotObserved    undecided
 //!     the others hold or fail; a condition fails when one member fails,
 //!     is undecided when none fails and one is undecided, and holds otherwise
-//!   ClassRules::classify(traits)    each axis: the rows in order, to the first
-//!                                   that does not fail
-//!     that row holds        -> AxisPlace::Row { slot, row }
-//!     that row is undecided -> AxisPlace::NotObserved
-//!     every row fails       -> AxisPlace::Unclassified
+//!   ClassRules::classify(traits)    the rows in order, to the first that does
+//!                                   not fail
+//!     that row holds        -> Classification::Account { given, row }
+//!     that row is undecided -> Classification::NotObserved
+//!     every row fails       -> Classification::Unclassified
 //!
 //! ClassAccount::of(calls, agents, labels, rules)
 //!   each call: its Classification, with its agent names (kept: the one map)
@@ -28,30 +31,31 @@
 //!
 //! The calls as they were sorted are read from that map by
 //! [`crate::domain::sorted::SortedEntries`]. Nothing is added up here: a label
-//! is on its call, and a run is given no kind of its own (ADR-134).
+//! is on its call, and a run is given no account of its own (ADR-134).
 //!
 //! A condition is the conjunction of its members, and holds when every member
 //! it names holds of the call; it names one member or more, so no row holds of
-//! every call and nothing is folded into a kind by a row that says nothing
+//! every call and nothing is folded into an account by a row that says nothing
 //! (REQ-25).
 //!
 //! Invariants:
 //!
 //! - Whether one condition holds of a call is [`Condition::holds`] alone, and
-//!   which place a call has on one axis is [`ClassRules::classify`] alone.
-//!   They read what [`CallTraits`] carries and nothing else: no content of the
-//!   work (REQ-35).
-//! - A call no row of an axis covers is unclassified on that axis, never given
-//!   a kind or a share by default (REQ-25).
+//!   which place a call has is [`ClassRules::classify`] alone. They read what
+//!   [`CallTraits`] carries and nothing else: no content of the work (REQ-35).
+//! - A call has one account or none (REQ-50). There is no other axis: direct or
+//!   indirect is a tag or an account of the chart, which nothing here reads.
+//! - A call no row covers is unclassified, never given an account by default
+//!   (REQ-25).
 //! - What no event observed is not a purpose that was not stated: a row that
 //!   reads the purpose never fails of a call whose purpose was not observed
 //!   because of it, so a later row never gives that call a place the purpose
 //!   could have overruled. The call is put in the place `NotObserved`
 //!   (REQ-25, REQ-31).
 //! - The place of each call is worked out once, in [`ClassAccount::of`], into
-//!   one map: every call is put in exactly one place of each axis.
+//!   one map: every call is put in exactly one place.
 //! - Nothing classified is kept beyond an account: the same calls under changed
-//!   rules give a changed classification (REQ-23).
+//!   rules or a changed chart give a changed classification (REQ-51).
 //! - A call whose observations name two agents is covered by no row that names
 //!   an agent: which agent it was is not known.
 //!
@@ -63,15 +67,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Calls};
+use crate::domain::chart::{AccountId, AccountName, AccountReading, Chart, ChartId};
 use crate::domain::ids::{ModelId, RequestId, SessionId, id_newtype};
 use crate::domain::kind::{CallKind, KindLabel};
 use crate::domain::label::{LabelText, Labels};
 use crate::domain::observation::RunRef;
 
-id_newtype!(
-    /// The name of a kind of work, as the rules list it.
-    KindName
-);
 id_newtype!(
     /// The name an agent was started under (its type), as an adapter reads it.
     /// A name the provider gives every agent alike is not an agent's name.
@@ -190,21 +191,6 @@ impl RulesRef {
     pub fn digest(&self) -> &RulesDigest {
         &self.digest
     }
-}
-
-/// Whether a call's cost is traced to the work it does (direct) or is made
-/// around it (indirect).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Share {
-    /// Traced to the work.
-    Direct,
-    /// Made around the work.
-    Indirect,
-}
-
-impl Share {
-    /// Both shares, in order.
-    pub const ALL: [Share; 2] = [Share::Direct, Share::Indirect];
 }
 
 /// Where a call's run sits, for a rule: the main run or an agent's.
@@ -328,14 +314,10 @@ impl Condition {
     ///
     /// # Errors
     ///
-    /// [`ClassRulesError::EmptyCondition`] when no member is named (`row` is
-    /// the row, `axis` its list), and [`ClassRulesError::EmptyPrefix`] when
-    /// `model_prefix` is empty.
-    pub fn new(
-        parts: ConditionParts,
-        axis: Axis,
-        row: usize,
-    ) -> Result<Condition, ClassRulesError> {
+    /// [`ClassRulesError::EmptyCondition`] when no member is named, and
+    /// [`ClassRulesError::EmptyPrefix`] when `model_prefix` is empty; each names
+    /// `row`, the row the condition is of.
+    pub fn new(parts: ConditionParts, row: usize) -> Result<Condition, ClassRulesError> {
         let ConditionParts {
             run,
             agent,
@@ -351,10 +333,10 @@ impl Condition {
             && purpose.is_none()
             && label.is_none()
         {
-            return Err(ClassRulesError::EmptyCondition { axis, row });
+            return Err(ClassRulesError::EmptyCondition { row });
         }
         if model_prefix.as_deref() == Some("") {
-            return Err(ClassRulesError::EmptyPrefix { axis, row });
+            return Err(ClassRulesError::EmptyPrefix { row });
         }
         Ok(Condition {
             run,
@@ -376,6 +358,11 @@ impl Condition {
             purpose: self.purpose.clone(),
             label: self.label.clone(),
         }
+    }
+
+    /// Whether it reads the label a person gave the session.
+    pub fn reads_label(&self) -> bool {
+        self.label.is_some()
     }
 
     /// Whether the condition holds of `traits`: the one place that says it.
@@ -422,311 +409,165 @@ impl Condition {
     }
 }
 
-/// Which list of rows a row is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Axis {
-    /// The rows that give a kind of work.
-    Kind,
-    /// The rows that give direct or indirect.
-    Share,
-}
-
-impl Axis {
-    /// The name of the list in the file and in messages.
-    pub fn list_name(self) -> &'static str {
-        match self {
-            Axis::Kind => "kind_rules",
-            Axis::Share => "share_rules",
-        }
-    }
-}
-
-/// One row that gives a kind.
+/// One row of the rules as they are written: when the condition holds, the call
+/// is given the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KindRule {
-    when: Condition,
-    kind: KindName,
-}
-
-impl KindRule {
-    /// The row: when `when` holds, the call is of `kind`.
-    pub fn new(when: Condition, kind: KindName) -> Self {
-        Self { when, kind }
-    }
-
+pub struct AccountRule {
     /// Its condition.
-    pub fn when(&self) -> &Condition {
-        &self.when
-    }
-
-    /// The kind it gives.
-    pub fn kind(&self) -> &KindName {
-        &self.kind
-    }
+    pub when: Condition,
+    /// The account it names, by its id.
+    pub account: AccountId,
 }
 
-/// One row that gives a share.
+/// Rules as they are written: they name a chart and its accounts by id, and are
+/// not yet read against it. [`ClassRules::of`] does that.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShareRule {
-    when: Condition,
-    share: Share,
+pub struct WrittenRules {
+    /// What names the rules.
+    pub reference: RulesRef,
+    /// The chart whose accounts the rows name.
+    pub chart: ChartId,
+    /// The rows, in order.
+    pub rows: Vec<AccountRule>,
 }
 
-impl ShareRule {
-    /// The row: when `when` holds, the call's share is `share`.
-    pub fn new(when: Condition, share: Share) -> Self {
-        Self { when, share }
-    }
-
-    /// Its condition.
-    pub fn when(&self) -> &Condition {
-        &self.when
-    }
-
-    /// The share it gives.
-    pub fn share(&self) -> Share {
-        self.share
-    }
-}
-
-/// Why rules cannot be made.
+/// Why rules cannot be made. A row is counted from 0.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClassRulesError {
-    /// The list of kinds is empty.
-    #[error("`kinds` lists no kind; list the kinds the rows give")]
-    NoKind,
-    /// A kind is named as a place that is not a kind (ADR-100).
-    #[error("{}", reserved_kind_reason(*.index, .kind.as_str()))]
-    ReservedKind {
-        /// The kind, counted from 0 in the list.
-        index: usize,
-        /// The kind.
-        kind: KindName,
-    },
-    /// A kind is listed twice.
-    #[error("`kinds` lists \"{}\" twice; list each kind once", .0.as_str())]
-    DuplicateKind(KindName),
-    /// A row gives a kind the list does not have.
-    #[error(
-        "`kind_rules[{row}]` gives \"{}\", which `kinds` does not list; list it, or give a listed kind",
-        .kind.as_str()
-    )]
-    UnlistedKind {
-        /// The row, counted from 0.
-        row: usize,
-        /// The kind.
-        kind: KindName,
-    },
     /// A row names no member, and would hold of every call.
-    #[error("`{}[{row}].when` names no member; name one or more, since a row that holds of every call would fold what no other row covers into it", .axis.list_name())]
+    #[error(
+        "`rules[{row}].when` names no member; name one or more, since a row that holds of every call would fold what no other row covers into it"
+    )]
     EmptyCondition {
-        /// The list.
-        axis: Axis,
-        /// The row, counted from 0.
+        /// The row.
         row: usize,
     },
     /// A prefix of a model's name is empty.
-    #[error("`{}[{row}].when.model_prefix` is empty; write the start of a model's name", .axis.list_name())]
+    #[error("`rules[{row}].when.model_prefix` is empty; write the start of a model's name")]
     EmptyPrefix {
-        /// The list.
-        axis: Axis,
-        /// The row, counted from 0.
+        /// The row.
         row: usize,
+    },
+    /// The chart given is not the one the rules name.
+    #[error("the rules name the chart {named}, and were read against the chart {given}")]
+    AnotherChart {
+        /// The chart the rules name.
+        named: ChartId,
+        /// The chart they were read against.
+        given: ChartId,
+    },
+    /// A row gives an account the chart never had.
+    #[error(
+        "`rules[{row}]` gives the account {account}, which the chart does not have; give one that `tokenprobe account list` shows"
+    )]
+    UnknownAccount {
+        /// The row.
+        row: usize,
+        /// The account.
+        account: AccountId,
+    },
+    /// A row that does not read a session's label gives an account that is
+    /// retired, or that was merged into one that is.
+    #[error(
+        "`rules[{row}]` gives the account \"{}\", which is retired; give another account, or restore it",
+        .account.as_str()
+    )]
+    RetiredAccount {
+        /// The row.
+        row: usize,
+        /// The name of the retired account.
+        account: AccountName,
     },
 }
 
-/// A place on the axis of kinds that is not a kind: a call no row covers, and a
-/// call a row could not be read against (ADR-137). Each has a name, written
-/// where the names of the kinds are written, so no kind may have it (ADR-100):
-/// the places of one axis have one name each, as two kinds do
-/// ([`ClassRulesError::DuplicateKind`]). Every place of the axis is a kind or
-/// one of these ([`KindSlot`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum NotAKind {
-    /// No row covers the call ([`KindSlot::Unclassified`]).
-    Unclassified,
-    /// What a row read was not observed ([`KindSlot::NotObserved`], ADR-89).
-    NotObserved,
-}
-
-impl NotAKind {
-    /// Every place that is not a kind.
-    pub const ALL: [NotAKind; 2] = [Self::Unclassified, Self::NotObserved];
-
-    /// The name of the place: the one place it is written (ADR-100).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Unclassified => "unclassified",
-            Self::NotObserved => "not_observed",
-        }
-    }
-
-    /// The place named `text`, none when no place that is not a kind has that
-    /// name.
-    pub fn named(text: &str) -> Option<NotAKind> {
-        Self::ALL.into_iter().find(|place| place.name() == text)
-    }
-}
-
-/// Why a kind may not be named as the output names a place that is not a kind:
-/// the text of [`ClassRulesError::ReservedKind`], which the reader of a rules
-/// file also gives, before it makes the name, for `kinds[index]` of `text`.
-pub(crate) fn reserved_kind_reason(index: usize, text: &str) -> String {
-    format!(
-        "`kinds[{index}]` is \"{text}\", which the output writes for what no kind is; \
-         give the kind another name"
-    )
-}
-
-/// Where a call is on the axis of kinds: a kind, by its place in the list of
-/// kinds, unclassified, or not observed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum KindSlot {
-    /// The kind at this place of [`ClassRules::kinds`].
-    Kind(usize),
-    /// No row covers the call.
-    Unclassified,
-    /// A row that reads what no event observed comes before any row that holds
-    /// of the call: which kind it is was not observed (ADR-89). Not a kind, and
-    /// not unclassified.
-    NotObserved,
-}
-
-/// Where a call is on the axis of shares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ShareSlot {
-    /// The share a row gave.
-    Share(Share),
-    /// No row covers the call.
-    Unclassified,
-    /// A row that reads what no event observed comes before any row that holds
-    /// of the call: its share was not observed (ADR-89).
-    NotObserved,
-}
-
-/// Where a call is on one axis of classification (the kind or the share), with
-/// the row that put it there: a row is there exactly when a row gave the place.
-/// Not where a run sits, which is [`RunPlace`]; the name says the axis for that
-/// reason.
+/// The account a row gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AxisPlace<S> {
-    /// The row, counted from 0, gave this place.
-    Row {
-        /// The place the row gave.
-        slot: S,
+pub struct GivenAccount {
+    /// The account the call is given, active in the chart the rules were read
+    /// against; or, when the row reads a session's label, retired.
+    pub account: AccountId,
+    /// The account the row names, when that one was merged into
+    /// [`Self::account`].
+    pub merged_from: Option<AccountId>,
+}
+
+/// Where a call is: the account a row gave it with that row, or a place that is
+/// not an account ([`crate::domain::chart::NotAnAccount`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Classification {
+    /// A row gave the call this account.
+    Account {
+        /// The account.
+        given: GivenAccount,
         /// The row, counted from 0.
         row: usize,
     },
-    /// Every row of the axis fails of the call.
+    /// Every row fails of the call.
     Unclassified,
     /// The first row that does not fail is undecided of the call: it rests on
-    /// what no event observed.
+    /// what no event observed (ADR-89). Not an account, and not unclassified.
     NotObserved,
 }
 
-impl<S: Copy> AxisPlace<S> {
-    /// The row that gave the place, none when no row did.
-    pub fn row(self) -> Option<usize> {
-        match self {
-            AxisPlace::Row { row, .. } => Some(row),
-            AxisPlace::Unclassified | AxisPlace::NotObserved => None,
-        }
-    }
+/// A row whose account was read in the chart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReadRow {
+    when: Condition,
+    given: GivenAccount,
 }
 
-/// Where a call is on both axes, with the rows that put it there. Only
-/// [`ClassRules::classify`] makes one, so a place has a row exactly when it is
-/// neither unclassified nor not observed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Classification {
-    /// The kind, by its place in the list of kinds.
-    kind: AxisPlace<usize>,
-    share: AxisPlace<Share>,
-}
-
-impl Classification {
-    /// Its kind.
-    pub fn kind(&self) -> KindSlot {
-        match self.kind {
-            AxisPlace::Row { slot, .. } => KindSlot::Kind(slot),
-            AxisPlace::Unclassified => KindSlot::Unclassified,
-            AxisPlace::NotObserved => KindSlot::NotObserved,
-        }
-    }
-
-    /// The kind row that gave it, none when unclassified or not observed.
-    pub fn kind_row(&self) -> Option<usize> {
-        self.kind.row()
-    }
-
-    /// Its share.
-    pub fn share(&self) -> ShareSlot {
-        match self.share {
-            AxisPlace::Row { slot, .. } => ShareSlot::Share(slot),
-            AxisPlace::Unclassified => ShareSlot::Unclassified,
-            AxisPlace::NotObserved => ShareSlot::NotObserved,
-        }
-    }
-
-    /// The share row that gave it, none when unclassified or not observed.
-    pub fn share_row(&self) -> Option<usize> {
-        self.share.row()
-    }
-}
-
-/// A set of rules: the kinds, and the rows of each axis, read in order.
+/// A set of rules read against its chart: the rows, read in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassRules {
     reference: RulesRef,
-    kinds: Vec<KindName>,
-    kind_rows: Vec<KindRule>,
-    share_rows: Vec<ShareRule>,
+    chart: Chart,
+    rows: Vec<ReadRow>,
 }
 
 impl ClassRules {
-    /// The rules named `reference`.
+    /// The rules `written`, their accounts read under the last version of
+    /// `chart`.
     ///
     /// # Errors
     ///
-    /// [`ClassRulesError::NoKind`], [`ClassRulesError::ReservedKind`] (a kind
-    /// named as a place that is not a kind, ADR-100, checked before the same
-    /// kind is checked for being listed twice), [`ClassRulesError::DuplicateKind`]
-    /// and [`ClassRulesError::UnlistedKind`]: the list of kinds and the kinds the
-    /// rows give do not fit.
-    pub fn new(
-        reference: RulesRef,
-        kinds: Vec<KindName>,
-        kind_rows: Vec<KindRule>,
-        share_rows: Vec<ShareRule>,
-    ) -> Result<ClassRules, ClassRulesError> {
-        if kinds.is_empty() {
-            return Err(ClassRulesError::NoKind);
+    /// [`ClassRulesError`]: `chart` is not the one they name, or a row gives an
+    /// account that is not there, or, without reading a session's label, one that
+    /// is retired. The first such row is named.
+    pub fn of(written: WrittenRules, chart: Chart) -> Result<ClassRules, ClassRulesError> {
+        if written.chart != chart.id() {
+            return Err(ClassRulesError::AnotherChart {
+                named: written.chart,
+                given: chart.id(),
+            });
         }
-        let mut seen = BTreeSet::new();
-        for (index, kind) in kinds.iter().enumerate() {
-            if NotAKind::named(kind.as_str()).is_some() {
-                return Err(ClassRulesError::ReservedKind {
-                    index,
-                    kind: kind.clone(),
-                });
-            }
-            if !seen.insert(kind) {
-                return Err(ClassRulesError::DuplicateKind(kind.clone()));
-            }
-        }
-        for (row, rule) in kind_rows.iter().enumerate() {
-            if !seen.contains(&rule.kind) {
-                return Err(ClassRulesError::UnlistedKind {
+        let mut rows = Vec::with_capacity(written.rows.len());
+        for (row, rule) in written.rows.into_iter().enumerate() {
+            let account = rule.account;
+            let (now, merged_from) = match chart.read(account) {
+                None => return Err(ClassRulesError::UnknownAccount { row, account }),
+                Some(AccountReading::Itself(now)) => (now, None),
+                Some(AccountReading::Merged { first, now }) => (now, Some(first.id())),
+            };
+            // A label is put by hand, and stays when its account is given no more
+            // (REQ-51).
+            if !now.is_active() && !rule.when.reads_label() {
+                return Err(ClassRulesError::RetiredAccount {
                     row,
-                    kind: rule.kind.clone(),
+                    account: now.name().clone(),
                 });
             }
+            rows.push(ReadRow {
+                when: rule.when,
+                given: GivenAccount {
+                    account: now.id(),
+                    merged_from,
+                },
+            });
         }
         Ok(ClassRules {
-            reference,
-            kinds,
-            kind_rows,
-            share_rows,
+            reference: written.reference,
+            chart,
+            rows,
         })
     }
 
@@ -735,88 +576,46 @@ impl ClassRules {
         &self.reference
     }
 
-    /// The kinds, in the order listed.
-    pub fn kinds(&self) -> &[KindName] {
-        &self.kinds
+    /// The chart whose accounts the rows give, as its last version has it.
+    pub fn chart(&self) -> &Chart {
+        &self.chart
     }
 
-    /// The rows that give a kind, in order.
-    pub fn kind_rows(&self) -> &[KindRule] {
-        &self.kind_rows
-    }
-
-    /// The rows that give a share, in order.
-    pub fn share_rows(&self) -> &[ShareRule] {
-        &self.share_rows
-    }
-
-    /// The kind at `slot`, none for unclassified and for not observed.
-    pub fn kind_name(&self, slot: KindSlot) -> Option<&KindName> {
-        match slot {
-            KindSlot::Kind(index) => self.kinds.get(index),
-            KindSlot::Unclassified | KindSlot::NotObserved => None,
-        }
-    }
-
-    /// Where a call with `traits` is on both axes: the one place it is decided.
+    /// Where a call with `traits` is: the one place it is decided.
     ///
-    /// On each axis the rows are read in order, to the first that does not
-    /// fail of the call. A row that holds gives its place; a row that is
-    /// undecided, because it reads what no event observed, gives
-    /// [`AxisPlace::NotObserved`], since whether it holds would change the
-    /// place; and when every row fails the call is unclassified.
+    /// The rows are read in order, to the first that does not fail of the call.
+    /// A row that holds gives its account; a row that is undecided, because it
+    /// reads what no event observed, gives [`Classification::NotObserved`],
+    /// since whether it holds would change the place; and when every row fails
+    /// the call is unclassified.
     pub fn classify(&self, traits: &CallTraits<'_>) -> Classification {
-        // `new` checked that every row's kind is listed, so a row that holds
-        // always has a place; the `None` of a place is never taken.
-        let kind = place(
-            self.kind_rows.iter().map(|rule| {
-                let slot = self.kinds.iter().position(|k| k == &rule.kind);
-                (&rule.when, slot)
-            }),
-            traits,
-        );
-        let share = place(
-            self.share_rows
-                .iter()
-                .map(|rule| (&rule.when, Some(rule.share))),
-            traits,
-        );
-        Classification { kind, share }
-    }
-}
-
-/// The place of a call on one axis: the first row of `rows` that does not fail
-/// decides it. Called by [`ClassRules::classify`] alone.
-fn place<'r, S>(
-    rows: impl Iterator<Item = (&'r Condition, Option<S>)>,
-    traits: &CallTraits<'_>,
-) -> AxisPlace<S> {
-    for (row, (when, slot)) in rows.enumerate() {
-        match when.holds(traits) {
-            Truth::Fails => {}
-            Truth::Holds => {
-                return match slot {
-                    Some(slot) => AxisPlace::Row { slot, row },
-                    None => AxisPlace::Unclassified,
-                };
+        for (row, rule) in self.rows.iter().enumerate() {
+            match rule.when.holds(traits) {
+                Truth::Fails => {}
+                Truth::Holds => {
+                    return Classification::Account {
+                        given: rule.given,
+                        row,
+                    };
+                }
+                Truth::Undecided => return Classification::NotObserved,
             }
-            Truth::Undecided => return AxisPlace::NotObserved,
         }
+        Classification::Unclassified
     }
-    AxisPlace::Unclassified
 }
 
 /// The names of the agent each call's observations carry, by request id.
 pub type AgentNames = BTreeMap<RequestId, BTreeSet<AgentName>>;
 
 /// The calls of a range sorted under a set of rules: the calls, the rules, the
-/// one map of each call's places, and the label each session with a call in
+/// one map of each call's place, and the label each session with a call in
 /// range has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassAccount {
     rules: ClassRules,
     calls: Calls,
-    /// The places of each call of the range, worked out once, with the agent
+    /// The place of each call of the range, worked out once, with the agent
     /// names the call was read with.
     placed: BTreeMap<RequestId, (Classification, BTreeSet<AgentName>)>,
     labels: BTreeMap<SessionId, LabelText>,
@@ -872,8 +671,8 @@ impl ClassAccount {
         &self.calls
     }
 
-    /// What was decided of `call` when the account was made: its places on both
-    /// axes with the rows that gave them, and the agent names it was read with.
+    /// What was decided of `call` when the account was made: its place, with the
+    /// row that gave it, and the agent names it was read with.
     /// None when the call was not among those calls.
     pub fn placed(&self, call: &Call) -> Option<(Classification, &BTreeSet<AgentName>)> {
         self.placed
@@ -889,16 +688,66 @@ impl ClassAccount {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixtures {
+    //! A chart and rules for the tests of the modules that read a
+    //! classification.
+
+    use uuid::Uuid;
+
     use super::*;
-    use crate::domain::call::Received;
-    use crate::domain::kind::EventKind;
-    use crate::domain::label::{KeptLabel, LabelKey, SessionLabel};
-    use crate::domain::observation::Parent;
-    use crate::domain::observation::fixtures::{FactSpec, agent};
+    use crate::domain::chart::{
+        Change, ChartName, ChartOpening, NewAccount, Owner, Revision, RevisionId,
+    };
+    use crate::domain::ids::WriterName;
     use crate::domain::time::Timestamp;
 
-    fn reference() -> RulesRef {
+    /// The account whose id is `n`.
+    pub(crate) fn account(n: u128) -> AccountId {
+        AccountId::from_uuid(Uuid::from_u128(n))
+    }
+
+    /// A chart of one version whose accounts are `names`, the first with the id
+    /// 1, each at the top.
+    pub(crate) fn chart_of(names: &[&str]) -> Chart {
+        let changes = names
+            .iter()
+            .zip(1u128..)
+            .map(|(name, n)| {
+                Change::Add(NewAccount {
+                    id: account(n),
+                    name: AccountName::try_from(*name).expect("valid"),
+                    description: None,
+                    parent: None,
+                    tags: BTreeSet::new(),
+                    origin: None,
+                })
+            })
+            .collect();
+        Chart::new(
+            ChartOpening {
+                id: ChartId::from_uuid(Uuid::from_u128(100)),
+                name: ChartName::try_from("test").expect("valid"),
+                owner: Owner::System,
+                origin: None,
+            },
+            vec![revision(1, None, changes)],
+        )
+        .expect("a chart")
+    }
+
+    /// The version `n` after `after`.
+    pub(crate) fn revision(n: u128, after: Option<u128>, changes: Vec<Change>) -> Revision {
+        Revision {
+            id: RevisionId::from_uuid(Uuid::from_u128(n)),
+            after: after.map(|n| RevisionId::from_uuid(Uuid::from_u128(n))),
+            writer: WriterName::try_from("tester").expect("valid"),
+            received_at: Timestamp::from_unix_nanos(1),
+            changes,
+        }
+    }
+
+    /// The name of the rules of these tests.
+    pub(crate) fn reference() -> RulesRef {
         RulesRef::new(
             RulesId::try_from("test-rules").expect("valid"),
             RulesVersion::try_from("1").expect("valid"),
@@ -907,58 +756,100 @@ mod tests {
         )
     }
 
-    fn kind(name: &str) -> KindName {
-        KindName::try_from(name).expect("valid")
+    /// Rows that give the accounts numbered, as rules of the chart of
+    /// [`chart_of`].
+    pub(crate) fn written(rows: Vec<(ConditionParts, u128)>) -> WrittenRules {
+        WrittenRules {
+            reference: reference(),
+            chart: ChartId::from_uuid(Uuid::from_u128(100)),
+            rows: rows
+                .into_iter()
+                .enumerate()
+                .map(|(row, (parts, n))| AccountRule {
+                    when: Condition::new(parts, row).expect("a condition"),
+                    account: account(n),
+                })
+                .collect(),
+        }
     }
 
-    fn when(parts: ConditionParts) -> Condition {
-        Condition::new(parts, Axis::Kind, 0).expect("a condition")
+    /// The place the row `row` gives with the account `n`, which was not merged.
+    pub(crate) fn by_row(n: u128, row: usize) -> Classification {
+        Classification::Account {
+            given: GivenAccount {
+                account: account(n),
+                merged_from: None,
+            },
+            row,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{account, by_row, chart_of, reference, revision, written};
+    use super::*;
+    use crate::domain::call::Received;
+    use crate::domain::chart::{Change, Owner};
+    use crate::domain::kind::EventKind;
+    use crate::domain::label::{KeptLabel, LabelKey, SessionLabel};
+    use crate::domain::observation::Parent;
+    use crate::domain::observation::fixtures::{FactSpec, agent};
+    use crate::domain::time::Timestamp;
+
+    fn label(word: &str) -> LabelText {
+        LabelText::try_from(word).expect("valid")
     }
 
+    fn agent_name(name: &str) -> AgentName {
+        AgentName::try_from(name).expect("valid")
+    }
+
+    fn labelled_parts(word: &str) -> ConditionParts {
+        ConditionParts {
+            label: Some(label(word)),
+            ..ConditionParts::default()
+        }
+    }
+
+    fn purpose_parts(run: Option<RunPlace>, word: &str) -> ConditionParts {
+        ConditionParts {
+            run,
+            purpose: Some(KindLabel::new(word)),
+            ..ConditionParts::default()
+        }
+    }
+
+    fn run_parts(run: RunPlace) -> ConditionParts {
+        ConditionParts {
+            run: Some(run),
+            ..ConditionParts::default()
+        }
+    }
+
+    /// fix (1) by the label, research (2) by the agent, conversation (3) by the
+    /// run and the model.
     fn rules() -> ClassRules {
-        ClassRules::new(
-            reference(),
-            vec![kind("fix"), kind("research"), kind("conversation")],
-            vec![
-                KindRule::new(
-                    when(ConditionParts {
-                        label: Some(LabelText::try_from("fix").expect("valid")),
+        ClassRules::of(
+            written(vec![
+                (labelled_parts("fix"), 1),
+                (
+                    ConditionParts {
+                        agent: Some(agent_name("Explore")),
                         ..ConditionParts::default()
-                    }),
-                    kind("fix"),
+                    },
+                    2,
                 ),
-                KindRule::new(
-                    when(ConditionParts {
-                        agent: Some(AgentName::try_from("Explore").expect("valid")),
-                        ..ConditionParts::default()
-                    }),
-                    kind("research"),
-                ),
-                KindRule::new(
-                    when(ConditionParts {
+                (
+                    ConditionParts {
                         run: Some(RunPlace::Main),
                         model_prefix: Some("claude-fable".to_owned()),
                         ..ConditionParts::default()
-                    }),
-                    kind("conversation"),
+                    },
+                    3,
                 ),
-            ],
-            vec![
-                ShareRule::new(
-                    when(ConditionParts {
-                        purpose: Some(KindLabel::new("compact")),
-                        ..ConditionParts::default()
-                    }),
-                    Share::Indirect,
-                ),
-                ShareRule::new(
-                    when(ConditionParts {
-                        run: Some(RunPlace::Main),
-                        ..ConditionParts::default()
-                    }),
-                    Share::Direct,
-                ),
-            ],
+            ]),
+            chart_of(&["fix", "research", "conversation"]),
         )
         .expect("rules")
     }
@@ -980,201 +871,164 @@ mod tests {
     }
 
     #[test]
-    fn each_row_gives_its_kind_and_the_first_that_holds_decides() {
+    fn each_row_gives_its_account_and_the_first_that_holds_decides() {
         let rules = rules();
         let none = BTreeSet::new();
-        let explore: BTreeSet<AgentName> = [AgentName::try_from("Explore").expect("valid")].into();
+        let explore: BTreeSet<AgentName> = [agent_name("Explore")].into();
+        let two: BTreeSet<AgentName> = [agent_name("Explore"), agent_name("Plan")].into();
         let fable = ModelId::try_from("claude-fable-5-2").expect("valid");
-        let label = LabelText::try_from("fix").expect("valid");
-
-        let said_nothing = Purpose::NotStated;
-
-        let by_label = rules.classify(&traits(
-            RunPlace::Main,
-            &none,
-            &fable,
-            said_nothing,
-            Some(&label),
-        ));
-        assert_eq!(by_label.kind(), KindSlot::Kind(0));
-        assert_eq!(by_label.kind_row(), Some(0));
-
-        let by_agent = rules.classify(&traits(
-            RunPlace::Agent,
-            &explore,
-            &fable,
-            said_nothing,
-            None,
-        ));
-        assert_eq!(by_agent.kind(), KindSlot::Kind(1));
-        assert_eq!(by_agent.kind_row(), Some(1));
-
-        let by_model = rules.classify(&traits(RunPlace::Main, &none, &fable, said_nothing, None));
-        assert_eq!(by_model.kind(), KindSlot::Kind(2));
-        assert_eq!(by_model.share(), ShareSlot::Share(Share::Direct));
-        assert_eq!(by_model.share_row(), Some(1));
-
-        let compacting = KindLabel::new("compact");
-        let compact = rules.classify(&traits(
-            RunPlace::Main,
-            &none,
-            &fable,
-            Purpose::Stated(&compacting),
-            None,
-        ));
-        assert_eq!(compact.share(), ShareSlot::Share(Share::Indirect));
-        assert_eq!(compact.share_row(), Some(0));
-    }
-
-    #[test]
-    fn what_no_row_covers_is_unclassified_on_that_axis() {
-        let rules = rules();
-        let none = BTreeSet::new();
         let opus = ModelId::try_from("claude-opus-5-5").expect("valid");
-        let class = rules.classify(&traits(
-            RunPlace::Agent,
-            &none,
-            &opus,
-            Purpose::NotStated,
-            None,
-        ));
-        assert_eq!(class.kind(), KindSlot::Unclassified);
-        assert_eq!(class.kind_row(), None);
-        assert_eq!(class.share(), ShareSlot::Unclassified);
-        assert_eq!(class.share_row(), None);
-        assert_eq!(rules.kind_name(KindSlot::Unclassified), None);
-    }
-
-    #[test]
-    fn a_call_whose_observations_name_two_agents_is_covered_by_no_agent_row() {
-        let rules = rules();
-        let two: BTreeSet<AgentName> = [
-            AgentName::try_from("Explore").expect("valid"),
-            AgentName::try_from("Plan").expect("valid"),
-        ]
-        .into();
-        let opus = ModelId::try_from("claude-opus-5-5").expect("valid");
+        let fix = label("fix");
+        let silent = Purpose::NotStated;
+        let place =
+            |run, agents, model, label| rules.classify(&traits(run, agents, model, silent, label));
         assert_eq!(
-            rules
-                .classify(&traits(
-                    RunPlace::Agent,
-                    &two,
-                    &opus,
-                    Purpose::NotStated,
-                    None
-                ))
-                .kind(),
-            KindSlot::Unclassified
+            place(RunPlace::Main, &explore, &fable, Some(&fix)),
+            by_row(1, 0)
         );
-    }
-
-    /// The refusal of a kind listed twice.
-    fn duplicate_kind(name: &str) -> ClassRulesError {
-        ClassRulesError::DuplicateKind(kind(name))
-    }
-
-    /// The refusal of a row that gives a kind the list does not have.
-    fn unlisted_kind(row: usize, name: &str) -> ClassRulesError {
-        ClassRulesError::UnlistedKind {
-            row,
-            kind: kind(name),
+        assert_eq!(place(RunPlace::Agent, &explore, &fable, None), by_row(2, 1));
+        assert_eq!(place(RunPlace::Main, &none, &fable, None), by_row(3, 2));
+        // What no row covers is unclassified, and so is a call whose
+        // observations name two agents.
+        for agents in [&none, &two] {
+            assert_eq!(
+                place(RunPlace::Agent, agents, &opus, None),
+                Classification::Unclassified
+            );
         }
     }
 
-    /// Whether `condition` holds of a call in the main run, of a model, with no
-    /// agent and no label, whose event is of `kind`: the purpose is read from
-    /// the kind, as `ClassRules::classify` reads it.
-    fn holds_of_the_purpose_of(condition: &Condition, kind: &CallKind) -> Truth {
+    fn holds_of(parts: ConditionParts, run: RunPlace, purpose: Purpose<'_>) -> Truth {
         let none = BTreeSet::new();
         let model = ModelId::try_from("claude-fable-5-2").expect("valid");
-        condition.holds(&traits(
-            RunPlace::Main,
-            &none,
-            &model,
-            Purpose::of(kind),
-            None,
-        ))
-    }
-
-    fn event_stating(word: &str) -> CallKind {
-        CallKind::Event(EventKind::Unlisted(KindLabel::new(word)))
+        Condition::new(parts, 0)
+            .expect("a condition")
+            .holds(&traits(run, &none, &model, purpose, None))
     }
 
     #[test]
     fn a_purpose_holds_only_of_the_exact_words_the_event_stated() {
-        let asks = |word: &str| {
-            when(ConditionParts {
-                purpose: Some(KindLabel::new(word)),
-                ..ConditionParts::default()
-            })
-        };
-        let compact = asks("compact");
+        // A word that differs only in case is another word, and the empty label
+        // is a label.
+        for (asked, said, expected) in [
+            ("compact", "compact", Truth::Holds),
+            ("compact", "Compact", Truth::Fails),
+            ("compact", "", Truth::Fails),
+            ("", "", Truth::Holds),
+            ("", "compact", Truth::Fails),
+        ] {
+            let kind = CallKind::Event(EventKind::Unlisted(KindLabel::new(said)));
+            assert_eq!(
+                holds_of(
+                    purpose_parts(None, asked),
+                    RunPlace::Main,
+                    Purpose::of(&kind)
+                ),
+                expected,
+                "{asked:?} asked, {said:?} said"
+            );
+        }
+    }
+
+    #[test]
+    fn a_purpose_is_read_from_the_kind_of_a_call_and_no_event_is_not_a_purpose_not_stated() {
+        let compact = KindLabel::new("compact");
+        assert_eq!(Purpose::of(&CallKind::NoEvent), Purpose::NotObserved);
         assert_eq!(
-            holds_of_the_purpose_of(&compact, &event_stating("compact")),
-            Truth::Holds
+            Purpose::of(&CallKind::Event(EventKind::NotStated)),
+            Purpose::NotStated
         );
-        // A word that differs only in case is another word.
         assert_eq!(
-            holds_of_the_purpose_of(&compact, &event_stating("Compact")),
-            Truth::Fails
-        );
-        // The empty label is a label: an event that states it holds of a row
-        // that asks for it, and not of a row that asks for another word.
-        let empty = asks("");
-        assert_eq!(
-            holds_of_the_purpose_of(&empty, &event_stating("")),
-            Truth::Holds
-        );
-        assert_eq!(
-            holds_of_the_purpose_of(&empty, &event_stating("compact")),
-            Truth::Fails
-        );
-        assert_eq!(
-            holds_of_the_purpose_of(&compact, &event_stating("")),
-            Truth::Fails
+            Purpose::of(&CallKind::Event(EventKind::Unrecorded(compact.clone()))),
+            Purpose::Stated(&compact)
         );
     }
 
     #[test]
-    fn what_a_refused_set_of_rules_says_is_pinned_word_for_word() {
+    fn a_condition_fails_when_a_member_fails_and_is_undecided_only_when_none_fails() {
+        let compact = KindLabel::new("compact");
+        let main = RunPlace::Main;
+        let alone = || purpose_parts(None, "compact");
+        assert_eq!(holds_of(alone(), main, Purpose::NotStated), Truth::Fails);
         assert_eq!(
-            duplicate_kind("a").to_string(),
-            "`kinds` lists \"a\" twice; list each kind once"
+            holds_of(alone(), main, Purpose::NotObserved),
+            Truth::Undecided
+        );
+        // Another member that fails decides, whatever the purpose is.
+        let in_agent = || purpose_parts(Some(RunPlace::Agent), "compact");
+        assert_eq!(
+            holds_of(in_agent(), main, Purpose::NotObserved),
+            Truth::Fails
         );
         assert_eq!(
-            unlisted_kind(0, "b").to_string(),
-            "`kind_rules[0]` gives \"b\", which `kinds` does not list; list it, or give a \
-             listed kind"
+            holds_of(in_agent(), RunPlace::Agent, Purpose::NotObserved),
+            Truth::Undecided
+        );
+        assert_eq!(
+            holds_of(in_agent(), main, Purpose::Stated(&compact)),
+            Truth::Fails
+        );
+        assert_eq!(
+            holds_of(in_agent(), RunPlace::Agent, Purpose::Stated(&compact)),
+            Truth::Holds
+        );
+        // A condition that does not read the purpose holds of every purpose.
+        for purpose in [
+            Purpose::NotObserved,
+            Purpose::NotStated,
+            Purpose::Stated(&compact),
+        ] {
+            assert_eq!(holds_of(run_parts(main), main, purpose), Truth::Holds);
+        }
+    }
+
+    #[test]
+    fn a_row_undecided_of_a_call_gives_not_observed_and_a_row_that_fails_is_passed_over() {
+        let rules = ClassRules::of(
+            written(vec![
+                (labelled_parts("fix"), 1),
+                (purpose_parts(Some(RunPlace::Agent), "compact"), 2),
+                (run_parts(RunPlace::Main), 3),
+            ]),
+            chart_of(&["fix", "compaction", "other"]),
+        )
+        .expect("rules");
+        let none = BTreeSet::new();
+        let model = ModelId::try_from("claude-fable-5-2").expect("valid");
+        let fix = label("fix");
+        let compact = KindLabel::new("compact");
+        let place =
+            |run, purpose, label| rules.classify(&traits(run, &none, &model, purpose, label));
+        // The row that reads the purpose fails on the run, so the next holds.
+        assert_eq!(
+            place(RunPlace::Main, Purpose::NotObserved, None),
+            by_row(3, 2)
+        );
+        // It is the first that does not fail: it decides nothing, and says so.
+        assert_eq!(
+            place(RunPlace::Agent, Purpose::NotObserved, None),
+            Classification::NotObserved
+        );
+        // A row before it that holds decides, whatever follows it.
+        assert_eq!(
+            place(RunPlace::Agent, Purpose::NotObserved, Some(&fix)),
+            by_row(1, 0)
+        );
+        assert_eq!(
+            place(RunPlace::Agent, Purpose::NotStated, None),
+            Classification::Unclassified
+        );
+        assert_eq!(
+            place(RunPlace::Agent, Purpose::Stated(&compact), None),
+            by_row(2, 1)
         );
     }
 
     #[test]
-    fn rules_that_do_not_fit_are_refused() {
+    fn a_condition_that_names_nothing_is_refused_with_its_row() {
         assert_eq!(
-            ClassRules::new(reference(), vec![], vec![], vec![]),
-            Err(ClassRulesError::NoKind)
-        );
-        assert_eq!(
-            ClassRules::new(reference(), vec![kind("a"), kind("a")], vec![], vec![]),
-            Err(duplicate_kind("a"))
-        );
-        let row = KindRule::new(
-            when(ConditionParts {
-                run: Some(RunPlace::Main),
-                ..ConditionParts::default()
-            }),
-            kind("b"),
-        );
-        assert_eq!(
-            ClassRules::new(reference(), vec![kind("a")], vec![row], vec![]),
-            Err(unlisted_kind(0, "b"))
-        );
-        assert_eq!(
-            Condition::new(ConditionParts::default(), Axis::Share, 3),
-            Err(ClassRulesError::EmptyCondition {
-                axis: Axis::Share,
-                row: 3
-            })
+            Condition::new(ConditionParts::default(), 3),
+            Err(ClassRulesError::EmptyCondition { row: 3 })
         );
         assert_eq!(
             Condition::new(
@@ -1182,64 +1036,104 @@ mod tests {
                     model_prefix: Some(String::new()),
                     ..ConditionParts::default()
                 },
-                Axis::Kind,
                 1
             ),
-            Err(ClassRulesError::EmptyPrefix {
-                axis: Axis::Kind,
-                row: 1
-            })
+            Err(ClassRulesError::EmptyPrefix { row: 1 })
         );
     }
 
-    #[test]
-    fn the_places_that_are_not_a_kind_have_one_name_each_and_are_found_by_it() {
-        let names: Vec<&str> = NotAKind::ALL.iter().map(|place| place.name()).collect();
-        assert_eq!(names, ["unclassified", "not_observed"]);
-        let distinct: BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(distinct.len(), NotAKind::ALL.len());
-        for place in NotAKind::ALL {
-            assert_eq!(NotAKind::named(place.name()), Some(place));
-        }
-        assert_eq!(NotAKind::named("feat"), None);
-        assert_eq!(NotAKind::named("Unclassified"), None);
-        assert_eq!(NotAKind::named(""), None);
+    /// `chart` with `changes` after its last version, which is its first.
+    fn changed(chart: &Chart, changes: Vec<Change>) -> Chart {
+        chart
+            .revised(Owner::System, revision(2, Some(1), changes))
+            .expect("changed")
     }
 
     #[test]
-    fn a_kind_named_as_a_place_that_is_not_a_kind_is_refused_however_the_rules_are_made() {
-        for place in NotAKind::ALL {
-            assert_eq!(
-                ClassRules::new(
-                    reference(),
-                    vec![kind("a"), kind(place.name()), kind("b")],
-                    vec![],
-                    vec![]
-                ),
-                Err(ClassRulesError::ReservedKind {
-                    index: 1,
-                    kind: kind(place.name())
-                }),
-                "{}",
-                place.name()
-            );
-        }
-        // The reserved name is refused before the same kind is found twice.
+    fn a_row_that_gives_a_merged_account_gives_the_one_it_was_merged_into_and_names_the_first() {
+        let chart = changed(
+            &chart_of(&["fix", "research", "conversation"]),
+            vec![
+                Change::Merge {
+                    from: account(1),
+                    into: account(2),
+                },
+                Change::Merge {
+                    from: account(2),
+                    into: account(3),
+                },
+            ],
+        );
+        let rules =
+            ClassRules::of(written(vec![(run_parts(RunPlace::Main), 1)]), chart).expect("rules");
+        let model = ModelId::try_from("m").expect("valid");
         assert_eq!(
-            ClassRules::new(
-                reference(),
-                vec![kind("unclassified"), kind("unclassified")],
-                vec![],
-                vec![]
-            ),
-            Err(ClassRulesError::ReservedKind {
-                index: 0,
-                kind: kind("unclassified")
+            rules.classify(&traits(
+                RunPlace::Main,
+                &BTreeSet::new(),
+                &model,
+                Purpose::NotStated,
+                None
+            )),
+            Classification::Account {
+                given: GivenAccount {
+                    account: account(3),
+                    merged_from: Some(account(1)),
+                },
+                row: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn rules_that_do_not_fit_the_chart_are_refused_with_the_row() {
+        let chart = chart_of(&["a", "b"]);
+        let rows = |n| {
+            written(vec![
+                (run_parts(RunPlace::Main), 1),
+                (run_parts(RunPlace::Agent), n),
+            ])
+        };
+        assert_eq!(
+            ClassRules::of(rows(9), chart.clone()),
+            Err(ClassRulesError::UnknownAccount {
+                row: 1,
+                account: account(9)
             })
         );
-        // A kind whose name only contains one of the names is a kind.
-        assert!(
-            ClassRules::new(reference(), vec![kind("not_observed_yet")], vec![], vec![]).is_ok()
+        let retired = changed(
+            &chart,
+            vec![Change::Retire {
+                account: account(2),
+            }],
+        );
+        assert_eq!(
+            ClassRules::of(rows(2), retired.clone()),
+            Err(ClassRulesError::RetiredAccount {
+                row: 1,
+                account: AccountName::try_from("b").expect("valid")
+            })
+        );
+        // A session labelled with it by hand keeps it.
+        let label = ConditionParts {
+            label: Some(LabelText::try_from("b").expect("valid")),
+            ..ConditionParts::default()
+        };
+        assert!(ClassRules::of(written(vec![(label, 2)]), retired).is_ok());
+        let another = ChartId::from_uuid(uuid::Uuid::from_u128(5));
+        assert_eq!(
+            ClassRules::of(
+                WrittenRules {
+                    reference: reference(),
+                    chart: another,
+                    rows: Vec::new()
+                },
+                chart.clone()
+            ),
+            Err(ClassRulesError::AnotherChart {
+                named: another,
+                given: chart.id()
+            })
         );
     }
 
@@ -1255,13 +1149,13 @@ mod tests {
     }
 
     /// The place of each call of the account, by its request id.
-    fn places(account: &ClassAccount) -> BTreeMap<&str, (KindSlot, ShareSlot)> {
+    fn places(account: &ClassAccount) -> BTreeMap<&str, Classification> {
         account
             .calls()
             .iter()
             .map(|call| {
                 let (class, _) = account.placed(call).expect("a call of the range");
-                (call.request_id().as_str(), (class.kind(), class.share()))
+                (call.request_id().as_str(), class)
             })
             .collect()
     }
@@ -1277,9 +1171,9 @@ mod tests {
         Labels::new(vec![KeptLabel::new(
             LabelKey::from_sha256(&[1; 32]),
             SessionLabel::new(
-                crate::domain::ids::SessionId::try_from(session).expect("valid"),
+                SessionId::try_from(session).expect("valid"),
                 None,
-                LabelText::try_from(word).expect("valid"),
+                label(word),
                 Timestamp::from_unix_nanos(1),
             ),
         )])
@@ -1287,341 +1181,80 @@ mod tests {
     }
 
     #[test]
-    fn each_call_is_put_in_one_place_of_each_axis_with_what_it_was_read_by() {
+    fn each_call_is_put_in_one_place_with_what_it_was_read_by() {
+        let fable = "claude-fable-5-2";
+        let opus = "claude-opus-5-5";
         let calls = calls_of(&[
-            (
-                FactSpec::event("r1")
-                    .session("s1")
-                    .model("claude-fable-5-2")
-                    .tokens(10, 1, 0, 0),
-                None,
-            ),
-            (
-                FactSpec::event("r2")
-                    .session("s1")
-                    .model("claude-opus-5-5")
-                    .tokens(20, 2, 0, 0),
-                Some("compact"),
-            ),
+            (FactSpec::event("r1").session("s1").model(fable), None),
+            (FactSpec::event("r2").session("s1").model(opus), None),
             (
                 FactSpec::event("r3")
                     .session("s1")
                     .run(agent_run("a1"))
-                    .model("claude-opus-5-5")
-                    .tokens(40, 4, 0, 0),
+                    .model(opus),
                 None,
             ),
-            (
-                FactSpec::event("r4")
-                    .session("s2")
-                    .model("claude-opus-5-5")
-                    .tokens(80, 8, 0, 0),
-                None,
-            ),
+            (FactSpec::event("r4").session("s2").model(opus), None),
         ]);
         let mut agents = AgentNames::new();
         agents.insert(
             RequestId::try_from("r3").expect("valid"),
-            [AgentName::try_from("Explore").expect("valid")].into(),
+            [agent_name("Explore")].into(),
         );
-        let labels = labelled("s2", "fix");
-        let account = ClassAccount::of(calls.clone(), &agents, &labels, rules());
-        assert_eq!(account.calls(), &calls);
-        // r1 is a conversation, r2 is opus in the main run, which no row covers,
-        // r3 is an agent's, which no share row covers, and r4 is a fix by the
-        // label of s2.
-        let direct = ShareSlot::Share(Share::Direct);
+        let sorted = ClassAccount::of(calls.clone(), &agents, &labelled("s2", "fix"), rules());
+        assert_eq!(sorted.calls(), &calls);
         assert_eq!(
-            places(&account),
+            places(&sorted),
             BTreeMap::from([
-                ("r1", (KindSlot::Kind(2), direct)),
-                (
-                    "r2",
-                    (KindSlot::Unclassified, ShareSlot::Share(Share::Indirect))
-                ),
-                ("r3", (KindSlot::Kind(1), ShareSlot::Unclassified)),
-                ("r4", (KindSlot::Kind(0), direct)),
+                ("r1", by_row(3, 2)),
+                ("r2", Classification::Unclassified),
+                ("r3", by_row(2, 1)),
+                ("r4", by_row(1, 0)),
             ])
         );
         for call in calls.iter() {
-            let (_, names) = account.placed(call).expect("a call of the range");
+            let (_, names) = sorted.placed(call).expect("a call of the range");
             assert_eq!(names.len(), usize::from(call.request_id().as_str() == "r3"));
         }
-        let current: Vec<(&str, &str)> = account
+        let current: Vec<(&str, &str)> = sorted
             .labels()
             .map(|(session, text)| (session.as_str(), text.as_str()))
             .collect();
         assert_eq!(current, vec![("s2", "fix")]);
-    }
 
-    #[test]
-    fn changed_rules_give_a_changed_classification_of_the_same_calls() {
-        let calls = calls_of(&[(
-            FactSpec::event("r1").session("s1").model("claude-opus-5-5"),
-            None,
-        )]);
-        let before = ClassAccount::of(
-            calls.clone(),
-            &AgentNames::new(),
-            &Labels::default(),
-            rules(),
-        );
-        assert_eq!(places(&before)["r1"].0, KindSlot::Unclassified);
-        let changed = ClassRules::new(
-            reference(),
-            vec![kind("conversation")],
-            vec![KindRule::new(
-                when(ConditionParts {
-                    run: Some(RunPlace::Main),
-                    ..ConditionParts::default()
-                }),
-                kind("conversation"),
-            )],
-            vec![],
+        // Changed rules give a changed classification of the same calls.
+        let other = ClassRules::of(
+            written(vec![(run_parts(RunPlace::Main), 1)]),
+            chart_of(&["all"]),
         )
         .expect("rules");
-        let after = ClassAccount::of(calls, &AgentNames::new(), &Labels::default(), changed);
-        assert_eq!(places(&after)["r1"].0, KindSlot::Kind(0));
-    }
-
-    #[test]
-    fn a_purpose_is_read_from_the_kind_of_a_call_and_no_event_is_not_a_purpose_not_stated() {
-        let no_event = CallKind::NoEvent;
-        let silent = CallKind::Event(EventKind::NotStated);
-        let listed = CallKind::Event(EventKind::Unrecorded(KindLabel::new("compact")));
-        let unlisted = CallKind::Event(EventKind::Unlisted(KindLabel::new("other")));
-        assert_eq!(Purpose::of(&no_event), Purpose::NotObserved);
-        assert_eq!(Purpose::of(&silent), Purpose::NotStated);
-        let compact = KindLabel::new("compact");
-        let other = KindLabel::new("other");
-        assert_eq!(Purpose::of(&listed), Purpose::Stated(&compact));
-        assert_eq!(Purpose::of(&unlisted), Purpose::Stated(&other));
-    }
-
-    fn holds_of(parts: ConditionParts, run: RunPlace, purpose: Purpose<'_>) -> Truth {
-        let none = BTreeSet::new();
-        let model = ModelId::try_from("claude-fable-5-2").expect("valid");
-        when(parts).holds(&traits(run, &none, &model, purpose, None))
-    }
-
-    #[test]
-    fn a_condition_fails_when_a_member_fails_and_is_undecided_only_when_none_fails() {
-        let compact = || ConditionParts {
-            purpose: Some(KindLabel::new("compact")),
-            ..ConditionParts::default()
-        };
-        let said_compact = KindLabel::new("compact");
-        let said_other = KindLabel::new("other");
-        let main = RunPlace::Main;
-        assert_eq!(
-            holds_of(compact(), main, Purpose::Stated(&said_compact)),
-            Truth::Holds
-        );
-        assert_eq!(
-            holds_of(compact(), main, Purpose::Stated(&said_other)),
-            Truth::Fails
-        );
-        // The event stated nothing, and that was observed.
-        assert_eq!(holds_of(compact(), main, Purpose::NotStated), Truth::Fails);
-        assert_eq!(
-            holds_of(compact(), main, Purpose::NotObserved),
-            Truth::Undecided
-        );
-
-        // Another member that fails decides, whatever the purpose is.
-        let in_agent = || ConditionParts {
-            run: Some(RunPlace::Agent),
-            ..compact()
-        };
-        assert_eq!(
-            holds_of(in_agent(), main, Purpose::NotObserved),
-            Truth::Fails
-        );
-        assert_eq!(
-            holds_of(in_agent(), RunPlace::Agent, Purpose::NotObserved),
-            Truth::Undecided
-        );
-        assert_eq!(
-            holds_of(in_agent(), main, Purpose::Stated(&said_compact)),
-            Truth::Fails
-        );
-        assert_eq!(
-            holds_of(in_agent(), RunPlace::Agent, Purpose::Stated(&said_compact)),
-            Truth::Holds
-        );
-
-        // A condition that does not read the purpose holds of every purpose.
-        let in_main = || ConditionParts {
-            run: Some(RunPlace::Main),
-            ..ConditionParts::default()
-        };
-        for purpose in [
-            Purpose::NotObserved,
-            Purpose::NotStated,
-            Purpose::Stated(&said_compact),
-        ] {
-            assert_eq!(holds_of(in_main(), main, purpose), Truth::Holds);
-        }
-    }
-
-    /// Rows that read the purpose beside rows that do not, on both axes.
-    fn purpose_rules() -> ClassRules {
-        let parts = |run: Option<RunPlace>, purpose: Option<&str>| ConditionParts {
-            run,
-            purpose: purpose.map(KindLabel::new),
-            ..ConditionParts::default()
-        };
-        ClassRules::new(
-            reference(),
-            vec![kind("fix"), kind("compaction"), kind("other")],
-            vec![
-                KindRule::new(
-                    when(ConditionParts {
-                        label: Some(LabelText::try_from("fix").expect("valid")),
-                        ..ConditionParts::default()
-                    }),
-                    kind("fix"),
-                ),
-                KindRule::new(
-                    when(parts(Some(RunPlace::Agent), Some("compact"))),
-                    kind("compaction"),
-                ),
-                KindRule::new(when(parts(Some(RunPlace::Main), None)), kind("other")),
-            ],
-            vec![
-                ShareRule::new(when(parts(None, Some("compact"))), Share::Indirect),
-                ShareRule::new(when(parts(Some(RunPlace::Main), None)), Share::Direct),
-                ShareRule::new(when(parts(Some(RunPlace::Agent), None)), Share::Direct),
-            ],
-        )
-        .expect("rules")
-    }
-
-    #[test]
-    fn a_row_undecided_of_a_call_gives_not_observed_and_a_row_that_fails_is_passed_over() {
-        let rules = purpose_rules();
-        let none = BTreeSet::new();
-        let model = ModelId::try_from("claude-fable-5-2").expect("valid");
-        let fix = LabelText::try_from("fix").expect("valid");
-        let classify =
-            |run, purpose, label| rules.classify(&traits(run, &none, &model, purpose, label));
-        let places = |class: Classification| {
-            (
-                class.kind(),
-                class.kind_row(),
-                class.share(),
-                class.share_row(),
-            )
-        };
-
-        // A call no event observed, in the main run: the row of kinds that reads
-        // the purpose fails on the run, so the next row holds; the first row of
-        // shares reads the purpose alone, so the share is not observed.
-        assert_eq!(
-            places(classify(RunPlace::Main, Purpose::NotObserved, None)),
-            (KindSlot::Kind(2), Some(2), ShareSlot::NotObserved, None)
-        );
-        // In an agent's run the row that reads the purpose is the first that
-        // does not fail: it decides nothing, and says so.
-        assert_eq!(
-            places(classify(RunPlace::Agent, Purpose::NotObserved, None)),
-            (KindSlot::NotObserved, None, ShareSlot::NotObserved, None)
-        );
-        // A row before it that holds decides, whatever follows it: the label.
-        assert_eq!(
-            places(classify(RunPlace::Agent, Purpose::NotObserved, Some(&fix))),
-            (KindSlot::Kind(0), Some(0), ShareSlot::NotObserved, None)
-        );
-        // An event that stated nothing fails the rows that read the purpose, and
-        // a later row gives the place.
-        assert_eq!(
-            places(classify(RunPlace::Agent, Purpose::NotStated, None)),
-            (
-                KindSlot::Unclassified,
-                None,
-                ShareSlot::Share(Share::Direct),
-                Some(2)
-            )
-        );
-        // An event that stated the purpose gives the places it always gave.
-        let said_compact = KindLabel::new("compact");
-        let said_other = KindLabel::new("other");
-        assert_eq!(
-            places(classify(
-                RunPlace::Agent,
-                Purpose::Stated(&said_compact),
-                None
-            )),
-            (
-                KindSlot::Kind(1),
-                Some(1),
-                ShareSlot::Share(Share::Indirect),
-                Some(0)
-            )
-        );
-        assert_eq!(
-            places(classify(RunPlace::Main, Purpose::Stated(&said_other), None)),
-            (
-                KindSlot::Kind(2),
-                Some(2),
-                ShareSlot::Share(Share::Direct),
-                Some(1)
-            )
-        );
-        assert_eq!(rules.kind_name(KindSlot::NotObserved), None);
+        let after = ClassAccount::of(calls, &agents, &Labels::default(), other);
+        assert_eq!(places(&after)["r2"], by_row(1, 0));
     }
 
     #[test]
     fn calls_with_an_event_and_calls_without_one_are_told_apart_in_one_range() {
         let calls = calls_of(&[
-            (
-                FactSpec::event("r1")
-                    .session("s1")
-                    .model("claude-fable-5-2")
-                    .tokens(10, 1, 0, 0),
-                None,
-            ),
-            (
-                FactSpec::event("r2")
-                    .session("s1")
-                    .model("claude-fable-5-2")
-                    .tokens(20, 2, 0, 0),
-                Some("compact"),
-            ),
-            // The two paths below were seen in the transcript only.
-            (
-                FactSpec::transcript("m3", "r3")
-                    .session("s1")
-                    .model("claude-fable-5-2")
-                    .tokens(40, 4, 0, 0),
-                None,
-            ),
-            (
-                FactSpec::transcript("m4", "r4")
-                    .session("s1")
-                    .run(agent_run("a1"))
-                    .model("claude-fable-5-2")
-                    .tokens(80, 8, 0, 0),
-                None,
-            ),
+            (FactSpec::event("r1"), None),
+            (FactSpec::event("r2"), Some("compact")),
+            // Seen in the transcript only.
+            (FactSpec::transcript("m3", "r3"), None),
         ]);
-        for call in calls.iter() {
-            let seen_by_event = matches!(call.request_id().as_str(), "r1" | "r2");
-            assert_eq!(*call.kind() != CallKind::NoEvent, seen_by_event);
-        }
-        let account = ClassAccount::of(calls, &AgentNames::new(), &Labels::default(), rules());
-
-        // The calls the event observed are where they were; the others are not
-        // shown as direct, or as anything the row that reads the purpose could
-        // have overruled.
-        // No row of kinds reads the purpose, so the kinds are what they were.
+        let rules = ClassRules::of(
+            written(vec![
+                (purpose_parts(None, "compact"), 1),
+                (run_parts(RunPlace::Main), 2),
+            ]),
+            chart_of(&["compaction", "other"]),
+        )
+        .expect("rules");
+        let sorted = ClassAccount::of(calls, &AgentNames::new(), &Labels::default(), rules);
         assert_eq!(
-            places(&account),
+            places(&sorted),
             BTreeMap::from([
-                ("r1", (KindSlot::Kind(2), ShareSlot::Share(Share::Direct))),
-                ("r2", (KindSlot::Kind(2), ShareSlot::Share(Share::Indirect))),
-                ("r3", (KindSlot::Kind(2), ShareSlot::NotObserved)),
-                ("r4", (KindSlot::Unclassified, ShareSlot::NotObserved)),
+                ("r1", by_row(2, 1)),
+                ("r2", by_row(1, 0)),
+                ("r3", Classification::NotObserved),
             ])
         );
     }

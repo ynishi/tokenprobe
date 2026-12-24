@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798144823763,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "dc9d0ce951bd57a131035a3fda6b7d5b8a555ee6",
+      "hash": "sha256:5ba055dbda8c6bd908185a12f25ccaddffed5f02bf3cf0a920111eb5ac689a7b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb01268b6e67"
+    },
+    {
+      "address": "958c438014f28fca3444f20c30791914cb04a6ff",
+      "hash": "sha256:64e890654118f52c230a1696a2d0530af5ad6993c6c986e910748dcd45d1c2b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "50"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb096f292e93"
+    },
+    {
+      "address": "132f2dc25514af9f962a95aa69ffd5d5beda3270",
+      "hash": "sha256:e60289b9efc90dd62798dc85028d6c2661c915b6f0aa4840d8d8f301279f2920",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "51"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0a30b5f699"
+    }
+  ],
+  "id": "01a2a9c8-9266-7582-80a0-e83aec4e5c5c",
+  "kind": "decision",
+  "ran_by": "MGR AI",
+  "reason": "Says what the local review settled: a row that reads the label of a session may give a retired account, as REQ-51 has it, and the command says when the rules name another chart than the one the ledger uses",
+  "revision": "620c6da9c99b73071990fcd7ced7fb7c0522292d",
+  "seen": "sha256:c7878cb68bf35342c72c508d159e354b6802bda380f95fd4d8bb83dd720fe711",
+  "seen_address": "122566477f5970df29334ac5fac45cc7eb795073",
+  "subject": "01a2a9a0-3a75-75e5-ad2a-b8bf2d8c2771",
+  "v": 1,
+  "verb": "approve"
+}

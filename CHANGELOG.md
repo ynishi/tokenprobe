@@ -9,16 +9,23 @@ and this project adheres to
 ## [Unreleased]
 
 tokenprobe labels calls; it no longer adds them up or judges them. What it
-writes is each call, with the kind of work and the piece of work it is in and
-what each label rests on, and a reader of the lines does the rest.
+writes is each call, with the account of a chart you manage, the piece of work
+it is in and what each label rests on, and a reader of the lines does the rest.
 
 ### Added
 
 - `tokenprobe classes --rules <FILE> --sorted` (or `--template <NAME>`): the
   calls as they were sorted, the JSON Lines `tokenprobe.sorted_entries` (version
-  2). One line for each call, with the kind and the share it was put under, the
-  row of the rules that gave each, its piece of work, its tokens and its
-  reported cost. No prompt text and no path is written.
+  2). One line for each call, with its account, the row of the rules that gave
+  it, its piece of work, its tokens and its reported cost; the header holds the
+  chart with its accounts. No prompt text and no path is written.
+- `tokenprobe chart` and `tokenprobe account`: charts of accounts, which calls
+  are labelled with (REQ-41, ADR-147). An account has an id, a name, a
+  description, a place in a tree and tags; it can be renamed, moved, merged,
+  retired and restored, and what was labelled with it is still read. Every change
+  is a version with its writer. tokenprobe provides one chart, `conventional`,
+  used until another is chosen; `chart derive` copies it into one of your own,
+  and `chart export` and `chart import` carry a chart between ledgers as a file.
 - `tokenprobe work start <ID> [--label <WORD>]`, `work continue [<ID>]`,
   `work stop` and `work status`: name a piece of work with an id of your own (an
   issue key, a task name), in the scope of a worktree or of one session
@@ -64,15 +71,22 @@ what each label rests on, and a reader of the lines does the rest.
   in UTC, no longer nanoseconds in a string. Both are strings, so check `v`.
   `export --format otel-genai` keeps its nanoseconds.
 - `tokenprobe classes` needs one of `--sorted` and `--print`.
+- A rules file is of format 2 (REQ-50): it names a chart, and each row of `rules`
+  gives an account of it by its id. `kinds`, `kind_rules` and `share_rules` are
+  gone, and a file of format 1 is refused with what to change; `direct` and
+  `indirect` are tags of accounts now. `classes --template conventional --print`
+  prints rules for the chart the ledger uses, with a row for the name of each of
+  its accounts.
 - A call whose purpose no event observed is `not_observed`, and is no longer put
-  in `direct`. The name is reserved in a rules file, as `unclassified` is;
-  `mixed` and `no_calls` no longer are.
+  in `direct`. No account can have that name, nor `unclassified`.
 - The JSON documents that write a time state its form in `conventions.time`.
 - The format of the ledger rises to 2 when the first fact of a new kind is kept
-  in it. A build from before this change, 0.1.0 included, refuses such a ledger
-  and reads none of it. To keep a ledger readable by 0.1.0, do not give it the
-  new entries of `setup --print`. Replace every tokenprobe that reads the ledger
-  first, then the hook's settings, then import the transcripts again.
+  in it, and to 3 with the first chart of accounts made, imported or chosen. A
+  build from before this change, 0.1.0 included, refuses such a ledger and reads
+  none of it. To keep a ledger readable by 0.1.0, do not give it the new entries
+  of `setup --print`, and do not make, import or choose a chart. Replace every
+  tokenprobe that reads the ledger first, then the hook's settings, then import
+  the transcripts again.
 - `tokenprobe-core`: the types follow these changes. `app::label::label`,
   `app::correction::correct` and the methods of `infra::ledger::Ledger` for them
   return `app::kept::KeepOutcome`; the comparison of facts is one type,
@@ -92,7 +106,8 @@ what each label rests on, and a reader of the lines does the rest.
   `total` of the tokens of one call is gone too: add its four members.
 - `tokenprobe-core`: `domain::totals`, `domain::price`, `domain::outcome`,
   `domain::measure`, `infra::prices`, `infra::definition`, `infra::github` and
-  what only they used.
+  what only they used; the kinds and the shares of `domain::classify`, whose
+  rules give accounts of `domain::chart` now.
 
 ## [0.1.0] - 2026-12-16
 

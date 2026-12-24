@@ -115,6 +115,7 @@
 //!   adapter reads; the reason says what it is, and the adapter's own
 //!   documentation says what it takes.
 
+pub mod chart;
 pub mod hook;
 pub mod placement;
 pub mod repository;

@@ -23,9 +23,9 @@
 //! sighting_field     SightingField   seen_place         SeenPlace
 //! says               Says            corrected_reason   Unlinking
 //! stop               Stop            made_by            MadeBy
-//! run_place          RunPlace        share              Share
-//! share_slot         ShareSlot       kept               Kept
-//! kind_slot          KindSlot        outside_prompt     OutsidePrompt
+//! run_place          RunPlace        class_place        Classification
+//! account_state      AccountState    kept               Kept
+//! outside_prompt     OutsidePrompt
 //! seen_without_calls SeenWithoutCalls  work_part        CallWork
 //! run_stop           RunStop         place_step         Step
 //! place_end          End             prompt_from        PromptFrom
@@ -55,9 +55,9 @@
 //! - A name is the same wherever it is written: the name of a kind in a member
 //!   of one document is its name in a value of another.
 //! - The names of one kind differ from each other.
-//! - The names of the places of the axis of kinds that are not a kind are the
-//!   domain's ([`NotAKind::name`]), because a kind's name is refused when it is
-//!   one (ADR-100); every place of the axis is named through [`kind_slot`].
+//! - The names of the places that are not an account are the domain's
+//!   ([`NotAnAccount::name`]), because an account's name is refused when it is
+//!   one (ADR-137).
 //!
 //! The shape of what is written around a name (the object of a run, the order
 //! of the members) belongs to the output that writes it.
@@ -65,9 +65,8 @@
 use crate::app::kept::Kept;
 use crate::app::work::ToolCallRefused;
 use crate::domain::call::{CallField, FindingKind, ObservedBy, SameResponse, Standing};
-use crate::domain::classify::{
-    ClassRules, KindName, KindSlot, NotAKind, RunPlace, Share, ShareSlot,
-};
+use crate::domain::chart::{AccountState, NotAnAccount};
+use crate::domain::classify::{Classification, RunPlace};
 use crate::domain::cost::Currency;
 use crate::domain::journal::{Lost, NoPositionAtMark, NotRead, NowState, Unread};
 use crate::domain::kind::{CallKind, EventKind};
@@ -281,56 +280,22 @@ pub const fn run_place(place: RunPlace) -> &'static str {
     .name()
 }
 
-/// The name of a share, in a rules file and in the output.
-pub const fn share(share: Share) -> &'static str {
-    match share {
-        Share::Direct => "direct",
-        Share::Indirect => "indirect",
+/// The name of what a call was given: `account`, or the name the domain gives
+/// the place that is not an account (ADR-137).
+pub const fn class_place(class: &Classification) -> &'static str {
+    match class {
+        Classification::Account { .. } => "account",
+        Classification::Unclassified => NotAnAccount::Unclassified.name(),
+        Classification::NotObserved => NotAnAccount::NotObserved.name(),
     }
 }
 
-/// The name of the place of a call on the axis of shares, in the output: the
-/// share's name, `unclassified` or `not_observed`.
-pub const fn share_slot(slot: ShareSlot) -> &'static str {
-    match slot {
-        ShareSlot::Share(given) => share(given),
-        ShareSlot::Unclassified => UNCLASSIFIED,
-        ShareSlot::NotObserved => NOT_OBSERVED,
-    }
-}
-
-/// What the output writes for a call no row of an axis covers: on the axis of
-/// kinds [`KindSlot::Unclassified`],
-/// on the axis of shares [`ShareSlot::Unclassified`].
-///
-/// The name the domain gives [`NotAKind::Unclassified`]. It and [`NOT_OBSERVED`]
-/// ([`NotAKind::name`]) are what the output writes where no kind is, so neither
-/// can be the name of a kind a set of rules lists, which [`ClassRules::new`]
-/// refuses (ADR-137). The axis of shares writes the same two places by these
-/// two names.
-pub const UNCLASSIFIED: &str = NotAKind::Unclassified.name();
-
-/// What the output writes for a call whose place on an axis cannot be told
-/// because what a row asks about was not observed of it (a call with no hook
-/// event has no purpose to read): on the axis of kinds
-/// [`KindSlot::NotObserved`], on
-/// the axis of shares [`ShareSlot::NotObserved`].
-///
-/// The name the domain gives [`NotAKind::NotObserved`], which [`ClassRules::new`]
-/// refuses as a kind's name (ADR-137).
-pub const NOT_OBSERVED: &str = NotAKind::NotObserved.name();
-
-/// The name of a place on the axis of kinds under `rules`: the kind's name, or
-/// the name the domain gives the place that is not a kind (ADR-137). A kind
-/// index the rules do not have (a place of other rules) is written as
-/// unclassified; [`ClassRules::classify`] makes no such place.
-pub fn kind_slot(rules: &ClassRules, slot: KindSlot) -> &str {
-    match slot {
-        KindSlot::Kind(_) => rules
-            .kind_name(slot)
-            .map_or(NotAKind::Unclassified.name(), KindName::as_str),
-        KindSlot::Unclassified => NotAKind::Unclassified.name(),
-        KindSlot::NotObserved => NotAKind::NotObserved.name(),
+/// The name of the state of an account.
+pub const fn account_state(state: AccountState) -> &'static str {
+    match state {
+        AccountState::Active => "active",
+        AccountState::Retired => "retired",
+        AccountState::MergedInto(_) => "merged",
     }
 }
 
@@ -1054,19 +1019,12 @@ mod tests {
     fn the_names_of_classification_differ_and_a_place_has_the_name_of_a_run_there() {
         assert_eq!(run_place(RunPlace::Main), run_kind(&RunRef::Main));
         assert_eq!(run_place(RunPlace::Agent), "agent");
-        let slots = [
-            ShareSlot::Share(Share::Direct),
-            ShareSlot::Share(Share::Indirect),
-            ShareSlot::Unclassified,
-            ShareSlot::NotObserved,
-        ]
-        .map(share_slot);
+        // The name of an account's place is none the domain reserves.
         assert_eq!(
-            slots,
-            ["direct", "indirect", "unclassified", "not_observed"]
+            NotAnAccount::ALL.map(NotAnAccount::name),
+            ["unclassified", "not_observed"]
         );
-        assert!(all_distinct(&slots));
-        assert!(all_distinct(&NotAKind::ALL.map(NotAKind::name)));
+        assert_eq!(NotAnAccount::named("account"), None);
     }
 
     #[test]

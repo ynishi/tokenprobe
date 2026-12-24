@@ -1,12 +1,11 @@
 //! The calls as they were sorted: one entry for each call of an account's range,
-//! with the place it was given on each axis and the row that gave it, the agent
-//! names it was read with, and its place on the axis of work (REQ-22, REQ-23,
-//! REQ-31, REQ-56; ADR-88, ADR-91, ADR-134, TERM-26).
+//! with the account it was given and the row that gave it, the agent names it was
+//! read with, and its place on the axis of work (REQ-50, REQ-51, REQ-31, REQ-56; ADR-88, ADR-91, ADR-134, TERM-26).
 //!
 //! ```text
 //! SortedEntries::of(&ClassAccount, &PlaceFacts)
 //!   the account's calls, in the order of Calls::iter (request id), each with
-//!     ClassAccount::placed(call)  its Classification (the places and the rows)
+//!     ClassAccount::placed(call)  its Classification (the account and the row)
 //!                                 and the agent names it was read with
 //!     work = PlaceFacts::place_of(call).work()    its place on the axis of work
 //!     place() = PlaceFacts::place_of(call)        the path it was placed through
@@ -54,7 +53,7 @@ impl<'a> SortedEntry<'a> {
         self.agents
     }
 
-    /// The place it was given on each axis, with the row that gave it.
+    /// The account it was given with the row that gave it, or why it has none.
     pub fn class(&self) -> &Classification {
         &self.class
     }
@@ -121,11 +120,8 @@ impl ExactSizeIterator for SortedEntries<'_> {}
 mod tests {
     use super::*;
     use crate::domain::call::{Calls, Received};
-    use crate::domain::classify::{
-        AgentNames, Axis, ClassRules, Condition, ConditionParts, KindName, KindRule, KindSlot,
-        RulesDate, RulesDigest, RulesId, RulesRef, RulesVersion, RunPlace, Share, ShareRule,
-        ShareSlot,
-    };
+    use crate::domain::classify::fixtures::{by_row, chart_of, written};
+    use crate::domain::classify::{AgentNames, ClassRules, ConditionParts, RunPlace};
     use crate::domain::instruction::CallInstructions;
     use crate::domain::kind::{EventKind, KindLabel};
     use crate::domain::label::{KeptLabel, LabelKey, LabelText, Labels, SessionLabel};
@@ -153,23 +149,6 @@ mod tests {
         )
     }
 
-    fn reference() -> RulesRef {
-        RulesRef::new(
-            RulesId::try_from("test-rules").expect("valid"),
-            RulesVersion::try_from("1").expect("valid"),
-            RulesDate::new(20_800).expect("in range"),
-            RulesDigest::from_sha256(&[7; 32]),
-        )
-    }
-
-    fn kind(name: &str) -> KindName {
-        KindName::try_from(name).expect("valid")
-    }
-
-    fn when(parts: ConditionParts) -> Condition {
-        Condition::new(parts, Axis::Kind, 0).expect("a condition")
-    }
-
     fn labelled(session: &str, word: &str) -> Labels {
         Labels::new(vec![KeptLabel::new(
             LabelKey::from_sha256(&[1; 32]),
@@ -183,43 +162,35 @@ mod tests {
         .expect("a chain")
     }
 
+    /// fix (1) by the label of the session, compaction (2) by the purpose, and
+    /// conversation (3) by the run.
     fn rules() -> ClassRules {
-        ClassRules::new(
-            reference(),
-            vec![kind("fix"), kind("conversation")],
-            vec![
-                KindRule::new(
-                    when(ConditionParts {
+        ClassRules::of(
+            written(vec![
+                (
+                    ConditionParts {
                         label: Some(LabelText::try_from("fix").expect("valid")),
                         ..ConditionParts::default()
-                    }),
-                    kind("fix"),
+                    },
+                    1,
                 ),
-                KindRule::new(
-                    when(ConditionParts {
+                (
+                    ConditionParts {
                         run: Some(RunPlace::Main),
-                        model_prefix: Some("claude-fable".to_owned()),
-                        ..ConditionParts::default()
-                    }),
-                    kind("conversation"),
-                ),
-            ],
-            vec![
-                ShareRule::new(
-                    when(ConditionParts {
                         purpose: Some(KindLabel::new("compact")),
                         ..ConditionParts::default()
-                    }),
-                    Share::Indirect,
+                    },
+                    2,
                 ),
-                ShareRule::new(
-                    when(ConditionParts {
+                (
+                    ConditionParts {
                         run: Some(RunPlace::Main),
                         ..ConditionParts::default()
-                    }),
-                    Share::Direct,
+                    },
+                    3,
                 ),
-            ],
+            ]),
+            chart_of(&["fix", "compaction", "conversation"]),
         )
         .expect("rules")
     }
@@ -311,39 +282,32 @@ mod tests {
     }
 
     #[test]
-    fn every_call_has_one_entry_with_its_place_on_each_axis() {
+    fn every_call_has_one_entry_with_its_place() {
         let account = account();
         let facts = no_stamps();
         let entries: Vec<SortedEntry<'_>> = SortedEntries::of(&account, &facts).collect();
         assert_eq!(entries.len(), account.calls().len());
 
-        // r1 and r2 and r3 are conversations; r4 is unclassified; r5 is a fix
-        // by the label of its session. What no event observed (r3, r4) is not
-        // shown as direct.
-        let places: Vec<(&str, KindSlot, ShareSlot)> = entries
+        // What no event observed (r3) is not shown as a conversation; r5 is a
+        // fix by the label of its session.
+        let places: Vec<(&str, Classification)> = entries
             .iter()
-            .map(|entry| {
-                (
-                    entry.call().request_id().as_str(),
-                    entry.class().kind(),
-                    entry.class().share(),
-                )
-            })
+            .map(|entry| (entry.call().request_id().as_str(), *entry.class()))
             .collect();
         assert_eq!(
             places,
             vec![
-                ("r1", KindSlot::Kind(1), ShareSlot::Share(Share::Direct)),
-                ("r2", KindSlot::Kind(1), ShareSlot::Share(Share::Indirect)),
-                ("r3", KindSlot::Kind(1), ShareSlot::NotObserved),
-                ("r4", KindSlot::Unclassified, ShareSlot::NotObserved),
-                ("r5", KindSlot::Kind(0), ShareSlot::Share(Share::Direct)),
+                ("r1", by_row(3, 2)),
+                ("r2", by_row(2, 1)),
+                ("r3", Classification::NotObserved),
+                ("r4", Classification::Unclassified),
+                ("r5", by_row(1, 0)),
             ]
         );
     }
 
     #[test]
-    fn an_entry_carries_the_call_its_rows_and_its_agents() {
+    fn an_entry_carries_the_call_its_place_and_its_agents() {
         let account = account();
         let facts = no_stamps();
         let entries = SortedEntries::of(&account, &facts);
@@ -362,16 +326,6 @@ mod tests {
                 }
                 _ => assert!(entry.agents().is_empty()),
             }
-            // A row is there exactly when a row gave the place.
-            let class = entry.class();
-            assert_eq!(
-                class.kind_row().is_some(),
-                matches!(class.kind(), KindSlot::Kind(_))
-            );
-            assert_eq!(
-                class.share_row().is_some(),
-                matches!(class.share(), ShareSlot::Share(_))
-            );
         }
         // In the order of the request ids.
         assert_eq!(seen_ids, vec!["r1", "r2", "r3", "r4", "r5"]);

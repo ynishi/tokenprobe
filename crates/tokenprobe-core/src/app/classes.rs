@@ -1,7 +1,7 @@
 //! Classes: read every observation and label of the ledger, and hand the calls
 //! of the range, the agents' names their facts carry and the labels, with a set
 //! of rules, to the one entrance of the domain that classifies each call
-//! (REQ-22, REQ-23, REQ-25, REQ-27; ADR-27).
+//! (REQ-50, REQ-51, REQ-25, REQ-27; ADR-27).
 //!
 //! ```text
 //! store.all() + differing.received() ──> every observation, read once
@@ -26,7 +26,7 @@
 //! - What the kinds of the calls were read with is told beside the account
 //!   ([`ReadClasses::kind_sources`], REQ-27), as [`crate::app::calls::ReadCalls`]
 //!   tells it beside the calls.
-//! - Nothing is written: a classification is never kept (REQ-23).
+//! - Nothing is written: a classification is never kept (REQ-51).
 //!
 //! # Errors
 //!
@@ -176,40 +176,20 @@ mod tests {
     use super::*;
     use crate::app::fakes::{FakeDiffering, FakeKinds, FakeLabelStore, FakeStore, FakeTraits};
     use crate::app::ports::{AdapterId, Envelope, ProviderVersion};
-    use crate::domain::classify::{
-        AgentName, Axis, Condition, ConditionParts, KindName, KindRule, KindSlot, RulesDate,
-        RulesDigest, RulesId, RulesRef, RulesVersion,
-    };
+    use crate::domain::classify::fixtures::{by_row, chart_of, written};
+    use crate::domain::classify::{AgentName, Classification, ConditionParts};
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::{FactSpec, agent};
     use crate::domain::observation::{FactField, Parent, RunRef};
     use crate::domain::time::Timestamp;
 
+    /// An agent `Explore` is research, the account 1.
     fn rules() -> ClassRules {
-        let explore = Condition::new(
-            ConditionParts {
-                agent: Some(explore()),
-                ..ConditionParts::default()
-            },
-            Axis::Kind,
-            0,
-        )
-        .expect("a condition");
-        ClassRules::new(
-            RulesRef::new(
-                RulesId::try_from("t").expect("valid"),
-                RulesVersion::try_from("1").expect("valid"),
-                RulesDate::new(20_800).expect("in range"),
-                RulesDigest::from_sha256(&[0; 32]),
-            ),
-            vec![KindName::try_from("research").expect("valid")],
-            vec![KindRule::new(
-                explore,
-                KindName::try_from("research").expect("valid"),
-            )],
-            vec![],
-        )
-        .expect("rules")
+        let when = ConditionParts {
+            agent: Some(explore()),
+            ..ConditionParts::default()
+        };
+        ClassRules::of(written(vec![(when, 1)]), chart_of(&["research"])).expect("rules")
     }
 
     fn explore() -> AgentName {
@@ -238,14 +218,14 @@ mod tests {
         }
     }
 
-    /// How many calls of `read` are in `slot`.
-    fn kind_count(read: &ReadClasses, slot: KindSlot) -> usize {
+    /// How many calls of `read` are in `place`.
+    fn count_in(read: &ReadClasses, place: Classification) -> usize {
         let account = read.account();
         account
             .calls()
             .iter()
             .filter_map(|call| account.placed(call))
-            .filter(|(classified, _)| classified.kind() == slot)
+            .filter(|(class, _)| *class == place)
             .count()
     }
 
@@ -276,8 +256,8 @@ mod tests {
         store.insert(FactSpec::event("r2").observation(2), envelope());
         let traits = FakeTraits::default().naming(named.build(), explore());
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
-        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 1);
-        assert_eq!(kind_count(&read, KindSlot::Unclassified), 1);
+        assert_eq!(count_in(&read, by_row(1, 0)), 1);
+        assert_eq!(count_in(&read, Classification::Unclassified), 1);
         assert_eq!(read.account().calls().len(), 2);
         let source = kinds().source().clone();
         assert_eq!(read.kind_sources(), std::slice::from_ref(&source));
@@ -303,8 +283,8 @@ mod tests {
         let traits = FakeTraits::default().naming(later.build(), explore());
         let read = classes_of(&store, &differing, &traits);
         assert_eq!(read.account().calls().len(), 1);
-        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 1);
-        assert_eq!(kind_count(&read, KindSlot::Unclassified), 0);
+        assert_eq!(count_in(&read, by_row(1, 0)), 1);
+        assert_eq!(count_in(&read, Classification::Unclassified), 0);
     }
 
     #[test]
@@ -322,7 +302,7 @@ mod tests {
             .naming(record.build(), AgentName::try_from("Plan").expect("valid"));
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
         assert_eq!(read.account().calls().len(), 1);
-        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 0);
-        assert_eq!(kind_count(&read, KindSlot::Unclassified), 1);
+        assert_eq!(count_in(&read, by_row(1, 0)), 0);
+        assert_eq!(count_in(&read, Classification::Unclassified), 1);
     }
 }

@@ -112,11 +112,17 @@ pub(super) enum Kind {
     WorkToolCalls,
     /// `work_tool_call_disputes/v1` (ADR-112).
     WorkToolCallDisputes,
+    /// `charts/v1` (ADR-147).
+    Charts,
+    /// `chart_uses/v1` (ADR-147).
+    ChartUses,
+    /// The kind `workspace`, version 1 (ADR-147).
+    Workspace,
 }
 
 impl Kind {
     /// Every kind.
-    pub(super) const ALL: [Kind; 23] = [
+    pub(super) const ALL: [Kind; 26] = [
         Kind::Facts,
         Kind::Differing,
         Kind::Unreadable,
@@ -140,6 +146,9 @@ impl Kind {
         Kind::WorkDeclarations,
         Kind::WorkToolCalls,
         Kind::WorkToolCallDisputes,
+        Kind::Charts,
+        Kind::ChartUses,
+        Kind::Workspace,
     ];
 
     /// The format a ledger is at once a fact of this kind is in it: the number the
@@ -175,6 +184,9 @@ impl Kind {
             | Kind::WorkDeclarations
             | Kind::WorkToolCalls
             | Kind::WorkToolCallDisputes => 2,
+            // A build that reads format 2 alone would label calls under the chart it
+            // provides, whatever chart the ledger chose.
+            Kind::Charts | Kind::ChartUses | Kind::Workspace => 3,
         }
     }
 }

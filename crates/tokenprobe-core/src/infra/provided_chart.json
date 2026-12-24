@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "format": "tokenprobe.chart",
+  "chart": {
+    "id": "01a2a9b1-3593-7182-b5dd-99abdc4c3442",
+    "name": "conventional",
+    "owner": "system",
+    "origin": null
+  },
+  "versions": [
+    {
+      "id": "01a2a9b1-3594-76be-adf7-fe517dcc9cf4",
+      "after": null,
+      "writer": "tokenprobe",
+      "received_at": "2026-12-24T00:00:00Z",
+      "changes": [
+        {"add": {"id": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "name": "work", "description": "The work itself, by its kind", "parent": null, "tags": [], "origin": null}},
+        {"add": {"id": "01a2a9b1-3596-7a5f-ad2a-451868f01191", "name": "overhead", "description": "What the agent's tool does around the work", "parent": null, "tags": [], "origin": null}},
+        {"add": {"id": "01a2a9b1-3597-7a03-9c94-91705dcbfddf", "name": "feat", "description": "A new behaviour or a change of one", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-3598-7a9c-9079-41de61e67383", "name": "fix", "description": "A defect put right", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-3599-70f6-89fc-4abaf1c3e613", "name": "refactor", "description": "The code changed and its behaviour not", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359a-76a2-9ca7-5dce18a518a4", "name": "docs", "description": "Documentation", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359b-7709-b803-835b41f4e088", "name": "test", "description": "Tests, and checks that run by themselves", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359c-746f-8c8d-71e3d6c30da7", "name": "chore", "description": "Builds, dependencies, releases and other upkeep", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359d-79a8-a7bf-ff924cc186ba", "name": "research", "description": "Reading and finding out, in the code or outside it", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359e-7d11-b23c-e1d2f0f034ff", "name": "planning", "description": "Deciding what to do and how, before it is done", "parent": "01a2a9b1-3595-7a96-a4cc-0af93973f738", "tags": ["direct"], "origin": null}},
+        {"add": {"id": "01a2a9b1-359f-7fb9-bd36-4f9699e87434", "name": "session-title", "description": "The title given to a session", "parent": "01a2a9b1-3596-7a5f-ad2a-451868f01191", "tags": ["indirect"], "origin": null}},
+        {"add": {"id": "01a2a9b1-35a0-765b-bb28-edeaa74c15fe", "name": "agent-summary", "description": "The summary of a subagent's run", "parent": "01a2a9b1-3596-7a5f-ad2a-451868f01191", "tags": ["indirect"], "origin": null}},
+        {"add": {"id": "01a2a9b1-35a1-77f6-b329-2d50cf96b687", "name": "compaction", "description": "The summary that shortens a long session", "parent": "01a2a9b1-3596-7a5f-ad2a-451868f01191", "tags": ["indirect"], "origin": null}}
+      ]
+    }
+  ]
+}

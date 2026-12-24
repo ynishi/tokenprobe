@@ -42,9 +42,13 @@
 //!                                  lead
 //! ids time call
 //!    `-- label                     the words a user gives sessions, one chain each
-//! call kind label
-//!    `-- classify                  rules of classification, and each call's kind
-//!                                  and share (a place not observed beside them)
+//! ids time
+//!    `-- chart                     the chart of accounts: a tree of accounts,
+//!                                  its versions in one chain, and what a label
+//!                                  that names an account is read as
+//! call kind label chart
+//!    `-- classify                  rules of classification, and each call's account
+//!                                  (a place not observed beside them)
 //! classify place
 //!    `-- sorted                    the calls as they were sorted, one entry each
 //! ids
@@ -114,12 +118,15 @@
 //! commit is decided to be after its corrections
 //! ([`link::correction::Settled`]) and where replacements lead
 //! ([`link::replacement::Replacements::follow`]), whether the labels of a session
-//! are one chain ([`label::Labels::new`]), whether a label is accepted
-//! ([`label::AdmittedLabel::of`]), and which kind and share a call has
+//! are one chain ([`label::Labels::new`]), whether a version of a chart of
+//! accounts is accepted ([`chart::Chart::revised`]) and what a label that names
+//! an account is read as ([`chart::Chart::read`]), whether a label is accepted
+//! ([`label::AdmittedLabel::of`]), and which account a call is given
 //! ([`classify::ClassRules::classify`]), whether a condition holds of a call, fails
 //! or rests on what no event observed ([`classify::Condition::holds`]), what a
-//! call's purpose is ([`classify::Purpose::of`]), which names a kind cannot have
-//! ([`classify::ClassRules::new`], [`classify::NotAKind`]), what a settled commit
+//! call's purpose is ([`classify::Purpose::of`]), which rows fit the chart they name
+//! ([`classify::ClassRules::of`]), which names an account cannot have
+//! ([`chart::NotAnAccount`]), what a settled commit
 //! comes to and what made its link ([`link::correction::Settled::settles`]),
 //! whether two submissions of one prompt are the same
 //! ([`prompt::PromptSubmission::compare`]), why a call is outside every prompt
@@ -142,6 +149,7 @@
 
 pub mod attributes;
 pub mod call;
+pub mod chart;
 pub mod classify;
 pub mod commit;
 pub mod commit_places;
