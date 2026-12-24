@@ -26,7 +26,6 @@
 //!     SendMessage  tool_input.to, as prompt_id is read ──────> BeforeTool::SubagentMessage
 //!     mcp__tokenprobe__work_start|continue|stop  (ADR-112)
 //!                  cwd, when it is a text that is not empty ─> BeforeTool::WorkMark { dir }
-//!     mcp__tokenprobe__work_say  nothing more ───────────────> BeforeTool::WorkSay
 //!                  (no member of tool_input is read for tokenprobe's tools)
 //!   PostToolUse   tool_response an object ──> short hashes ──> After(Succeeded)
 //!                 tool_response a text ───────────────────────> After(Failed)
@@ -511,8 +510,6 @@ fn read(bytes: &[u8]) -> Result<HookRead, String> {
                     Member::Is(_) | Member::Missing | Member::Wrong => None,
                 },
             },
-            // Neither the directory nor `tool_input` is read (ADR-112).
-            Tied::WorkSay => BeforeTool::WorkSay,
         };
         return Ok(HookRead::Before(BeforeInput::new(
             session,
@@ -1040,18 +1037,6 @@ mod tests {
             let held = format!("{:?}", read_value(&tool_input(name)));
             assert!(!held.contains(MARKER), "{held}");
         }
-    }
-
-    #[test]
-    fn the_hook_before_work_say_reads_neither_the_directory_nor_its_input() {
-        let value = tool_input("mcp__tokenprobe__work_say");
-        assert_eq!(
-            read_value(&value),
-            before_tool(CarriedPrompt::NotCarried, BeforeTool::WorkSay)
-        );
-        let held = format!("{:?}", read_value(&value));
-        assert!(!held.contains(MARKER), "{held}");
-        assert!(!held.contains("\"/work\""), "no directory is held: {held}");
     }
 
     #[test]
@@ -1771,8 +1756,7 @@ mod tests {
         // Before a call, every tool whose calls are tied.
         let before_entry = json!([{
             "matcher": "Bash|Agent|SendMessage|mcp__tokenprobe__work_start|\
-                        mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|\
-                        mcp__tokenprobe__work_say",
+                        mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop",
             "hooks": [{ "type": "command", "command": "tokenprobe hook", "timeout": 10 }]
         }]);
         // The event of a prompt is of no tool: its entry has no matcher.
@@ -1810,8 +1794,7 @@ mod tests {
         assert_eq!(
             text.matches(
                 "\"matcher\":\"Bash|Agent|SendMessage|mcp__tokenprobe__work_start|\
-                 mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop|\
-                 mcp__tokenprobe__work_say\""
+                 mcp__tokenprobe__work_continue|mcp__tokenprobe__work_stop\""
             )
             .count(),
             1

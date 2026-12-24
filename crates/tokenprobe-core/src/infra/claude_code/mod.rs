@@ -189,15 +189,15 @@
 //!
 //! Before a call of `Agent` or `SendMessage` no directory is read and no
 //! repository is opened. Before a call of tokenprobe's own tools (ADR-112,
-//! named `mcp__tokenprobe__work_start`, `…work_continue`, `…work_stop` and
-//! `…work_say`; `…work_status` writes nothing and is not taken) no member of
+//! named `mcp__tokenprobe__work_start`, `…work_continue` and
+//! `…work_stop`; `…work_status` writes nothing and is not taken) no member of
 //! `tool_input` is read and no repository is opened: the hook keeps the tie of
 //! the call (ADR-109) and, under the id of the call alone, the session it was
 //! made in (the work tool call), which the server of the tools reads to find the
-//! tie. Before the three that mark, the worktree of `cwd` is asked once, as for
+//! tie. The worktree of `cwd` is asked once, as for
 //! a prompt submitted, and kept on the tie as the digest a stamp names it by, or
 //! as no worktree, or as unreadable when `cwd` is missing, empty, not a text or
-//! git could not be asked; before `work_say` no git is run. No path is kept. A `prompt_id` before a tool call that is not an id does
+//! git could not be asked. No path is kept. A `prompt_id` before a tool call that is not an id does
 //! not make the input unreadable: the tie of the call is named by the session
 //! and the id of the tool call, and the prompt is kept as `unreadable` on it
 //! (ADR-109). Nor does an `agent_id` before a tool call that is not an id: the
@@ -331,8 +331,8 @@
 //! says what was wrong with the line and never quotes it; to find the line,
 //! compute the SHA-256 of its bytes without the line break and look for it in
 //! the record file of that name. The record carries the session the file is of
-//! (the first `sessionId` a line of it names), so that a measure of another
-//! session is not withheld by it (ADR-84).
+//! (the first `sessionId` a line of it names), so that what could not be read
+//! is told by session.
 //!
 //! [`decode`] does not fail at all: a record or a body it cannot read is an
 //! unreadable input in the batch (ADR-42), kept by the digest and the size of

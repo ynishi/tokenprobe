@@ -173,7 +173,7 @@ impl SeenPlace {
 /// session and `Main` of another are the same place. The run itself is a
 /// [`Run`], which adds the session.
 ///
-/// Subagent calls are part of the total (REQ-3), and this is what lets them be
+/// Subagent calls are calls as any other (REQ-3), and this is what lets them be
 /// told apart within a session. It orders, so it can key a map.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunRef {

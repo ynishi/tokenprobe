@@ -25,9 +25,9 @@ pub(crate) const HOOK: &str = "hook";
 /// The name of the command that serves tokenprobe's tools to an agent.
 pub(crate) const MCP: &str = "mcp";
 
-/// Reads the session records of coding agents into a ledger of what they
-/// spent, and reports what the ledger holds. Nothing is sent anywhere, but
-/// to GitHub by `outcomes --github` and `measure --github`.
+/// Reads the session records of coding agents into a ledger of their calls, and
+/// labels each call with its kind and its piece of work. Nothing is sent
+/// anywhere.
 #[derive(Debug, Parser)]
 #[command(name = PROGRAM, version)]
 pub(crate) struct Args {
@@ -54,30 +54,16 @@ pub(crate) enum Command {
         /// A transcript file, or a directory that is searched for transcripts.
         path: PathBuf,
     },
-    /// Report what the ledger holds: the calls, their tokens and reported cost,
-    /// and what each figure rests on. With a price table, also the cost computed
-    /// from it. With --by prompt, also the figures of each prompt, of the calls
-    /// that carry no prompt id, and the prompts submitted with no call. With
-    /// --by work, the figures of each piece of work named with `work`, of the
-    /// calls of prompts in no work with the reason, and of the calls with no
-    /// prompt id. The ledger must exist; import creates it.
+    /// Report the state of the intake: how many calls the ledger holds, what
+    /// was found about them, the prompts submitted with no call, and the
+    /// records and files that could not be read. No token and no cost is added
+    /// up; `export` writes those of each call. The ledger must exist; import
+    /// creates it.
     Report {
         /// Report one session only, by its id. Without it every session is
         /// reported.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
-
-        /// A file of prices you wrote, to compute each call's cost from. The
-        /// file's form is described in the documentation; tokenprobe ships no
-        /// prices. Without it no cost is computed.
-        #[arg(long, value_name = "FILE")]
-        prices: Option<PathBuf>,
-
-        /// How the calls are bundled: by run, as without this option, by the
-        /// prompt each call answered, or by the piece of work each prompt was
-        /// in.
-        #[arg(long, value_enum, default_value_t = ReportBy::Run)]
-        by: ReportBy,
     },
     /// Match the calls received as events with the calls counted from the
     /// session records, and list the calls that do not agree, each with its
@@ -90,150 +76,16 @@ pub(crate) enum Command {
         session: Option<String>,
     },
     /// List which run made which commit and on what evidence, and which commits
-    /// are not linked and why: the share linked by record, by estimate and not
-    /// linked, the short hashes that name no commit, what could not be read,
-    /// and the tokens and cost of the runs with and without a link, which add up
-    /// to those of `report`. Only records count unless --estimates is given. The
-    /// ledger must exist; import creates it.
+    /// are not linked and why, with the short hashes that name no commit and
+    /// what could not be read. A link that rests on an estimate is listed as
+    /// one that rests on a record is: each says its strength. The ledger must
+    /// exist; import creates it.
     Links {
-        /// Report one session only, by its id: the commits that a sighting of
+        /// List one session only, by its id: the commits that a sighting of
         /// that session claims, judged over the whole ledger. Without it every
-        /// session is reported.
+        /// session is listed.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
-
-        /// Count an estimate as a link too. Without it only a record counts, and
-        /// the output says which of the two it counted.
-        #[arg(long)]
-        estimates: bool,
-
-        /// A file of prices you wrote, to compute each call's cost from. The
-        /// file's form is described in the documentation; tokenprobe ships no
-        /// prices. Without it no cost is computed.
-        #[arg(long, value_name = "FILE")]
-        prices: Option<PathBuf>,
-    },
-    /// Judge each commit linked to a run under an outcome definition (yield,
-    /// loss, pending or unknown, with what each rests on and when it was
-    /// judged), and report the tokens and cost of the runs by the state of their
-    /// commits, with the runs whose commits differ in state and the runs with no
-    /// link apart, so that the parts add up to those of `report`. The evidence is
-    /// read from a local repository, and from GitHub only with --github. Give
-    /// one of --definition and --template. With rules, --sorted writes the
-    /// calls themselves as JSON lines instead. The ledger must exist; import
-    /// creates it.
-    #[command(group(
-        ArgGroup::new("definition_choice")
-            .required(true)
-            .multiple(false)
-            .args(["definition", "template"])
-    ))]
-    #[command(group(
-        ArgGroup::new("rules_choice")
-            .required(false)
-            .multiple(false)
-            .args(["rules", "rules_template"])
-    ))]
-    Outcomes {
-        /// The outcome definition you wrote. Its form is described in the
-        /// documentation.
-        #[arg(long, value_name = "FILE")]
-        definition: Option<PathBuf>,
-
-        /// Judge under a template tokenprobe ships instead of a file:
-        /// merged-pull-request, default-branch or tag (unit run), or
-        /// work-merged-pull-request, work-default-branch or work-tag (unit
-        /// work). With --print, print it.
-        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
-        template: Option<String>,
-
-        /// Print the template given to --template, to start a definition from,
-        /// and judge nothing. The ledger is not opened.
-        #[arg(long, requires = "template")]
-        print: bool,
-
-        /// Report one session only, by its id: the commits that a sighting of
-        /// that session claims, judged over the whole ledger. Refused with a
-        /// definition of unit work: a piece of work spans sessions.
-        #[arg(long, value_name = "ID")]
-        session: Option<String>,
-
-        /// A file of prices you wrote, to compute each call's cost from. Without
-        /// it no cost is computed.
-        #[arg(long, value_name = "FILE")]
-        prices: Option<PathBuf>,
-
-        /// The local repository the commits are looked for in. Without it, the
-        /// current directory.
-        #[arg(long, value_name = "DIR")]
-        repository: Option<PathBuf>,
-
-        /// Ask GitHub, through your own `gh`, about the pull request of each
-        /// commit a pull_request row reads, in the repository OWNER/NAME. What is
-        /// sent is the repository's name and those commits' hashes. Without it
-        /// nothing is sent, and such rows give unknown.
-        #[arg(long, value_name = "OWNER/NAME")]
-        github: Option<String>,
-
-        /// Also count the commits of each state by the kind of work of their
-        /// run, under the rules of classification you wrote, as `classes` takes
-        /// them. Their form is described in the documentation.
-        #[arg(long, value_name = "FILE")]
-        rules: Option<PathBuf>,
-
-        /// The same under a template of rules tokenprobe ships: conventional.
-        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
-        rules_template: Option<String>,
-
-        /// Write the calls as they were sorted, one JSON line for each, in
-        /// place of the totals: the kind and the share of each call, the kind
-        /// and the outcome part of its run, its tokens and its cost. Needs
-        /// --rules or --rules-template. The global --json changes nothing
-        /// here: the output is always JSON lines.
-        #[arg(long, requires = "rules_choice", conflicts_with = "print")]
-        sorted: bool,
-    },
-    /// Judge first whether the figures can be trusted (how the two paths
-    /// agree, what is missing, how the commits are linked, how much cost is not
-    /// settled), and only when they can, report the yield over the reported cost
-    /// as a set: beside it the yield over tokens, the baseline, the spread over
-    /// sessions, the counts, and the definition and bounds it was judged under.
-    /// When they cannot, it says why and gives no yield. The commits are judged
-    /// as `outcomes` judges them. Give one of --definition and --template. The
-    /// ledger must exist; import creates it.
-    #[command(group(
-        ArgGroup::new("definition_choice")
-            .required(true)
-            .multiple(false)
-            .args(["definition", "template"])
-    ))]
-    Measure {
-        /// The outcome definition you wrote. Its form is described in the
-        /// documentation.
-        #[arg(long, value_name = "FILE")]
-        definition: Option<PathBuf>,
-
-        /// Judge under a template tokenprobe ships instead of a file:
-        /// merged-pull-request, default-branch or tag (unit run), or
-        /// work-merged-pull-request, work-default-branch or work-tag (unit
-        /// work).
-        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
-        template: Option<String>,
-
-        /// Measure one session only, by its id: its calls, and the commits that
-        /// a sighting of that session claims, judged over the whole ledger.
-        #[arg(long, value_name = "ID")]
-        session: Option<String>,
-
-        /// The local repository the commits are looked for in. Without it, the
-        /// current directory.
-        #[arg(long, value_name = "DIR")]
-        repository: Option<PathBuf>,
-
-        /// Ask GitHub, through your own `gh`, as `outcomes --github` does.
-        /// Without it nothing is sent.
-        #[arg(long, value_name = "OWNER/NAME")]
-        github: Option<String>,
     },
     /// Give a session a word for its kind of work, such as fix or research,
     /// which the rules of `classes` can read. It is a new fact that follows the
@@ -250,10 +102,10 @@ pub(crate) enum Command {
         #[arg(value_name = "LABEL")]
         label: String,
     },
-    /// Name a piece of work, so that the calls made for it are bundled into
-    /// one and reported together by `report --by work`. A mark starts, continues
-    /// or stops work in a scope: a worktree (every session there) or one
-    /// session. It needs the hook of `setup --print`: the hook stamps each
+    /// Name a piece of work, so that each call made for it is labelled with it
+    /// in `export` and `classes --sorted`. A mark starts, continues or stops
+    /// work in a scope: a worktree (every session there) or one session. It
+    /// needs the hook of `setup --print`: the hook stamps each
     /// prompt, when it is submitted, with the work open in its scopes, and a
     /// call is in the work its prompt was stamped with. A mark reaches the
     /// prompts submitted after it; a prompt already submitted keeps its stamp.
@@ -266,17 +118,21 @@ pub(crate) enum Command {
         action: WorkAction,
     },
     /// Put each call in a kind of work and in direct or indirect, under rules
-    /// of classification, and report the tokens and cost of each kind and of
-    /// each, with what no rule covers apart as unclassified, so that the parts
-    /// add up to those of `report`. The rules read no content of the work. Give
-    /// one of --rules and --template. With --sorted, it writes the calls
-    /// themselves as JSON lines instead. The ledger must exist; import creates
-    /// it.
+    /// of classification, and write the calls so sorted, a JSON line each; what
+    /// no rule takes is unclassified. The rules read no content of the work.
+    /// Give one of --rules and --template, and one of --sorted and --print. The
+    /// ledger must exist; import creates it.
     #[command(group(
         ArgGroup::new("rules_choice")
             .required(true)
             .multiple(false)
             .args(["rules", "template"])
+    ))]
+    #[command(group(
+        ArgGroup::new("output_choice")
+            .required(true)
+            .multiple(false)
+            .args(["sorted", "print"])
     ))]
     Classes {
         /// The rules you wrote. Their form is described in the documentation.
@@ -290,7 +146,7 @@ pub(crate) enum Command {
 
         /// Print the template given to --template, to start rules from, and
         /// classify nothing. The ledger is not opened.
-        #[arg(long, requires = "template")]
+        #[arg(long, requires = "template", conflicts_with = "rules")]
         print: bool,
 
         /// Classify one session only, by its id. Without it every session is
@@ -298,16 +154,11 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session: Option<String>,
 
-        /// A file of prices you wrote, to compute each call's cost from. Without
-        /// it no cost is computed.
-        #[arg(long, value_name = "FILE")]
-        prices: Option<PathBuf>,
-
-        /// Write the calls as they were sorted, one JSON line for each, in
-        /// place of the totals: the kind and the share of each call, the kind
-        /// of its run, its tokens and its cost. The global --json changes
-        /// nothing here: the output is always JSON lines.
-        #[arg(long, conflicts_with = "print")]
+        /// Write the calls as they were sorted, one JSON line for each: the
+        /// kind and the share of the call, each with the row of the rules that
+        /// gave it, its piece of work, its tokens and its reported cost. The
+        /// global --json changes nothing here: the output is always JSON lines.
+        #[arg(long)]
         sorted: bool,
     },
     /// Record that a run made a commit, or that it did not, as a correction of
@@ -335,12 +186,6 @@ pub(crate) enum Command {
         /// exported.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
-
-        /// A file of prices you wrote, to compute each call's cost from. The
-        /// file's form is described in the documentation; tokenprobe ships no
-        /// prices. Without it no cost is computed.
-        #[arg(long, value_name = "FILE")]
-        prices: Option<PathBuf>,
     },
     /// Wait on this machine for the events Claude Code sends, and keep the
     /// calls in them in the ledger. Stops on Ctrl-C or, on Unix, SIGTERM and prints what
@@ -364,7 +209,7 @@ pub(crate) enum Command {
     Hook,
     /// Serve the tools an agent marks work with, over the Model Context
     /// Protocol on standard input and output: work_start, work_continue,
-    /// work_stop, work_status and work_say. A mark made through them puts the
+    /// work_stop and work_status. A mark made through them puts the
     /// prompt the agent is working in in the work, as a whole, besides the
     /// prompts submitted after it. It needs the hook of `setup --print`, which
     /// keeps the record of each call of the tools, and the server registered
@@ -396,12 +241,11 @@ pub(crate) enum Command {
 /// subcommands of `correct`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum CorrectSays {
-    /// The run made the commit: it is linked to the run, as an estimate, which
-    /// counts only with --estimates in `links`.
+    /// The run made the commit: it is linked to the run, as an estimate.
     Made(CorrectArgs),
     /// The run did not make the commit: a link of the commit to the run is
-    /// removed, whichever evidence `links` counts. Refused when nothing says the
-    /// run made it.
+    /// removed, whatever its evidence. Refused when nothing says the run made
+    /// it.
     NotMade(CorrectArgs),
 }
 
@@ -448,20 +292,6 @@ where
         .ignore_errors(true)
         .try_get_matches_from(argv)
         .is_ok_and(|matches| matches.subcommand_name() == Some(HOOK))
-}
-
-/// How `report` bundles the calls. The names are the values of `--by`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum ReportBy {
-    /// By run: the whole and each run, which is what `report` writes without
-    /// `--by`.
-    Run,
-    /// By prompt: the whole, each prompt with a call, the calls outside every
-    /// prompt, and the prompts submitted with no call.
-    Prompt,
-    /// By piece of work: the whole, each piece of work with a call, the calls
-    /// of prompts in no work with the reason, and the calls with no prompt id.
-    Work,
 }
 
 /// What `work` does.
@@ -538,64 +368,14 @@ pub(crate) enum WorkAction {
     /// sent, so sending the same input again adds it again; with a key, the
     /// same send again is already kept.
     Place(PlaceArgs),
-    /// Say that a piece of work is done or dropped: a fact kept as it is said,
-    /// after the work's last statement, which stays. It is what was said, not
-    /// what came of the work: no outcome and no definition reads it. The work
-    /// must be one a start or `work declare` made known. Saying again what the
-    /// last statement says changes nothing.
-    Say {
-        /// The id of the work.
-        #[arg(value_name = "ID")]
-        id: String,
-
-        /// What is said of it.
-        #[arg(value_enum, value_name = "STATED")]
-        says: StatedArg,
-    },
-    /// Write every piece of work and every linked commit as JSON lines, the
+    /// Write every piece of work and every commit linked or placed as JSON lines, the
     /// document tokenprobe.works, for another tool to read: a header, one line
-    /// a piece of work (its label, its marks, its statements, the commits
-    /// placed in it, what came of it), one line a commit (its link, the piece
-    /// of work of the tool calls that made it or why it is in none, those
-    /// tool calls, its state) and an end line with the counts. Without a
-    /// definition nothing is judged: each part and state is not_judged. The
-    /// global --json changes nothing: the output is always JSON lines.
-    #[command(group(
-        ArgGroup::new("export_definition")
-            .required(false)
-            .multiple(false)
-            .args(["definition", "template"])
-    ))]
-    Export {
-        /// The outcome definition to judge the commits under.
-        #[arg(long, value_name = "FILE")]
-        definition: Option<PathBuf>,
-
-        /// Judge under a template tokenprobe ships instead of a file:
-        /// merged-pull-request, default-branch, tag, work-merged-pull-request,
-        /// work-default-branch or work-tag.
-        #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::definition::TEMPLATE_NAMES))]
-        template: Option<String>,
-
-        /// The local repository the commits are looked for in. Without it, the
-        /// current directory.
-        #[arg(long, value_name = "DIR")]
-        repository: Option<PathBuf>,
-
-        /// Ask GitHub, through your own `gh`, as `outcomes --github` does.
-        /// Without it nothing is sent.
-        #[arg(long, value_name = "OWNER/NAME")]
-        github: Option<String>,
-    },
-}
-
-/// What `work say` says of a piece of work. The names are its values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum StatedArg {
-    /// The work is done.
-    Done,
-    /// The work was dropped.
-    Dropped,
+    /// a piece of work (its label and its marks), one line a commit (its link,
+    /// the piece of work it is in or why it is in none, and the tool calls that
+    /// made it) and an end line that counts the lines. Nothing is judged and
+    /// nothing is added up. The global --json changes nothing: the output is
+    /// always JSON lines.
+    Export,
 }
 
 /// The options of `work place`.
@@ -654,12 +434,12 @@ pub(crate) struct PlaceArgs {
     #[arg(long, value_name = "ID", conflicts_with_all = ["none", "withdraw"])]
     pub(crate) work: Option<String>,
 
-    /// Put the prompt or the call in no piece of work.
+    /// Put the prompt, the call or the commit in no piece of work.
     #[arg(long, conflicts_with = "withdraw")]
     pub(crate) none: bool,
 
-    /// Withdraw what was put: the prompt or the call is back at its place
-    /// without placements.
+    /// Withdraw what was put: the prompt, the call or the commit is back at its
+    /// place without placements.
     #[arg(long)]
     pub(crate) withdraw: bool,
 
@@ -733,107 +513,26 @@ mod tests {
             .expect("parsed");
         assert!(args.json);
         assert_eq!(args.ledger, Some(PathBuf::from("d")));
-        assert!(matches!(
-            args.command,
-            Command::Report {
-                session: None,
-                prices: None,
-                by: ReportBy::Run
-            }
-        ));
+        assert!(matches!(args.command, Command::Report { session: None }));
     }
 
     #[test]
-    fn report_takes_an_optional_price_table_file() {
-        let args = Args::try_parse_from(["tokenprobe", "report", "--prices", "table.json"])
+    fn report_and_links_take_an_optional_session() {
+        let args = Args::try_parse_from(["tokenprobe", "report", "--session", "s1", "--json"])
             .expect("parsed");
-        match args.command {
-            Command::Report {
-                session,
-                prices,
-                by,
-            } => {
-                assert_eq!(session, None);
-                assert_eq!(prices, Some(PathBuf::from("table.json")));
-                assert_eq!(by, ReportBy::Run);
-            }
-            other => panic!("expected report, got {other:?}"),
-        }
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "report",
-            "--session",
-            "s1",
-            "--prices",
-            "t.json",
-            "--json",
-        ])
-        .expect("parsed");
         assert!(args.json);
         match args.command {
-            Command::Report {
-                session,
-                prices,
-                by,
-            } => {
-                assert_eq!(session.as_deref(), Some("s1"));
-                assert_eq!(prices, Some(PathBuf::from("t.json")));
-                assert_eq!(by, ReportBy::Run);
-            }
+            Command::Report { session } => assert_eq!(session.as_deref(), Some("s1")),
             other => panic!("expected report, got {other:?}"),
         }
-        // The file is a value of the option: without one it is a usage error.
-        let error =
-            Args::try_parse_from(["tokenprobe", "report", "--prices"]).expect_err("refused");
-        assert!(error.use_stderr());
-    }
-
-    #[test]
-    fn reconcile_does_not_take_a_price_table() {
-        let error = Args::try_parse_from(["tokenprobe", "reconcile", "--prices", "t.json"])
-            .expect_err("refused");
-        assert!(error.use_stderr());
-    }
-
-    #[test]
-    fn links_takes_a_session_the_estimates_and_a_price_table_file_all_optional() {
         let args = Args::try_parse_from(["tokenprobe", "links"]).expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Links {
-                session: None,
-                estimates: false,
-                prices: None
-            }
-        ));
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "links",
-            "--session",
-            "s1",
-            "--estimates",
-            "--prices",
-            "t.json",
-            "--json",
-        ])
-        .expect("parsed");
-        assert!(args.json);
+        assert!(matches!(args.command, Command::Links { session: None }));
+        let args =
+            Args::try_parse_from(["tokenprobe", "links", "--session", "s1"]).expect("parsed");
         match args.command {
-            Command::Links {
-                session,
-                estimates,
-                prices,
-            } => {
-                assert_eq!(session.as_deref(), Some("s1"));
-                assert!(estimates);
-                assert_eq!(prices, Some(PathBuf::from("t.json")));
-            }
+            Command::Links { session } => assert_eq!(session.as_deref(), Some("s1")),
             other => panic!("expected links, got {other:?}"),
         }
-        // `--estimates` is a switch: a value is a usage error.
-        let error =
-            Args::try_parse_from(["tokenprobe", "links", "--estimates=yes"]).expect_err("refused");
-        assert!(error.use_stderr());
     }
 
     #[test]
@@ -924,68 +623,35 @@ mod tests {
     }
 
     #[test]
-    fn export_needs_a_format_and_takes_a_session_and_a_price_table() {
-        let args =
-            Args::try_parse_from(["tokenprobe", "export", "--format", "json"]).expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Export {
-                format: ExportFormat::Json,
-                session: None,
-                prices: None
+    fn export_needs_a_format_and_takes_a_session() {
+        for (name, wanted) in [
+            ("json", ExportFormat::Json),
+            ("otel-genai", ExportFormat::OtelGenai),
+        ] {
+            let args =
+                Args::try_parse_from(["tokenprobe", "export", "--format", name]).expect("parsed");
+            match args.command {
+                Command::Export { format, session } => {
+                    assert_eq!(format, wanted);
+                    assert_eq!(session, None);
+                }
+                other => panic!("expected export, got {other:?}"),
             }
-        ));
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "export",
-            "--format",
-            "json",
-            "--session",
-            "s1",
-            "--prices",
-            "t.json",
-            "--json",
-        ])
-        .expect("parsed");
-        assert!(args.json);
-        match args.command {
-            Command::Export {
-                format,
-                session,
-                prices,
-            } => {
-                assert_eq!(format, ExportFormat::Json);
-                assert_eq!(session.as_deref(), Some("s1"));
-                assert_eq!(prices, Some(PathBuf::from("t.json")));
-            }
-            other => panic!("expected export, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn export_takes_the_format_otel_genai_with_the_same_options() {
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "export",
-            "--format",
-            "otel-genai",
-            "--session",
-            "s1",
-            "--prices",
-            "t.json",
-        ])
-        .expect("parsed");
-        match args.command {
-            Command::Export {
-                format,
-                session,
-                prices,
-            } => {
-                assert_eq!(format, ExportFormat::OtelGenai);
-                assert_eq!(session.as_deref(), Some("s1"));
-                assert_eq!(prices, Some(PathBuf::from("t.json")));
-            }
-            other => panic!("expected export, got {other:?}"),
+            let args = Args::try_parse_from([
+                "tokenprobe",
+                "export",
+                "--format",
+                name,
+                "--session",
+                "s1",
+                "--json",
+            ])
+            .expect("parsed");
+            assert!(args.json);
+            assert!(matches!(
+                args.command,
+                Command::Export { session: Some(id), .. } if id == "s1"
+            ));
         }
     }
 
@@ -1098,200 +764,37 @@ mod tests {
     }
 
     #[test]
-    fn outcomes_and_measure_take_one_of_a_definition_and_a_template_and_neither_or_both_is_a_usage_error()
-     {
-        for command in ["outcomes", "measure"] {
-            let neither = Args::try_parse_from(["tokenprobe", command]).expect_err("refused");
-            assert!(neither.use_stderr(), "{command}");
-            let both = Args::try_parse_from([
-                "tokenprobe",
-                command,
-                "--definition",
-                "d.json",
-                "--template",
-                "tag",
-            ])
-            .expect_err("refused");
-            assert!(both.use_stderr(), "{command}");
-            assert!(
-                Args::try_parse_from(["tokenprobe", command, "--definition", "d.json"]).is_ok(),
-                "{command}"
-            );
-            assert!(
-                Args::try_parse_from(["tokenprobe", command, "--template", "tag"]).is_ok(),
-                "{command}"
-            );
+    fn classes_takes_one_of_rules_and_a_template_and_one_of_sorted_and_print() {
+        for argv in [
+            vec!["--rules", "r.json", "--sorted"],
+            vec!["--template", "conventional", "--sorted"],
+            vec!["--template", "conventional", "--print"],
+        ] {
+            let args =
+                Args::try_parse_from(["tokenprobe", "classes"].into_iter().chain(argv.clone()));
+            assert!(args.is_ok(), "{argv:?}");
         }
-    }
-
-    #[test]
-    fn classes_takes_one_of_rules_and_a_template_and_neither_or_both_is_a_usage_error() {
-        let neither = Args::try_parse_from(["tokenprobe", "classes"]).expect_err("refused");
-        assert!(neither.use_stderr());
-        let both = Args::try_parse_from([
-            "tokenprobe",
-            "classes",
-            "--rules",
-            "r.json",
-            "--template",
-            "conventional",
-        ])
-        .expect_err("refused");
-        assert!(both.use_stderr());
-        assert!(Args::try_parse_from(["tokenprobe", "classes", "--rules", "r.json"]).is_ok());
-        assert!(
-            Args::try_parse_from(["tokenprobe", "classes", "--template", "conventional"]).is_ok()
-        );
-        // Printing a template needs the template and no definition of the rules.
-        assert!(
-            Args::try_parse_from([
-                "tokenprobe",
-                "classes",
+        for argv in [
+            vec![],
+            vec!["--sorted"],
+            vec!["--print"],
+            vec!["--rules", "r.json"],
+            vec!["--template", "conventional"],
+            vec!["--rules", "r.json", "--print"],
+            vec!["--template", "conventional", "--print", "--sorted"],
+            vec![
+                "--rules",
+                "r.json",
                 "--template",
                 "conventional",
-                "--print"
-            ])
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn outcomes_names_its_rules_as_classes_does_and_they_are_optional_and_exclusive() {
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "outcomes",
-            "--template",
-            "tag",
-            "--rules",
-            "r.json",
-        ])
-        .expect("parsed");
-        match args.command {
-            Command::Outcomes {
-                rules,
-                rules_template,
-                ..
-            } => {
-                assert_eq!(rules, Some(PathBuf::from("r.json")));
-                assert_eq!(rules_template, None);
-            }
-            other => panic!("expected outcomes, got {other:?}"),
-        }
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "outcomes",
-            "--template",
-            "tag",
-            "--rules-template",
-            "conventional",
-        ])
-        .expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Outcomes {
-                rules: None,
-                rules_template: Some(_),
-                ..
-            }
-        ));
-        let both = Args::try_parse_from([
-            "tokenprobe",
-            "outcomes",
-            "--template",
-            "tag",
-            "--rules",
-            "r.json",
-            "--rules-template",
-            "conventional",
-        ])
-        .expect_err("refused");
-        assert!(both.use_stderr());
-        // The options had other names before; they are not accepted any more.
-        for old in ["--classes", "--classes-template"] {
-            let error =
-                Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag", old, "x"])
-                    .expect_err("refused");
-            assert!(error.use_stderr(), "{old}");
-        }
-    }
-
-    #[test]
-    fn classes_takes_sorted_and_it_does_not_go_with_print() {
-        let args = Args::try_parse_from([
-            "tokenprobe",
-            "classes",
-            "--template",
-            "conventional",
-            "--sorted",
-        ])
-        .expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Classes { sorted: true, .. }
-        ));
-        let args =
-            Args::try_parse_from(["tokenprobe", "classes", "--rules", "r.json"]).expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Classes { sorted: false, .. }
-        ));
-        let error = Args::try_parse_from([
-            "tokenprobe",
-            "classes",
-            "--template",
-            "conventional",
-            "--print",
-            "--sorted",
-        ])
-        .expect_err("refused");
-        assert!(error.use_stderr());
-        // The rules are still needed: --sorted does not stand for them.
-        let error =
-            Args::try_parse_from(["tokenprobe", "classes", "--sorted"]).expect_err("refused");
-        assert!(error.use_stderr());
-    }
-
-    #[test]
-    fn outcomes_takes_sorted_only_with_rules_and_not_with_print() {
-        for rules in [["--rules", "r.json"], ["--rules-template", "conventional"]] {
-            let args = Args::try_parse_from([
-                "tokenprobe",
-                "outcomes",
-                "--template",
-                "tag",
-                rules[0],
-                rules[1],
                 "--sorted",
-            ])
-            .expect("parsed");
-            assert!(matches!(
-                args.command,
-                Command::Outcomes { sorted: true, .. }
-            ));
+            ],
+        ] {
+            let error =
+                Args::try_parse_from(["tokenprobe", "classes"].into_iter().chain(argv.clone()))
+                    .expect_err("refused");
+            assert!(error.use_stderr(), "{argv:?}");
         }
-        // Without rules there is no kind to sort by: a usage error, exit code 2.
-        let error =
-            Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag", "--sorted"])
-                .expect_err("refused");
-        assert!(error.use_stderr());
-        let error = Args::try_parse_from([
-            "tokenprobe",
-            "outcomes",
-            "--template",
-            "tag",
-            "--print",
-            "--rules-template",
-            "conventional",
-            "--sorted",
-        ])
-        .expect_err("refused");
-        assert!(error.use_stderr());
-        let args =
-            Args::try_parse_from(["tokenprobe", "outcomes", "--template", "tag"]).expect("parsed");
-        assert!(matches!(
-            args.command,
-            Command::Outcomes { sorted: false, .. }
-        ));
     }
 
     #[test]

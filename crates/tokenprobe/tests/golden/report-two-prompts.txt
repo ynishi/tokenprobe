@@ -1,37 +1,9 @@
 ledger: <LEDGER> (from argument)
 session: all
 calls: 7
-tokens input: 11166
-tokens output: 22288
-tokens cache read: 33410
-tokens cache write: 44532
-tokens total: 111396 (7 calls counted, 0 not counted)
-cache write split: 5 minutes 16700, 1 hour 27832 (7 calls counted, 0 not counted)
-reported cost: 0.019 usd (5 calls counted, 2 not counted)
-computed cost: 0.5230475 usd (6 calls counted, 1 not counted: model not in table 1)
-price table: example-2026-12 of 2026-12-01, usd, sha256 bd0a6e6b5659ff69ce3be913e2a0c2389189d01d9a129cf122558f0fc70b74da
-notice: Neither the reported cost nor a computed cost is a bill.
 findings: no findings
 calls without a prompt id: 3
+submitted with no call in the ledger: observed, 1 of the submissions seen (damaged prompt files: 0)
+  prompt c7000000-0000-4000-8000-0000000000b3 (session c7000000-0000-4000-8000-000000000000)
 unreadable records: 0
 damaged files: 0
-run: main (session c7000000-0000-4000-8000-000000000000)
-  calls: 6
-  tokens input: 11156
-  tokens output: 22268
-  tokens cache read: 33380
-  tokens cache write: 44492
-  tokens total: 111296 (6 calls counted, 0 not counted)
-  cache write split: 5 minutes 16685, 1 hour 27807 (6 calls counted, 0 not counted)
-  reported cost: 0.017 usd (4 calls counted, 2 not counted)
-  computed cost: 0.5228125 usd (5 calls counted, 1 not counted: model not in table 1)
-run: agent a8888888888888888, started by main (session c7000000-0000-4000-8000-000000000000)
-  calls: 1
-  tokens input: 10
-  tokens output: 20
-  tokens cache read: 30
-  tokens cache write: 40
-  tokens total: 100 (1 call counted, 0 not counted)
-  cache write split: 5 minutes 15, 1 hour 25 (1 call counted, 0 not counted)
-  reported cost: 0.002 usd (1 call counted, 0 not counted)
-  computed cost: 0.000235 usd (1 call counted, 0 not counted)

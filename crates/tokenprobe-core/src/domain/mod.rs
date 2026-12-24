@@ -26,49 +26,34 @@
 //!                      |          hook's run)
 //!                 kind  |          what the event of a call says the call was for
 //!                     call          Calls: observations joined by request id
-//!                    /  |  \
-//!               totals  |   reconcile  Figures with what they rest on, per Run;
-//!                  |    |              agreement between the two paths
-//!                  `--- price          a price table, and the cost it computes
-//!                                      for a call
+//!                       |
+//!                   reconcile          agreement between the two paths
 //! commit journal observation ids time nonempty call reconcile
 //!    `-- link                      what a commit sighting claims and the evidence
 //!                                  it rests on; whether two sightings or two
-//!                                  marks are the same; links, shares and
-//!                                  replacements; how many sightings and journals
-//!                                  were not read, and how many printed short
-//!                                  hashes name no commit
-//! link totals price
-//!    `-- link_account               what `links` reports: the links of the whole
+//!                                  marks are the same; links and replacements;
+//!                                  how many sightings and journals were not
+//!                                  read, and how many printed short hashes name
+//!                                  no commit
+//! link
+//!    `-- link_account               what `links` lists: the links of the whole
 //!                                  ledger, the range of a session chosen from
-//!                                  them, where each commit's replacements lead, and
-//!                                  the calls split by whether their run has a link
+//!                                  them, and where each commit's replacements
+//!                                  lead
 //! ids time call
 //!    `-- label                     the words a user gives sessions, one chain each
-//! call kind totals price label
-//!    `-- classify                  rules of classification, each call's kind and
-//!                                  share (a place not observed beside them), the
-//!                                  one map of the places, the calls split by
-//!                                  each, and the kind of each run
-//! classify outcome
-//!    `-- classed                   the calls of an outcome account's range
-//!                                  sorted, and the states of commits by the kind
-//!                                  of their run
-//! classify classed outcome
-//!    `-- sorted                    the calls as they were sorted, one entry each,
-//!                                  read from the same map the totals are made from
-//! outcome reconcile cost uncounted
-//!    `-- measure                   whether the figures of a range can be
-//!                                  trusted, judged first, and the yield as a set
+//! call kind label
+//!    `-- classify                  rules of classification, and each call's kind
+//!                                  and share (a place not observed beside them)
+//! classify place
+//!    `-- sorted                    the calls as they were sorted, one entry each
 //! ids
 //!  `-- uncounted                   what could not be counted: the unreadable
 //!                                  records by session, and the damaged files
 //! ids time compare call
 //!  `-- prompt                      a prompt named by its session and its prompt
 //!                                  id, the submission the hook keeps of it, and
-//!                                  the place of each call of a range on the axis
-//!                                  of prompts, beside the prompts submitted that
-//!                                  no call answered
+//!                                  the prompts submitted that no call answered
 //! ids time compare call prompt label
 //!  `-- work                        a piece of work, the marks that start,
 //!                                  continue and stop one in a scope, the stamp a
@@ -85,11 +70,10 @@
 //!  `-- placement                   the work placements received afterwards, one
 //!                                  chain per prompt or call, their senders'
 //!                                  keys, and the declarations of work
-//! outcome place work link
-//!  `-- work_outcome                each linked commit placed in the piece of
-//!                                  work of the tool calls that made it, and what
-//!                                  came of each piece of work under the unit
-//!                                  `work`
+//! place work link
+//!  `-- commit_places               each linked commit placed in the piece of
+//!                                  work of the tool calls that made it, and each
+//!                                  commit placed with no link
 //! ```
 //!
 //! Each judgement has one place that makes it: whether two facts are the same
@@ -101,8 +85,7 @@
 //! carries a call of a kind ([`kind::EventKind::is_outside_record`]), which way
 //! a finding points ([`call::FindingKind::bearing`]), where a call stands
 //! between the paths ([`call::Call::standing`]), what a range answers
-//! ([`reconcile::Reconciliation::verdict`]), what a call costs by a table
-//! ([`price::PriceTable::price`]), the totals ([`totals::Totals::of`]) and the
+//! ([`reconcile::Reconciliation::verdict`]) and the
 //! reconciliation ([`reconcile::Reconciliation::of`]), what a short hash
 //! resolves to ([`commit::HashLookup::resolve`]), what each journal of HEAD
 //! says after a call ([`journal::HeadMarks::since`]), whether marks were taken
@@ -129,57 +112,39 @@
 //! commit are one chain ([`link::correction::Corrections::new`]), which commits
 //! are claimed and by which runs ([`link::links::ClaimIndex::of`]), what a
 //! commit is decided to be after its corrections
-//! ([`link::correction::Settled`]), whether evidence counts
-//! ([`link::links::EvidencePolicy::admit`]), the share linked
-//! ([`link::share::LinkShare::of`]) and where replacements lead
-//! ([`link::replacement::Replacements::follow`]), the sums of calls put in parts
-//! by run ([`totals::Totals::split`]) and call by call
-//! ([`totals::Totals::split_calls`]), whether the labels of a session are one
-//! chain ([`label::Labels::new`]), whether a label is accepted
+//! ([`link::correction::Settled`]) and where replacements lead
+//! ([`link::replacement::Replacements::follow`]), whether the labels of a session
+//! are one chain ([`label::Labels::new`]), whether a label is accepted
 //! ([`label::AdmittedLabel::of`]), and which kind and share a call has
 //! ([`classify::ClassRules::classify`]), whether a condition holds of a call, fails
 //! or rests on what no event observed ([`classify::Condition::holds`]), what a
-//! call's purpose is ([`classify::Purpose::of`]), the place and the kind of the
-//! run of each call of a range (`classify::Classified::of`), whether a run
-//! with no link was observed ([`link_account::LinkAccount::of`]), and whether
-//! the figures of a range can
-//! be trusted ([`measure::TrustChecks::judge`]), and which of the records that
-//! could not be read count against a range
-//! ([`uncounted::UnreadableCounts::against`]), whether a place on the axis of
-//! kinds is a kind ([`classify::KindSlot::place`], [`classify::RunKind::place`],
-//! [`classed::UnitKind::place`]), which names a kind cannot have
+//! call's purpose is ([`classify::Purpose::of`]), which names a kind cannot have
 //! ([`classify::ClassRules::new`], [`classify::NotAKind`]), what a settled commit
 //! comes to and what made its link ([`link::correction::Settled::settles`]),
 //! whether two submissions of one prompt are the same
 //! ([`prompt::PromptSubmission::compare`]), why a call is outside every prompt
-//! ([`prompt::OutsidePrompt::of`]), the place of each call of a range on the axis
-//! of prompts and which submissions are in the range ([`prompt::Prompts::of`]),
-//! the sums of those calls put in parts by prompt, the one way to split by
-//! prompt ([`prompt::Prompts::split`]), whether a work mark is accepted
+//! ([`prompt::OutsidePrompt::of`]), which prompts had no call
+//! ([`prompt::SeenWithoutCalls::of`]), whether a work mark is accepted
 //! ([`work::CheckedMark::of`]), which work a scope has open
 //! ([`work::WorkMarks::open`]), what a prompt is stamped with
 //! ([`work::Stamped::decide`]), the place of each call on the axis of work
-//! ([`work::WorkPlaces::of`]), whether the work placements of a subject are
+//! ([`place::PlaceFacts::place_of`]), whether the work placements of a subject are
 //! one chain ([`placement::Placements::new`]) and which placement holds for it
 //! ([`placement::Placements::current`]), where a placement may put a subject
 //! ([`placement::DeclaredWork::placeable`]), which tool calls made a linked
 //! commit ([`link::links::Makers::of`]), where a linked commit stands on the
-//! axis of work ([`place::PlaceFacts::place_of_linked_commit`]), which commits
-//! are placed with no link ([`work_outcome::PlacedOnly::of`]), what came of a piece
-//! of work ([`work_outcome::WorkOutcomes`], made by the core's own
-//! `WorkOutcomes::of`), and which kind of evidence a
-//! row asks after ([`outcome::Condition::kind`]). The totals and the
-//! reconciliation only count what a call carries; they never compare tokens, and
-//! the totals add what the table made of each call without pricing it again.
+//! axis of work ([`place::PlaceFacts::place_of_linked_commit`]), and which
+//! commits are placed with no link ([`commit_places::CommitPlaces::of`]).
+//! Nothing here adds tokens or costs of calls up (REQ-56).
 //!
 //! Types here carry no serialisation: the shape a value is stored or sent in
 //! belongs to the edge, which maps to and from these types.
 
 pub mod attributes;
 pub mod call;
-pub mod classed;
 pub mod classify;
 pub mod commit;
+pub mod commit_places;
 pub mod compare;
 pub mod cost;
 pub mod hex;
@@ -190,21 +155,16 @@ pub mod kind;
 pub mod label;
 pub mod link;
 pub mod link_account;
-pub mod measure;
 pub mod measured;
 pub mod nonempty;
 pub mod observation;
-pub mod outcome;
 pub mod place;
 pub mod placement;
-pub mod price;
 pub mod prompt;
 pub mod reconcile;
 pub mod sorted;
 pub mod tie;
 pub mod time;
 pub mod tokens;
-pub mod totals;
 pub mod uncounted;
 pub mod work;
-pub mod work_outcome;

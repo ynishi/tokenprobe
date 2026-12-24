@@ -12,7 +12,6 @@ use crate::app::ports::hook::{
     SightingRecord, SightingStore, WorkingDir,
 };
 use crate::app::ports::placement::{FoundPlacements, PlacementStore};
-use crate::app::ports::statement::{FoundStatements, StatementStore};
 use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{
@@ -43,8 +42,7 @@ use crate::domain::tie::{
 use crate::domain::time::Timestamp;
 use crate::domain::uncounted::{Damaged, DamagedFile, UnreadableCounts};
 use crate::domain::work::{
-    CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, PromptStamp, StatementKey,
-    VariableSeen, WorkId, WorkMarkKey, WorkStatement, WorktreeRef,
+    CheckedMark, KeptWorkMark, PromptStamp, VariableSeen, WorkMarkKey, WorktreeRef,
 };
 
 /// Locks `mutex`. A double that panicked in another test thread left the data
@@ -112,11 +110,6 @@ impl FakeStore {
         locked(&self.stored)
             .get(key)
             .map(|(_, envelope)| envelope.clone())
-    }
-
-    /// How many times every observation was read.
-    pub(crate) fn reads(&self) -> u64 {
-        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -187,11 +180,6 @@ pub(crate) struct FakeDiffering {
 }
 
 impl FakeDiffering {
-    /// How many times every record was read.
-    pub(crate) fn reads(&self) -> u64 {
-        self.reads.load(Ordering::SeqCst)
-    }
-
     /// A log that reports `files` as damaged beside what it holds.
     pub(crate) fn with_damaged(files: &[&str]) -> Self {
         let mut damaged = Damaged::default();
@@ -1208,15 +1196,6 @@ pub(crate) struct FakeWorkStore {
 }
 
 impl FakeWorkStore {
-    /// This store, whose every read of the stamps also finds `unread`, files
-    /// it cannot read.
-    pub(crate) fn with_unread_stamps(self, unread: Vec<DamagedFile>) -> Self {
-        Self {
-            unread_stamps: unread,
-            ..self
-        }
-    }
-
     /// This store, in which another writer puts `marks` after a mark was
     /// checked: each is found under its name when the mark of that name is put.
     pub(crate) fn racing(self, marks: Vec<KeptWorkMark>) -> Self {
@@ -1561,61 +1540,6 @@ impl InstructionStore for FakeRecordStore {
     }
 }
 
-/// The stores of what a ledger holds about work, all empty: what a use case
-/// that reads the work facts under the unit `work` is given in a test.
-#[derive(Default)]
-pub(crate) struct NoWorkFacts {
-    submissions: FakeSubmissionStore,
-    work: FakeWorkStore,
-    records: FakeRecordStore,
-    placements: FakePlacementStore,
-}
-
-impl NoWorkFacts {
-    /// These stores, empty but for the work marks of `work`.
-    pub(crate) fn with_marks(work: FakeWorkStore) -> Self {
-        Self {
-            work,
-            ..Self::default()
-        }
-    }
-
-    /// These stores, empty but for the placements of `placements`.
-    pub(crate) fn with_placements(placements: FakePlacementStore) -> Self {
-        Self {
-            placements,
-            ..Self::default()
-        }
-    }
-
-    /// The store of prompt submissions, for a test to keep a submission in.
-    pub(crate) fn submission_store(&self) -> &FakeSubmissionStore {
-        &self.submissions
-    }
-
-    /// The store of work marks and stamps, for a test to keep a stamp in.
-    pub(crate) fn work_store(&self) -> &FakeWorkStore {
-        &self.work
-    }
-
-    /// The store of the records of the route, for a test to keep a tie in.
-    pub(crate) fn record_store(&self) -> &FakeRecordStore {
-        &self.records
-    }
-
-    /// The ports over these stores.
-    pub(crate) fn ports(&self) -> crate::app::work::WorkFactPorts<'_> {
-        crate::app::work::WorkFactPorts {
-            submissions: &self.submissions,
-            work: &self.work,
-            records: &self.records,
-            starts: &self.records,
-            instructions: &self.records,
-            placements: &self.placements,
-        }
-    }
-}
-
 /// A store of work placements, of their senders' keys and of declarations over
 /// lists. Its every read of the placements finds the files of `unread` it was
 /// given, by the name of their subject's directory.
@@ -1676,92 +1600,6 @@ impl FakePlacementStore {
     /// The keys' files kept, in the order they were first kept.
     pub(crate) fn keys_kept(&self) -> Vec<SentKey> {
         locked(&self.keys).clone()
-    }
-}
-
-/// A store of work statements over a list. Its every read finds the files of
-/// `unread` it was given, by the name of their work's directory.
-#[derive(Default)]
-pub(crate) struct FakeStatementStore {
-    statements: Mutex<Vec<KeptWorkStatement>>,
-    /// The statement files every read finds and cannot read.
-    unread: Vec<(String, DamagedFile)>,
-    /// Statements another writer puts between the check and the put: each is
-    /// kept just before a put of a statement of its name.
-    racing: Mutex<Vec<KeptWorkStatement>>,
-}
-
-impl FakeStatementStore {
-    /// A store that holds `kept`, and whose every read finds the statement
-    /// files of `unread`, which it cannot read.
-    pub(crate) fn holding(
-        kept: Vec<KeptWorkStatement>,
-        unread: Vec<(String, DamagedFile)>,
-    ) -> Self {
-        Self {
-            statements: Mutex::new(kept),
-            unread,
-            racing: Mutex::default(),
-        }
-    }
-
-    /// This store, in which another writer puts `statements` after a
-    /// statement was checked.
-    pub(crate) fn racing(self, statements: Vec<KeptWorkStatement>) -> Self {
-        Self {
-            racing: Mutex::new(statements),
-            ..self
-        }
-    }
-
-    /// The statements kept, in the order they were first kept.
-    pub(crate) fn statements_kept(&self) -> Vec<KeptWorkStatement> {
-        locked(&self.statements).clone()
-    }
-}
-
-impl StatementStore for FakeStatementStore {
-    fn put_statement(
-        &self,
-        checked: &CheckedStatement,
-        _adapter: &AdapterId,
-    ) -> Result<PutOutcome<KeptWorkStatement>, StoreError> {
-        let statement = checked.statement();
-        let mut kept = locked(&self.statements);
-        // Another writer's statement of the same name, put between the check
-        // and this put.
-        let mut racing = locked(&self.racing);
-        if let Some(index) = racing.iter().position(|held| {
-            held.statement().work() == statement.work()
-                && held.statement().after() == statement.after()
-        }) {
-            kept.push(racing.remove(index));
-        }
-        drop(racing);
-        if let Some(held) = kept.iter().find(|held| {
-            held.statement().work() == statement.work()
-                && held.statement().after() == statement.after()
-        }) {
-            return Ok(PutOutcome::Exists(held.clone()));
-        }
-        // A double holds a few statements; past 255 the keys would repeat.
-        let number = u8::try_from(kept.len().saturating_add(1)).unwrap_or(u8::MAX);
-        kept.push(KeptWorkStatement::new(
-            StatementKey::from_sha256(&[number; 32]),
-            statement.clone(),
-        ));
-        Ok(PutOutcome::Created)
-    }
-
-    fn statements(&self) -> Result<FoundStatements, StoreError> {
-        Ok(FoundStatements {
-            kept: locked(&self.statements).clone(),
-            unread: self.unread.clone(),
-        })
-    }
-
-    fn work_name(&self, work: &WorkId) -> String {
-        format!("work-{}", work.as_str())
     }
 }
 
@@ -1872,7 +1710,6 @@ mod tests {
     use crate::domain::instruction::Answers;
     use crate::domain::observation::{Parent, SeenPlace};
     use crate::domain::tie::{CarriedPrompt, Read, StartedBy, TiedCall, ToolUseRun};
-    use crate::domain::work::MadeBy;
 
     fn adapter() -> AdapterId {
         AdapterId::new("fake", "1").expect("valid")
@@ -2029,49 +1866,5 @@ mod tests {
             PutOutcome::Exists(declaration.clone())
         );
         assert_eq!(store.declarations().expect("read").items(), [declaration]);
-    }
-
-    #[test]
-    fn the_statement_store_keeps_one_statement_per_name_and_finds_its_unread_files() {
-        use crate::domain::work::WorkStated;
-
-        let work = WorkId::try_from("w1").expect("valid");
-        let unread = (
-            "work-w2".to_owned(),
-            DamagedFile::new("work_statements/v1/x.json".to_owned(), "broken".to_owned()),
-        );
-        let store = FakeStatementStore::holding(Vec::new(), vec![unread.clone()]);
-        let first = WorkStatement::new(
-            work.clone(),
-            WorkStated::Done,
-            None,
-            Timestamp::from_unix_nanos(1),
-            MadeBy::Command { made_in: None },
-        );
-        assert_eq!(
-            store
-                .put_statement(&CheckedStatement::unchecked(first.clone()), &adapter())
-                .expect("kept"),
-            PutOutcome::Created
-        );
-        let again = WorkStatement::new(
-            work.clone(),
-            WorkStated::Dropped,
-            None,
-            Timestamp::from_unix_nanos(2),
-            MadeBy::Command { made_in: None },
-        );
-        match store
-            .put_statement(&CheckedStatement::unchecked(again), &adapter())
-            .expect("kept")
-        {
-            PutOutcome::Exists(held) => assert_eq!(held.statement(), &first),
-            other => panic!("expected the one kept, got {other:?}"),
-        }
-        assert_eq!(store.statements_kept().len(), 1);
-        let found = store.statements().expect("read");
-        assert_eq!(found.kept, store.statements_kept());
-        assert_eq!(found.unread, [unread]);
-        assert_eq!(store.work_name(&work), "work-w1");
     }
 }

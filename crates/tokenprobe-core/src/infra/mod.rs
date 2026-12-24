@@ -19,16 +19,9 @@
 //! - [`ledger`]: [`ledger::Ledger`] and [`ledger::open`], the one composition of
 //!   the parts above. A caller outside the crate opens a ledger with it and
 //!   never wires the parts itself.
-//! - [`prices`]: [`prices::read`], which reads the file a user writes as a price
-//!   table (TERM-19) into a [`crate::domain::price::PriceTable`], checked.
-//! - [`definition`]: [`definition::read`], which reads the file a user writes as an
-//!   outcome definition into a [`crate::domain::outcome::Definition`], checked,
-//!   and the templates tokenprobe ships.
 //! - [`classes`]: [`classes::read`], which reads the file a user writes as rules
 //!   of classification into a [`crate::domain::classify::ClassRules`], checked,
 //!   and the template tokenprobe ships.
-//! - [`github`]: the evidence of an outcome that GitHub holds, read through the
-//!   user's own `gh`, and only when the user turns it on.
 //! - [`otel_genai`]: [`otel_genai::export`], which makes the calls of a range
 //!   the spans of the OpenTelemetry GenAI conventions, with the conversion of the
 //!   ledger's input to theirs (REQ-5).
@@ -51,15 +44,12 @@
 pub mod classes;
 pub mod claude_code;
 pub mod clock;
-pub mod definition;
 pub mod fact_store;
 pub mod git;
-pub mod github;
 pub mod ids;
 pub mod ledger;
 mod object;
 pub mod otel_genai;
-pub mod prices;
 pub mod rfc3339;
 mod system_files;
 pub mod wire_names;

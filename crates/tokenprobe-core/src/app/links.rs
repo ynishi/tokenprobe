@@ -12,9 +12,9 @@
 //!                                                                  │
 //! scope ──> Scope::All          ──> None     ┐                     v
 //!           Scope::Session(id)  ──> Some(id) ┴─> LinkAccount::of(calls, &sightings,
-//!                                                  &corrections, policy, session, pricing)
+//!                                                  &corrections, session)
 //!                                                                  │
-//!                         ReadError | ReadSightingsError | ReadCorrectionsError | TotalsError
+//!                         ReadError | ReadSightingsError | ReadCorrectionsError
 //!                                                                  v
 //!                                                             LinkAccount
 //! ```
@@ -40,8 +40,6 @@
 //!   consistent set; see [`crate::app::hook::ReadSightingsError`].
 //! - `Corrections`: a correction cannot be read back, or the corrections of a
 //!   commit are not one chain; see [`crate::app::correction::ReadCorrectionsError`].
-//! - `Totals`: a sum of the calls does not fit its type; see
-//!   [`crate::domain::totals`].
 
 use crate::app::calls::{ReadError, calls};
 use crate::app::correction::{ReadCorrectionsError, read_corrections};
@@ -49,10 +47,7 @@ use crate::app::hook::{ReadSightingsError, read_sightings};
 use crate::app::ports::hook::SightingStore;
 use crate::app::ports::{CorrectionStore, DifferingLog, FactStore, KindReader, Scope};
 use crate::app::work::KnownCommits;
-use crate::domain::link::links::EvidencePolicy;
 use crate::domain::link_account::LinkAccount;
-use crate::domain::price::Pricing;
-use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
 
 /// Why what `links` reports could not be worked out.
@@ -68,9 +63,6 @@ pub enum ReadLinksError {
     /// commit.
     #[error(transparent)]
     Corrections(#[from] ReadCorrectionsError),
-    /// The calls of the range could not be summed.
-    #[error(transparent)]
-    Totals(#[from] TotalsError),
 }
 
 /// What `links` reports, and the files of the ledger that could not be read
@@ -93,8 +85,7 @@ impl ReadLinks {
         &self.commits
     }
 
-    /// The links of the range, and the calls of the range split by whether their
-    /// run has a link.
+    /// The links of the range.
     pub fn account(&self) -> &LinkAccount {
         &self.account
     }
@@ -113,13 +104,8 @@ impl ReadLinks {
 }
 
 /// The links of `scope`: every call, every sighting and every correction of the
-/// ledger read, the links worked out over all of them under `policy`, and the
-/// range of the session kept when `scope` is one; the calls of the range split
-/// by whether their run has a link, priced as `pricing` says.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is a port or a value the one entrance of the domain takes; grouping them would only move the list"
-)]
+/// ledger read, the links worked out over all of them, and the range of the
+/// session kept when `scope` is one.
 pub fn links(
     store: &dyn FactStore,
     differing: &dyn DifferingLog,
@@ -127,8 +113,6 @@ pub fn links(
     sightings: &dyn SightingStore,
     corrections: &dyn CorrectionStore,
     scope: &Scope,
-    policy: EvidencePolicy,
-    pricing: &Pricing<'_>,
 ) -> Result<ReadLinks, ReadLinksError> {
     let (every_call, _, mut damaged) = calls(store, differing, kinds, &Scope::All)?.into_parts();
     let (every_sighting, damaged_sightings) = read_sightings(sightings)?;
@@ -140,14 +124,7 @@ pub fn links(
         Scope::Session(session) => Some(session),
     };
     let commits = KnownCommits::of(&every_sighting, &every_correction);
-    let account = LinkAccount::of(
-        every_call,
-        &every_sighting,
-        &every_correction,
-        policy,
-        session,
-        pricing,
-    )?;
+    let account = LinkAccount::of(every_call, &every_sighting, &every_correction, session);
     Ok(ReadLinks {
         account,
         commits,
@@ -173,7 +150,6 @@ mod tests {
         adding, agent_run, identified, seen, seen_agent, sighting_at, succeeded,
     };
     use crate::domain::link::links::{LinkedRun, UnlinkedReason};
-    use crate::domain::link::share::SharePart;
     use crate::domain::link::sighting::SightingContent;
     use crate::domain::link_account::JudgedCommit;
     use crate::domain::observation::fixtures::FactSpec;
@@ -226,12 +202,7 @@ mod tests {
         )
     }
 
-    fn read(
-        store: &FakeStore,
-        sightings: &FakeSightingStore,
-        scope: &Scope,
-        policy: EvidencePolicy,
-    ) -> LinkAccount {
+    fn read(store: &FakeStore, sightings: &FakeSightingStore, scope: &Scope) -> LinkAccount {
         links(
             store,
             &FakeDiffering::default(),
@@ -239,8 +210,6 @@ mod tests {
             sightings,
             &FakeCorrectionStore::default(),
             scope,
-            policy,
-            &Pricing::NoTable,
         )
         .expect("read")
         .into_parts()
@@ -259,14 +228,14 @@ mod tests {
     fn the_links_of_the_whole_ledger_are_read_from_every_call_and_every_sighting() {
         let store = store_of(&[("s1", RunRef::Main), ("s2", RunRef::Main)]);
         let sightings = held(vec![record(3, &seen("s1"), "t1")]);
-        let account = read(&store, &sightings, &Scope::All, EvidencePolicy::RecordsOnly);
+        let account = read(&store, &sightings, &Scope::All);
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         assert!(matches!(
             rule_of(&commits[0]),
             Judgement::Linked(link) if matches!(link.run(), LinkedRun::Ledger(_))
         ));
-        assert_eq!(account.runs().all().totals().calls(), 2);
+        assert_eq!(account.range_calls().iter().count(), 2);
     }
 
     #[test]
@@ -279,19 +248,14 @@ mod tests {
             record(3, &seen("s2"), "t2"),
         ]);
         let session = SessionId::try_from("s1").expect("valid");
-        let account = read(
-            &store,
-            &sightings,
-            &Scope::Session(session),
-            EvidencePolicy::RecordsOnly,
-        );
+        let account = read(&store, &sightings, &Scope::Session(session));
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         assert!(matches!(
             rule_of(&commits[0]),
             Judgement::Unlinked(UnlinkedReason::SpansOverlap { .. })
         ));
-        assert_eq!(account.runs().all().totals().calls(), 1);
+        assert_eq!(account.range_calls().iter().count(), 1);
     }
 
     #[test]
@@ -303,7 +267,7 @@ mod tests {
             ("s1", agent_run("a1", Some("p"))),
         ]);
         let sightings = held(vec![record(3, &seen_agent("s1", "a1"), "t1")]);
-        let account = read(&store, &sightings, &Scope::All, EvidencePolicy::RecordsOnly);
+        let account = read(&store, &sightings, &Scope::All);
         let commits: Vec<_> = account.commits().collect();
         assert_eq!(commits.len(), 1);
         let Judgement::Unlinked(UnlinkedReason::RunAmbiguous { rest, .. }) = rule_of(&commits[0])
@@ -323,8 +287,6 @@ mod tests {
             &sightings,
             &FakeCorrectionStore::default(),
             &Scope::All,
-            EvidencePolicy::RecordsOnly,
-            &Pricing::NoTable,
         );
         assert!(matches!(result, Err(ReadLinksError::Calls(_))));
     }
@@ -344,8 +306,6 @@ mod tests {
             &twice,
             &FakeCorrectionStore::default(),
             &Scope::All,
-            EvidencePolicy::RecordsOnly,
-            &Pricing::NoTable,
         );
         assert!(matches!(result, Err(ReadLinksError::Sightings(_))));
     }
@@ -372,8 +332,6 @@ mod tests {
             &sightings,
             &FakeCorrectionStore::holding(vec![removal.clone()]),
             &Scope::All,
-            EvidencePolicy::RecordsOnly,
-            &Pricing::NoTable,
         )
         .expect("read")
         .into_parts()
@@ -391,8 +349,6 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(account.share().count(SharePart::Unlinked), 1);
-        assert_eq!(account.share().by_correction(SharePart::Unlinked), 1);
     }
 
     #[test]
@@ -407,12 +363,10 @@ mod tests {
             &sightings,
             &FakeCorrectionStore::default(),
             &Scope::All,
-            EvidencePolicy::RecordsOnly,
-            &Pricing::NoTable,
         )
         .expect("read");
         assert_eq!(read.damaged().count(), 3);
-        assert_eq!(read.account().runs().all().totals().calls(), 0);
+        assert_eq!(read.account().range_calls().iter().count(), 0);
     }
 
     #[test]
@@ -439,8 +393,6 @@ mod tests {
                 &held(vec![]),
                 &corrections,
                 &Scope::All,
-                EvidencePolicy::RecordsOnly,
-                &Pricing::NoTable,
             );
             assert!(matches!(result, Err(ReadLinksError::Corrections(_))));
         }

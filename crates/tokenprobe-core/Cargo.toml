@@ -1,6 +1,6 @@
 [package]
 name = "tokenprobe-core"
-description = "Core (SDK) of tokenprobe: Trace what agent work cost to what it produced, with every number carrying its evidence"
+description = "Core (SDK) of tokenprobe: Label every call of agent work with its account and its piece of work, with the evidence for each label"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

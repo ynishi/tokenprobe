@@ -10,7 +10,7 @@
 //!     └─ calls_of(stored, set_apart, kinds, scope) ─> ReadCalls
 //!                                       (the one path of crate::app::calls)
 //! labels ──read_labels──> Labels
-//!                 ClassAccount::of(calls, names, labels, rules, pricing)
+//!                 ClassAccount::of(calls, names, labels, rules)
 //!                                       (the account keeps the calls)
 //!                 ReadClasses { account, kind_sources, damaged }
 //! ```
@@ -31,8 +31,7 @@
 //! # Errors
 //!
 //! [`ReadClassesError`] says which read failed: `Store` and `Calls` as for
-//! [`crate::app::calls`], `Labels` ([`ReadLabelsError`]), and `Totals` when a sum
-//! does not fit its type.
+//! [`crate::app::calls`], and `Labels` ([`ReadLabelsError`]).
 
 use crate::app::calls::calls_of;
 use crate::app::label::{ReadLabelsError, read_labels};
@@ -42,8 +41,6 @@ use crate::app::ports::{
 use crate::domain::call::CallsError;
 use crate::domain::classify::{AgentNames, ClassAccount, ClassRules};
 use crate::domain::observation::Observation;
-use crate::domain::price::Pricing;
-use crate::domain::totals::TotalsError;
 use crate::domain::uncounted::Damaged;
 
 /// Why the classes could not be worked out.
@@ -58,9 +55,6 @@ pub enum ReadClassesError {
     /// The labels cannot be read.
     #[error(transparent)]
     Labels(#[from] ReadLabelsError),
-    /// The calls of the range could not be summed.
-    #[error(transparent)]
-    Totals(#[from] TotalsError),
 }
 
 /// The ports `classes` reads.
@@ -134,13 +128,12 @@ pub(crate) fn observed(
     })
 }
 
-/// The calls of `scope` classified under `rules`, priced as `pricing` says,
-/// with the calls and what their kinds were read with.
+/// The calls of `scope` classified under `rules`, with the calls and what their
+/// kinds were read with.
 pub fn classes(
     ports: &ClassPorts<'_>,
     scope: &Scope,
     rules: ClassRules,
-    pricing: &Pricing<'_>,
 ) -> Result<ReadClasses, ReadClassesError> {
     let Observed {
         stored,
@@ -152,7 +145,7 @@ pub fn classes(
         calls_of(stored, set_apart, damaged, ports.kinds, scope)?.into_parts();
     let (labels, damaged_labels) = read_labels(ports.labels)?;
     damaged.absorb(damaged_labels);
-    let account = ClassAccount::of(calls, &names, &labels, rules, pricing)?;
+    let account = ClassAccount::of(calls, &names, &labels, rules);
     Ok(ReadClasses {
         account,
         kind_sources,
@@ -184,13 +177,12 @@ mod tests {
     use crate::app::fakes::{FakeDiffering, FakeKinds, FakeLabelStore, FakeStore, FakeTraits};
     use crate::app::ports::{AdapterId, Envelope, ProviderVersion};
     use crate::domain::classify::{
-        AgentName, Axis, Condition, ConditionParts, KindName, KindRule, KindSlot, RulesDigest,
-        RulesId, RulesRef, RulesVersion,
+        AgentName, Axis, Condition, ConditionParts, KindName, KindRule, KindSlot, RulesDate,
+        RulesDigest, RulesId, RulesRef, RulesVersion,
     };
     use crate::domain::nonempty::NonEmpty;
     use crate::domain::observation::fixtures::{FactSpec, agent};
     use crate::domain::observation::{FactField, Parent, RunRef};
-    use crate::domain::price::TableDate;
     use crate::domain::time::Timestamp;
 
     fn rules() -> ClassRules {
@@ -207,7 +199,7 @@ mod tests {
             RulesRef::new(
                 RulesId::try_from("t").expect("valid"),
                 RulesVersion::try_from("1").expect("valid"),
-                TableDate::new(20_800).expect("in range"),
+                RulesDate::new(20_800).expect("in range"),
                 RulesDigest::from_sha256(&[0; 32]),
             ),
             vec![KindName::try_from("research").expect("valid")],
@@ -246,6 +238,17 @@ mod tests {
         }
     }
 
+    /// How many calls of `read` are in `slot`.
+    fn kind_count(read: &ReadClasses, slot: KindSlot) -> usize {
+        let account = read.account();
+        account
+            .calls()
+            .iter()
+            .filter_map(|call| account.placed(call))
+            .filter(|(classified, _)| classified.kind() == slot)
+            .count()
+    }
+
     /// The classes of the whole ledger of `store` and `differing`, with the
     /// names `traits` reads and no label.
     fn classes_of(
@@ -262,7 +265,7 @@ mod tests {
             traits,
             labels: &labels,
         };
-        classes(&ports, &Scope::All, rules(), &Pricing::NoTable).expect("read")
+        classes(&ports, &Scope::All, rules()).expect("read")
     }
 
     #[test]
@@ -273,8 +276,8 @@ mod tests {
         store.insert(FactSpec::event("r2").observation(2), envelope());
         let traits = FakeTraits::default().naming(named.build(), explore());
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
-        assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(read.account().kind_count(KindSlot::Unclassified), 1);
+        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 1);
+        assert_eq!(kind_count(&read, KindSlot::Unclassified), 1);
         assert_eq!(read.account().calls().len(), 2);
         let source = kinds().source().clone();
         assert_eq!(read.kind_sources(), std::slice::from_ref(&source));
@@ -300,8 +303,8 @@ mod tests {
         let traits = FakeTraits::default().naming(later.build(), explore());
         let read = classes_of(&store, &differing, &traits);
         assert_eq!(read.account().calls().len(), 1);
-        assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(read.account().kind_count(KindSlot::Unclassified), 0);
+        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 1);
+        assert_eq!(kind_count(&read, KindSlot::Unclassified), 0);
     }
 
     #[test]
@@ -319,7 +322,7 @@ mod tests {
             .naming(record.build(), AgentName::try_from("Plan").expect("valid"));
         let read = classes_of(&store, &FakeDiffering::default(), &traits);
         assert_eq!(read.account().calls().len(), 1);
-        assert_eq!(read.account().kind_count(KindSlot::Kind(0)), 0);
-        assert_eq!(read.account().kind_count(KindSlot::Unclassified), 1);
+        assert_eq!(kind_count(&read, KindSlot::Kind(0)), 0);
+        assert_eq!(kind_count(&read, KindSlot::Unclassified), 1);
     }
 }

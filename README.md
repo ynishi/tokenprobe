@@ -1,12 +1,14 @@
 # tokenprobe
 
-Trace what agent work cost to what it produced, with every number carrying its evidence
+Label every call of agent work with its account and its piece of work, with the evidence for each label
 
 tokenprobe reads the records a coding agent keeps of its work into a ledger on
-your machine, links the commits the agent made to the run that made them, and
-reports the cost against what came of each commit: kept on the default branch,
-reverted, still pending. Nothing is sent anywhere, except to GitHub when you
-give `--github`. Version 0.1.0 reads Claude Code only.
+your machine, puts each model call in a kind of work and in the piece of work it
+was made for, links the commits the agent made to the run that made them, and
+writes each call as a line with its labels, its tokens, the cost the provider
+reported and what each label rests on. It adds nothing up and judges nothing:
+that is for what reads the lines. Nothing is sent anywhere. It reads Claude Code
+only.
 
 ## Install
 
@@ -20,7 +22,7 @@ cargo install --locked tokenprobe
 From a checkout of this repository: `cargo install --locked --path crates/tokenprobe`.
 `tokenprobe --help` lists the commands.
 
-## From nothing to a report of cost against outcomes
+## From nothing to labelled calls
 
 1. Let tokenprobe see the commits the agent makes. Print the settings:
 
@@ -52,66 +54,58 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    directory that is not a ledger, in one line that names it, and makes
    nothing.
 
-4. See what was spent, in total and run by run:
+4. See the state of the intake: how many calls were read, and which records and
+   files could not be:
 
    ```sh
    tokenprobe report
    ```
 
-5. In the repository, see the spending against what came of each commit,
-   under the template that counts a commit reachable from `main` as a yield:
+5. Write the calls, one JSON line each, with the kind of work, `direct` or
+   `indirect`, and the piece of work each is in:
 
    ```sh
-   tokenprobe outcomes --template default-branch
+   tokenprobe classes --template conventional --sorted
    ```
 
-   It names each commit's state (`yield`, `loss`, `pending`, `unknown`), what
-   decided it, and splits the tokens and the cost by the state of the run that
-   spent them.
-
-   The templates name the branch `main`. When your default branch has another
-   name, print the template, change `refs/heads/main` in it to your branch, and
-   give the file instead; otherwise every commit is `unknown`:
+   The rules of classification are yours to write: print the template, change
+   it, and give the file instead.
 
    ```sh
-   tokenprobe outcomes --template default-branch --print > definition.json
-   tokenprobe outcomes --definition definition.json
+   tokenprobe classes --template conventional --print > rules.json
+   tokenprobe classes --rules rules.json --sorted
    ```
 
-To hand the sorted spending to another tool, ask for the entries themselves
-instead of the totals. With rules (`--rules <FILE>` or `--rules-template`), the
-command writes one JSON line for each call, with the kind and the share it was
-put under, the state of its run and the commits counted as linked to it, and
-the lines add up to the totals the same command prints:
+6. List which run made which commit, with the evidence of each link:
 
-```sh
-tokenprobe outcomes --template default-branch --rules-template conventional --sorted
-```
+   ```sh
+   tokenprobe links
+   ```
 
-A call or a run whose place depends on something the ledger never saw, such as
-the purpose of a call when no event reached it, or a commit sighting when the
-hook did not run, is written `not_observed`; it is not counted as direct, and it
-is not shown as 0. The lines hold no prompt text and no path of your machine.
-`classes --sorted` does the same for the kinds and shares alone.
+A piece of work is named by you, or by the agent. `tokenprobe work start <ID>`
+in a worktree puts the prompts submitted there from then on in that work;
+`tokenprobe mcp`, which `setup --print` shows how to register, lets the agent
+mark the prompt it is working in; and `tokenprobe work place` puts a prompt, a
+call or a commit in a piece of work afterwards, with its basis. `tokenprobe work
+export` writes the pieces of work and the commits as lines of their own.
 
-The session records carry the tokens of each call, not its cost. The cost
-comes in one of two ways:
+What no rule takes is `unclassified`, and what depends on something the ledger
+never saw, such as the purpose of a call when no event reached it, is
+`not_observed`; neither is folded into a kind. A call in no piece of work says
+why. A label is corrected by adding a new one (`tokenprobe correct`, `label`,
+`work place`), never by removing the first. The lines hold no prompt text and no
+path of your machine.
 
-- The cost Claude Code reports for each call, which it sends in its events:
-  run `tokenprobe listen` while you work, and start Claude Code from a shell
-  with the `export` lines `setup --print` shows. Each call is then seen by two
-  paths that check each other (`tokenprobe reconcile`), which `tokenprobe
-  measure` needs before it reports a yield as a set.
-- A cost computed from a price table you write: `--prices <FILE>` on `report`,
-  `outcomes` and the other commands that give a cost. tokenprobe ships no
-  prices.
+The session records carry the tokens of each call, not its cost. The cost is the
+one Claude Code reports for each call, which it sends in its events: run
+`tokenprobe listen` while you work, and start Claude Code from a shell with the
+`export` lines `setup --print` shows. Each call is then seen by two paths that
+check each other (`tokenprobe reconcile`). tokenprobe computes no cost and ships
+no prices; the reported cost is not a bill.
 
 A file of the ledger that cannot be read back is never skipped quietly: every
 command that reads facts says how many such files it met, `damaged files: N`
-with each one named, beside its figures. `measure` of the whole ledger will not
-give a yield while any file or record could not be read, and `measure
---session` tells those that cannot be of the session beside it. Which tool call
-started a subagent is not kept in 0.1.0.
+with each one named, or in the end line of its output.
 
 The documentation of every command, every file format and the known limits is
 the crate documentation (`cargo doc --open -p tokenprobe`, or

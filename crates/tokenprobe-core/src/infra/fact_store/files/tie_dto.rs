@@ -89,7 +89,8 @@ enum ToolDto<W> {
         /// The worktree of the call's directory.
         worktree: W,
     },
-    /// tokenprobe's tool that states work done or dropped (ADR-112).
+    /// A tool of an earlier build that stated work done or dropped: read, and
+    /// written no more.
     WorkSay,
 }
 

@@ -7,8 +7,6 @@
 //! ```text
 //! a store's placements ──> Placements::new(kept, unread)   one chain per subject
 //!                            current(subject)   Nothing | Placed(Late) | Broken
-//!                            current_without_estimates(subject)
-//!                                               the same, estimates passed over
 //!                            head(subject)      Empty | Last | Broken
 //!                            sent(key)          the placement that carries a key
 //!
@@ -38,10 +36,9 @@
 //!   others and never an error, so that nothing stops for it (ADR-108).
 //! - What holds for a subject now is [`Placements::current`] alone: the last
 //!   placement of its chain when it says a piece of work or none, nothing when
-//!   it has no chain or its last placement is a withdraw. When a placement of
-//!   basis `estimate` decides nothing, the same reading passes over the
-//!   placements of that basis ([`Placements::current_without_estimates`]):
-//!   the last of the others holds, a withdraw among them.
+//!   it has no chain or its last placement is a withdraw. A placement of basis
+//!   `estimate` holds as any other: its basis is written with the place, and
+//!   the reader chooses whether estimates count (REQ-46).
 //! - No basis ranks above another, and the time a placement was received is
 //!   data: it neither orders nor names a placement, and is never compared.
 //! - Which pieces of work a placement may name, which label a piece of work has
@@ -88,11 +85,11 @@ use std::fmt;
 
 use super::call::Calls;
 use super::commit::CommitHash;
+use super::commit::Presence;
 use super::hex::{from_lower_hex, lower_hex};
 use super::ids::{BatchId, MethodId, RequestId, SendKey, SessionId, WriterName};
 use super::instruction::CallInstructions;
 use super::measured::Measured;
-use super::outcome::Presence;
 use super::prompt::{PromptRef, Submissions};
 use super::tie::ToolCallRecords;
 use super::time::Timestamp;
@@ -791,33 +788,10 @@ impl Placements {
     /// What the placements of the subject say of its place now: the one
     /// reading of a subject's chain for a place.
     pub fn current(&self, subject: &PlacementSubject) -> Current<'_> {
-        self.current_of(subject, |_| true)
-    }
-
-    /// What the placements of the subject say of its place when a placement
-    /// of basis `estimate` decides nothing (REQ-11, ADR-111): the last
-    /// placement of its chain whose basis is not `estimate`, read as
-    /// [`Placements::current`] reads the last, so a withdraw among them
-    /// returns the subject to its place without placements; nothing when
-    /// every placement of the chain is an estimate's. A chain that is not one
-    /// is broken here too.
-    pub fn current_without_estimates(&self, subject: &PlacementSubject) -> Current<'_> {
-        self.current_of(subject, |kept| kept.placement.basis() != Basis::Estimate)
-    }
-
-    /// The one reading of a subject's chain for a place: its last placement
-    /// that `acts`, when it says a piece of work or none.
-    fn current_of(
-        &self,
-        subject: &PlacementSubject,
-        acts: impl Fn(&KeptPlacement) -> bool,
-    ) -> Current<'_> {
         match self.chains.get(subject) {
             None => Current::Nothing,
             Some(Chain::Whole(kept)) => kept
-                .iter()
-                .rev()
-                .find(|one| acts(one))
+                .last()
                 .and_then(Late::of)
                 .map_or(Current::Nothing, Current::Placed),
             Some(Chain::Broken { broken, .. }) => Current::Broken(broken),
@@ -1789,8 +1763,7 @@ impl<'a> DeclaredWork<'a> {
     }
 
     /// Whether a placement may put a subject in `work`: a start or a
-    /// declaration made it known. A work statement names only such work
-    /// ([`CheckedStatement::of`](super::work::CheckedStatement::of)).
+    /// declaration made it known.
     pub fn placeable(&self, work: &WorkId) -> bool {
         self.marks.declared(work) || self.declarations.of(work).is_some()
     }

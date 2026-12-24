@@ -1,8 +1,6 @@
 //! The members of the lines of a call as the documents write them, for the
-//! test targets that read those lines: `export.rs` (`export --format json`),
-//! `sorted.rs` (`classes --sorted`) and `outcomes.rs` (`outcomes --sorted`).
-//! `links.rs` uses the check of the members of an object for the parts of
-//! `links`.
+//! test targets that read those lines: `export.rs` (`export --format json`) and
+//! `sorted.rs` (`classes --sorted`).
 //! Each name is written once, in its group: the five runs of members both
 //! lines share (identity, origin, prompt, presence, measures) and the members
 //! one line has of its own. The order of a line is written as an order of
@@ -21,19 +19,12 @@ const IDENTITY: Group = &["request_id", "session", "run"];
 const ORIGIN: Group = &["model", "occurred_at"];
 const PROMPT: Group = &["prompt", "work", "placed"];
 const PRESENCE: Group = &["presence"];
-const MEASURES: Group = &[
-    "tokens",
-    "cache_write_split",
-    "reported_cost",
-    "computed_cost",
-    "marks",
-];
+const MEASURES: Group = &["tokens", "cache_write_split", "reported_cost", "marks"];
 
 // The members a line has of its own.
 const KIND: Group = &["kind"];
 const AGENT_TYPES: Group = &["agent_types"];
 const CLASS: Group = &["class"];
-const OUTCOME: Group = &["outcome", "work_outcome"];
 
 /// The order of the groups of each line.
 const EXPORT: &[Group] = &[KIND, IDENTITY, ORIGIN, PROMPT, PRESENCE, MEASURES];
@@ -45,17 +36,6 @@ const CLASSES: &[Group] = &[
     ORIGIN,
     PRESENCE,
     CLASS,
-    MEASURES,
-];
-const OUTCOMES: &[Group] = &[
-    KIND,
-    IDENTITY,
-    AGENT_TYPES,
-    PROMPT,
-    ORIGIN,
-    PRESENCE,
-    CLASS,
-    OUTCOME,
     MEASURES,
 ];
 const SHARED: &[Group] = &[IDENTITY, ORIGIN, PROMPT, PRESENCE, MEASURES];
@@ -77,19 +57,13 @@ pub fn classes_members() -> Vec<&'static str> {
     flat(CLASSES)
 }
 
-/// The members of a line of `outcomes --sorted`, in the order written.
-pub fn outcomes_members() -> Vec<&'static str> {
-    flat(OUTCOMES)
-}
-
-/// The 13 members both lines of a call write, each with the same bytes.
+/// The members both lines of a call write, each with the same bytes.
 pub fn shared_members() -> Vec<&'static str> {
     flat(SHARED)
 }
 
 /// The members are in the text of the line in this order, as members of the
-/// line's own object. `outcomes.rs` uses it also for the top-level members of a
-/// document of one object, whose text is one line.
+/// line's own object.
 pub fn assert_members_in_order(line: &str, members: &[&str]) {
     let mut from = 0;
     for member in members {

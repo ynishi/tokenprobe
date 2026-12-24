@@ -35,22 +35,13 @@ const NESTED_PROMPT: &str = "e1000000-0000-4000-8000-0000000000b1";
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const CHILD: &str = "a0123456789abcdef";
 const GRANDCHILD: &str = "a1111111111111111";
-const NOTICE: &str = "Neither the reported cost nor a computed cost is a bill.";
+const NOTICE: &str = "The reported cost is not a bill.";
 
 /// The directory of the transcript fixture `name`.
 fn fixture(name: &str) -> PathBuf {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tokenprobe-core/tests/fixtures/claude_code"
-    ))
-    .join(name)
-}
-
-/// The made-up price table `name` of the core's fixtures.
-fn prices_fixture(name: &str) -> PathBuf {
-    Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tokenprobe-core/tests/fixtures/prices"
     ))
     .join(name)
 }
@@ -122,13 +113,6 @@ fn export(ledger: &Path, further: &[&str]) -> Run {
     let mut arguments = vec!["export", "--format", "json"];
     arguments.extend_from_slice(further);
     in_ledger(ledger, false, &arguments)
-}
-
-/// `export --format json --prices <table>` with these further arguments.
-fn export_priced(ledger: &Path, table: &Path, further: &[&str]) -> Run {
-    let mut arguments = vec!["--prices", text_of(table)];
-    arguments.extend_from_slice(further);
-    export(ledger, &arguments)
 }
 
 /// A failed run: exit 2, nothing on standard output, one `tokenprobe: ` line on
@@ -260,18 +244,13 @@ const NESTED_REQUESTS: [&str; 4] = [
 
 /// What the nested case holds of each call, in the order of its request ids:
 /// the second of its time (the 2nd of December 2026 at 04:00:0x UTC), its
-/// tokens (input, output, cache read, cache write), the split of its cache
-/// write, and what the example table makes of it, in whole currency units.
-const NESTED: [(u64, [u64; 4], [u64; 2], &str); 4] = [
-    (1_796_184_001, [1, 2, 3, 4], [2, 2], "0.0000225"),
-    (1_796_184_003, [10, 20, 30, 40], [15, 25], "0.00047"),
-    (1_796_184_004, [100, 200, 300, 400], [150, 250], "0.0047"),
-    (
-        1_796_184_006,
-        [1000, 2000, 3000, 4000],
-        [1500, 2500],
-        "0.047",
-    ),
+/// tokens (input, output, cache read, cache write) and the split of its cache
+/// write.
+const NESTED: [(u64, [u64; 4], [u64; 2]); 4] = [
+    (1_796_184_001, [1, 2, 3, 4], [2, 2]),
+    (1_796_184_003, [10, 20, 30, 40], [15, 25]),
+    (1_796_184_004, [100, 200, 300, 400], [150, 250]),
+    (1_796_184_006, [1000, 2000, 3000, 4000], [1500, 2500]),
 ];
 
 /// The time of a call of the nested case as an export writes it: RFC 3339 in
@@ -299,7 +278,6 @@ fn token_value(tokens: [u64; 4]) -> Value {
         "output": tokens[1],
         "cache_read": tokens[2],
         "cache_write": tokens[3],
-        "total": tokens.iter().sum::<u64>(),
     })
 }
 
@@ -313,32 +291,12 @@ fn absent(reason: &str) -> Value {
     json!({"value": null, "absent_reason": reason})
 }
 
-/// The reference of the table at `path`, as the core reads it and an export
-/// writes it.
-fn table_of(path: &Path) -> Value {
-    let table = tokenprobe::infra::prices::read(path).expect("a table");
-    let reference = table.reference();
-    let sha256: String = reference
-        .digest()
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(sha256.len(), 64);
-    json!({
-        "version": reference.version().as_str(),
-        "date": tokenprobe::infra::rfc3339::date_text(reference.date()),
-        "currency": "usd",
-        "sha256": sha256,
-    })
-}
-
-/// The calls of the nested case as an export without a table writes them, over
-/// the records alone.
+/// The calls of the nested case as an export writes them, over the records
+/// alone.
 fn assert_nested_calls_from_records(calls: &[Value]) {
     assert_eq!(calls.len(), 4);
     for (index, call) in calls.iter().enumerate() {
-        let (second, tokens, split, _) = NESTED[index];
+        let (second, tokens, split) = NESTED[index];
         assert_eq!(call["request_id"], NESTED_REQUESTS[index]);
         assert_eq!(call["session"], NESTED_SESSION);
         assert_eq!(call["run"], nested_run(index));
@@ -404,7 +362,7 @@ fn an_export_is_a_header_a_line_for_each_call_and_an_end_that_counts_them() {
 }
 
 #[test]
-fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_no_cost_was_computed() {
+fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_the_cost_is_not_a_bill() {
     let ledger = imported("header", "nested");
 
     let export = whole(&export(&ledger, &[]));
@@ -419,13 +377,10 @@ fn the_header_says_the_version_the_form_the_tokens_the_times_and_that_no_cost_wa
             "conventions": {
                 "input": "excludes cache reads and cache writes",
                 "time": "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one",
-                "work": "the part of report --by work the call is summed in, by the name of that part: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie`, the part of the group the call is summed in (`record` or `estimate`, never added into one figure), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate is summed in `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read); the lines of each part, and of each tie of a group, add up to that part of report --by work",
+                "work": "where the call stands on the axis of work, one of three: `groups`, with `work`, the id of the piece of work the call's place names (the last work placement of the call, else the last work placement of the prompt the call's route reached, else that prompt's place by its stamp and by the marks of tokenprobe's tools that reach it), `tie` (`record` or `estimate`), `by`, what put it there (`stamp`, `tool_mark` or `placement`), and for a placement its `basis` (estimate, stated or test; only estimate gives the tie `estimate`); `outside`, with the `reason` that prompt is in none (stamped_none, sources_disagree, marks_disagree, stamp_undecided, stamp_missing, submission_not_seen), or the `reason` the route of a call of a subagent's run reached no prompt (run_start_not_seen, run_start_not_carried, run_start_disputed, run_start_loops, tool_call_not_seen, tie_disputed, tool_use_disputed, tool_call_run_disagrees, tool_call_prompt_not_carried, tool_call_prompt_unreadable, tool_call_prompts_disagree, instruction_not_seen, instruction_disputed, instruction_prompt_not_carried, instruction_not_confirmed, instruction_from_run, instruction_not_reached, instruction_opening_not_unique), or the `reason` placed_none, with the `basis` of the work placement that put the call in no work, or placement_broken, with the `subject` (call or prompt) whose work placements are not one chain; or `no_prompt`, for a call placed as a call of the main run (one of the main run, or a response of it copied into a subagent's file), with the `reason` that says which of the event and the transcript carried no prompt id (event_carried_none, transcript_carried_none, event_carried_none_transcript_not_read)",
                 "placed": "the route the call was placed through: a call of the main run, and a response of it copied into a subagent's file, by its own prompt id, a call of a subagent's run by the instruction it answers; `steps`, the runs the route went up, each a `start` (the run answered its opening instruction: `started_by`, the tool call that started it, made in the run `started_in`) or a `copied` (a response of the run `starter` copied into the run's file); `end`, where the route ended: `own_prompt`, `no_prompt`, `tool_call` (a tool call of the main run, `reached_through`, whose records named the prompt: `prompt_from` hook, transcript or both), `instruction` (a later instruction of the main run, sent by its tool calls `instructed_by`) or `stopped` (`stopped_at`, the run or tool call it stopped at, the sending run for instruction_from_run; the reason is `work.reason`, or `late.base.reason` when a work placement holds); `prompt`, the prompt the route reached, which the line's `prompt`, the id the call carried, can differ from; `marks`, the marks of tokenprobe's tools that reach the prompt the route reached, each with the id of the tool `call` that made it, what it `says` and the `work` it names (null for a stop), empty when the route reached no prompt; `late`, the work placements that hold over the place, null when none does: the `subject` (call or prompt) of the one that holds, its `method`, `writer`, `batch`, `key` and `placed_at`, the time it was received, or, when they are not one chain, the `subject` and how (`broken`: branch, unreached or unread), each with `base`, the place without work placements, written as `work` is; a member that does not apply is null"
             },
-            "cost": {
-                "computed": {"state": "not_computed", "reason": "no price table"},
-                "notice": NOTICE
-            }
+            "cost": {"notice": NOTICE}
         })
     );
 }
@@ -491,16 +446,10 @@ fn the_same_ledger_gives_the_same_lines_in_the_order_of_the_request_ids() {
 // ---- the values of a call, and the ones that are absent ----------------------
 
 #[test]
-fn without_a_table_each_call_has_its_values_and_no_cost_is_computed() {
+fn each_call_has_the_values_of_its_records() {
     let ledger = imported("plain", "nested");
 
-    let export = whole(&export(&ledger, &[]));
-    assert_nested_calls_from_records(&export.calls);
-    for call in &export.calls {
-        // Not computed is not unpriced, and it is not a cost of 0: there is no
-        // table and no value.
-        assert_eq!(call["computed_cost"], json!({"state": "not_computed"}));
-    }
+    assert_nested_calls_from_records(&whole(&export(&ledger, &[])).calls);
 }
 
 #[test]
@@ -542,8 +491,7 @@ fn a_value_that_is_absent_is_null_with_its_reason_and_never_0() {
 fn tokens_that_several_records_disagree_about_are_absent_with_that_reason() {
     let ledger = ledger_of_ambiguous_tokens("ambiguous");
 
-    let table = prices_fixture("example-2026-12.json");
-    let export = whole(&export_priced(&ledger, &table, &[]));
+    let export = whole(&export(&ledger, &[]));
     assert_eq!(export.calls.len(), 1);
     let call = &export.calls[0];
     assert_eq!(call["presence"], "transcript_only");
@@ -553,196 +501,8 @@ fn tokens_that_several_records_disagree_about_are_absent_with_that_reason() {
         call["marks"],
         json!([{"kind": "several_transcript_observations", "count": 2}])
     );
-    // The time is the records', and it is there; the call is unpriced because
-    // its tokens are absent, and the cause is the same.
+    // The time is the records', and it is there.
     assert_eq!(call["occurred_at"]["absent_reason"], Value::Null);
-    assert_eq!(
-        call["computed_cost"],
-        json!({
-            "state": "unpriced",
-            "table": table_of(&table),
-            "reason": "tokens_absent",
-            "cause": "ambiguous_transcript"
-        })
-    );
-}
-
-// ---- the cost of a call -------------------------------------------------------
-
-#[test]
-fn with_a_table_each_call_is_priced_with_its_table_and_the_header_says_a_cost_was_computed() {
-    let ledger = imported("priced", "nested");
-    let table = prices_fixture("example-2026-12.json");
-
-    let run = export_priced(&ledger, &table, &[]);
-    let export = whole(&run);
-    assert_eq!(
-        export.header["cost"],
-        json!({"computed": {"state": "computed"}, "notice": NOTICE})
-    );
-    assert_nested_calls_from_records_with_cost(&export.calls, &table);
-    // Each call has the whole of the table's reference, not only its version.
-    let reference = table_of(&table);
-    assert_eq!(reference["version"], "example-2026-12");
-    assert_eq!(reference["date"], "2026-12-01");
-    assert_eq!(
-        run.stdout.matches(&reference["sha256"].to_string()).count(),
-        4
-    );
-    // The members of a priced cost are written in this order.
-    let line = &export.lines[1];
-    let expected = format!(
-        r#""computed_cost":{{"state":"priced","table":{{"version":"example-2026-12","date":"2026-12-01","currency":"usd","sha256":{}}},"value":{{"currency":"usd","amount":"0.0000225"}}}}"#,
-        reference["sha256"]
-    );
-    assert!(line.contains(&expected), "{line}");
-}
-
-fn assert_nested_calls_from_records_with_cost(calls: &[Value], table: &Path) {
-    assert_eq!(calls.len(), 4);
-    for (index, call) in calls.iter().enumerate() {
-        assert_eq!(
-            call["computed_cost"],
-            json!({
-                "state": "priced",
-                "table": table_of(table),
-                "value": {"currency": "usd", "amount": NESTED[index].3}
-            }),
-            "{}",
-            call["request_id"]
-        );
-        assert_eq!(call["tokens"], there(token_value(NESTED[index].1)));
-    }
-}
-
-#[test]
-fn a_call_with_no_entry_for_its_model_is_unpriced_with_that_reason_and_has_no_value() {
-    let ledger = imported("other_models", "nested");
-    let table = prices_fixture("example-other-models.json");
-
-    let export = whole(&export_priced(&ledger, &table, &[]));
-    assert_eq!(export.calls.len(), 4);
-    for call in &export.calls {
-        assert_eq!(
-            call["computed_cost"],
-            json!({
-                "state": "unpriced",
-                "table": table_of(&table),
-                "reason": "model_not_in_table"
-            })
-        );
-        let cost = call["computed_cost"].as_object().expect("an object");
-        assert!(!cost.contains_key("value"), "unpriced is not a cost of 0");
-        assert!(!cost.contains_key("cause"));
-    }
-}
-
-#[test]
-fn a_call_no_period_of_the_table_holds_is_unpriced_with_that_reason() {
-    let ledger = imported("ended", "nested");
-    let table = prices_fixture("example-ended.json");
-
-    let export = whole(&export_priced(&ledger, &table, &[]));
-    for call in &export.calls {
-        assert_eq!(call["computed_cost"]["state"], "unpriced");
-        assert_eq!(call["computed_cost"]["reason"], "not_in_effect");
-        assert_eq!(call["computed_cost"]["table"], table_of(&table));
-    }
-    // Another table is another reference.
-    assert_ne!(
-        table_of(&table),
-        table_of(&prices_fixture("example-2026-12.json"))
-    );
-}
-
-#[test]
-fn a_call_that_lacks_what_pricing_needs_is_unpriced_with_the_reason_and_what_is_absent() {
-    // `split`: a call priced, a call with cache writes and no split to price them
-    // by, and a call with no time.
-    let ledger = imported("unpriced", "split");
-    let table = prices_fixture("example-2026-12.json");
-
-    let export = whole(&export_priced(&ledger, &table, &[]));
-    assert_eq!(export.calls.len(), 3);
-    assert_eq!(
-        export.calls[0]["computed_cost"],
-        json!({
-            "state": "priced",
-            "table": table_of(&table),
-            "value": {"currency": "usd", "amount": "0.000353"}
-        })
-    );
-    assert_eq!(
-        export.calls[1]["computed_cost"],
-        json!({
-            "state": "unpriced",
-            "table": table_of(&table),
-            "reason": "split_absent",
-            "cause": "not_carried"
-        })
-    );
-    assert_eq!(
-        export.calls[2]["computed_cost"],
-        json!({
-            "state": "unpriced",
-            "table": table_of(&table),
-            "reason": "time_absent",
-            "cause": "not_carried"
-        })
-    );
-}
-
-#[test]
-fn a_table_that_cannot_be_used_is_refused_before_any_line_is_written() {
-    let ledger = imported("bad_table", "nested");
-    let missing = fresh_dir("bad_table_file").join("no-such-table.json");
-
-    let run = export_priced(&ledger, &missing, &[]);
-    let line = failure(&run);
-    assert!(line.contains("no-such-table.json"), "{line}");
-
-    let original =
-        fs::read_to_string(prices_fixture("example-2026-12.json")).expect("the table is readable");
-    let wrong = fresh_dir("bad_table_v2").join("prices.json");
-    fs::write(&wrong, original.replacen(r#""v": 1"#, r#""v": 2"#, 1)).expect("written");
-    let run = export_priced(&ledger, &wrong, &[]);
-    assert!(failure(&run).contains("prices.json"));
-}
-
-#[test]
-fn an_export_that_fails_after_it_began_keeps_its_lines_and_has_no_end() {
-    // The first call is priced at the first period of the table, and the second
-    // at a period whose prices are as large as a price may be, so that its cost
-    // does not fit and the export stops there.
-    let ledger = imported("overflow", "nested");
-    let big = "9".repeat(38);
-    let table = format!(
-        r#"{{"v":1,"version":"example-overflow","date":"2026-12-01","currency":"usd",
-"unit":"per_million_tokens","prices":[
-{{"model":"model-a","from":"2026-01-01T00:00:00Z","until":"2026-12-02T04:00:03Z",
-"input":"1","output":"2","cache_read":"0.5","cache_write_5m":"3","cache_write_1h":"5"}},
-{{"model":"model-a","from":"2026-12-02T04:00:03Z",
-"input":"{big}","output":"{big}","cache_read":"{big}","cache_write_5m":"{big}","cache_write_1h":"{big}"}}]}}"#
-    );
-    let path = fresh_dir("overflow_table").join("prices.json");
-    fs::write(&path, table).expect("the table is written");
-
-    let run = export_priced(&ledger, &path, &[]);
-    assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
-    let lines: Vec<&str> = run.stdout.lines().collect();
-    // The header and the call before the one that failed, whole lines, and no end.
-    assert_eq!(lines.len(), 2, "{:?}", run.stdout);
-    assert!(run.stdout.ends_with('\n'));
-    let header: Value = serde_json::from_str(lines[0]).expect("a line of JSON");
-    let call: Value = serde_json::from_str(lines[1]).expect("a line of JSON");
-    assert_eq!(header["kind"], "header");
-    assert_eq!(call["kind"], "call");
-    assert_eq!(call["request_id"], NESTED_REQUESTS[0]);
-    assert_eq!(call["computed_cost"]["state"], "priced");
-    assert!(!run.stdout.contains(r#""kind":"end""#));
-    let line = run.stderr.trim_end_matches('\n');
-    assert!(!line.contains('\n'), "{line:?}");
-    assert!(line.starts_with("tokenprobe: "), "{line:?}");
 }
 
 // ---- what the calls carry about themselves -----------------------------------
@@ -796,24 +556,6 @@ fn a_call_the_two_paths_give_different_tokens_for_carries_its_finding_with_both_
         if index > 0 {
             assert_eq!(call["marks"], json!([]));
         }
-    }
-}
-
-#[test]
-fn a_call_with_a_finding_is_priced_from_the_values_the_call_uses() {
-    let ledger = ledger_with_differing_tokens("differing_priced");
-    let table = prices_fixture("example-2026-12.json");
-
-    let export = whole(&export_priced(&ledger, &table, &[]));
-    // 5 input, 2 output, 3 cache read and 2 + 2 cache write, in the first period
-    // of the table: 5 + 4 + 1.5 + 6 + 10 millionths.
-    assert_eq!(
-        export.calls[0]["computed_cost"]["value"],
-        json!({"currency": "usd", "amount": "0.0000265"})
-    );
-    assert_eq!(export.calls[0]["marks"][0]["kind"], "tokens_differ");
-    for (index, call) in export.calls.iter().enumerate().skip(1) {
-        assert_eq!(call["computed_cost"]["value"]["amount"], NESTED[index].3);
     }
 }
 
@@ -919,15 +661,6 @@ fn an_empty_ledger_is_a_header_and_an_end_of_no_calls() {
             r#""place_damaged_files":{"count":0,"files":[]}}"#
         )
     );
-
-    // With a table, the header says a cost is computed, though there is no call.
-    let table = prices_fixture("example-2026-12.json");
-    let priced = whole(&export_priced(&ledger, &table, &[]));
-    assert_eq!(priced.lines.len(), 2);
-    assert_eq!(
-        priced.header["cost"]["computed"],
-        json!({"state": "computed"})
-    );
 }
 
 #[test]
@@ -947,8 +680,7 @@ fn nothing_the_work_said_is_in_an_export() {
     assert_eq!(receive_new(&ledger, &nested_events()), 4);
     import(&ledger, "nested");
 
-    let table = prices_fixture("example-2026-12.json");
-    let run = export_priced(&ledger, &table, &[]);
+    let run = export(&ledger, &[]);
     let export = whole(&run);
     assert_eq!(export.calls.len(), 4);
     for marker in ["marker-email", "placeholder", "user.email", "content"] {
@@ -1097,13 +829,6 @@ fn export_otel(ledger: &Path, further: &[&str]) -> Run {
     let mut arguments = vec!["export", "--format", "otel-genai"];
     arguments.extend_from_slice(further);
     in_ledger(ledger, false, &arguments)
-}
-
-/// `export --format otel-genai --prices <table>` with these further arguments.
-fn export_otel_priced(ledger: &Path, table: &Path, further: &[&str]) -> Run {
-    let mut arguments = vec!["--prices", text_of(table)];
-    arguments.extend_from_slice(further);
-    export_otel(ledger, &arguments)
 }
 
 /// The lines of an export of spans, each of them JSON on its own and a trace.
@@ -1383,29 +1108,22 @@ fn every_attribute_is_a_name_of_the_conventions_or_in_the_namespace() {
     let ledger = imported("otel_names", "nested");
     import(&ledger, "two_sessions");
     import(&ledger, "split");
-    let table = prices_fixture("example-2026-12.json");
 
-    for run in [
-        export_otel(&ledger, &[]),
-        export_otel_priced(&ledger, &table, &[]),
-    ] {
-        let lines = otel_lines(&run);
-        // The four calls of `nested`, the five of `two_sessions` and the two of
-        // `split` that have a time (the third of `split` has none).
-        assert_eq!(lines.len(), 11);
-        for line in &lines {
-            for key in genai_keys(genai_span(line)) {
-                assert!(
-                    genai::GEN_AI_ATTRIBUTES.contains(&key) || key.starts_with(genai::NAMESPACE),
-                    "{key}"
-                );
-            }
-            // The scope is the project's own: its attributes are exactly the
-            // listed ones.
-            let scope_keys: BTreeSet<&str> = genai_keys(genai_scope(line)).into_iter().collect();
-            let listed: BTreeSet<&str> = genai::SCOPE_ATTRIBUTES.iter().copied().collect();
-            assert_eq!(scope_keys, listed);
+    let lines = otel_lines(&export_otel(&ledger, &[]));
+    // The calls of the three cases that have a time (one of `split` has none).
+    assert_eq!(lines.len(), 11);
+    for line in &lines {
+        for key in genai_keys(genai_span(line)) {
+            assert!(
+                genai::GEN_AI_ATTRIBUTES.contains(&key) || key.starts_with(genai::NAMESPACE),
+                "{key}"
+            );
         }
+        // The scope is the project's own: its attributes are exactly the
+        // listed ones.
+        let scope_keys: BTreeSet<&str> = genai_keys(genai_scope(line)).into_iter().collect();
+        let listed: BTreeSet<&str> = genai::SCOPE_ATTRIBUTES.iter().copied().collect();
+        assert_eq!(scope_keys, listed);
     }
 }
 
@@ -1655,107 +1373,28 @@ fn the_main_run_and_the_agents_are_written_with_their_parents() {
 }
 
 #[test]
-fn with_a_table_each_span_has_its_computed_cost_exactly_and_its_table() {
-    let ledger = imported("otel_priced", "nested");
-    let table = prices_fixture("example-2026-12.json");
-    let reference = table_of(&table);
-
-    let run = export_otel_priced(&ledger, &table, &[]);
-    let lines = otel_lines(&run);
+fn the_reported_cost_of_a_span_is_the_one_of_the_event_and_is_absent_with_its_reason_without_one() {
+    let ledger = fresh_dir("otel_cost");
+    assert_eq!(receive_new(&ledger, &nested_events()), 4);
+    let lines = otel_lines(&export_otel(&ledger, &[]));
     assert_eq!(lines.len(), 4);
-    assert_eq!(run.stderr, "");
     for (index, line) in lines.iter().enumerate() {
         let span = genai_span(line);
         assert_eq!(
-            genai_attribute(span, genai::COST_COMPUTED_STATE),
-            Some(&string_value("priced"))
+            genai_attribute(span, genai::COST_REPORTED_AMOUNT),
+            Some(&string_value(["0.001", "0.002", "0.003", "0.004"][index]))
         );
-        assert_eq!(
-            genai_attribute(span, genai::COST_COMPUTED_AMOUNT),
-            Some(&string_value(NESTED[index].3))
-        );
-        assert_eq!(
-            genai_attribute(span, genai::PRICE_TABLE_CURRENCY),
-            Some(&string_value("usd"))
-        );
-        assert_eq!(
-            genai_attribute(span, genai::PRICE_TABLE_VERSION),
-            Some(&string_value(
-                reference["version"].as_str().expect("a text")
-            ))
-        );
-        assert_eq!(
-            genai_attribute(span, genai::PRICE_TABLE_DATE),
-            Some(&string_value("2026-12-01"))
-        );
-        assert_eq!(
-            genai_attribute(span, genai::PRICE_TABLE_SHA256),
-            Some(&string_value(reference["sha256"].as_str().expect("a text")))
-        );
-        // The records carry no reported cost: it is absent and says so, and it
-        // is not 0.
+        assert_eq!(genai_attribute(span, genai::COST_REPORTED_ABSENT), None);
+    }
+
+    let ledger = imported("otel_no_cost", "nested");
+    for line in &otel_lines(&export_otel(&ledger, &[])) {
+        let span = genai_span(line);
         assert_eq!(genai_attribute(span, genai::COST_REPORTED_AMOUNT), None);
         assert_eq!(
             genai_attribute(span, genai::COST_REPORTED_ABSENT),
             Some(&string_value("not_carried"))
         );
-    }
-}
-
-#[test]
-fn a_call_that_cannot_be_priced_is_a_span_with_its_reason_and_no_amount() {
-    // `split`: a call priced, a call with cache writes and no split to price them
-    // by, and a call with no time, which is not a span.
-    let ledger = imported("otel_unpriced", "split");
-    let table = prices_fixture("example-2026-12.json");
-
-    let run = export_otel_priced(&ledger, &table, &[]);
-    let lines = otel_lines(&run);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(
-        genai_attribute(genai_span(&lines[0]), genai::COST_COMPUTED_AMOUNT),
-        Some(&string_value("0.000353"))
-    );
-    let unpriced = genai_span(&lines[1]);
-    assert_eq!(
-        genai_attribute(unpriced, genai::COST_COMPUTED_STATE),
-        Some(&string_value("unpriced"))
-    );
-    assert_eq!(
-        genai_attribute(unpriced, genai::COST_COMPUTED_UNPRICED),
-        Some(&string_value("split_absent"))
-    );
-    assert_eq!(
-        genai_attribute(unpriced, genai::COST_COMPUTED_UNPRICED_CAUSE),
-        Some(&string_value("not_carried"))
-    );
-    assert_eq!(genai_attribute(unpriced, genai::COST_COMPUTED_AMOUNT), None);
-    assert_eq!(
-        run.stderr,
-        "tokenprobe: notice: 1 call has no time and was not exported as a span; export --format json carries it\n"
-    );
-}
-
-#[test]
-fn without_a_table_no_cost_is_computed_and_no_table_is_named() {
-    let ledger = imported("otel_not_computed", "nested");
-
-    let lines = otel_lines(&export_otel(&ledger, &[]));
-    assert_eq!(lines.len(), 4);
-    for line in &lines {
-        let span = genai_span(line);
-        assert_eq!(
-            genai_attribute(span, genai::COST_COMPUTED_STATE),
-            Some(&string_value("not_computed"))
-        );
-        for key in [
-            genai::COST_COMPUTED_AMOUNT,
-            genai::PRICE_TABLE_VERSION,
-            genai::PRICE_TABLE_DATE,
-            genai::PRICE_TABLE_SHA256,
-        ] {
-            assert_eq!(genai_attribute(span, key), None, "{key}");
-        }
     }
 }
 
@@ -1802,40 +1441,6 @@ fn an_empty_ledger_and_a_session_with_no_call_are_no_lines() {
 }
 
 #[test]
-fn a_cost_that_does_not_fit_is_exit_2_with_nothing_written() {
-    // The second call is priced at a period whose prices are as large as a price
-    // may be, so that its cost does not fit; the plan is made whole before a
-    // line is written, so no line is.
-    let ledger = imported("otel_overflow", "nested");
-    let big = "9".repeat(38);
-    let table = format!(
-        r#"{{"v":1,"version":"example-overflow","date":"2026-12-01","currency":"usd",
-"unit":"per_million_tokens","prices":[
-{{"model":"model-a","from":"2026-01-01T00:00:00Z","until":"2026-12-02T04:00:03Z",
-"input":"1","output":"2","cache_read":"0.5","cache_write_5m":"3","cache_write_1h":"5"}},
-{{"model":"model-a","from":"2026-12-02T04:00:03Z",
-"input":"{big}","output":"{big}","cache_read":"{big}","cache_write_5m":"{big}","cache_write_1h":"{big}"}}]}}"#
-    );
-    let path = fresh_dir("otel_overflow_table").join("prices.json");
-    fs::write(&path, table).expect("the table is written");
-
-    let run = export_otel_priced(&ledger, &path, &[]);
-    let line = failure(&run);
-    assert!(
-        line.starts_with("tokenprobe: the calls cannot be exported as OpenTelemetry GenAI spans"),
-        "{line}"
-    );
-    // The second call of `nested` is the one that does not fit.
-    assert!(
-        line.contains(&format!(
-            "the cost of the call {} cannot be computed",
-            NESTED_REQUESTS[1]
-        )),
-        "{line}"
-    );
-}
-
-#[test]
 fn a_call_before_1970_stops_the_export_and_is_named_by_its_request_id() {
     let ledger = ledger_of_recorded_calls(
         "otel_before_epoch",
@@ -1856,15 +1461,6 @@ fn a_call_before_1970_stops_the_export_and_is_named_by_its_request_id() {
 }
 
 #[test]
-fn a_table_that_cannot_be_used_is_refused_before_the_ledger_is_read() {
-    let ledger = imported("otel_bad_table", "nested");
-    let missing = fresh_dir("otel_bad_table_file").join("no-such-table.json");
-
-    let run = export_otel_priced(&ledger, &missing, &[]);
-    assert!(failure(&run).contains("no-such-table.json"));
-}
-
-#[test]
 fn an_export_of_spans_needs_a_ledger_that_exists_and_creates_none() {
     let parent = fresh_dir("otel_no_ledger");
     let ledger = parent.join("absent");
@@ -1879,9 +1475,8 @@ fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
     let ledger = fresh_dir("otel_no_text");
     assert_eq!(receive_new(&ledger, &nested_events()), 4);
     import(&ledger, "nested");
-    let table = prices_fixture("example-2026-12.json");
 
-    let run = export_otel_priced(&ledger, &table, &[]);
+    let run = export_otel(&ledger, &[]);
     assert_eq!(otel_lines(&run).len(), 4);
     for marker in ["marker-email", "placeholder", "user.email", "content"] {
         assert!(
@@ -1890,9 +1485,8 @@ fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
             run.stdout
         );
     }
-    // Neither the path of the ledger nor the path of the table is written.
+    // The path of the ledger is not written.
     assert!(!run.stdout.contains(text_of(&ledger)), "{}", run.stdout);
-    assert!(!run.stdout.contains(text_of(&table)), "{}", run.stdout);
 }
 
 // ---- a large ledger ---------------------------------------------------------------
@@ -1902,8 +1496,8 @@ fn nothing_the_work_said_and_no_path_is_in_an_export_of_spans() {
 /// synced to the disk.
 const MANY: usize = 1_000;
 
-/// A ledger of one session of `MANY` calls of the model the example table
-/// prices, made once for the tests that need it.
+/// A ledger of one session of `MANY` calls, made once for the tests that need
+/// it.
 fn large_ledger() -> &'static Path {
     static LEDGER: OnceLock<PathBuf> = OnceLock::new();
     LEDGER
@@ -1962,17 +1556,13 @@ fn large_ledger() -> &'static Path {
 
 #[test]
 fn a_large_ledger_is_exported_a_line_for_each_call_in_order() {
-    let table = prices_fixture("example-2026-12.json");
-    let run = export_priced(large_ledger(), &table, &[]);
+    let run = export(large_ledger(), &[]);
     let export = whole(&run);
     assert_eq!(export.lines.len(), MANY + 2);
     assert_eq!(export.end, end_of(MANY));
     for (number, call) in export.calls.iter().enumerate() {
         assert_eq!(call["request_id"], format!("req_{number:08}"));
-        // 1 input, 2 output and 3 cache read in the second period of the table:
-        // 2 + 8 + 3 millionths.
-        assert_eq!(call["computed_cost"]["state"], "priced");
-        assert_eq!(call["computed_cost"]["value"]["amount"], "0.000013");
+        assert_eq!(call["tokens"], there(token_value([1, 2, 3, 0])));
     }
 }
 

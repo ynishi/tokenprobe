@@ -17,11 +17,10 @@ use tokenprobe_core::domain::call::{
     CallField, Calls, Finding, FindingKind, ObservedBy, SameResponse, Standing, Verdict,
 };
 use tokenprobe_core::domain::ids::SessionId;
+use tokenprobe_core::domain::measured::Measured;
 use tokenprobe_core::domain::nonempty::NonEmpty;
-use tokenprobe_core::domain::price::Pricing;
 use tokenprobe_core::domain::reconcile::Reconciliation;
 use tokenprobe_core::domain::tokens::TokenCounts;
-use tokenprobe_core::domain::totals::Totals;
 use tokenprobe_core::infra::ledger::{Ledger, open};
 
 const ORIGINAL: &str = "f5000000-0000-4000-8000-000000000001";
@@ -235,8 +234,8 @@ fn a_fork_is_one_agreeing_call_whether_its_record_is_imported_before_or_after_th
 }
 
 #[test]
-fn the_totals_count_a_copied_response_once() {
-    let dir = fresh_dir("totals");
+fn a_copied_response_is_one_call_with_its_own_tokens() {
+    let dir = fresh_dir("copied_once");
     let records = records_in(&dir);
     let alone = ledger_of(&dir.join("alone"), &[&records.original], true);
     let forked = ledger_of(
@@ -245,21 +244,15 @@ fn the_totals_count_a_copied_response_once() {
         true,
     );
 
-    let totals_of = |ledger: &Ledger| {
+    for ledger in [&alone, &forked] {
         let calls = calls_in(ledger, &Scope::All);
-        Totals::of(&calls, &Pricing::NoTable).expect("totals")
-    };
-    let (alone, forked) = (totals_of(&alone), totals_of(&forked));
-    assert_eq!(forked.all().totals().calls(), 1);
-    assert_eq!(
-        forked.all().totals().tokens().value(),
-        alone.all().totals().tokens().value()
-    );
-    assert_eq!(
-        forked.all().totals().tokens().value(),
-        &TokenCounts::new(10, 20, 30, 40)
-    );
-    assert_eq!(forked.runs().len(), alone.runs().len());
+        assert_eq!(calls.len(), 1);
+        let call = calls.iter().next().expect("one call");
+        assert_eq!(
+            call.tokens(),
+            &Measured::Present(TokenCounts::new(10, 20, 30, 40))
+        );
+    }
 }
 
 #[test]

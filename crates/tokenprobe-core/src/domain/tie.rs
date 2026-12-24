@@ -82,7 +82,8 @@ pub enum TiedCall<W = CallWorktree> {
         /// The worktree the record names.
         worktree: W,
     },
-    /// tokenprobe's tool that states work done or dropped (ADR-112).
+    /// A tool earlier versions had, which stated work done or dropped: no
+    /// record of it is made any more, and the ones a ledger holds are read.
     WorkSay,
 }
 

@@ -30,7 +30,7 @@
 //!   delivery of events, record what it could not read, and ingest the facts it
 //!   did. [`import`] and [`receive`] take a batch in through one function.
 //! - [`calls`]: read the ledger and build [`crate::domain::call::Calls`], the
-//!   one way in for every figure, with the kind of each call's event as a
+//!   one way in for every reader, with the kind of each call's event as a
 //!   [`ports::KindReader`] reads it and the list the kinds were read with.
 //! - [`hook`]: take in a hook before a tool call (keep the mark of each journal
 //!   of HEAD) and a hook after it (keep the commit sighting, when it is worth
@@ -38,21 +38,11 @@
 //!   as the links take them.
 //! - [`links`]: read every call, every sighting and every correction of the
 //!   ledger and hand them to [`crate::domain::link_account::LinkAccount::of`],
-//!   which works out the links, where each commit's replacements lead and the
-//!   calls split by whether their run has a link.
+//!   which works out the links and where each commit's replacements lead.
 //! - [`correction`]: record that a run made a commit, or did not, as a
 //!   correction that follows the last correction of the commit, and read the
 //!   corrections back as one chain for each commit
 //!   ([`ports::CorrectionStore`]).
-//! - [`outcomes`]: read what [`links`] reads and hand it, with an outcome
-//!   definition, to [`crate::domain::outcome::OutcomeAccount::of`], routing
-//!   each row's question to the repository or the pull request evidence
-//!   ([`ports::outcome`]); a row whose reader is not given is off.
-//! - [`measure`]: read the calls once, judge them as [`outcomes`] does, count
-//!   the unreadable records by session ([`ports::UnreadableLog`]), and hand the
-//!   account and what counts against the range to
-//!   [`crate::domain::measure::MeasureReport::of`], which reconciles the calls
-//!   of the account's own range.
 //! - [`label`]: give a session a word for its kind of work, as a label that
 //!   follows the last label of the session, and read the labels back as one
 //!   chain for each session ([`ports::LabelStore`]).
@@ -62,15 +52,13 @@
 //!   range, the agents' names their facts carry ([`ports::TraitReader`]) and the
 //!   labels, with a set of rules, to
 //!   [`crate::domain::classify::ClassAccount::of`].
-//! - [`classed_outcomes`]: the outcomes of a range and the classes of the same
-//!   calls, from one read of the ledger, with the counts by kind and state they
-//!   give together.
+//! - [`work`]: keep the marks, the declarations and the placements of pieces of
+//!   work, stamp a prompt, and read what the place of a call rests on.
 //!
 //! The outside world's formats and errors are translated in [`crate::infra`],
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
-pub mod classed_outcomes;
 pub mod classes;
 pub mod correction;
 pub mod hook;
@@ -80,8 +68,6 @@ mod intake;
 pub mod kept;
 pub mod label;
 pub mod links;
-pub mod measure;
-pub mod outcomes;
 pub mod ports;
 pub mod receive;
 pub mod work;

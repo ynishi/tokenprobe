@@ -1097,7 +1097,6 @@ fn tool_uses_of(
                 tool,
                 worktree: NoWorktree,
             },
-            Tied::WorkSay => TiedCall::WorkSay,
         };
         uses.push((id, tool));
     }
@@ -2552,8 +2551,6 @@ mod tests {
                 json!([
                     { "type": "tool_use", "id": "t1", "name": "mcp__tokenprobe__work_start",
                       "input": { "id": SECRET } },
-                    { "type": "tool_use", "id": "t2", "name": "mcp__tokenprobe__work_say",
-                      "input": { "id": SECRET, "says": "done" } },
                     { "type": "tool_use", "id": "t3", "name": "mcp__tokenprobe__work_status",
                       "input": {} }
                 ]),
@@ -2567,17 +2564,14 @@ mod tests {
         let key = |id: &str| CallKey::new(SessionId::try_from("s").expect("valid"), call_id(id));
         assert_eq!(
             found.tool_uses,
-            vec![
-                TranscriptToolUse::new(
-                    key("t1"),
-                    TiedCall::WorkMark {
-                        tool: MarkTool::Start,
-                        worktree: NoWorktree,
-                    },
-                    main.clone(),
-                ),
-                TranscriptToolUse::new(key("t2"), TiedCall::WorkSay, main),
-            ]
+            vec![TranscriptToolUse::new(
+                key("t1"),
+                TiedCall::WorkMark {
+                    tool: MarkTool::Start,
+                    worktree: NoWorktree,
+                },
+                main,
+            ),]
         );
         let kept = format!("{:?}", found.tool_uses);
         assert!(!kept.contains(SECRET), "{kept}");

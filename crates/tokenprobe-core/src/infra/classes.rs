@@ -2,10 +2,9 @@
 //! domain's [`ClassRules`], and the template tokenprobe ships (REQ-22, REQ-23,
 //! REQ-25; ADR-27).
 //!
-//! Rules are the user's, as a price table and an outcome definition are. [`read`]
-//! reads the file given to `--rules` in their way: one object, every member
-//! checked, read whole or not at all, and the SHA-256 of its bytes carried with
-//! everything classified under it.
+//! Rules are the user's. [`read`] reads the file given to `--rules`: one object,
+//! every member checked, read whole or not at all, and the SHA-256 of its bytes
+//! carried with everything classified under it.
 //!
 //! ```text
 //! file bytes ──┬─ SHA-256 ─────────────────────────────────────────┐
@@ -50,7 +49,7 @@
 //! | `id` | the name of the rules across their writings; the rules of an id: not empty, at most 256 bytes, no control character |
 //! | `version` | the name of this writing, with the rules of an id |
 //! | `date` | the day it was written, `YYYY-MM-DD` |
-//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified`, `not_observed`, `mixed` and `no_calls` are refused by the rules (ADR-89, ADR-100), being what the output writes for a call no row covers, a call a row could not be read against, a run of several kinds and a commit whose run has no call in range |
+//! | `kinds` | one kind or more, each named once, with the rules of an id; `unclassified` and `not_observed` are refused by the rules (ADR-89), being what the output writes for a call no row covers and a call a row could not be read against |
 //! | `kind_rules` | rows read in the order of the file; the first that holds gives the call its kind |
 //! | `share_rules` | rows read in the order of the file; the first that holds gives the call `direct` or `indirect` |
 //!
@@ -89,8 +88,7 @@
 //! [`ClassesFileError`] says what is wrong with the file, and where; a row is
 //! named as `kind_rules[2]`, counted from 0.
 //!
-//! - `Io`: the file cannot be read. Check the path given to `classes --rules` or
-//!   `outcomes --rules`.
+//! - `Io`: the file cannot be read. Check the path given to `classes --rules`.
 //! - `Format`: not JSON, not an object, a member missing, unknown, written as
 //!   `null` or of another type, another `v`, a `run` or a `share` that is not
 //!   one, a condition that names nothing, an empty `model_prefix` or the agent
@@ -544,9 +542,7 @@ mod tests {
         assert!(reason(&with("", "", "")).contains("lists no kind"));
         assert!(reason(&with(r#""a", "a""#, "", "")).contains("twice"));
         assert!(reason(&with(r#""unclassified""#, "", "")).contains("kinds[0]"));
-        assert!(reason(&with(r#""mixed""#, "", "")).contains("kinds[0]"));
         assert!(reason(&with(r#""not_observed""#, "", "")).contains("kinds[0]"));
-        assert!(reason(&with(r#""no_calls""#, "", "")).contains("kinds[0]"));
         assert!(
             reason(&with(
                 r#""a""#,
@@ -625,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_kind_named_as_a_place_that_is_no_kind_is_refused_with_these_exact_words() {
-        for word in ["unclassified", "not_observed", "mixed", "no_calls"] {
+        for word in ["unclassified", "not_observed"] {
             let refused = of(&with(&format!("\"{word}\""), "", ""))
                 .expect_err("a place that is no kind is not a kind");
             assert!(
@@ -644,8 +640,8 @@ mod tests {
         // The place of the word in the list is named, and a word is refused
         // among kinds that are fine.
         assert_eq!(
-            reason(&with(r#""fix", "no_calls""#, "", "")),
-            "`kinds[1]` is \"no_calls\", which the output writes for what no kind is; give the \
+            reason(&with(r#""fix", "not_observed""#, "", "")),
+            "`kinds[1]` is \"not_observed\", which the output writes for what no kind is; give the \
              kind another name"
         );
     }
@@ -655,14 +651,14 @@ mod tests {
         // The second kind has a control character, which the ledger does not
         // accept as a name; the first kind is refused first.
         assert_eq!(
-            reason(&with(r#""mixed", "bad\u0001""#, "", "")),
-            "`kinds[0]` is \"mixed\", which the output writes for what no kind is; give the \
+            reason(&with(r#""unclassified", "bad\u0001""#, "", "")),
+            "`kinds[0]` is \"unclassified\", which the output writes for what no kind is; give the \
              kind another name"
         );
         // Listed twice, a reserved word is refused as reserved.
         assert_eq!(
-            reason(&with(r#""mixed", "mixed""#, "", "")),
-            "`kinds[0]` is \"mixed\", which the output writes for what no kind is; give the \
+            reason(&with(r#""unclassified", "unclassified""#, "", "")),
+            "`kinds[0]` is \"unclassified\", which the output writes for what no kind is; give the \
              kind another name"
         );
     }

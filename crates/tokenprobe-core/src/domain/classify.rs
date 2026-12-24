@@ -2,7 +2,7 @@
 //! indirect, by rules that have a version, what no rule covers left
 //! unclassified, and what a rule reads that no event observed put in a place of
 //! its own, not observed (REQ-22, REQ-23, REQ-25, REQ-26, REQ-31; ADR-27,
-//! ADR-89).
+//! ADR-89, ADR-134, ADR-137).
 //!
 //! ```text
 //! ClassRules { reference, kinds, kind rows, share rows }
@@ -21,20 +21,14 @@
 //!     that row is undecided -> AxisPlace::NotObserved
 //!     every row fails       -> AxisPlace::Unclassified
 //!
-//! Classified::of(calls, agents, labels, rules, pricing)
+//! ClassAccount::of(calls, agents, labels, rules)
 //!   each call: its Classification, with its agent names (kept: the one map)
 //!   each session with a call: its label now             (kept: labels)
-//!   Totals::split_calls by kind, and by share           (each adds up to the
-//!                                                        whole, not observed
-//!                                                        included)
-//!   each run: the places of its calls                   -> RunKind::One | Mixed
-//! ClassAccount::of(calls, ..)   Classified::of, with the calls and the rules kept
 //! ```
 //!
-//! Outcome yield per kind of work (REQ-26, TERM-10) is made from a
-//! `Classified` (the one map, not public) and an outcome account by
-//! [`crate::domain::classed::ClassedOutcomes`], and the calls as they were sorted
-//! are read from the same map by [`crate::domain::sorted::SortedEntries`].
+//! The calls as they were sorted are read from that map by
+//! [`crate::domain::sorted::SortedEntries`]. Nothing is added up here: a label
+//! is on its call, and a run is given no kind of its own (ADR-134).
 //!
 //! A condition is the conjunction of its members, and holds when every member
 //! it names holds of the call; it names one member or more, so no row holds of
@@ -54,17 +48,8 @@
 //!   because of it, so a later row never gives that call a place the purpose
 //!   could have overruled. The call is put in the place `NotObserved`
 //!   (REQ-25, REQ-31).
-//! - The place of each call is worked out once, in `Classified::of`, into one
-//!   map. The totals of each axis, the kind of each run and the lines of the
-//!   calls as they were sorted are made from that map and from no other
-//!   (REQ-13).
-//! - The parts of each axis add up to the whole, the part `NotObserved`
-//!   included: every call is put in exactly one part, in one loop
-//!   ([`crate::domain::totals::Totals::split_calls`]).
-//! - A run is mixed when its calls were given two kinds or more that were
-//!   observed (unclassified counted as one). A run with at most one such kind
-//!   and a call not observed is `NotObserved` on the axis of kinds: the call
-//!   not observed could be of that kind or of another.
+//! - The place of each call is worked out once, in [`ClassAccount::of`], into
+//!   one map: every call is put in exactly one place of each axis.
 //! - Nothing classified is kept beyond an account: the same calls under changed
 //!   rules give a changed classification (REQ-23).
 //! - A call whose observations name two agents is covered by no row that names
@@ -81,9 +66,7 @@ use crate::domain::call::{Call, Calls};
 use crate::domain::ids::{ModelId, RequestId, SessionId, id_newtype};
 use crate::domain::kind::{CallKind, KindLabel};
 use crate::domain::label::{LabelText, Labels};
-use crate::domain::observation::{Run, RunRef};
-use crate::domain::price::{Pricing, TableDate};
-use crate::domain::totals::{CallSplit, ScopeView, Totals, TotalsError};
+use crate::domain::observation::RunRef;
 
 id_newtype!(
     /// The name of a kind of work, as the rules list it.
@@ -120,19 +103,66 @@ impl RulesDigest {
     }
 }
 
+/// A day count that is not a date a set of rules can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RulesDateError {
+    /// The count is before `RulesDate::MIN_DAYS` or after `RulesDate::MAX_DAYS`.
+    #[error("the date of rules is a day from 0000-01-01 to 9999-12-31")]
+    OutOfRange,
+}
+
+/// The day a set of rules was written, as a count of days since the Unix epoch
+/// (1970-01-01, which is day 0).
+///
+/// The domain carries the day: it does not order it, compute with it, parse it
+/// or write it, and it knows no calendar. The range is closed so that every day
+/// in it is writable as four digits of year.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RulesDate {
+    days_since_epoch: i32,
+}
+
+impl RulesDate {
+    /// The first day rules can be dated: 0000-01-01.
+    pub const MIN_DAYS: i32 = -719_528;
+
+    /// The last day rules can be dated: 9999-12-31.
+    pub const MAX_DAYS: i32 = 2_932_896;
+
+    /// The day `days` after the Unix epoch (before it, when negative).
+    ///
+    /// # Errors
+    ///
+    /// [`RulesDateError::OutOfRange`]: the count is outside the range.
+    pub fn new(days: i32) -> Result<RulesDate, RulesDateError> {
+        if (Self::MIN_DAYS..=Self::MAX_DAYS).contains(&days) {
+            Ok(Self {
+                days_since_epoch: days,
+            })
+        } else {
+            Err(RulesDateError::OutOfRange)
+        }
+    }
+
+    /// The count of days since the Unix epoch.
+    pub fn days_since_epoch(&self) -> i32 {
+        self.days_since_epoch
+    }
+}
+
 /// What names a set of rules: its id, its version, the day it was written and
 /// the digest of its bytes (REQ-23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesRef {
     id: RulesId,
     version: RulesVersion,
-    date: TableDate,
+    date: RulesDate,
     digest: RulesDigest,
 }
 
 impl RulesRef {
     /// The reference of a set of rules.
-    pub fn new(id: RulesId, version: RulesVersion, date: TableDate, digest: RulesDigest) -> Self {
+    pub fn new(id: RulesId, version: RulesVersion, date: RulesDate, digest: RulesDigest) -> Self {
         Self {
             id,
             version,
@@ -152,7 +182,7 @@ impl RulesRef {
     }
 
     /// The day it was written.
-    pub fn date(&self) -> TableDate {
+    pub fn date(&self) -> RulesDate {
         self.date
     }
 
@@ -505,43 +535,29 @@ pub enum ClassRulesError {
     },
 }
 
-/// A place on the axis of kinds that is not a kind: a call no row covers, a
-/// call a row could not be read against, a run of several kinds, a judged
-/// commit whose run has no call in range. Each has a name, written in the
-/// column where the names of the kinds are written, so no kind may have it
-/// (ADR-100): the places of one axis have one name each, as two kinds do
+/// A place on the axis of kinds that is not a kind: a call no row covers, and a
+/// call a row could not be read against (ADR-137). Each has a name, written
+/// where the names of the kinds are written, so no kind may have it (ADR-100):
+/// the places of one axis have one name each, as two kinds do
 /// ([`ClassRulesError::DuplicateKind`]). Every place of the axis is a kind or
-/// one of these ([`KindPlace`]).
+/// one of these ([`KindSlot`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NotAKind {
     /// No row covers the call ([`KindSlot::Unclassified`]).
     Unclassified,
     /// What a row read was not observed ([`KindSlot::NotObserved`], ADR-89).
     NotObserved,
-    /// The calls of the run are in two places or more ([`RunKind::Mixed`]).
-    Mixed,
-    /// The judged commit's run has no call in range
-    /// ([`crate::domain::classed::UnitKind::NoCalls`]).
-    NoCalls,
 }
 
 impl NotAKind {
-    /// Every place that is not a kind, in the order the output writes them
-    /// after the kinds.
-    pub const ALL: [NotAKind; 4] = [
-        Self::Unclassified,
-        Self::NotObserved,
-        Self::Mixed,
-        Self::NoCalls,
-    ];
+    /// Every place that is not a kind.
+    pub const ALL: [NotAKind; 2] = [Self::Unclassified, Self::NotObserved];
 
     /// The name of the place: the one place it is written (ADR-100).
     pub const fn name(self) -> &'static str {
         match self {
             Self::Unclassified => "unclassified",
             Self::NotObserved => "not_observed",
-            Self::Mixed => "mixed",
-            Self::NoCalls => "no_calls",
         }
     }
 
@@ -550,18 +566,6 @@ impl NotAKind {
     pub fn named(text: &str) -> Option<NotAKind> {
         Self::ALL.into_iter().find(|place| place.name() == text)
     }
-}
-
-/// What a place on the axis of kinds is: a kind the rules list, by its index in
-/// [`ClassRules::kinds`], or a place that is not a kind. Every place type of the
-/// axis comes to one of these by an exhaustive match, so a place added later
-/// does not compile until it is told to be one or the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KindPlace {
-    /// The kind at this index of the rules.
-    Kind(usize),
-    /// A place that is not a kind.
-    NotAKind(NotAKind),
 }
 
 /// Why a kind may not be named as the output names a place that is not a kind:
@@ -588,18 +592,6 @@ pub enum KindSlot {
     NotObserved,
 }
 
-impl KindSlot {
-    /// What the place is (exhaustive): `Kind(i)` is the kind `i`, `Unclassified`
-    /// and `NotObserved` are places that are not a kind.
-    pub const fn place(self) -> KindPlace {
-        match self {
-            Self::Kind(index) => KindPlace::Kind(index),
-            Self::Unclassified => KindPlace::NotAKind(NotAKind::Unclassified),
-            Self::NotObserved => KindPlace::NotAKind(NotAKind::NotObserved),
-        }
-    }
-}
-
 /// Where a call is on the axis of shares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShareSlot {
@@ -610,16 +602,6 @@ pub enum ShareSlot {
     /// A row that reads what no event observed comes before any row that holds
     /// of the call: its share was not observed (ADR-89).
     NotObserved,
-}
-
-impl ShareSlot {
-    /// Every place, in order.
-    pub const ALL: [ShareSlot; 4] = [
-        ShareSlot::Share(Share::Direct),
-        ShareSlot::Share(Share::Indirect),
-        ShareSlot::Unclassified,
-        ShareSlot::NotObserved,
-    ];
 }
 
 /// Where a call is on one axis of classification (the kind or the share), with
@@ -770,18 +752,10 @@ impl ClassRules {
 
     /// The kind at `slot`, none for unclassified and for not observed.
     pub fn kind_name(&self, slot: KindSlot) -> Option<&KindName> {
-        match slot.place() {
-            KindPlace::Kind(index) => self.kinds.get(index),
-            KindPlace::NotAKind(_) => None,
+        match slot {
+            KindSlot::Kind(index) => self.kinds.get(index),
+            KindSlot::Unclassified | KindSlot::NotObserved => None,
         }
-    }
-
-    /// Every place on the axis of kinds: each kind in order, then unclassified,
-    /// then not observed.
-    pub fn kind_slots(&self) -> impl Iterator<Item = KindSlot> + '_ {
-        (0..self.kinds.len())
-            .map(KindSlot::Kind)
-            .chain([KindSlot::Unclassified, KindSlot::NotObserved])
     }
 
     /// Where a call with `traits` is on both axes: the one place it is decided.
@@ -832,252 +806,60 @@ fn place<'r, S>(
     AxisPlace::Unclassified
 }
 
-/// The kind of a run: the one kind of all its calls, or several.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum RunKind {
-    /// Every call of the run is in this place on the axis of kinds; or, as
-    /// [`KindSlot::NotObserved`], a call not observed leaves the kind of the
-    /// run open and the other calls were given no two places.
-    One(KindSlot),
-    /// The calls of the run were given two places or more that were observed.
-    Mixed,
-}
-
-impl RunKind {
-    /// What the kind of the run is (exhaustive): its one place, or `Mixed`.
-    pub const fn place(self) -> KindPlace {
-        match self {
-            Self::One(slot) => slot.place(),
-            Self::Mixed => KindPlace::NotAKind(NotAKind::Mixed),
-        }
-    }
-}
-
-/// The places of the calls of one run on the axis of kinds, and the one rule
-/// that gives the run its kind. Made by [`Classified::of`] alone.
-#[derive(Debug, Default)]
-struct RunPlaces {
-    /// The places a row gave: a kind or unclassified.
-    observed: BTreeSet<KindSlot>,
-    /// Whether a call of the run is not observed on the axis of kinds.
-    not_observed: bool,
-}
-
-impl RunPlaces {
-    fn add(&mut self, slot: KindSlot) {
-        match slot {
-            KindSlot::NotObserved => self.not_observed = true,
-            KindSlot::Kind(_) | KindSlot::Unclassified => {
-                self.observed.insert(slot);
-            }
-        }
-    }
-
-    /// The kind of the run: mixed when two places that were observed are in it
-    /// (a call not observed cannot make them one); the one place when only it
-    /// was observed and no call is left open; and not observed when a call is
-    /// left open and at most one place was observed, since that call could be
-    /// of the same kind or of another.
-    fn kind(&self) -> RunKind {
-        let mut observed = self.observed.iter();
-        match (observed.next(), observed.next(), self.not_observed) {
-            (Some(_), Some(_), _) => RunKind::Mixed,
-            (Some(only), None, false) => RunKind::One(*only),
-            (Some(_), None, true) | (None, _, _) => RunKind::One(KindSlot::NotObserved),
-        }
-    }
-}
-
 /// The names of the agent each call's observations carry, by request id.
 pub type AgentNames = BTreeMap<RequestId, BTreeSet<AgentName>>;
 
-/// The calls of a range sorted under a set of rules, without the calls: the one
-/// map of each call's places, and what is made from it: the totals of each place
-/// on each axis, the kind of each run, and the label each session with a call
-/// in range has now.
-///
-/// Not public: the read-outs of the one map are [`ClassAccount`]'s, which keeps
-/// the calls beside it, and the outcomes by kind of work are read from
-/// [`crate::domain::classed::KindStates`]. Giving `Classified` a way out of the
-/// crate as well would be a second set of the same read-outs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Classified {
-    /// The places of each call of the range, worked out once.
-    classes: BTreeMap<RequestId, Classification>,
-    /// The agent names each call of the range was read with.
-    agents: BTreeMap<RequestId, BTreeSet<AgentName>>,
-    by_kind: CallSplit<KindSlot>,
-    by_share: CallSplit<ShareSlot>,
-    runs: BTreeMap<Run, RunKind>,
-    labels: BTreeMap<SessionId, LabelText>,
-}
-
-impl Classified {
-    /// Classifies each call of `calls` under `rules`, reading the agent names of
-    /// `agents` and the labels of `labels`, and sums each place of each axis,
-    /// each from the one map of the places.
-    ///
-    /// # Errors
-    ///
-    /// [`TotalsError`]: a sum does not fit, as for [`Totals::of`].
-    pub(crate) fn of(
-        calls: &Calls,
-        agents: &AgentNames,
-        labels: &Labels,
-        rules: &ClassRules,
-        pricing: &Pricing<'_>,
-    ) -> Result<Classified, TotalsError> {
-        let none = BTreeSet::new();
-        let mut classes: BTreeMap<RequestId, Classification> = BTreeMap::new();
-        let mut of_range: BTreeMap<RequestId, BTreeSet<AgentName>> = BTreeMap::new();
-        let mut places: BTreeMap<Run, RunPlaces> = BTreeMap::new();
-        let mut current: BTreeMap<SessionId, LabelText> = BTreeMap::new();
-        for call in calls.iter() {
-            let names = agents.get(call.request_id()).unwrap_or(&none);
-            let traits = CallTraits {
-                run: match call.run() {
-                    RunRef::Main => RunPlace::Main,
-                    RunRef::Agent { .. } => RunPlace::Agent,
-                },
-                agents: names,
-                model: call.model(),
-                purpose: Purpose::of(call.kind()),
-                label: labels.of(call.session()),
-            };
-            let class = rules.classify(&traits);
-            places.entry(call.in_run()).or_default().add(class.kind());
-            classes.insert(call.request_id().clone(), class);
-            of_range.insert(call.request_id().clone(), names.clone());
-            if let Some(text) = labels.of(call.session()) {
-                current
-                    .entry(call.session().clone())
-                    .or_insert_with(|| text.clone());
-            }
-        }
-        let kind_of = |call: &Call| {
-            classes
-                .get(call.request_id())
-                .map_or(KindSlot::Unclassified, Classification::kind)
-        };
-        let share_of = |call: &Call| {
-            classes
-                .get(call.request_id())
-                .map_or(ShareSlot::Unclassified, Classification::share)
-        };
-        let by_kind = Totals::split_calls(calls, pricing, kind_of)?;
-        let by_share = Totals::split_calls(calls, pricing, share_of)?;
-        let runs = places
-            .into_iter()
-            .map(|(run, places)| (run, places.kind()))
-            .collect();
-        Ok(Classified {
-            classes,
-            agents: of_range,
-            by_kind,
-            by_share,
-            runs,
-            labels: current,
-        })
-    }
-
-    /// The kind of `call`: the one it was put in when this was made,
-    /// unclassified when the call was not among those calls.
-    pub fn kind_of(&self, call: &Call) -> KindSlot {
-        self.classes
-            .get(call.request_id())
-            .map_or(KindSlot::Unclassified, Classification::kind)
-    }
-
-    /// What was decided of `call` when this was made: its places on both axes
-    /// with the rows that gave them, the agent names it was read with, and the
-    /// kind of its run. None when the call was not among those calls.
-    pub(crate) fn placed(
-        &self,
-        call: &Call,
-    ) -> Option<(Classification, &BTreeSet<AgentName>, RunKind)> {
-        let class = *self.classes.get(call.request_id())?;
-        let agents = self.agents.get(call.request_id())?;
-        let run_kind = *self.runs.get(&call.in_run())?;
-        Some((class, agents, run_kind))
-    }
-
-    /// Each session with a call in range that has a label, with the label it
-    /// has now (the one the rules read), in the order of the session ids.
-    pub fn labels(&self) -> impl Iterator<Item = (&SessionId, &LabelText)> + '_ {
-        self.labels.iter()
-    }
-
-    /// Every call of the range: the whole of [`Classified::by_kind`], which
-    /// [`Classified::by_share`] has too (one loop, the same calls, the same
-    /// pricing).
-    pub fn totals(&self) -> ScopeView<'_> {
-        self.by_kind.all()
-    }
-
-    /// The totals of each place on the axis of kinds, not observed included;
-    /// they add up to the whole.
-    pub fn by_kind(&self) -> &CallSplit<KindSlot> {
-        &self.by_kind
-    }
-
-    /// The totals of each place on the axis of shares, not observed included;
-    /// they add up to the whole.
-    pub fn by_share(&self) -> &CallSplit<ShareSlot> {
-        &self.by_share
-    }
-
-    /// How many calls are in `slot` on the axis of kinds.
-    pub fn kind_count(&self, slot: KindSlot) -> u64 {
-        self.by_kind.part(slot).totals().calls()
-    }
-
-    /// How many calls are in `slot` on the axis of shares.
-    pub fn share_count(&self, slot: ShareSlot) -> u64 {
-        self.by_share.part(slot).totals().calls()
-    }
-
-    /// The kind of `run`, none when it has no call in range.
-    pub fn run_kind(&self, run: &Run) -> Option<RunKind> {
-        self.runs.get(run).copied()
-    }
-
-    /// Each run with a call in range, with its kind.
-    pub fn runs(&self) -> impl Iterator<Item = (&Run, RunKind)> + '_ {
-        self.runs.iter().map(|(run, kind)| (run, *kind))
-    }
-}
-
-/// What `classes` gives: the rules, the calls of the range, and how they were
-/// sorted.
+/// The calls of a range sorted under a set of rules: the calls, the rules, the
+/// one map of each call's places, and the label each session with a call in
+/// range has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassAccount {
     rules: ClassRules,
     calls: Calls,
-    classified: Classified,
+    /// The places of each call of the range, worked out once, with the agent
+    /// names the call was read with.
+    placed: BTreeMap<RequestId, (Classification, BTreeSet<AgentName>)>,
+    labels: BTreeMap<SessionId, LabelText>,
 }
 
 impl ClassAccount {
     /// Classifies each call of `calls` under `rules`, reading the agent names of
-    /// `agents` and the labels of `labels`, and sums each place of each axis. The
-    /// account keeps the calls, so that the calls as they were sorted can be
-    /// read from it.
-    ///
-    /// # Errors
-    ///
-    /// [`TotalsError`]: a sum does not fit, as for [`Totals::of`].
+    /// `agents` and the labels of `labels`. The account keeps the calls, so that
+    /// the calls as they were sorted can be read from it.
     pub fn of(
         calls: Calls,
         agents: &AgentNames,
         labels: &Labels,
         rules: ClassRules,
-        pricing: &Pricing<'_>,
-    ) -> Result<ClassAccount, TotalsError> {
-        let classified = Classified::of(&calls, agents, labels, &rules, pricing)?;
-        Ok(ClassAccount {
+    ) -> ClassAccount {
+        let mut placed = BTreeMap::new();
+        let mut current: BTreeMap<SessionId, LabelText> = BTreeMap::new();
+        for call in calls.iter() {
+            let names = agents.get(call.request_id()).cloned().unwrap_or_default();
+            let label = labels.of(call.session());
+            let class = rules.classify(&CallTraits {
+                run: match call.run() {
+                    RunRef::Main => RunPlace::Main,
+                    RunRef::Agent { .. } => RunPlace::Agent,
+                },
+                agents: &names,
+                model: call.model(),
+                purpose: Purpose::of(call.kind()),
+                label,
+            });
+            placed.insert(call.request_id().clone(), (class, names));
+            if let Some(text) = label {
+                current
+                    .entry(call.session().clone())
+                    .or_insert_with(|| text.clone());
+            }
+        }
+        ClassAccount {
             rules,
             calls,
-            classified,
-        })
+            placed,
+            labels: current,
+        }
     }
 
     /// The rules.
@@ -1090,61 +872,19 @@ impl ClassAccount {
         &self.calls
     }
 
-    /// How the calls were sorted: the one map every other answer of the account
-    /// is read from.
-    pub(crate) fn classified(&self) -> &Classified {
-        &self.classified
-    }
-
-    /// The kind of `call`: the one it was put in when this account was made,
-    /// unclassified when the call was not among those calls.
-    pub fn kind_of(&self, call: &Call) -> KindSlot {
-        self.classified.kind_of(call)
+    /// What was decided of `call` when the account was made: its places on both
+    /// axes with the rows that gave them, and the agent names it was read with.
+    /// None when the call was not among those calls.
+    pub fn placed(&self, call: &Call) -> Option<(Classification, &BTreeSet<AgentName>)> {
+        self.placed
+            .get(call.request_id())
+            .map(|(class, agents)| (*class, agents))
     }
 
     /// Each session with a call in range that has a label, with the label it
     /// has now (the one the rules read), in the order of the session ids.
     pub fn labels(&self) -> impl Iterator<Item = (&SessionId, &LabelText)> + '_ {
-        self.classified.labels()
-    }
-
-    /// Every call of the range: the whole of [`ClassAccount::by_kind`], which
-    /// [`ClassAccount::by_share`] has too (one loop, the same calls, the same
-    /// pricing).
-    pub fn totals(&self) -> ScopeView<'_> {
-        self.classified.totals()
-    }
-
-    /// The totals of each place on the axis of kinds, not observed included;
-    /// they add up to the whole.
-    pub fn by_kind(&self) -> &CallSplit<KindSlot> {
-        self.classified.by_kind()
-    }
-
-    /// The totals of each place on the axis of shares, not observed included;
-    /// they add up to the whole.
-    pub fn by_share(&self) -> &CallSplit<ShareSlot> {
-        self.classified.by_share()
-    }
-
-    /// How many calls are in `slot` on the axis of kinds.
-    pub fn kind_count(&self, slot: KindSlot) -> u64 {
-        self.classified.kind_count(slot)
-    }
-
-    /// How many calls are in `slot` on the axis of shares.
-    pub fn share_count(&self, slot: ShareSlot) -> u64 {
-        self.classified.share_count(slot)
-    }
-
-    /// The kind of `run`, none when it has no call in range.
-    pub fn run_kind(&self, run: &Run) -> Option<RunKind> {
-        self.classified.run_kind(run)
-    }
-
-    /// Each run with a call in range, with its kind.
-    pub fn runs(&self) -> impl Iterator<Item = (&Run, RunKind)> + '_ {
-        self.classified.runs()
+        self.labels.iter()
     }
 }
 
@@ -1162,7 +902,7 @@ mod tests {
         RulesRef::new(
             RulesId::try_from("test-rules").expect("valid"),
             RulesVersion::try_from("1").expect("valid"),
-            TableDate::new(20_800).expect("in range"),
+            RulesDate::new(20_800).expect("in range"),
             RulesDigest::from_sha256(&[7; 32]),
         )
     }
@@ -1455,14 +1195,14 @@ mod tests {
     #[test]
     fn the_places_that_are_not_a_kind_have_one_name_each_and_are_found_by_it() {
         let names: Vec<&str> = NotAKind::ALL.iter().map(|place| place.name()).collect();
-        assert_eq!(names, ["unclassified", "not_observed", "mixed", "no_calls"]);
+        assert_eq!(names, ["unclassified", "not_observed"]);
         let distinct: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(distinct.len(), NotAKind::ALL.len());
         for place in NotAKind::ALL {
             assert_eq!(NotAKind::named(place.name()), Some(place));
         }
         assert_eq!(NotAKind::named("feat"), None);
-        assert_eq!(NotAKind::named("Mixed"), None);
+        assert_eq!(NotAKind::named("Unclassified"), None);
         assert_eq!(NotAKind::named(""), None);
     }
 
@@ -1488,40 +1228,19 @@ mod tests {
         assert_eq!(
             ClassRules::new(
                 reference(),
-                vec![kind("mixed"), kind("mixed")],
+                vec![kind("unclassified"), kind("unclassified")],
                 vec![],
                 vec![]
             ),
             Err(ClassRulesError::ReservedKind {
                 index: 0,
-                kind: kind("mixed")
+                kind: kind("unclassified")
             })
         );
         // A kind whose name only contains one of the names is a kind.
-        assert!(ClassRules::new(reference(), vec![kind("mixed_up")], vec![], vec![]).is_ok());
-    }
-
-    #[test]
-    fn each_place_type_of_the_axis_of_kinds_is_a_kind_or_a_place_that_is_not_a_kind() {
-        assert_eq!(KindSlot::Kind(3).place(), KindPlace::Kind(3));
-        assert_eq!(
-            KindSlot::Unclassified.place(),
-            KindPlace::NotAKind(NotAKind::Unclassified)
+        assert!(
+            ClassRules::new(reference(), vec![kind("not_observed_yet")], vec![], vec![]).is_ok()
         );
-        assert_eq!(
-            KindSlot::NotObserved.place(),
-            KindPlace::NotAKind(NotAKind::NotObserved)
-        );
-        assert_eq!(RunKind::One(KindSlot::Kind(1)).place(), KindPlace::Kind(1));
-        assert_eq!(
-            RunKind::One(KindSlot::Unclassified).place(),
-            KindPlace::NotAKind(NotAKind::Unclassified)
-        );
-        assert_eq!(
-            RunKind::One(KindSlot::NotObserved).place(),
-            KindPlace::NotAKind(NotAKind::NotObserved)
-        );
-        assert_eq!(RunKind::Mixed.place(), KindPlace::NotAKind(NotAKind::Mixed));
     }
 
     fn calls_of(specs: &[(FactSpec, Option<&str>)]) -> Calls {
@@ -1533,6 +1252,18 @@ mod tests {
             })
         });
         Calls::from_evidence(observations, Vec::new()).expect("no duplicate key")
+    }
+
+    /// The place of each call of the account, by its request id.
+    fn places(account: &ClassAccount) -> BTreeMap<&str, (KindSlot, ShareSlot)> {
+        account
+            .calls()
+            .iter()
+            .map(|call| {
+                let (class, _) = account.placed(call).expect("a call of the range");
+                (call.request_id().as_str(), (class.kind(), class.share()))
+            })
+            .collect()
     }
 
     fn agent_run(id: &str) -> RunRef {
@@ -1556,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_of_each_axis_add_up_to_the_whole_and_a_run_of_two_kinds_is_mixed() {
+    fn each_call_is_put_in_one_place_of_each_axis_with_what_it_was_read_by() {
         let calls = calls_of(&[
             (
                 FactSpec::event("r1")
@@ -1594,59 +1325,28 @@ mod tests {
             [AgentName::try_from("Explore").expect("valid")].into(),
         );
         let labels = labelled("s2", "fix");
-        let account = ClassAccount::of(calls.clone(), &agents, &labels, rules(), &Pricing::NoTable)
-            .expect("sums");
+        let account = ClassAccount::of(calls.clone(), &agents, &labels, rules());
         assert_eq!(account.calls(), &calls);
-
-        let calls_in = |slot| account.by_kind().part(slot).totals().calls();
-        let kinds: u64 = account.rules().kind_slots().map(calls_in).sum();
-        assert_eq!(kinds, account.by_kind().all().totals().calls());
-        assert_eq!(kinds, account.totals().totals().calls());
-        assert_eq!(kinds, 4);
-        // Every call here has an event, so none is not observed.
-        assert_eq!(account.kind_count(KindSlot::NotObserved), 0);
-        assert_eq!(account.share_count(ShareSlot::NotObserved), 0);
-        // r1 conversation, r2 unclassified (opus in the main run), r3 research,
-        // r4 fix by the label of s2.
-        assert_eq!(account.kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(account.kind_count(KindSlot::Kind(1)), 1);
-        assert_eq!(account.kind_count(KindSlot::Kind(2)), 1);
-        assert_eq!(account.kind_count(KindSlot::Unclassified), 1);
-        let shares: u64 = ShareSlot::ALL
-            .into_iter()
-            .map(|slot| account.by_share().part(slot).totals().calls())
-            .sum();
-        assert_eq!(shares, 4);
-        assert_eq!(account.share_count(ShareSlot::Share(Share::Indirect)), 1);
-        // r3 is an agent's: no share row covers it.
-        assert_eq!(account.share_count(ShareSlot::Unclassified), 1);
-
-        let main_s1 = Run::new(
-            crate::domain::ids::SessionId::try_from("s1").expect("valid"),
-            RunRef::Main,
-        );
-        assert_eq!(account.run_kind(&main_s1), Some(RunKind::Mixed));
-        let main_s2 = Run::new(
-            crate::domain::ids::SessionId::try_from("s2").expect("valid"),
-            RunRef::Main,
-        );
+        // r1 is a conversation, r2 is opus in the main run, which no row covers,
+        // r3 is an agent's, which no share row covers, and r4 is a fix by the
+        // label of s2.
+        let direct = ShareSlot::Share(Share::Direct);
         assert_eq!(
-            account.run_kind(&main_s2),
-            Some(RunKind::One(KindSlot::Kind(0)))
+            places(&account),
+            BTreeMap::from([
+                ("r1", (KindSlot::Kind(2), direct)),
+                (
+                    "r2",
+                    (KindSlot::Unclassified, ShareSlot::Share(Share::Indirect))
+                ),
+                ("r3", (KindSlot::Kind(1), ShareSlot::Unclassified)),
+                ("r4", (KindSlot::Kind(0), direct)),
+            ])
         );
-
-        let kinds_of: BTreeMap<String, KindSlot> = calls
-            .iter()
-            .map(|call| (call.request_id().as_str().to_owned(), account.kind_of(call)))
-            .collect();
-        let expected: BTreeMap<String, KindSlot> = [
-            ("r1".to_owned(), KindSlot::Kind(2)),
-            ("r2".to_owned(), KindSlot::Unclassified),
-            ("r3".to_owned(), KindSlot::Kind(1)),
-            ("r4".to_owned(), KindSlot::Kind(0)),
-        ]
-        .into();
-        assert_eq!(kinds_of, expected);
+        for call in calls.iter() {
+            let (_, names) = account.placed(call).expect("a call of the range");
+            assert_eq!(names.len(), usize::from(call.request_id().as_str() == "r3"));
+        }
         let current: Vec<(&str, &str)> = account
             .labels()
             .map(|(session, text)| (session.as_str(), text.as_str()))
@@ -1665,10 +1365,8 @@ mod tests {
             &AgentNames::new(),
             &Labels::default(),
             rules(),
-            &Pricing::NoTable,
-        )
-        .expect("sums");
-        assert_eq!(before.kind_count(KindSlot::Unclassified), 1);
+        );
+        assert_eq!(places(&before)["r1"].0, KindSlot::Unclassified);
         let changed = ClassRules::new(
             reference(),
             vec![kind("conversation")],
@@ -1682,16 +1380,8 @@ mod tests {
             vec![],
         )
         .expect("rules");
-        let after = ClassAccount::of(
-            calls,
-            &AgentNames::new(),
-            &Labels::default(),
-            changed,
-            &Pricing::NoTable,
-        )
-        .expect("sums");
-        assert_eq!(after.kind_count(KindSlot::Kind(0)), 1);
-        assert_eq!(after.kind_count(KindSlot::Unclassified), 0);
+        let after = ClassAccount::of(calls, &AgentNames::new(), &Labels::default(), changed);
+        assert_eq!(places(&after)["r1"].0, KindSlot::Kind(0));
     }
 
     #[test]
@@ -1879,16 +1569,6 @@ mod tests {
             )
         );
         assert_eq!(rules.kind_name(KindSlot::NotObserved), None);
-        assert_eq!(
-            rules.kind_slots().collect::<Vec<_>>(),
-            vec![
-                KindSlot::Kind(0),
-                KindSlot::Kind(1),
-                KindSlot::Kind(2),
-                KindSlot::Unclassified,
-                KindSlot::NotObserved
-            ]
-        );
     }
 
     #[test]
@@ -1929,139 +1609,36 @@ mod tests {
             let seen_by_event = matches!(call.request_id().as_str(), "r1" | "r2");
             assert_eq!(*call.kind() != CallKind::NoEvent, seen_by_event);
         }
-        let account = ClassAccount::of(
-            calls.clone(),
-            &AgentNames::new(),
-            &Labels::default(),
-            rules(),
-            &Pricing::NoTable,
-        )
-        .expect("sums");
+        let account = ClassAccount::of(calls, &AgentNames::new(), &Labels::default(), rules());
 
         // The calls the event observed are where they were; the others are not
         // shown as direct, or as anything the row that reads the purpose could
         // have overruled.
-        assert_eq!(account.share_count(ShareSlot::Share(Share::Direct)), 1);
-        assert_eq!(account.share_count(ShareSlot::Share(Share::Indirect)), 1);
-        assert_eq!(account.share_count(ShareSlot::NotObserved), 2);
-        assert_eq!(account.share_count(ShareSlot::Unclassified), 0);
-        let shares: u64 = ShareSlot::ALL
-            .into_iter()
-            .map(|slot| account.share_count(slot))
-            .sum();
-        assert_eq!(shares, account.totals().totals().calls());
-        assert_eq!(shares, 4);
         // No row of kinds reads the purpose, so the kinds are what they were.
-        assert_eq!(account.kind_count(KindSlot::NotObserved), 0);
-        assert_eq!(account.kind_count(KindSlot::Kind(2)), 3);
-        assert_eq!(account.kind_count(KindSlot::Unclassified), 1);
-        // The tokens of the parts add up to the whole, as the counts do.
-        let by_share = account.by_share();
-        let tokens = |view: ScopeView<'_>| *view.totals().tokens().value();
-        let mut parts = ShareSlot::ALL
-            .into_iter()
-            .map(|slot| tokens(by_share.part(slot)));
-        let first = parts.next().expect("four places");
-        let sum = parts.try_fold(first, |sum, part| sum.checked_add(&part));
-        assert_eq!(sum, Ok(tokens(account.totals())));
+        assert_eq!(
+            places(&account),
+            BTreeMap::from([
+                ("r1", (KindSlot::Kind(2), ShareSlot::Share(Share::Direct))),
+                ("r2", (KindSlot::Kind(2), ShareSlot::Share(Share::Indirect))),
+                ("r3", (KindSlot::Kind(2), ShareSlot::NotObserved)),
+                ("r4", (KindSlot::Unclassified, ShareSlot::NotObserved)),
+            ])
+        );
     }
 
     #[test]
-    fn a_run_is_mixed_on_observed_kinds_and_not_observed_when_a_call_leaves_its_kind_open() {
-        let model_a = || ModelId::try_from("model-a").expect("valid");
-        let rules = ClassRules::new(
-            reference(),
-            vec![kind("fix"), kind("compaction")],
-            vec![
-                KindRule::new(
-                    when(ConditionParts {
-                        model: Some(model_a()),
-                        ..ConditionParts::default()
-                    }),
-                    kind("fix"),
-                ),
-                KindRule::new(
-                    when(ConditionParts {
-                        purpose: Some(KindLabel::new("compact")),
-                        ..ConditionParts::default()
-                    }),
-                    kind("compaction"),
-                ),
-            ],
-            vec![],
-        )
-        .expect("rules");
-        let event = |request: &str, session: &str, model: &str| {
-            FactSpec::event(request).session(session).model(model)
-        };
-        let transcript = |message: &str, request: &str, session: &str, model: &str| {
-            FactSpec::transcript(message, request)
-                .session(session)
-                .model(model)
-        };
-        let calls = calls_of(&[
-            // s1: a fix, and a call no event observed that could be of any kind.
-            (event("r01", "s1", "model-a"), None),
-            (transcript("m02", "r02", "s1", "model-b"), None),
-            // s2: only a call no event observed.
-            (transcript("m03", "r03", "s2", "model-b"), None),
-            // s3: only a fix.
-            (event("r04", "s3", "model-a"), None),
-            // s4: a fix, a compaction and a call no event observed.
-            (event("r05", "s4", "model-a"), None),
-            (event("r06", "s4", "model-b"), Some("compact")),
-            (transcript("m07", "r07", "s4", "model-b"), None),
-            // s5: a fix, an unclassified call and a call no event observed.
-            (event("r08", "s5", "model-a"), None),
-            (event("r09", "s5", "model-b"), None),
-            (transcript("m10", "r10", "s5", "model-b"), None),
-            // s6: unclassified calls only.
-            (event("r11", "s6", "model-b"), None),
-            (event("r12", "s6", "model-b"), Some("other")),
-        ]);
-        let account = ClassAccount::of(
-            calls.clone(),
-            &AgentNames::new(),
-            &Labels::default(),
-            rules,
-            &Pricing::NoTable,
-        )
-        .expect("sums");
-
-        let run_of = |session: &str| {
-            let run = Run::new(SessionId::try_from(session).expect("valid"), RunRef::Main);
-            account.run_kind(&run)
-        };
-        let not_observed = Some(RunKind::One(KindSlot::NotObserved));
-        assert_eq!(run_of("s1"), not_observed);
-        assert_eq!(run_of("s2"), not_observed);
-        assert_eq!(run_of("s3"), Some(RunKind::One(KindSlot::Kind(0))));
-        assert_eq!(run_of("s4"), Some(RunKind::Mixed));
-        assert_eq!(run_of("s5"), Some(RunKind::Mixed));
-        assert_eq!(run_of("s6"), Some(RunKind::One(KindSlot::Unclassified)));
-
-        // The places of the calls: r02, r03, r07 and r10 are not observed.
-        assert_eq!(account.kind_count(KindSlot::NotObserved), 4);
-        assert_eq!(account.kind_count(KindSlot::Kind(0)), 4);
-        assert_eq!(account.kind_count(KindSlot::Kind(1)), 1);
-        assert_eq!(account.kind_count(KindSlot::Unclassified), 3);
-        let kinds: u64 = account
-            .rules()
-            .kind_slots()
-            .map(|slot| account.kind_count(slot))
-            .sum();
-        assert_eq!(kinds, account.totals().totals().calls());
-        assert_eq!(kinds, 12);
-
-        // The kind of the run of each call, as the account holds it, is the kind
-        // `runs` lists for that run.
-        for call in calls.iter() {
-            let (_, _, of_run) = account
-                .classified()
-                .placed(call)
-                .expect("a call of the range");
-            assert_eq!(Some(of_run), account.run_kind(&call.in_run()));
+    fn the_date_of_rules_may_be_the_first_and_the_last_day_and_nothing_beyond() {
+        for days in [RulesDate::MIN_DAYS, -1, 0, 1, RulesDate::MAX_DAYS] {
+            let date = RulesDate::new(days).expect("in range");
+            assert_eq!(date.days_since_epoch(), days);
         }
-        assert_eq!(account.runs().count(), 6);
+        for days in [
+            RulesDate::MIN_DAYS - 1,
+            RulesDate::MAX_DAYS + 1,
+            i32::MIN,
+            i32::MAX,
+        ] {
+            assert_eq!(RulesDate::new(days), Err(RulesDateError::OutOfRange));
+        }
     }
 }

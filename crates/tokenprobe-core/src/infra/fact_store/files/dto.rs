@@ -108,8 +108,6 @@ pub(super) enum Kind {
     WorkPlacementKeys,
     /// `work_declarations/v1`.
     WorkDeclarations,
-    /// `work_statements/v1`.
-    WorkStatements,
     /// `work_tool_calls/v1` (ADR-112).
     WorkToolCalls,
     /// `work_tool_call_disputes/v1` (ADR-112).
@@ -118,7 +116,7 @@ pub(super) enum Kind {
 
 impl Kind {
     /// Every kind.
-    pub(super) const ALL: [Kind; 24] = [
+    pub(super) const ALL: [Kind; 23] = [
         Kind::Facts,
         Kind::Differing,
         Kind::Unreadable,
@@ -140,7 +138,6 @@ impl Kind {
         Kind::WorkPlacements,
         Kind::WorkPlacementKeys,
         Kind::WorkDeclarations,
-        Kind::WorkStatements,
         Kind::WorkToolCalls,
         Kind::WorkToolCallDisputes,
     ];
@@ -160,7 +157,7 @@ impl Kind {
             // of them is refused by a build that reads format 1 alone. No release
             // wrote format 2 before the records of tool calls, run starts and
             // instructions, and the work placements, their keys, the work
-            // declarations, the work statements and the work tool calls with
+            // declarations and the work tool calls with
             // their disputes (ADR-112), were added to it.
             Kind::Prompts
             | Kind::Stamps
@@ -176,7 +173,6 @@ impl Kind {
             | Kind::WorkPlacements
             | Kind::WorkPlacementKeys
             | Kind::WorkDeclarations
-            | Kind::WorkStatements
             | Kind::WorkToolCalls
             | Kind::WorkToolCallDisputes => 2,
         }

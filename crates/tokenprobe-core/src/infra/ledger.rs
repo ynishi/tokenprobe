@@ -4,8 +4,7 @@
 //! [`open_reading`] (to read) and calls
 //! [`Ledger::ingest`], [`Ledger::import_transcripts`],
 //! [`Ledger::receive_events`], [`Ledger::hook`], [`Ledger::calls`],
-//! [`Ledger::links`], [`Ledger::outcomes`], [`Ledger::classed_outcomes`],
-//! [`Ledger::measure`], [`Ledger::correct`], [`Ledger::label`],
+//! [`Ledger::links`], [`Ledger::correct`], [`Ledger::label`],
 //! [`Ledger::classes`] and [`Ledger::read_submissions`]; it never builds the
 //! parts or passes ports itself, so the wiring is written in one place.
 //!
@@ -32,15 +31,7 @@
 //! read path    Ledger::read_calls ──> app::calls::calls(files, files, kinds, scope)
 //!              Ledger::calls      ──> read_calls, without what the kinds were read with
 //!              Ledger::links      ──> app::links::links(files, files, kinds, files, files,
-//!                                                       scope, policy, pricing)
-//!              Ledger::outcomes   ──> app::outcomes::outcomes(files, files, kinds, files,
-//!                                       files, clock, repository, pull requests, ..)
-//!              Ledger::classed_outcomes
-//!                                 ──> app::classed_outcomes::classed_outcomes(the ports
-//!                                       of outcomes, traits, files, scope, definition,
-//!                                       rules, pricing): one read for both
-//!              Ledger::measure    ──> app::measure::measure(the ports of outcomes, files,
-//!                                                           scope, definition)
+//!                                                       scope)
 //! correction   Ledger::correct(proposal)
 //!                ──> app::correction::correct(proposal, files, files, kinds, files, files,
 //!                                             clock, the correction adapter's id)
@@ -53,7 +44,7 @@
 //! prompts      Ledger::read_submissions ──> files.submissions(): the submissions of every
 //!                                           session, and the prompt files not read
 //! classes      Ledger::classes ──> app::classes::classes(files, files, kinds, traits,
-//!                                                        files, scope, rules, pricing)
+//!                                                        files, scope, rules)
 //! ```
 //!
 //! Invariants: a ledger is one directory (REQ-34) and sends nothing anywhere
@@ -86,9 +77,6 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
-use crate::app::classed_outcomes::{
-    ClassedPorts, ReadClassedError, ReadClassedOutcomes, classed_outcomes,
-};
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
@@ -97,9 +85,7 @@ use crate::app::ingest::{IngestError, IngestReport, ingest};
 use crate::app::kept::KeepOutcome;
 use crate::app::label::{LabelError, LabelPorts, ReadLabelsError, label, read_labels};
 use crate::app::links::{ReadLinks, ReadLinksError, links};
-use crate::app::measure::{MeasurePorts, ReadMeasure, ReadMeasureError, measure};
-use crate::app::outcomes::{OutcomePorts, ReadOutcomes, ReadOutcomesError, outcomes};
-use crate::app::ports::outcome::{PullRequestEvidence, RepositoryEvidence};
+use crate::app::ports::repository::CommitLookup;
 use crate::app::ports::work::ProcessWork;
 use crate::app::ports::{
     AdapterId, AdapterIdError, Scope, StoreError, SubmissionStore, UnreadableLog,
@@ -107,28 +93,21 @@ use crate::app::ports::{
 use crate::app::receive::{ReceiveError, ReceiveReport, receive};
 use crate::app::work::{
     DeclareError, DeclarePorts, KnownCommits, Marked, MarkedByTool, PlaceAsked, PlaceError,
-    PlaceOutcome, PlacePorts, ReadMarksError, ReadWorkError, SaidByTool, SayError, SayPorts,
-    ScopeAsked, ToolMarkPorts, ToolSayPorts, ToolScope, WorkError, WorkFactPorts, WorkFacts,
-    WorkPorts, declare, mark, mark_by_tool, place, read_declarations, read_marks, read_place_facts,
-    read_statements, say, say_by_tool, scope_of,
+    PlaceOutcome, PlacePorts, ReadMarksError, ReadWorkError, ScopeAsked, ToolMarkPorts, ToolScope,
+    WorkError, WorkFactPorts, WorkFacts, WorkPorts, declare, mark, mark_by_tool, place,
+    read_declarations, read_marks, read_place_facts, scope_of,
 };
 use crate::domain::call::Calls;
 use crate::domain::classify::ClassRules;
 use crate::domain::ids::{SessionId, ToolCallId};
 use crate::domain::label::{KeptLabel, LabelText, Labels};
 use crate::domain::link::correction::{KeptCorrection, Proposal};
-use crate::domain::link::links::EvidencePolicy;
 use crate::domain::observation::Fact;
-use crate::domain::outcome::Definition;
 use crate::domain::place::PlaceFacts;
-use crate::domain::placement::{DeclaredWork, WorkDeclaration, WorkDeclarations};
-use crate::domain::price::Pricing;
+use crate::domain::placement::{WorkDeclaration, WorkDeclarations};
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
-use crate::domain::work::{
-    KeptWorkStatement, VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope,
-    WorkStated, WorkStatements,
-};
+use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope};
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -356,16 +335,9 @@ impl Ledger {
     }
 
     /// What `links` reports for `scope`: the links of every call and every
-    /// sighting of the ledger, after every correction, worked out under
-    /// `policy`, kept to the session of `scope` when it is one, with the calls
-    /// of the range split by whether their run has a link and priced as
-    /// `pricing` says.
-    pub fn links(
-        &self,
-        scope: &Scope,
-        policy: EvidencePolicy,
-        pricing: &Pricing<'_>,
-    ) -> Result<ReadLinks, ReadLinksError> {
+    /// sighting of the ledger, after every correction, kept to the session of
+    /// `scope` when it is one.
+    pub fn links(&self, scope: &Scope) -> Result<ReadLinks, ReadLinksError> {
         links(
             &self.files,
             &self.files,
@@ -373,94 +345,7 @@ impl Ledger {
             &self.files,
             &self.files,
             scope,
-            policy,
-            pricing,
         )
-    }
-
-    /// The outcomes of `scope` under `definition`: every commit linked to a run
-    /// judged with the evidence `repository` and, when the user turned it on,
-    /// `pull_requests` give, and the calls of the range split by the state of
-    /// their run, priced as `pricing` says. Nothing is written.
-    pub fn outcomes(
-        &self,
-        scope: &Scope,
-        definition: &Definition,
-        pricing: &Pricing<'_>,
-        repository: &dyn RepositoryEvidence,
-        pull_requests: Option<&dyn PullRequestEvidence>,
-    ) -> Result<ReadOutcomes, ReadOutcomesError> {
-        let ports = OutcomePorts {
-            store: &self.files,
-            differing: &self.files,
-            kinds: &self.kinds,
-            sightings: &self.files,
-            corrections: &self.files,
-            clock: &self.clock,
-            repository,
-            pull_requests,
-            work: self.work_fact_ports(),
-        };
-        outcomes(&ports, scope, definition, pricing)
-    }
-
-    /// The outcomes of `scope` under `definition` and the calls of the same
-    /// range classified under `rules`, from one read of the ledger: what
-    /// `outcomes --rules` (or `--rules-template`) needs. The calls, the sightings, the corrections and
-    /// the labels are each read once. Nothing is written.
-    pub fn classed_outcomes(
-        &self,
-        scope: &Scope,
-        definition: &Definition,
-        rules: ClassRules,
-        pricing: &Pricing<'_>,
-        repository: &dyn RepositoryEvidence,
-        pull_requests: Option<&dyn PullRequestEvidence>,
-    ) -> Result<ReadClassedOutcomes, ReadClassedError> {
-        let ports = ClassedPorts {
-            outcomes: OutcomePorts {
-                store: &self.files,
-                differing: &self.files,
-                kinds: &self.kinds,
-                sightings: &self.files,
-                corrections: &self.files,
-                clock: &self.clock,
-                repository,
-                pull_requests,
-                work: self.work_fact_ports(),
-            },
-            traits: &self.traits,
-            labels: &self.files,
-        };
-        classed_outcomes(&ports, scope, definition, rules, pricing)
-    }
-
-    /// The measure of `scope` under `definition`: whether the figures of the
-    /// range can be trusted, judged first, and the yield as a set when they can,
-    /// with the commits judged as [`Ledger::outcomes`] judges them. Nothing is
-    /// written.
-    pub fn measure(
-        &self,
-        scope: &Scope,
-        definition: &Definition,
-        repository: &dyn RepositoryEvidence,
-        pull_requests: Option<&dyn PullRequestEvidence>,
-    ) -> Result<ReadMeasure, ReadMeasureError> {
-        let ports = MeasurePorts {
-            outcomes: OutcomePorts {
-                store: &self.files,
-                differing: &self.files,
-                kinds: &self.kinds,
-                sightings: &self.files,
-                corrections: &self.files,
-                clock: &self.clock,
-                repository,
-                pull_requests,
-                work: self.work_fact_ports(),
-            },
-            unreadable: &self.files,
-        };
-        measure(&ports, scope, definition)
     }
 
     /// Records the correction `proposal` makes: that a run made a commit, or did
@@ -514,7 +399,7 @@ impl Ledger {
     /// prompt files that could not be read (ADR-85). It reads the whole ledger: a
     /// file's name is a digest, so the session of a file that cannot be read
     /// cannot be told, and the range of a command narrows the submissions where
-    /// the calls are ([`crate::domain::prompt::Prompts::of`]). A ledger of format 1
+    /// the calls are. A ledger of format 1
     /// holds none.
     pub fn read_submissions(&self) -> Result<(Submissions, Damaged), StoreError> {
         let (kept, damaged) = self.files.submissions()?.into_parts();
@@ -572,44 +457,17 @@ impl Ledger {
         )
     }
 
-    /// Keeps the statement that `work` is `says` for tokenprobe's tool, tied
-    /// to the tool call `call` (ADR-112), after the work's last statement,
-    /// once.
-    pub fn work_say_by_tool(
-        &self,
-        work: WorkId,
-        says: WorkStated,
-        call: ToolCallId,
-    ) -> Result<SaidByTool, SayError> {
-        say_by_tool(
-            work,
-            says,
-            call,
-            &ToolSayPorts {
-                say: SayPorts {
-                    statements: &self.files,
-                    placements: &self.files,
-                    work: &self.files,
-                    clock: &self.clock,
-                    adapter: &self.work_adapter,
-                },
-                tool_calls: &self.files,
-            },
-        )
-    }
-
     /// Receives the work placements `asked` makes (ADR-110): one, or the
     /// lines of a batch, checked as a whole on the calls, the prompts (those
     /// a route reaches through the records of runs included) and the
     /// placements of the whole ledger, and written in order. A batch with a
     /// line refused writes nothing; the outcome says what each line came to.
-    /// A line that names a commit is checked against `repository`, the one the
-    /// evidence is read from, when it is received (ADR-114); a send of prompts
-    /// and calls alone never asks it.
+    /// A line that names a commit is checked against `repository` when it is
+    /// received (ADR-145); a send of prompts and calls alone never asks it.
     pub fn work_place(
         &self,
         asked: PlaceAsked,
-        repository: &dyn RepositoryEvidence,
+        repository: &dyn CommitLookup,
     ) -> Result<PlaceOutcome, PlaceError> {
         let calls = self.calls(&Scope::All).map_err(PlaceError::Calls)?;
         place(
@@ -650,29 +508,6 @@ impl Ledger {
         )
     }
 
-    /// Keeps the statement that `work` is `says`, after the work's last
-    /// statement, once (ADR-111). `made_in` is the session the variable
-    /// [`SESSION_VARIABLE`] of the caller's environment names, if any.
-    pub fn work_say(
-        &self,
-        work: WorkId,
-        says: WorkStated,
-        made_in: Option<SessionId>,
-    ) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
-        say(
-            work,
-            says,
-            made_in,
-            &SayPorts {
-                statements: &self.files,
-                placements: &self.files,
-                work: &self.files,
-                clock: &self.clock,
-                adapter: &self.work_adapter,
-            },
-        )
-    }
-
     /// The scope `asked` names: a session as it is, a directory as its worktree.
     pub fn work_scope(&self, asked: ScopeAsked) -> Result<WorkScope, WorkError> {
         scope_of(asked, &self.git)
@@ -689,21 +524,6 @@ impl Ledger {
     /// not declared (ADR-110). A ledger of format 1 holds none.
     pub fn work_declarations(&self) -> Result<(WorkDeclarations, Damaged), StoreError> {
         read_declarations(&self.files)
-    }
-
-    /// Every work statement the ledger holds, one chain for each piece of work,
-    /// with the statement files that could not be read (ADR-85, ADR-111). A file
-    /// under the name of work a start or a declaration made known breaks that
-    /// work's chain. A ledger of format 1, or one with no statement, holds none.
-    pub fn work_statements(&self) -> Result<(WorkStatements, Damaged), ReadWorkError> {
-        let (marks, _) = read_marks(&self.files)?;
-        let (declarations, _) = read_declarations(&self.files)?;
-        let works: Vec<WorkId> = DeclaredWork::of(&marks, &declarations)
-            .declared_work()
-            .into_iter()
-            .cloned()
-            .collect();
-        Ok(read_statements(&self.files, works)?)
     }
 
     /// What each call's place on the axis of work is decided from: the prompt
@@ -739,16 +559,10 @@ impl Ledger {
 
     /// What the ledger holds about work, read once: [`Ledger::place_facts`],
     /// the work marks of every session and the work declarations, with the
-    /// files that could not be read (ADR-85). It names no commit, as
-    /// [`Ledger::place_facts`]. A ledger of format 1 holds none of them.
-    pub fn work_facts(&self) -> Result<WorkFacts, ReadWorkError> {
-        self.work_facts_naming(&KnownCommits::none())
-    }
-
-    /// What the ledger holds about work, as [`Ledger::work_facts`], a
-    /// placement file named by `commits` too: what a path that places commits
-    /// with no definition reads, `commits` being those of the links it read
-    /// ([`ReadLinks::known_commits`], ADR-114).
+    /// files that could not be read (ADR-85), a placement file named by
+    /// `commits` too, `commits` being those of the links that were read
+    /// ([`ReadLinks::known_commits`], ADR-145). A ledger of format 1 holds none
+    /// of them.
     pub fn work_facts_naming(&self, commits: &KnownCommits) -> Result<WorkFacts, ReadWorkError> {
         let calls = self.calls(&Scope::All).map_err(ReadWorkError::Calls)?;
         self.work_fact_ports().read(&calls, commits)
@@ -766,14 +580,13 @@ impl Ledger {
         }
     }
 
-    /// The calls of `scope` classified under `rules`, priced as `pricing` says,
-    /// the account holding the calls it was made from, and what their kinds were
-    /// read with (REQ-27). Nothing is written.
+    /// The calls of `scope` classified under `rules`, the account holding the
+    /// calls it was made from, and what their kinds were read with (REQ-27).
+    /// Nothing is written.
     pub fn classes(
         &self,
         scope: &Scope,
         rules: ClassRules,
-        pricing: &Pricing<'_>,
     ) -> Result<ReadClasses, ReadClassesError> {
         classes(
             &ClassPorts {
@@ -785,7 +598,6 @@ impl Ledger {
             },
             scope,
             rules,
-            pricing,
         )
     }
 }

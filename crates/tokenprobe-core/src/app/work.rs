@@ -47,10 +47,8 @@
 //! read_work_facts ─── store.marks() once ─> the place facts (as read_place_facts)
 //!                      and the chains (the cut left out: FOLLOWS_UNREAD, or
 //!                      FOLLOWS_UNREAD_TOOL for a tool's), read_declarations
-//!                      ─> WorkFacts: report --by work
+//!                      ─> WorkFacts: work export
 //!                      damaged: place (unreadable marks among them), cut, declarations
-//! read_statements ─── the statements (ADR-111), one chain per piece of work
-//!                      an unread file under a known work's name ─> that work broken
 //!
 //! place(asked, calls)  (work place, one line or a batch; ADR-110)
 //!   read_marks, read_declarations ─> DeclaredWork      read_stamps, submissions, calls,
@@ -70,18 +68,6 @@
 //! declare(work, label)  (work declare; ADR-110)
 //!   CheckedDeclaration::of ─ Already ─> the declaration kept
 //!                          └ New ─> put_declaration ─> keep_once (against)
-//! say(work, says, made_in)  (work say; ADR-111) ─> keep_statement(.., Command)
-//! say_by_tool(work, says, call id)  (ADR-112)
-//!   tool_call_of(call id, Say) ─ refused ─> SayError::ToolCall: nothing written
-//!   keep_statement(.., Tool { call, run }) ─> SaidByTool { wrote: this call's? }
-//! keep_statement(work, says, by)
-//!   read_marks, read_declarations ─> DeclaredWork (the work known)
-//!   read_statements(the work known) ─> WorkStatements    clock.now() once
-//!   a tool's: statements.made_by_call(work, call) ─ Some ─> Already, nothing written
-//!   CheckedStatement::of ─ Err ─> SayError::Refused: nothing written
-//!                        ├ Already(last) ─> the last statement, nothing written
-//!                        └ New ─> put_statement ─> keep_once (against: the
-//!                                 work, says and after; never the writer)
 //! ```
 //!
 //! Invariants:
@@ -92,10 +78,9 @@
 //!   The store never compares (ADR-38).
 //! - Nothing is written for a mark that is refused. A mark written stays.
 //! - Whether the records of a tool call let one of tokenprobe's tools write is
-//!   `tool_call_of` alone, for a mark and for a statement; the session, the run
-//!   and the worktree come from those records and never from the server's
-//!   environment or directory (ADR-112). A tool call keeps at most one mark
-//!   and one statement of a piece of work.
+//!   `tool_call_of` alone; the session, the run and the worktree come from those
+//!   records and never from the server's environment or directory (ADR-112). A
+//!   tool call keeps at most one mark.
 //! - A stamp is written for every prompt the hook takes, whatever could be read:
 //!   what could not be read is the stamp's own value (`Undecided`), so a hook
 //!   that ran and could not decide is told apart from no hook.
@@ -111,10 +96,7 @@
 //! the mark was written ([`WorkError::was_written`]). [`stamp`] fails only with
 //! [`StoreError`], when the stamp itself cannot be written. [`read_place_facts`]
 //! fails with [`StoreError`] alone; [`read_work_facts`] with [`ReadWorkError`].
-//! [`say`] fails with [`SayError`]: `Refused` (the message says why and what to
-//! do; nothing was written), and `KeptUnread` and `Lost` after the statement
-//! was written ([`SayError::was_written`]). [`mark_by_tool`] and
-//! [`say_by_tool`] fail as [`mark`] and [`say`] do, and with `ToolCall`
+//! [`mark_by_tool`] fails as [`mark`] does, and with `ToolCall`
 //! ([`ToolCallRefused`]) when the records the hook kept before the call do not
 //! let the tool write: nothing was written.
 
@@ -124,9 +106,8 @@ use crate::app::calls::ReadError;
 use crate::app::hook::{Receipt, receive_once};
 use crate::app::kept::{KeepOutcome, Kept, keep_once};
 use crate::app::ports::hook::{RepositoryError, WorkingDir};
-use crate::app::ports::outcome::RepositoryEvidence;
 use crate::app::ports::placement::PlacementStore;
-use crate::app::ports::statement::StatementStore;
+use crate::app::ports::repository::CommitLookup;
 use crate::app::ports::tie::{InstructionStore, Lookup, RunStartStore, ToolCallStore};
 use crate::app::ports::work::{ProcessWork, WorkStore, Worktrees};
 use crate::app::ports::{AdapterId, Clock, ClockError, PutOutcome, StoreError, SubmissionStore};
@@ -150,10 +131,8 @@ use crate::domain::tie::{CarriedPrompt, MarkTool, NoCallWorktree, TiedCall, Tool
 use crate::domain::uncounted::{Damaged, DamagedFile, cut_after_unread};
 use crate::domain::work::WorkLabel;
 use crate::domain::work::{
-    BrokenWorkMarks, CheckedMark, CheckedStatement, KeptWorkMark, KeptWorkStatement, MadeBy,
-    PromptStamp, StampField, Stamped, Stamps, StatementChecked, StatementRefused, StatementsOf,
-    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorkStated, WorkStatements,
-    WorktreeSeen,
+    BrokenWorkMarks, CheckedMark, KeptWorkMark, MadeBy, PromptStamp, StampField, Stamped, Stamps,
+    Undecided, WorkAsked, WorkId, WorkMarks, WorkRefused, WorkScope, WorktreeSeen,
 };
 
 /// The ports a work mark is kept through, and the adapter it is kept as.
@@ -309,56 +288,17 @@ pub enum ToolCallRefused {
     WorktreeNotTied(NoCallWorktree),
 }
 
-/// Which of tokenprobe's tools the records of a call must be of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WantedTool {
-    /// This tool that marks work.
-    Mark(MarkTool),
-    /// The tool that states work done or dropped.
-    Say,
-}
-
-/// Why the records of a tool call could not be read for a tool.
-enum ToolCallError {
-    Store(StoreError),
-    Refused(ToolCallRefused),
-}
-
-impl From<StoreError> for ToolCallError {
-    fn from(error: StoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-impl From<ToolCallError> for WorkError {
-    fn from(error: ToolCallError) -> Self {
-        match error {
-            ToolCallError::Store(error) => Self::Store(error),
-            ToolCallError::Refused(refused) => Self::ToolCall(refused),
-        }
-    }
-}
-
-impl From<ToolCallError> for SayError {
-    fn from(error: ToolCallError) -> Self {
-        match error {
-            ToolCallError::Store(error) => Self::Store(error),
-            ToolCallError::Refused(refused) => Self::ToolCall(refused),
-        }
-    }
-}
-
 /// The one place that reads a tool call's records for one of tokenprobe's
 /// tools (ADR-112): the work tool call of `call`, which gives its session, then
 /// the tie of the session and the id, which must be of `wanted`. The tie gives
-/// the run, the tool (with the worktree, for a marking tool) and the prompt id
-/// the hook's input carried. Nothing of the server's environment is read.
+/// the run, the tool with the worktree, and the prompt id the hook's input
+/// carried. Nothing of the server's environment is read.
 fn tool_call_of(
     call: &ToolCallId,
-    wanted: WantedTool,
+    wanted: MarkTool,
     store: &dyn ToolCallStore,
-) -> Result<ToolCallTie, ToolCallError> {
-    let refused = |why| Err(ToolCallError::Refused(why));
+) -> Result<ToolCallTie, WorkError> {
+    let refused = |why| Err(WorkError::ToolCall(why));
     let session = match store.work_tool_call(call)? {
         Lookup::Kept(kept) => kept.session().clone(),
         Lookup::Disputed => return refused(ToolCallRefused::CallIdInSessions),
@@ -372,12 +312,7 @@ fn tool_call_of(
         Lookup::NotSeen => return refused(ToolCallRefused::NotTied),
         Lookup::Damaged(file) => return refused(ToolCallRefused::TieUnread(file)),
     };
-    let fits = match (wanted, tie.tool()) {
-        (WantedTool::Mark(wanted), TiedCall::WorkMark { tool, .. }) => wanted == *tool,
-        (WantedTool::Say, TiedCall::WorkSay) => true,
-        _ => false,
-    };
-    if !fits {
+    if !matches!(tie.tool(), TiedCall::WorkMark { tool, .. } if *tool == wanted) {
         return refused(ToolCallRefused::OtherTool);
     }
     Ok(tie)
@@ -890,7 +825,7 @@ pub fn mark_by_tool(
         WorkAsked::Continue(_) => MarkTool::Continue,
         WorkAsked::Stop => MarkTool::Stop,
     };
-    let tie = tool_call_of(&call, WantedTool::Mark(tool), ports.tool_calls)?;
+    let tie = tool_call_of(&call, tool, ports.tool_calls)?;
     let scope = match (scope, tie.tool()) {
         (ToolScope::Session, _) => WorkScope::Session(tie.key().session().clone()),
         (ToolScope::Worktree, TiedCall::WorkMark { worktree, .. }) => WorkScope::Worktree(
@@ -1024,46 +959,6 @@ pub fn read_placements(
     Ok((Placements::new(found.kept, unread), damaged))
 }
 
-/// Every work statement kept, put in one chain for each piece of work, and the
-/// statement files that could not be read (ADR-85, ADR-111).
-///
-/// A file that cannot be read is filed under the name of its work: the one
-/// place that turns that name back into a piece of work. `works` are the
-/// pieces of work the caller knows; with the works of the statements read, each
-/// is named by the store, and a file under one of those names breaks that
-/// work's chain. A file under a name no known work has is counted and breaks
-/// nothing, since its work cannot be told. A ledger with no statement gives
-/// none.
-///
-/// # Errors
-///
-/// [`StoreError`]: the store failed.
-pub fn read_statements(
-    store: &dyn StatementStore,
-    works: impl IntoIterator<Item = WorkId>,
-) -> Result<(WorkStatements, Damaged), StoreError> {
-    let found = store.statements()?;
-    let names: BTreeMap<String, WorkId> = works
-        .into_iter()
-        .chain(
-            found
-                .kept
-                .iter()
-                .map(|kept| kept.statement().work().clone()),
-        )
-        .map(|work| (store.work_name(&work), work))
-        .collect();
-    let mut unread = BTreeSet::new();
-    let mut damaged = Damaged::default();
-    for (name, file) in found.unread {
-        if let Some(work) = names.get(&name) {
-            unread.insert(work.clone());
-        }
-        damaged.push(file);
-    }
-    Ok((WorkStatements::new(found.kept, unread), damaged))
-}
-
 /// The ports work placements are received through, and the adapter they are
 /// kept as.
 pub struct PlacePorts<'a> {
@@ -1079,7 +974,7 @@ pub struct PlacePorts<'a> {
     pub instructions: &'a dyn InstructionStore,
     /// The repository the evidence is read from: asked, when a line names a
     /// commit, whether it has that commit (ADR-114).
-    pub repository: &'a dyn RepositoryEvidence,
+    pub repository: &'a dyn CommitLookup,
     /// The time the placements are received at.
     pub clock: &'a dyn Clock,
     /// The adapter they are kept as.
@@ -1452,207 +1347,6 @@ pub fn declare(
     }
 }
 
-/// The ports a work statement is kept through, and the adapter it is kept as.
-pub struct SayPorts<'a> {
-    /// The statements.
-    pub statements: &'a dyn StatementStore,
-    /// The declarations, which make work known.
-    pub placements: &'a dyn PlacementStore,
-    /// The work marks, whose starts make work known.
-    pub work: &'a dyn WorkStore,
-    /// The time a statement is received at.
-    pub clock: &'a dyn Clock,
-    /// The adapter it is kept as.
-    pub adapter: &'a AdapterId,
-}
-
-/// Why a work statement could not be kept.
-#[derive(Debug, thiserror::Error)]
-pub enum SayError {
-    /// The work marks could not be read.
-    #[error(transparent)]
-    Marks(#[from] ReadMarksError),
-    /// A store failed before the statement was written.
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    /// The clock could not be read.
-    #[error(transparent)]
-    Clock(#[from] ClockError),
-    /// The statement is not accepted.
-    #[error(transparent)]
-    Refused(#[from] StatementRefused),
-    /// The records of the tool call do not let tokenprobe's tool write
-    /// (ADR-112): nothing was written.
-    #[error(transparent)]
-    ToolCall(#[from] ToolCallRefused),
-    /// The statement was written, and the statements could not be read again
-    /// to find it.
-    #[error("the work statements cannot be read again after the statement was written")]
-    KeptUnread(#[source] StoreError),
-    /// The statement was written and is not among the statements read again.
-    #[error("the work statement written is not among the statements read again")]
-    Lost,
-}
-
-impl SayError {
-    /// Whether the statement was written before this failed.
-    pub fn was_written(&self) -> bool {
-        matches!(self, Self::KeptUnread(_) | Self::Lost)
-    }
-}
-
-/// Keeps the statement that `work` is `says`, after the work's last statement
-/// (ADR-111): once, since a statement that says what the last one says is
-/// already kept and nothing is written. The work is one a start or a
-/// declaration made known, the set a work placement is checked against.
-/// `made_in` is the session the agent's environment names for the command, if
-/// any: data.
-///
-/// # Errors
-///
-/// [`SayError`], each variant as its doc says.
-pub fn say(
-    work: WorkId,
-    says: WorkStated,
-    made_in: Option<SessionId>,
-    ports: &SayPorts<'_>,
-) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
-    keep_statement(work, says, MadeBy::Command { made_in }, ports)
-}
-
-/// The ports a statement of tokenprobe's tool is kept through: those of a
-/// statement, and the records the hook kept before the call.
-pub struct ToolSayPorts<'a> {
-    /// The ports of a statement.
-    pub say: SayPorts<'a>,
-    /// The work tool calls and the ties.
-    pub tool_calls: &'a dyn ToolCallStore,
-}
-
-/// What a statement of tokenprobe's tool came to: the statement as the ledger
-/// holds it, how it was kept, and the tool call it is tied to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SaidByTool {
-    kept: KeepOutcome<KeptWorkStatement>,
-    call: CallKey,
-    run: SeenPlace,
-}
-
-impl SaidByTool {
-    /// The statement as the ledger holds it, and how it was kept.
-    pub fn kept(&self) -> &KeepOutcome<KeptWorkStatement> {
-        &self.kept
-    }
-
-    /// The tool call the statement is tied to.
-    pub fn call(&self) -> &CallKey {
-        &self.call
-    }
-
-    /// The run the tool call was made in, as its tie says.
-    pub fn run(&self) -> &SeenPlace {
-        &self.run
-    }
-
-    /// Whether the statement the ledger holds was written by this tool call:
-    /// written now, or kept before by this same call (a call sent again). A
-    /// statement that says the same and was written by another writer (another
-    /// tool call or a command) is already kept, and this call wrote nothing;
-    /// [`SaidByTool::written_by`] says who wrote it.
-    pub fn wrote(&self) -> bool {
-        match self.kept.kept() {
-            Kept::New => true,
-            Kept::Already => self.written_by().same_tool_call(&MadeBy::Tool {
-                call: self.call.clone(),
-                run: self.run.clone(),
-            }),
-        }
-    }
-
-    /// The writer of the statement the ledger holds.
-    pub fn written_by(&self) -> &MadeBy {
-        self.kept.record().statement().by()
-    }
-}
-
-/// Keeps the statement that `work` is `says` for tokenprobe's tool, tied to the
-/// tool call `call` (ADR-112): the statement carries the session, the id and
-/// the run of the call, read from the records the hook kept before the call,
-/// and none is kept when they are missing. The writer is not compared: a
-/// statement that says the same, whoever wrote it, is already kept
-/// ([`SaidByTool::wrote`]).
-///
-/// # Errors
-///
-/// [`SayError`], each variant as its doc says; `ToolCall` and `Refused` write
-/// nothing.
-pub fn say_by_tool(
-    work: WorkId,
-    says: WorkStated,
-    call: ToolCallId,
-    ports: &ToolSayPorts<'_>,
-) -> Result<SaidByTool, SayError> {
-    let tie = tool_call_of(&call, WantedTool::Say, ports.tool_calls)?;
-    let by = MadeBy::Tool {
-        call: tie.key().clone(),
-        run: tie.run().clone(),
-    };
-    let kept = keep_statement(work, says, by, &ports.say)?;
-    Ok(SaidByTool {
-        kept,
-        call: tie.key().clone(),
-        run: tie.run().clone(),
-    })
-}
-
-/// The one place a statement is kept, for a command and for a tool. For a
-/// tool's statement, the statement this tool call made of the work, when one is
-/// kept, is the answer and nothing is written (a call sent again). Otherwise
-/// the rules are those of a command's: what the statement says is compared,
-/// never its writer (ADR-111, ADR-94).
-fn keep_statement(
-    work: WorkId,
-    says: WorkStated,
-    by: MadeBy,
-    ports: &SayPorts<'_>,
-) -> Result<KeepOutcome<KeptWorkStatement>, SayError> {
-    let (marks, _) = read_marks(ports.work)?;
-    let (declarations, _) = read_declarations(ports.placements)?;
-    let known = DeclaredWork::of(&marks, &declarations);
-    let known_work: Vec<WorkId> = known.declared_work().into_iter().cloned().collect();
-    // A statement file that cannot be read, under the name of known work,
-    // breaks that work's chain, so nothing is put after it.
-    let (statements, _) = read_statements(ports.statements, known_work)?;
-    if let Some(call) = by.tool_call()
-        && let Some(found) = statements.made_by_call(&work, call)
-    {
-        return Ok(KeepOutcome::of(Kept::Already, found.clone()));
-    }
-    let at = ports.clock.now()?;
-    match CheckedStatement::of(work.clone(), says, at, by, &known, &statements)? {
-        StatementChecked::Already(last) => Ok(KeepOutcome::of(Kept::Already, last)),
-        StatementChecked::New(checked) => {
-            let put = ports.statements.put_statement(&checked, ports.adapter)?;
-            keep_once(
-                put,
-                || {
-                    let (now, _) = read_statements(ports.statements, [work.clone()])
-                        .map_err(SayError::KeptUnread)?;
-                    match now.of(&work) {
-                        StatementsOf::Chain(kept) => kept
-                            .iter()
-                            .find(|kept| kept.statement().after() == checked.statement().after())
-                            .cloned()
-                            .ok_or(SayError::Lost),
-                        StatementsOf::Broken(_) => Err(SayError::Lost),
-                    }
-                },
-                |found| checked.against(found).map_err(SayError::from),
-            )
-        }
-    }
-}
-
 /// Stamps `prompt`, submitted in `dir`, with the work its sources name, and
 /// keeps the stamp under the name of the prompt, once.
 ///
@@ -1764,35 +1458,19 @@ mod tests {
     #[derive(Default)]
     struct AskedRepository {
         asked: std::cell::RefCell<Vec<crate::domain::commit::CommitHash>>,
-        answers: BTreeMap<crate::domain::commit::CommitHash, crate::domain::outcome::Presence>,
+        answers: BTreeMap<crate::domain::commit::CommitHash, crate::domain::commit::Presence>,
     }
 
-    impl RepositoryEvidence for AskedRepository {
+    impl CommitLookup for AskedRepository {
         fn presence(
             &self,
             commit: &crate::domain::commit::CommitHash,
-        ) -> crate::domain::outcome::Presence {
+        ) -> crate::domain::commit::Presence {
             self.asked.borrow_mut().push(commit.clone());
             self.answers
                 .get(commit)
                 .cloned()
-                .unwrap_or(crate::domain::outcome::Presence::Present)
-        }
-
-        fn reachable(
-            &self,
-            _: &crate::domain::commit::CommitHash,
-            _: &crate::domain::outcome::RefTarget,
-        ) -> crate::domain::outcome::Answer {
-            crate::domain::outcome::Answer::Off
-        }
-
-        fn reverted(
-            &self,
-            _: &crate::domain::commit::CommitHash,
-            _: &crate::domain::outcome::RefName,
-        ) -> crate::domain::outcome::Answer {
-            crate::domain::outcome::Answer::Off
+                .unwrap_or(crate::domain::commit::Presence::Present)
         }
     }
 
@@ -2590,9 +2268,8 @@ mod tests {
 
     // ---- tokenprobe's tools (ADR-112) ----
 
-    use crate::app::fakes::FakeStatementStore;
     use crate::domain::tie::{CallWorktree, WorkToolCall};
-    use crate::domain::work::{WorkMark, WorkMarkKey, WorkSays, WorkStatement};
+    use crate::domain::work::{WorkMark, WorkMarkKey, WorkSays};
 
     fn call_id(text: &str) -> ToolCallId {
         ToolCallId::try_from(text).expect("valid")
@@ -2654,33 +2331,6 @@ mod tests {
                 call_id(call),
                 &ToolMarkPorts {
                     work: self.ports(),
-                    tool_calls: &self.records,
-                },
-            )
-        }
-
-        fn say_ports<'a>(&'a self, statements: &'a FakeStatementStore) -> SayPorts<'a> {
-            SayPorts {
-                statements,
-                placements: &self.placements,
-                work: &self.store,
-                clock: &self.clock,
-                adapter: &self.adapter,
-            }
-        }
-
-        fn say_by_tool(
-            &self,
-            statements: &FakeStatementStore,
-            says: WorkStated,
-            call: &str,
-        ) -> Result<SaidByTool, SayError> {
-            say_by_tool(
-                work("a"),
-                says,
-                call_id(call),
-                &ToolSayPorts {
-                    say: self.say_ports(statements),
                     tool_calls: &self.records,
                 },
             )
@@ -2989,130 +2639,6 @@ mod tests {
         ));
     }
 
-    // ---- work_say ----
-
-    fn statement_of(says: WorkStated, by: MadeBy) -> KeptWorkStatement {
-        use crate::domain::work::StatementKey;
-        KeptWorkStatement::new(
-            StatementKey::from_sha256(&[0xB0; 32]),
-            WorkStatement::new(work("a"), says, None, Timestamp::from_unix_nanos(1), by),
-        )
-    }
-
-    /// A rig in which the work `a` is known (started in `s1`) and `t` is a call
-    /// of `work_say` of `s2`.
-    fn say_rig(call: &str) -> Rig {
-        let rig = Rig::new();
-        rig.mark(start("a"), ScopeAsked::Session(session("s1")))
-            .expect("kept");
-        rig.hooked("s2", call, TiedCall::WorkSay);
-        rig
-    }
-
-    #[test]
-    fn a_tools_statement_carries_the_session_and_the_tool_call_of_its_records() {
-        let rig = say_rig("t1");
-        let statements = FakeStatementStore::default();
-        let said = rig
-            .say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect("kept");
-        assert!(said.wrote());
-        let statement = said.kept().record().statement();
-        assert_eq!(statement.by(), &by_tool("s2", "t1"));
-        assert_eq!(statement.by().made_in(), Some(&session("s2")));
-        // Sent again: already kept, and this call wrote it.
-        let again = rig
-            .say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect("already");
-        assert_eq!(again.kept().kept(), Kept::Already);
-        assert!(again.wrote());
-        assert_eq!(statements.statements_kept().len(), 1);
-    }
-
-    #[test]
-    fn work_say_writes_nothing_without_its_records_or_for_a_tie_of_a_mark() {
-        let rig = Rig::new();
-        rig.mark(start("a"), ScopeAsked::Session(session("s1")))
-            .expect("kept");
-        let statements = FakeStatementStore::default();
-        let refused = rig
-            .say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect_err("refused");
-        assert!(matches!(
-            refused,
-            SayError::ToolCall(ToolCallRefused::NotTied)
-        ));
-        rig.hooked("s2", "t1", starting());
-        let refused = rig
-            .say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect_err("refused");
-        assert!(matches!(
-            refused,
-            SayError::ToolCall(ToolCallRefused::OtherTool)
-        ));
-        assert!(statements.statements_kept().is_empty());
-    }
-
-    #[test]
-    fn another_writers_same_statement_is_already_kept_at_once_or_in_turn() {
-        // r5 #2: the writer is not compared, so a race and a sequence give one
-        // answer.
-        let command = MadeBy::Command {
-            made_in: Some(session("s1")),
-        };
-        for (name, first) in [
-            ("a command", command),
-            ("another tool call", by_tool("s2", "t2")),
-        ] {
-            let kept = statement_of(WorkStated::Done, first.clone());
-            let at_once = FakeStatementStore::default().racing(vec![kept.clone()]);
-            let in_turn = FakeStatementStore::holding(vec![kept.clone()], Vec::new());
-            for (how, statements) in [("at once", at_once), ("in turn", in_turn)] {
-                let rig = say_rig("t1");
-                let said = rig
-                    .say_by_tool(&statements, WorkStated::Done, "t1")
-                    .expect("already");
-                assert_eq!(said.kept().kept(), Kept::Already, "{name} {how}");
-                assert!(!said.wrote(), "{name} {how}");
-                assert_eq!(said.written_by(), &first, "{name} {how}");
-                assert_eq!(
-                    statements.statements_kept(),
-                    vec![kept.clone()],
-                    "{name} {how}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_statement_that_says_otherwise_put_first_still_refuses() {
-        let rig = say_rig("t1");
-        let statements = FakeStatementStore::default()
-            .racing(vec![statement_of(WorkStated::Dropped, by_tool("s2", "t2"))]);
-        let refused = rig
-            .say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect_err("refused");
-        assert!(matches!(refused, SayError::Refused(_)), "{refused:?}");
-        assert_eq!(statements.statements_kept().len(), 1);
-    }
-
-    #[test]
-    fn a_commands_statement_after_a_tools_same_one_is_already_kept() {
-        let rig = say_rig("t1");
-        let statements = FakeStatementStore::default();
-        rig.say_by_tool(&statements, WorkStated::Done, "t1")
-            .expect("kept");
-        let said = say(
-            work("a"),
-            WorkStated::Done,
-            Some(session("s1")),
-            &rig.say_ports(&statements),
-        )
-        .expect("already");
-        assert_eq!(said.kept(), Kept::Already);
-        assert_eq!(said.record().statement().by(), &by_tool("s2", "t1"));
-    }
-
     // ---- the place reads the marks of tools ----
 
     fn no_calls() -> Calls {
@@ -3189,8 +2715,8 @@ mod tests {
 
     #[test]
     fn a_commit_the_repository_lacks_or_cannot_tell_refuses_the_batch_with_its_reason() {
+        use crate::domain::commit::Presence;
         use crate::domain::commit::fixtures::commit;
-        use crate::domain::outcome::Presence;
 
         let git_says = "fatal: not a git repository (or any of the parent directories): .git";
         let mut rig = Rig::new();

@@ -1,10 +1,9 @@
-//! What could not be counted: the inputs the ledger could not read, and the
-//! files of the ledger that were damaged (REQ-31; ADR-42, ADR-84, ADR-85).
+//! What could not be read: the inputs the ledger could not read, and the files
+//! of the ledger that were damaged (REQ-31; ADR-42, ADR-85, ADR-132).
 //!
-//! A figure that left out what it could not count would be wrong without
-//! saying so, so every report names the part of the ledger it could not read
-//! beside its figures. There are two kinds, and both are counted here and
-//! never dropped:
+//! What is written without what could not be read would be wrong without saying
+//! so, so every command names the part of the ledger it could not read. There
+//! are two kinds, and both are counted here and never dropped:
 //!
 //! ```text
 //! an unreadable input   something a source sent and no fact could be made of;
@@ -15,24 +14,7 @@
 //!                       the fact it held, and which session that was cannot be
 //!                       told
 //!                       ── Damaged: each with where it is and why
-//!
-//! UnreadableCounts::against(range, damaged)
-//!   the whole ledger  every record and every damaged file      ─> withholds a measure
-//!   one session       the records of that session              ─> withholds a measure
-//!                     the records with no session, and the
-//!                     damaged files                            ─> reported beside it
 //! ```
-//!
-//! Invariants:
-//!
-//! - A damaged file counts against the whole ledger and never against one
-//!   session: what it held is not known, so it may be of any session. It is
-//!   reported beside a measure of a session, without withholding it (ADR-84).
-//! - An unreadable record that names a session counts against that session and
-//!   the whole ledger alone; one that names none counts against the whole ledger
-//!   alone and is reported beside a session (ADR-84).
-//! - What decides which of these counts against a range is
-//!   [`UnreadableCounts::against`], and nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -170,50 +152,6 @@ impl UnreadableCounts {
     pub fn unknown(&self) -> u64 {
         self.unknown
     }
-
-    /// The records of each session that has any, in the order of the sessions.
-    pub fn sessions(&self) -> impl Iterator<Item = (&SessionId, u64)> {
-        self.by_session
-            .iter()
-            .map(|(session, count)| (session, *count))
-    }
-
-    /// What counts against a range, and what is reported beside it: `session`
-    /// is the session of the range, or none for the whole ledger, and `damaged`
-    /// the files that could not be read.
-    pub fn against(&self, session: Option<&SessionId>, damaged: &Damaged) -> RangeUnreadable {
-        match session {
-            None => RangeUnreadable {
-                withholding: self.total().saturating_add(damaged.count()),
-                beside: 0,
-            },
-            Some(session) => RangeUnreadable {
-                withholding: self.of_session(session),
-                beside: self.unknown.saturating_add(damaged.count()),
-            },
-        }
-    }
-}
-
-/// What could not be counted, as it bears on one range.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RangeUnreadable {
-    withholding: u64,
-    beside: u64,
-}
-
-impl RangeUnreadable {
-    /// What counts against the range: a measure of it is withheld when this is
-    /// above zero.
-    pub fn withholding(&self) -> u64 {
-        self.withholding
-    }
-
-    /// What is reported beside the range and does not withhold it: what could
-    /// not be counted and may be of any session.
-    pub fn beside(&self) -> u64 {
-        self.beside
-    }
 }
 
 #[cfg(test)]
@@ -295,27 +233,6 @@ mod tests {
         assert_eq!(counts.of_session(&session("s2")), 1);
         assert_eq!(counts.of_session(&session("s3")), 0);
         assert_eq!(counts.unknown(), 1);
-        assert_eq!(counts.sessions().count(), 2);
-    }
-
-    #[test]
-    fn the_whole_ledger_is_withheld_by_every_record_and_every_damaged_file() {
-        let range = counts().against(None, &damaged(2));
-        assert_eq!((range.withholding(), range.beside()), (6, 0));
-    }
-
-    #[test]
-    fn a_session_is_withheld_by_its_own_records_only() {
-        let range = counts().against(Some(&session("s1")), &damaged(0));
-        assert_eq!(range.withholding(), 2);
-        // The record of no session is told beside it, and that of s2 not at all.
-        assert_eq!(range.beside(), 1);
-    }
-
-    #[test]
-    fn a_damaged_file_is_reported_beside_a_session_and_does_not_withhold_it() {
-        let range = counts().against(Some(&session("s3")), &damaged(3));
-        assert_eq!((range.withholding(), range.beside()), (0, 4));
     }
 
     #[test]

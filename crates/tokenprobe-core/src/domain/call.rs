@@ -106,7 +106,7 @@
 //!   [`CallKind::NoEvent`] and not a kind an event does not state. A call that
 //!   only the events observed, with a kind the adapter lists as outside the
 //!   record and no finding that points to a disagreement, stands as
-//!   [`Standing::OutsideRecord`]: it is counted in every total and is not asked
+//!   [`Standing::OutsideRecord`]: it is a call as any other and is not asked
 //!   to agree with a record (ADR-55).
 //!
 //! # Errors
@@ -285,6 +285,15 @@ macro_rules! finding_kinds {
                 match kind {
                     $(FindingKind::$name => self.$field),+
                 }
+            }
+
+            /// How many of `calls` have a finding of each kind.
+            pub fn of(calls: &Calls) -> Self {
+                let mut counts = Self::default();
+                for call in calls.iter() {
+                    counts.tally(call.findings());
+                }
+                counts
             }
 
             /// Counts one call's findings, each kind once.
@@ -568,7 +577,7 @@ impl Call {
 
     /// The [`Run`] the call belongs to, built from its session and its place.
     ///
-    /// The totals and [`Calls::of_run`] keep calls apart by it.
+    /// [`Calls::of_run`] keeps calls apart by it.
     pub fn in_run(&self) -> Run {
         Run::new(self.session.clone(), self.run.clone())
     }
@@ -819,12 +828,23 @@ impl Calls {
         self.0.is_empty()
     }
 
+    /// How many calls hold no prompt id.
+    pub fn without_prompt(&self) -> u64 {
+        let mut number = 0;
+        for call in self.iter() {
+            if matches!(call.prompt(), Measured::Absent(_)) {
+                increment(&mut number);
+            }
+        }
+        number
+    }
+
     /// The calls that ran in exactly `run`: the same session and the same
     /// place in it.
     ///
     /// Calls of the runs that run started (children, grandchildren) are not
-    /// included, and neither are calls of the same place in another session,
-    /// so this is the same split as the per-run totals (REQ-3, REQ-8).
+    /// included, and neither are calls of the same place in another session
+    /// (REQ-3, REQ-8).
     pub fn of_run<'a>(&'a self, run: &'a Run) -> impl Iterator<Item = &'a Call> {
         self.0
             .iter()

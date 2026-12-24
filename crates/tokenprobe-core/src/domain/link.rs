@@ -1,8 +1,7 @@
 //! What a commit sighting claims and the evidence it rests on, and the links,
-//! the share linked and the replacements worked out from the sightings and the
-//! calls of the ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-66, ADR-70,
-//! ADR-71, ADR-72, ADR-73, ADR-74, ADR-75, ADR-77, ADR-78, ADR-79, ADR-11;
-//! REQ-10, REQ-11, REQ-14).
+//! and the replacements worked out from the sightings and the calls of the
+//! ledger (ADR-60, ADR-61, ADR-62, ADR-63, ADR-65, ADR-70, ADR-71, ADR-72,
+//! ADR-73, ADR-74, ADR-75, ADR-77, ADR-78, ADR-79; REQ-45, REQ-46, REQ-47).
 //!
 //! ```text
 //! hook before a call:  HeadMark { key: CallKey { session, call }, marks: HeadMarks }
@@ -40,14 +39,12 @@
 //!                                 span is what JournalSpans::added read (ADR-72)
 //! SpanIndex::standing(evidence)   Alone(strength) | Shared(entries)        (ADR-61)
 //!
-//! LinkAccount::of(calls, sightings, corrections, policy, session, pricing) is the
-//!   one way in: it works out the links of the whole ledger, and then keeps a
-//!   session's.
-//! Links::of(calls, sightings, corrections, policy), per commit, in this order:
+//! LinkAccount::of(calls, sightings, corrections, session) is the one way in: it
+//!   works out the links of the whole ledger, and then keeps a session's.
+//! Links::of(calls, sightings, corrections), per commit, in this order:
 //!   standing Shared for a claim           -> Unlinked(SpansOverlap { entries, claims })
 //!   two or more runs claim it             -> Unlinked(SeveralRuns)
-//!   resolve + bind  Ambiguous             -> Unlinked(RunAmbiguous)
-//!   strongest(claims) not admitted        -> Unlinked(EstimateNotCounted)
+//!   resolve  Ambiguous                    -> Unlinked(RunAmbiguous)
 //!   else                                  -> Linked(Ledger(run) | NoCalls(seen))
 //!   then settle(judgement, the commit's corrections)  -> Settled { decision }   (ADR-79)
 //! Links::within(session)                  -> the commits a sighting of the session claims, and
@@ -57,9 +54,8 @@
 //!
 //! Corrections::new(kept)               each commit's corrections in one chain  | BrokenChain
 //! AdmittedCorrection::of(proposal, ..) accepts a correction, or says why not
-//! settle(rule, chain, runs, policy)    Rule | Confirmed | Corrected, over the rule's judgement
+//! settle(rule, chain, runs)    Rule | Confirmed | Corrected, over the rule's judgement
 //!
-//! LinkShare::of(links): record | estimate | unlinked, over commits; ratio None over none
 //! Readings::of(sightings): by SightingContent::journals, sightings that read no
 //!                          journal, by why (no id, no mark, a mark of another
 //!                          repository, a repository not read); journals by what
@@ -68,7 +64,7 @@
 //! ShortCounts::of(links): short hashes that name no commit, by reason, each
 //!                         sighting's once                                 (ADR-73)
 //! Replacements::of(sightings): amend entries held -> before, after, strength by standing
-//! Replacements::follow(from, policy) -> Stands | Forked | Uncounted | Returns
+//! Replacements::follow(from) -> Stands | Forked | Returns
 //! ```
 //!
 //! Invariants:
@@ -105,24 +101,23 @@
 //!   holds an entry is one function of this module, and one entry is one equal
 //!   [`crate::domain::journal::PlacedEntry`] (ADR-68).
 //! - Which of the claims of one run on a commit is the stronger evidence is
-//!   chosen in one place (`strongest`), and whether evidence counts is
-//!   [`links::EvidencePolicy::admit`] alone (ADR-11). The strength of a
-//!   replacement that two entries give is not that choice: it is the stronger
-//!   of two [`evidence::Strength`] values (ADR-74).
+//!   chosen in one place (`strongest`). The strength of a replacement that two
+//!   entries give is not that choice: it is the stronger of two
+//!   [`evidence::Strength`] values (ADR-74). No strength keeps a claim from
+//!   making a link: it is written with the link (REQ-46).
 //! - Each reason a commit is not linked means the reasons before it in
 //!   [`links::UnlinkedReason`] did not hold. Two runs' claims leave a commit
-//!   unlinked whatever the policy (ADR-61).
+//!   unlinked whatever their strength (ADR-61).
 //! - [`links::KeptSightings`] holds each identity once and puts the sightings in
 //!   the order of their names, so the links do not depend on the order they
 //!   were given in, but for the order, in [`links::Links::shorts`], of two
 //!   sightings without the id of their call that share a run and a time.
-//! - The share is over the commits judged, each once; a short hash that names
-//!   no commit is counted apart (ADR-73). A share over none has no value
-//!   (REQ-31).
+//! - A short hash that names no commit is counted apart from the commits, by
+//!   reason (ADR-73, ADR-128).
 //! - A replacement is a record only when the claim of its after stands alone as
 //!   a record (ADR-61, ADR-62). One pair from two entries is one replacement,
 //!   the stronger (ADR-74). A before with two afters is a fork whatever their
-//!   strength; the policy decides only whether a replacement is followed.
+//!   strength.
 //! - A rule that follows replacements stops: it starts from the commit it
 //!   follows and passes each commit once.
 //!
@@ -170,6 +165,5 @@ pub mod correction;
 pub mod evidence;
 pub mod links;
 pub mod replacement;
-pub mod share;
 pub mod sighting;
 mod span;

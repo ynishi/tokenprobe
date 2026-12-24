@@ -8,15 +8,14 @@
 //!   the arguments, by their form         a member of the wrong type ─> -32602
 //!   a tool that writes and no tool_use_id ─> isError no_tool_call (nothing opened)
 //!   work_start | work_continue | work_stop ─> Ledger::work_mark_by_tool(asked, scope, call)
-//!   work_say                               ─> Ledger::work_say_by_tool(work, says, call)
 //!   work_status                            ─> Ledger::work_marks, work_declarations
-//!   ─> the text of output::{tool_mark_text, tool_say_text, tool_status_text}
+//!   ─> the text of output::{tool_mark_text, tool_status_text}
 //!   what the ledger refused or could not do ─> isError "<word>: <sentence>"
 //! ```
 //!
 //! Invariants:
 //!
-//! - This module decides nothing of a mark or a statement: whether a tool call
+//! - This module decides nothing of a mark: whether a tool call
 //!   is tied, which session, run and worktree it has, and whether the mark is
 //!   accepted are the core's ([`tokenprobe::app::work::mark_by_tool`]). It
 //!   reads only the form of the arguments and the id of the tool call.
@@ -32,16 +31,16 @@
 //!   `written_unread`, `failed`) followed by a sentence that says what to do.
 
 use serde_json::{Map, Value, json};
-use tokenprobe::app::work::{SayError, ToolScope, WorkError};
+use tokenprobe::app::work::{ToolScope, WorkError};
 use tokenprobe::domain::ids::ToolCallId;
 use tokenprobe::domain::placement::DeclaredWork;
-use tokenprobe::domain::work::{WorkAsked, WorkId, WorkLabel, WorkRefused, WorkStated};
+use tokenprobe::domain::work::{WorkAsked, WorkId, WorkLabel, WorkRefused};
 use tokenprobe::infra::wire_names;
 use tokenprobe::infra::work_tools::WorkTool;
 
 use super::rpc::{ToolCallAsked, tool_result};
 use crate::cli::error::{CliError, chain};
-use crate::cli::output::{tool_mark_text, tool_say_text, tool_status_text};
+use crate::cli::output::{tool_mark_text, tool_status_text};
 use crate::cli::{Access, Opener};
 
 /// The descriptions of the tools, for `tools/list`.
@@ -85,15 +84,6 @@ pub(super) fn list() -> Vec<Value> {
                     json!({}),
                     vec![],
                 ),
-                WorkTool::Say => (
-                    "Say that a piece of work is done or dropped. It is kept beside the work as \
-                     what was said, and places nothing.",
-                    json!({
-                        "id": id,
-                        "says": {"type": "string", "enum": ["done", "dropped"]},
-                    }),
-                    vec!["id", "says"],
-                ),
             };
             json!({
                 "name": tool.name(),
@@ -117,7 +107,6 @@ fn takes(tool: WorkTool) -> &'static [&'static str] {
         WorkTool::Continue => &["id", "scope"],
         WorkTool::Stop => &["scope"],
         WorkTool::Status => &[],
-        WorkTool::Say => &["id", "says"],
     }
 }
 
@@ -147,10 +136,6 @@ pub(super) fn call(asked: &ToolCallAsked, open: &dyn Opener) -> Result<Value, &'
         }
         WorkTool::Stop => Wanted::Mark(Marking::Stop, arguments.scope()?),
         WorkTool::Status => Wanted::Status,
-        WorkTool::Say => Wanted::Say {
-            id: arguments.required_text("id")?,
-            says: arguments.says()?,
-        },
     };
     Ok(match answer(wanted, asked.tool_use_id.as_deref(), open) {
         Ok(text) => tool_result(&text, false),
@@ -162,7 +147,6 @@ pub(super) fn call(asked: &ToolCallAsked, open: &dyn Opener) -> Result<Value, &'
 enum Wanted<'a> {
     Mark(Marking<'a>, ToolScope),
     Status,
-    Say { id: &'a str, says: WorkStated },
 }
 
 /// What a tool that marks is asked.
@@ -211,15 +195,6 @@ fn answer(
                 .work_mark_by_tool(asked, scope, call)
                 .map_err(|error| mark_error(&error))?;
             Ok(tool_mark_text(location, &marked))
-        }
-        Wanted::Say { id, says } => {
-            let call = tool_call(tool_use_id)?;
-            let work = work_id(id)?;
-            let (location, ledger) = open.open(Access::Write).map_err(ledger_error)?;
-            let said = ledger
-                .work_say_by_tool(work, says, call)
-                .map_err(|error| say_error(&error))?;
-            Ok(tool_say_text(location, &said))
         }
     }
 }
@@ -282,25 +257,6 @@ fn mark_error(error: &WorkError) -> String {
     }
 }
 
-/// The text of what a statement came to when it was not kept.
-fn say_error(error: &SayError) -> String {
-    match error {
-        SayError::ToolCall(refused) => {
-            format!(
-                "{}: {}",
-                wire_names::tool_call_refused(refused),
-                chain(error)
-            )
-        }
-        SayError::Refused(_) => format!("refused: {}", chain(error)),
-        _ if error.was_written() => format!(
-            "written_unread: the statement was written and could not be read back: {}",
-            chain(error)
-        ),
-        _ => format!("failed: {}", chain(error)),
-    }
-}
-
 /// The arguments of a call, read for their form.
 struct Arguments<'a>(&'a Map<String, Value>);
 
@@ -337,15 +293,6 @@ impl<'a> Arguments<'a> {
             Some(_) => Err("the scope is `session` or `worktree`"),
         }
     }
-
-    /// What `work_say` says.
-    fn says(&self) -> Result<WorkStated, &'static str> {
-        match self.required_text("says")? {
-            "done" => Ok(WorkStated::Done),
-            "dropped" => Ok(WorkStated::Dropped),
-            _ => Err("`says` is `done` or `dropped`"),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -361,13 +308,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                "work_start",
-                "work_continue",
-                "work_stop",
-                "work_status",
-                "work_say"
-            ]
+            ["work_start", "work_continue", "work_stop", "work_status"]
         );
         for tool in &tools {
             assert_eq!(tool["inputSchema"]["type"], json!("object"));
@@ -408,10 +349,6 @@ mod tests {
         for (name, arguments) in [
             ("work_start", json!({"id": "issue-1", "colour": "red"})),
             ("work_status", json!({"scope": "worktree"})),
-            (
-                "work_say",
-                json!({"id": "issue-1", "says": "done", "scope": "session"}),
-            ),
         ] {
             let Value::Object(arguments) = arguments else {
                 return;
@@ -431,14 +368,13 @@ mod tests {
 
     #[test]
     fn an_argument_of_another_type_or_word_is_refused_before_anything_is_opened() {
-        let arguments = json!({"id": 3, "scope": "everywhere", "says": "maybe"});
+        let arguments = json!({"id": 3, "scope": "everywhere"});
         let Value::Object(arguments) = arguments else {
             return;
         };
         let read = Arguments(&arguments);
         assert!(read.text("id").is_err());
         assert!(read.scope().is_err());
-        assert!(read.says().is_err());
         let empty = Map::new();
         assert_eq!(Arguments(&empty).scope(), Ok(ToolScope::Session));
         assert!(Arguments(&empty).required_text("id").is_err());

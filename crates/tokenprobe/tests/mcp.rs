@@ -245,13 +245,12 @@ fn the_server_marks_the_session_the_hook_kept_for_the_call_not_its_own() {
 }
 
 #[test]
-fn the_worktree_of_a_mark_is_the_one_the_hook_kept_and_a_say_is_tied_to_its_call() {
+fn the_worktree_of_a_mark_is_the_one_the_hook_kept() {
     let Some(case) = Case::new("mcp_worktree_of_the_call") else {
         return;
     };
     submit(&case);
     case.hook(&case.before("work_start", "toolu_wt"));
-    case.hook(&case.before("work_say", "toolu_say"));
     let answers = case.serve(&[
         call(
             1,
@@ -259,13 +258,7 @@ fn the_worktree_of_a_mark_is_the_one_the_hook_kept_and_a_say_is_tied_to_its_call
             json!({ "id": "w-tree", "scope": "worktree" }),
             Some("toolu_wt"),
         ),
-        call(
-            2,
-            "work_say",
-            json!({ "id": "w-tree", "says": "done" }),
-            Some("toolu_say"),
-        ),
-        call(3, "work_status", json!({}), None),
+        call(2, "work_status", json!({}), None),
     ]);
     for answer in &answers {
         assert_eq!(
@@ -277,7 +270,7 @@ fn the_worktree_of_a_mark_is_the_one_the_hook_kept_and_a_say_is_tied_to_its_call
     }
     // The server ran in another directory, in no worktree of the sandbox: the
     // work is open in a worktree scope, the call's, and in no session scope.
-    let status = result_text(&answers[2]);
+    let status = result_text(&answers[1]);
     assert!(
         status.contains("scopes with work open, of the whole ledger: 1"),
         "{status}"
@@ -304,12 +297,6 @@ fn the_worktree_of_a_mark_is_the_one_the_hook_kept_and_a_say_is_tied_to_its_call
     assert_eq!(open[0]["work"], json!("w-tree"), "{json}");
     assert_eq!(json["open"], Value::Null);
     assert_eq!(case.status(SERVER_SESSION)["open"], Value::Null);
-    // The statement is tied to its tool call.
-    assert!(
-        result_text(&answers[1]).contains("toolu_say"),
-        "{}",
-        result_text(&answers[1])
-    );
 }
 
 #[test]
@@ -318,8 +305,8 @@ fn a_call_with_no_record_or_no_id_or_another_tool_writes_nothing_and_says_why() 
         return;
     };
     submit(&case);
-    // The tie of a call of work_say does not let work_start write.
-    case.hook(&case.before("work_say", "toolu_other_tool"));
+    // The tie of a call of work_stop does not let work_start write.
+    case.hook(&case.before("work_stop", "toolu_other_tool"));
     // A tie with no worktree: a call whose input had no directory.
     let mut no_dir = case.before("work_start", "toolu_no_dir");
     if let Some(input) = no_dir.as_object_mut() {
@@ -347,12 +334,6 @@ fn a_call_with_no_record_or_no_id_or_another_tool_writes_nothing_and_says_why() 
             json!({ "id": "w", "scope": "worktree" }),
             Some("toolu_no_dir"),
         ),
-        call(
-            5,
-            "work_say",
-            json!({ "id": "w", "says": "done" }),
-            Some("toolu_never_hooked"),
-        ),
     ]);
     let words: Vec<&str> = answers
         .iter()
@@ -367,8 +348,7 @@ fn a_call_with_no_record_or_no_id_or_another_tool_writes_nothing_and_says_why() 
             "no_tool_call",
             "not_tied",
             "other_tool",
-            "worktree_not_tied",
-            "not_tied"
+            "worktree_not_tied"
         ]
     );
     assert_eq!(case.files(), before, "nothing was written");
@@ -380,7 +360,7 @@ fn the_hook_keeps_no_argument_of_the_tool_and_no_path() {
         return;
     };
     case.hook(&case.before("work_start", "toolu_kept"));
-    case.hook(&case.before("work_say", "toolu_kept_say"));
+    case.hook(&case.before("work_stop", "toolu_kept_stop"));
     let repo = text(&case.repo).to_owned();
     for (path, bytes) in case.files() {
         let content = String::from_utf8_lossy(&bytes);

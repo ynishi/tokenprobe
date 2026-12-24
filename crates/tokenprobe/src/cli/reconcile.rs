@@ -74,7 +74,7 @@ pub(super) fn run(
         &not_agreeing,
         &noted,
         uncounted,
-    )?;
+    );
     let code = match reconciliation.verdict() {
         Verdict::Agree => EXIT_OK,
         Verdict::Disagree => EXIT_DISAGREE,

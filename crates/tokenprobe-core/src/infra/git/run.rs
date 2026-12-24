@@ -2,9 +2,9 @@
 //! told as a [`RepositoryError`] when it does not answer.
 //!
 //! [`run_within`] is the part that waits for a process and ends it at its
-//! deadline. The hook's [`Runner`] goes through it, and so do the readers of
-//! outcome evidence, `super::evidence` for `git` and `crate::infra::github` for
-//! `gh`, each with a deadline of its own for each process.
+//! deadline. The hook's [`Runner`] goes through it, and so does
+//! `super::commits`, which asks whether a commit is there, with a deadline of
+//! its own.
 //!
 //! Every process runs in the hook's working directory with `LC_ALL=C` (so that
 //! what it prints on standard error has fixed words) and `GIT_OPTIONAL_LOCKS=0`
@@ -297,8 +297,8 @@ pub(crate) enum Stopped {
 
 /// Runs `command` to its end, or until `deadline`, with `stdin` written to it,
 /// and what it prints on standard output and error read. The one place a
-/// process is waited for: the hook's [`Runner`] and the readers of outcome
-/// evidence go through it. A process still running at the deadline is ended
+/// process is waited for: the hook's [`Runner`] and `super::commits` go
+/// through it. A process still running at the deadline is ended
 /// and collected; none is left behind. With no deadline, it is waited for as
 /// long as it runs.
 ///
