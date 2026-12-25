@@ -3,8 +3,8 @@
 Label every call of agent work with its account and its piece of work, with the evidence for each label
 
 tokenprobe reads the records a coding agent keeps of its work into a ledger on
-your machine, puts each model call in a kind of work and in the piece of work it
-was made for, links the commits the agent made to the run that made them, and
+your machine, gives each model call an account of a chart of accounts you manage
+and the piece of work it was made for, links the commits the agent made to the run that made them, and
 writes each call as a line with its labels, its tokens, the cost the provider
 reported and what each label rests on. It adds nothing up and judges nothing:
 that is for what reads the lines. Nothing is sent anywhere. It reads Claude Code
@@ -61,15 +61,31 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    tokenprobe report
    ```
 
-5. Write the calls, one JSON line each, with the kind of work, `direct` or
-   `indirect`, and the piece of work each is in:
+5. Write the calls, one JSON line each, with the account and the piece of work
+   of each:
 
    ```sh
    tokenprobe classes --template conventional --sorted
    ```
 
-   The rules of classification are yours to write: print the template, change
-   it, and give the file instead.
+   The accounts are those of the chart tokenprobe provides (`feat`, `fix`,
+   `research` and others), until you make your own. Copy it, and change the copy
+   as your work needs:
+
+   ```sh
+   tokenprobe account list
+   tokenprobe chart derive mine --use --writer me
+   tokenprobe account add design --under work --tag direct --writer me
+   tokenprobe account rename chore upkeep --writer me
+   ```
+
+   An account keeps its id through every rename, and is retired or merged, never
+   deleted, so a call labelled with it stays labelled. `tokenprobe chart export`
+   and `chart import` carry a chart to another ledger as a file, ids kept.
+
+   `tokenprobe label --session <ID> <ACCOUNT>` labels a whole session with the
+   name of an account. The other rules are yours to write: print the template,
+   change it, and give the file instead.
 
    ```sh
    tokenprobe classes --template conventional --print > rules.json
@@ -91,7 +107,7 @@ export` writes the pieces of work and the commits as lines of their own.
 
 What no rule takes is `unclassified`, and what depends on something the ledger
 never saw, such as the purpose of a call when no event reached it, is
-`not_observed`; neither is folded into a kind. A call in no piece of work says
+`not_observed`; neither is folded into an account. A call in no piece of work says
 why. A label is corrected by adding a new one (`tokenprobe correct`, `label`,
 `work place`), never by removing the first. The lines hold no prompt text and no
 path of your machine.

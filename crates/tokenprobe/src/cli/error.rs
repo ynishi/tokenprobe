@@ -123,6 +123,23 @@
 //!   for `Label`).
 //! - `Rules`: the file given to `--rules` cannot be read, or is not rules of
 //!   classification. The message names the file and the member.
+//! - `RulesChart`: the rules do not fit the chart they name: the ledger has no
+//!   such chart, or a row gives an account the chart does not have or that is
+//!   retired. The message names the row.
+//! - `ChartWord`: a name, an id, a tag, a description or a writer given to
+//!   `chart` or `account` is not one the ledger accepts. `ChartFile`: the file
+//!   given to `chart import` is not a chart. `ChartLinesFile` and `ChartLines`:
+//!   the file given to `chart apply` cannot be read, or a line of it is not a
+//!   change. All are found before the ledger is opened; nothing is written.
+//! - `ChartNamed`: the chart or the account named is not there, or a name is that
+//!   of several charts; the message is the core's and says what to do.
+//! - `Chart`: the charts could not be read, or a chart was not made, changed,
+//!   chosen or taken in, as the message says, with why. Nothing is written, but
+//!   by an import, which keeps the versions it wrote and can be run again.
+//! - `NotOwnChart`: a change of a chart that belongs to another. The message
+//!   gives the command that copies it.
+//! - `ChartNotChosen`: `--use` could not choose the chart that was made. The
+//!   chart is kept, and the message gives the command that chooses it.
 //! - `RulesChoice`: `classes` reached the reading of the rules with neither
 //!   `--rules` nor `--template`, or both. The argument parser refuses that
 //!   first, as a usage error (exit code 2).
@@ -152,6 +169,7 @@ use std::io;
 use std::path::PathBuf;
 
 use tokenprobe::app::calls::ReadError;
+use tokenprobe::app::charts::{ChartError, RulesChartError};
 use tokenprobe::app::classes::ReadClassesError;
 use tokenprobe::app::correction::CorrectError;
 use tokenprobe::app::hook::HookError;
@@ -163,11 +181,13 @@ use tokenprobe::app::receive::ReceiveError;
 use tokenprobe::app::work::{
     DeclareError, PlaceError, PlaceStop, ReadMarksError, ReadWorkError, WorkError,
 };
+use tokenprobe::domain::chart::ChartId;
 use tokenprobe::domain::placement::PlacementRefused;
 
 use super::work::LineProblem;
 use tokenprobe::domain::commit::ObjectHashError;
 use tokenprobe::domain::ids::IdError;
+use tokenprobe::infra::chart_file::{ChartFileError, ChartLineError};
 use tokenprobe::infra::classes::ClassesFileError;
 use tokenprobe::infra::ledger::OpenError;
 use tokenprobe::infra::otel_genai::OtelError;
@@ -353,6 +373,79 @@ pub(crate) enum CliError {
     /// The rules given cannot be read.
     #[error(transparent)]
     Rules(#[from] ClassesFileError),
+    /// The rules do not fit the chart they name.
+    #[error("the rules cannot be read against their chart")]
+    RulesChart(#[source] RulesChartError),
+    /// A word given to `chart` or `account` is not valid.
+    #[error("{what} is not valid")]
+    ChartWord {
+        /// What the word is.
+        what: &'static str,
+        /// Why.
+        #[source]
+        source: IdError,
+    },
+    /// The file given to `chart import` is not a chart.
+    #[error(transparent)]
+    ChartFile(#[from] ChartFileError),
+    /// The file given to `chart apply` cannot be read.
+    #[error("the changes {} cannot be read", .path.display())]
+    ChartLinesFile {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// A line of the file given to `chart apply` is not a change.
+    #[error("the changes {} cannot be used; nothing was written", .path.display())]
+    ChartLines {
+        /// The file.
+        path: PathBuf,
+        /// Which line, and why.
+        #[source]
+        source: ChartLineError,
+    },
+    /// The chart or the account named is not there.
+    #[error(transparent)]
+    ChartNamed(ChartError),
+    /// The ledger could not do what was asked with a chart.
+    #[error("{what}")]
+    Chart {
+        /// What was not done.
+        what: &'static str,
+        /// Why.
+        #[source]
+        source: ChartError,
+    },
+    /// The chart to be changed belongs to another. The command that copies it
+    /// chooses the copy only where the chart is the one the ledger uses.
+    #[error(
+        "the chart is not changed: \"{name}\" is not a chart of this ledger's own; copy it with \
+         `tokenprobe chart derive <NAME> --from {chart}{} --writer <NAME>` and change the copy{}",
+        if *.used { " --use" } else { "" },
+        if *.used { "" } else { ", named with `--chart`" }
+    )]
+    NotOwnChart {
+        /// Its name.
+        name: String,
+        /// Its id.
+        chart: ChartId,
+        /// Whether the ledger uses it.
+        used: bool,
+    },
+    /// The chart was made, and could not be chosen.
+    #[error(
+        "the chart {chart} is made, but it is not chosen; choose it with \
+         `tokenprobe chart use {chart} --writer <NAME>`"
+    )]
+    ChartNotChosen {
+        /// The chart made.
+        chart: ChartId,
+        /// Why it was not chosen.
+        #[source]
+        source: ChartError,
+    },
     /// Neither or both of a rules file and a template were given.
     #[error("give one of --rules FILE and --template NAME")]
     RulesChoice,

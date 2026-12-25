@@ -1,19 +1,20 @@
 //! The lines of `classes --sorted`: the document `tokenprobe.sorted_entries`,
-//! the calls as they were sorted (REQ-22, REQ-23, REQ-35, REQ-56; ADR-134).
+//! the calls as they were sorted (REQ-23, REQ-35, REQ-50, REQ-51, REQ-56;
+//! ADR-134, ADR-147).
 //!
 //! ```text
-//! SortedHeader   (the rule that located the ledger, the rules, what the kinds
-//!                 were read with, the conventions, the notice of the cost)
-//!                                                                     first line
+//! SortedHeader   (the rule that located the ledger, the rules, the chart with
+//!                 its accounts, what the kinds were read with, the conventions,
+//!                 the notice of the cost)                             first line
 //! SortedEntryLine::of(SortedEntry)                                    one line a call
 //!                its `work`: SortedEntry::place, as export writes it
 //! SortedEnd      (how many entries, what could not be read, the       last line
 //!                 files a place is decided from not read)
 //! ```
 //!
-//! It writes what the core holds and decides nothing: the place of a call on
-//! each axis and the row that gave it are the core's values of the
-//! [`SortedEntry`], named as [`wire_names`] and the rules name them. The values
+//! It writes what the core holds and decides nothing: the account of a call and
+//! the row that gave it are the core's values of the [`SortedEntry`], the place
+//! named by [`wire_names`] and the account by the chart. The values
 //! of a call are the parts of the one `CallValues` (`output/call.rs`), made by
 //! `CallValues::of`, which `ExportCall` holds as well, so they are written as
 //! `export` writes them, byte for byte (`Observed`), the time included: a
@@ -29,6 +30,7 @@
 
 use serde::Serialize;
 use tokenprobe::app::ports::KindSource;
+use tokenprobe::domain::chart::{AccountId, Chart};
 use tokenprobe::domain::classify::{ClassRules, Classification};
 use tokenprobe::domain::ids::SessionId;
 use tokenprobe::domain::sorted::SortedEntry;
@@ -36,6 +38,7 @@ use tokenprobe::domain::uncounted::Damaged;
 use tokenprobe::infra::wire_names;
 
 use super::call::{CallIdentity, CallMeasures, CallOrigin, CallPresence, CallPrompt, CallValues};
+use super::chart::ChartWithAccounts;
 use super::classes::RulesOutput;
 use super::{
     Conventions, CostOutput, DamagedFilesOutput, END_KIND, HEADER_KIND, KindSourceOutput,
@@ -51,18 +54,17 @@ const SORTED_FORMAT: &str = "tokenprobe.sorted_entries";
 /// The `kind` of the line of one call.
 const ENTRY_KIND: &str = "sorted_entry";
 
-/// What the header says `not_observed` means as a place of a call.
-const NOT_OBSERVED_CONVENTION: &str =
-    "class: what a row read was the purpose of the call, and no event observed the call";
+/// What the header says the `class` of a line means.
+const CLASS_CONVENTION: &str = "the account the call was given, by `place`: `account`, with its id, its name in `chart` and the `row` of the rules that gave it, and in `merged_from` the account the row names when that one was merged into it; `unclassified`, no row covers the call; `not_observed`, what a row read was the purpose of the call, and no event observed the call";
 
 /// What the lines mean: the tokens and the times, which are the members of an
 /// export's header (flattened first, so `input` and `time` come first), and the
-/// place `not_observed`.
+/// `class`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SortedConventions {
     #[serde(flatten)]
     calls: Conventions,
-    not_observed: &'static str,
+    class: &'static str,
 }
 
 /// The first line: the version of the whole document, what the lines are, the
@@ -75,6 +77,7 @@ pub(crate) struct SortedHeader {
     ledger: LedgerRule,
     session: Option<String>,
     rules: RulesOutput,
+    chart: ChartWithAccounts,
     kind_sources: Vec<KindSourceOutput>,
     conventions: SortedConventions,
     cost: CostOutput,
@@ -96,38 +99,72 @@ impl SortedHeader {
             ledger: LedgerRule { from },
             session: session.map(|id| id.as_str().to_owned()),
             rules: RulesOutput::of(rules.reference()),
+            chart: ChartWithAccounts::of(rules.chart()),
             kind_sources: kind_sources.iter().map(KindSourceOutput::of).collect(),
             conventions: SortedConventions {
                 calls: Conventions::of_calls(),
-                not_observed: NOT_OBSERVED_CONVENTION,
+                class: CLASS_CONVENTION,
             },
             cost: CostOutput::new(),
         }
     }
 }
 
-/// Where a call is on each axis, with the row that gave it. Every place is a
-/// name: a kind of the rules, `unclassified`, `not_observed` or a share.
+/// An account as a line names it: by its id, and by its name in the version of
+/// the chart the header writes.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct ClassPlaces {
-    kind: String,
-    kind_row: Option<usize>,
-    share: &'static str,
-    share_row: Option<usize>,
+struct AccountNamed {
+    account: String,
+    name: Option<String>,
 }
 
-impl ClassPlaces {
-    fn of(class: &Classification, rules: &ClassRules) -> Self {
+impl AccountNamed {
+    fn of(chart: &Chart, id: AccountId) -> Self {
         Self {
-            kind: wire_names::kind_slot(rules, class.kind()).to_owned(),
-            kind_row: class.kind_row(),
-            share: wire_names::share_slot(class.share()),
-            share_row: class.share_row(),
+            account: id.to_string(),
+            name: chart
+                .account(id)
+                .map(|account| account.name().as_str().to_owned()),
         }
     }
 }
 
-/// One call, sorted: its values as an export writes them, and the places it was
+/// The account of a call with the row that gave it, or why it has none.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ClassPlace {
+    place: &'static str,
+    account: Option<String>,
+    name: Option<String>,
+    row: Option<usize>,
+    merged_from: Option<AccountNamed>,
+}
+
+impl ClassPlace {
+    fn of(class: &Classification, chart: &Chart) -> Self {
+        let place = wire_names::class_place(class);
+        match class {
+            Classification::Account { given, row } => {
+                let AccountNamed { account, name } = AccountNamed::of(chart, given.account);
+                Self {
+                    place,
+                    account: Some(account),
+                    name,
+                    row: Some(*row),
+                    merged_from: given.merged_from.map(|id| AccountNamed::of(chart, id)),
+                }
+            }
+            Classification::Unclassified | Classification::NotObserved => Self {
+                place,
+                account: None,
+                name: None,
+                row: None,
+                merged_from: None,
+            },
+        }
+    }
+}
+
+/// One call, sorted: its values as an export writes them, and the account it was
 /// given.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct SortedEntryLine {
@@ -141,20 +178,20 @@ pub(crate) struct SortedEntryLine {
     origin: CallOrigin,
     #[serde(flatten)]
     presence: CallPresence,
-    class: ClassPlaces,
+    class: ClassPlace,
     #[serde(flatten)]
     measures: CallMeasures,
 }
 
 impl SortedEntryLine {
-    /// The line of `entry`, its places named by `rules`.
-    pub(crate) fn of(entry: &SortedEntry<'_>, rules: &ClassRules) -> Self {
+    /// The line of `entry`, its accounts named by `chart`.
+    pub(crate) fn of(entry: &SortedEntry<'_>, chart: &Chart) -> Self {
         let agent_types = entry
             .agents()
             .iter()
             .map(|name| name.as_str().to_owned())
             .collect();
-        let class = ClassPlaces::of(entry.class(), rules);
+        let class = ClassPlace::of(entry.class(), chart);
         Self::assemble(
             CallValues::of(entry.call(), &entry.place()),
             agent_types,
@@ -164,7 +201,7 @@ impl SortedEntryLine {
 
     /// The line of a sorted entry holding `values`: the one place the parts go
     /// into the line. `of` and the tests' fixtures call it.
-    fn assemble(values: CallValues, agent_types: Vec<String>, class: ClassPlaces) -> Self {
+    fn assemble(values: CallValues, agent_types: Vec<String>, class: ClassPlace) -> Self {
         let CallValues {
             identity,
             origin,
@@ -222,12 +259,15 @@ mod tests {
     use std::collections::BTreeSet;
 
     use serde_json::{Value, json};
+    use tokenprobe::domain::chart::Lineage;
+    use tokenprobe::domain::classify::GivenAccount;
     use tokenprobe::domain::ids::AgentId;
     use tokenprobe::domain::measured::{AbsentReason, Measured};
     use tokenprobe::domain::observation::{Parent, RunRef};
     use tokenprobe::domain::prompt::OutsidePrompt;
     use tokenprobe::domain::time::Timestamp;
     use tokenprobe::domain::work::{CallWork, OutsideWork, PlacedBy, WorkId};
+    use tokenprobe::infra::chart_file::provided;
     use tokenprobe::infra::classes::{rules_of, template};
 
     use super::super::call::{PlacedOutput, WorkPlaceOutput};
@@ -238,12 +278,18 @@ mod tests {
     use super::*;
 
     fn conventional() -> ClassRules {
-        let text = template("conventional").expect("a template");
-        rules_of(
+        let chart = provided().expect("a chart");
+        let text = {
+            let line = Lineage::of(chart.clone(), |_| Ok::<_, std::convert::Infallible>(None))
+                .expect("a lineage");
+            template("conventional", chart.id(), &line).expect("a template")
+        };
+        let written = rules_of(
             std::path::Path::new("the template conventional"),
             text.as_bytes(),
         )
-        .expect("rules")
+        .expect("rules");
+        ClassRules::of(written, chart).expect("rules of the chart")
     }
 
     fn header() -> SortedHeader {
@@ -299,13 +345,32 @@ mod tests {
         }
     }
 
-    fn places() -> ClassPlaces {
-        ClassPlaces {
-            kind: "fix".to_owned(),
-            kind_row: Some(1),
-            share: "not_observed",
-            share_row: None,
-        }
+    /// The provided account `fix`, given by the second row.
+    fn place() -> ClassPlace {
+        let chart = provided().expect("a chart");
+        ClassPlace::of(
+            &Classification::Account {
+                given: GivenAccount {
+                    account: named(&chart, "fix"),
+                    merged_from: None,
+                },
+                row: 1,
+            },
+            &chart,
+        )
+    }
+
+    fn named(chart: &Chart, name: &str) -> AccountId {
+        chart
+            .accounts()
+            .find(|account| account.name().as_str() == name)
+            .expect("there")
+            .id()
+    }
+
+    /// The id of the provided account `fix`, as text.
+    fn fix() -> String {
+        named(&provided().expect("a chart"), "fix").to_string()
     }
 
     fn agent_types(agents: &[&str]) -> Vec<String> {
@@ -328,7 +393,7 @@ mod tests {
             },
             Vec::new(),
         );
-        SortedEntryLine::assemble(values(run, measures), agent_types(agents), places())
+        SortedEntryLine::assemble(values(run, measures), agent_types(agents), place())
     }
 
     /// A line as `line` makes one, but with every value present: tokens, the
@@ -360,7 +425,7 @@ mod tests {
             },
             vec![FindingOutput::SeveralTranscriptObservations { count: 2 }],
         );
-        SortedEntryLine::assemble(values(run, measures), agent_types(agents), places())
+        SortedEntryLine::assemble(values(run, measures), agent_types(agents), place())
     }
 
     #[test]
@@ -375,6 +440,7 @@ mod tests {
                 "ledger",
                 "session",
                 "rules",
+                "chart",
                 "kind_sources",
                 "conventions",
                 "cost"
@@ -402,10 +468,15 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(
+            text.contains(r#"},"chart":{"id":"01a2a9b1-3593-7182-b5dd-99abdc4c3442","name":"conventional","version":"#)
+                && text.contains(r#","owner":"system","origin":null,"accounts":[{"id":"#),
+            "{text}"
+        );
         let text = serde_json::to_string(&line(RunName(RunRef::Main), &[])).expect("text");
         assert!(
             text.starts_with(
-                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null},"tokens":"#
+                r#"{"kind":"sorted_entry","request_id":"req_1","session":"s1","run":{"kind":"main"},"agent_types":[],"prompt":{"value":"p1","absent_reason":null},"work":{"part":"groups","work":"issue-151","tie":"record","by":"stamp"},"placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"model":"m","occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","class":{"place":"account","account":"#
             ),
             "{text}"
         );
@@ -420,12 +491,13 @@ mod tests {
             r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
-            r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null},"#,
+            r#""class":{"place":"account","account":"FIX","name":"fix","row":1,"merged_from":null},"#,
             r#""tokens":{"value":null,"absent_reason":"not_carried"},"#,
             r#""cache_write_split":{"value":null,"absent_reason":"not_carried"},"#,
             r#""reported_cost":{"value":null,"absent_reason":"not_carried"},"#,
             r#""marks":[]}"#,
-        );
+        )
+        .replace("FIX", &fix());
         assert_eq!(
             serde_json::to_string(&line(RunName(RunRef::Main), &[])).expect("serializes"),
             expected
@@ -446,12 +518,13 @@ mod tests {
             r#""placed":{"steps":[],"end":"own_prompt","prompt":"p1","reached_through":null,"prompt_from":null,"instructed_by":null,"stopped_at":null,"marks":[],"late":null},"#,
             r#""model":"m","#,
             r#""occurred_at":{"value":"2026-01-01T00:00:00Z","absent_reason":null},"presence":"both","#,
-            r#""class":{"kind":"fix","kind_row":1,"share":"not_observed","share_row":null},"#,
+            r#""class":{"place":"account","account":"FIX","name":"fix","row":1,"merged_from":null},"#,
             r#""tokens":{"value":{"input":10,"output":20,"cache_read":300,"cache_write":40},"absent_reason":null},"#,
             r#""cache_write_split":{"value":{"five_minutes":40,"one_hour":0},"absent_reason":null},"#,
             r#""reported_cost":{"value":{"currency":"usd","amount":"0.000123"},"absent_reason":null},"#,
             r#""marks":[{"kind":"several_transcript_observations","count":2}]}"#,
-        );
+        )
+        .replace("FIX", &fix());
         assert_eq!(
             serde_json::to_string(&line_with_every_value(run, &["Explore", "Plan"],))
                 .expect("serializes"),
@@ -460,12 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn the_header_says_how_a_time_is_written_and_what_not_observed_is() {
+    fn the_header_says_how_a_time_is_written_and_what_a_class_is() {
         let value = header_value();
         let conventions = &value["conventions"];
         assert_eq!(
             names(conventions),
-            set(["input", "time", "work", "placed", "not_observed"])
+            set(["input", "time", "work", "placed", "class"])
         );
         assert_eq!(
             conventions["input"],
@@ -475,8 +548,10 @@ mod tests {
             conventions["time"],
             "RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one"
         );
-        let said = conventions["not_observed"].as_str().expect("a sentence");
-        assert!(said.contains("purpose"), "{said}");
+        let said = conventions["class"].as_str().expect("a sentence");
+        for place in ["account", "unclassified", "not_observed"] {
+            assert!(said.contains(&format!("`{place}`")), "{said}");
+        }
         assert_eq!(
             value["cost"],
             json!({ "notice": "The reported cost is not a bill." })
@@ -484,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn the_conventions_are_written_input_then_time_then_work_then_placed_then_not_observed() {
+    fn the_conventions_are_written_input_then_time_then_work_then_placed_then_class() {
         let text = serde_json::to_string(&header()).expect("text");
         let at = text.find(r#""conventions":"#).expect("conventions");
         let conventions = &text[at..];
@@ -493,11 +568,11 @@ mod tests {
                 r#""conventions":{{"input":"excludes cache reads and cache writes","#,
                 r#""time":"RFC 3339 in UTC: YYYY-MM-DDTHH:MM:SS[.fraction]Z, the fraction of up to 9 digits written only when there is one","#,
                 r#""work":"{work}","placed":"{placed}","#,
-                r#""not_observed":"{not_observed}"}},"#,
+                r#""class":"{class}"}},"#,
             ),
             work = WORK_CONVENTION,
             placed = PLACED_CONVENTION,
-            not_observed = NOT_OBSERVED_CONVENTION,
+            class = CLASS_CONVENTION,
         );
         assert!(conventions.starts_with(&expected), "{conventions}");
     }
@@ -554,11 +629,8 @@ mod tests {
         let value = serde_json::to_value(line(RunName(RunRef::Main), &[])).expect("value");
         assert_eq!(
             names(&value["class"]),
-            set(["kind", "kind_row", "share", "share_row"])
+            set(["place", "account", "name", "row", "merged_from"])
         );
-        // A place no row gave has no row, and is not a kind.
-        assert_eq!(value["class"]["share"], "not_observed");
-        assert_eq!(value["class"]["share_row"], Value::Null);
         // The work of a line is its part with the id or the reason, and, in a
         // group, its tie and what put it there (ADR-110), and nothing else: no
         // label, scope, source or path.
@@ -571,6 +643,41 @@ mod tests {
         {
             assert!(!name.contains("path"), "{name}");
             assert!(!name.contains("text"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_class_is_an_account_with_its_row_or_a_place_with_neither() {
+        let chart = provided().expect("a chart");
+        let (feat, fix) = (named(&chart, "feat"), named(&chart, "fix"));
+        let merged = ClassPlace::of(
+            &Classification::Account {
+                given: GivenAccount {
+                    account: fix,
+                    merged_from: Some(feat),
+                },
+                row: 0,
+            },
+            &chart,
+        );
+        assert_eq!(
+            serde_json::to_value(merged).expect("a value"),
+            json!({
+                "place": "account", "account": fix.to_string(), "name": "fix", "row": 0,
+                "merged_from": { "account": feat.to_string(), "name": "feat" }
+            })
+        );
+        for (class, word) in [
+            (Classification::Unclassified, "unclassified"),
+            (Classification::NotObserved, "not_observed"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(ClassPlace::of(&class, &chart)).expect("a value"),
+                json!({
+                    "place": word, "account": null, "name": null, "row": null,
+                    "merged_from": null
+                })
+            );
         }
     }
 

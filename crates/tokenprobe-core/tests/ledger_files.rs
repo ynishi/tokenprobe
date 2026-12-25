@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use tokenprobe_core::app::calls::ReadError;
+use tokenprobe_core::app::ports::chart::ChartStore;
 use tokenprobe_core::app::ports::hook::{MarkStore, SightingStore};
 use tokenprobe_core::app::ports::{
     AdapterId, CorrectionStore, DifferingLog, Envelope, LabelStore, PutOutcome, RecordOutcome,
@@ -18,6 +19,7 @@ use tokenprobe_core::app::ports::{
 };
 use tokenprobe_core::domain::attributes::Attributes;
 use tokenprobe_core::domain::call::{FindingKind, ObservedBy};
+use tokenprobe_core::domain::chart::WorkspaceId;
 use tokenprobe_core::domain::cost::{Currency, Decimal, ReportedCost};
 use tokenprobe_core::domain::ids::{
     MessageId, ModelId, ObservationId, PromptId, RequestId, SessionId, ToolCallId,
@@ -933,15 +935,15 @@ fn a_writing_open_writes_the_marker_once_and_a_reading_open_reads_the_ledger_it_
 
 #[test]
 fn a_marker_of_a_later_format_is_refused() {
-    // The format after the highest this build knows: 2 is the format of the prompt
-    // submissions, which this build reads.
+    // The format after the highest this build knows: 3 is the format of the
+    // charts, which this build reads.
     let dir = fresh_dir("marker_newer");
-    fs::write(dir.join("ledger.json"), br#"{"v":3}"#).expect("written");
+    fs::write(dir.join("ledger.json"), br#"{"v":4}"#).expect("written");
     assert!(matches!(
         FileLedger::open(&dir),
         Err(StoreError::NewerLedger {
-            found: 3,
-            known: 2,
+            found: 4,
+            known: 3,
             ..
         })
     ));
@@ -1431,7 +1433,10 @@ fn the_highest_known_format_is_the_highest_format_of_a_kind() {
     let written = fresh_dir("known_format_written");
     let ledger = FileLedger::open(&written).expect("opened");
     ledger
-        .put_submission(&submission("sess_01", "prompt_01"), &hook_adapter())
+        .keep_workspace(
+            WorkspaceId::from_uuid(uuid::Uuid::from_u128(1)),
+            &hook_adapter(),
+        )
         .expect("kept");
     let marker = json_of(&written.join("ledger.json"));
     let highest = marker["v"].as_u64().expect("a number");

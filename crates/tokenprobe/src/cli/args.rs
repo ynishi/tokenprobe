@@ -117,11 +117,30 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: WorkAction,
     },
-    /// Put each call in a kind of work and in direct or indirect, under rules
-    /// of classification, and write the calls so sorted, a JSON line each; what
-    /// no rule takes is unclassified. The rules read no content of the work.
-    /// Give one of --rules and --template, and one of --sorted and --print. The
-    /// ledger must exist; import creates it.
+    /// List, make, copy, choose, change, export and import charts of accounts.
+    /// The accounts of a chart are what `classes` labels each call with. The
+    /// ledger uses one chart: the one tokenprobe provides, named conventional,
+    /// until another is chosen. The provided one is not changed: copy it with
+    /// `chart derive`, and change the copy. The ledger must exist; import
+    /// creates it.
+    Chart {
+        #[command(subcommand)]
+        action: ChartAction,
+    },
+    /// Show and change the accounts of a chart, the one the ledger uses unless
+    /// --chart names another. An account keeps its id whatever its name becomes,
+    /// so what was labelled with it stays with it, and none is ever deleted: it
+    /// is retired, or merged into another. The ledger must exist; import creates
+    /// it.
+    Account {
+        #[command(subcommand)]
+        action: AccountAction,
+    },
+    /// Give each call an account of a chart, under rules of classification, and
+    /// write the calls so sorted, a JSON line each; what no rule takes is
+    /// unclassified. The rules read no content of the work. Give one of --rules
+    /// and --template, and one of --sorted and --print. The ledger must exist;
+    /// import creates it.
     #[command(group(
         ArgGroup::new("rules_choice")
             .required(true)
@@ -139,13 +158,15 @@ pub(crate) enum Command {
         #[arg(long, value_name = "FILE")]
         rules: Option<PathBuf>,
 
-        /// Classify under a template tokenprobe ships instead of a file:
-        /// conventional. With --print, print it.
+        /// Classify under a template instead of a file: conventional, which
+        /// tokenprobe makes for the chart the ledger uses. With --print, print
+        /// it.
         #[arg(long, value_name = "NAME", value_parser = clap::builder::PossibleValuesParser::new(tokenprobe::infra::classes::TEMPLATE_NAMES))]
         template: Option<String>,
 
         /// Print the template given to --template, to start rules from, and
-        /// classify nothing. The ledger is not opened.
+        /// classify nothing. Where there is no ledger it is the one for the
+        /// chart tokenprobe provides.
         #[arg(long, requires = "template", conflicts_with = "rules")]
         print: bool,
 
@@ -155,9 +176,10 @@ pub(crate) enum Command {
         session: Option<String>,
 
         /// Write the calls as they were sorted, one JSON line for each: the
-        /// kind and the share of the call, each with the row of the rules that
-        /// gave it, its piece of work, its tokens and its reported cost. The
-        /// global --json changes nothing here: the output is always JSON lines.
+        /// account of the call with the row of the rules that gave it, its
+        /// piece of work, its tokens and its reported cost. The chart is in the
+        /// first line. The global --json changes nothing here: the output is
+        /// always JSON lines.
         #[arg(long)]
         sorted: bool,
     },
@@ -292,6 +314,265 @@ where
         .ignore_errors(true)
         .try_get_matches_from(argv)
         .is_ok_and(|matches| matches.subcommand_name() == Some(HOOK))
+}
+
+/// What `chart` does. A chart is named by its name or its id.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ChartAction {
+    /// List every chart of the ledger, the provided one first, and say which
+    /// one the ledger uses.
+    List,
+    /// Open an empty chart. To start from the accounts of another, use derive.
+    New {
+        /// The name of the chart.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Who makes it: a person or a tool. Kept with the version.
+        #[arg(long, value_name = "NAME")]
+        writer: String,
+
+        /// Use it from now on.
+        #[arg(long = "use")]
+        choose: bool,
+    },
+    /// Copy a chart into one of your own, to change it as you like. The copy's
+    /// accounts have ids of their own and name the accounts they were copied
+    /// from. A later version of the chart copied changes nothing in the copy.
+    Derive {
+        /// The name of the copy.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// The chart to copy. Without it, the one the ledger uses.
+        #[arg(long, value_name = "CHART")]
+        from: Option<String>,
+
+        /// Who makes it: a person or a tool. Kept with the version.
+        #[arg(long, value_name = "NAME")]
+        writer: String,
+
+        /// Use the copy from now on.
+        #[arg(long = "use")]
+        choose: bool,
+    },
+    /// Choose the chart the ledger uses.
+    Use {
+        /// The chart.
+        #[arg(value_name = "CHART")]
+        chart: String,
+
+        /// Who chooses it: a person or a tool. Kept with the choice.
+        #[arg(long, value_name = "NAME")]
+        writer: String,
+    },
+    /// Show every version of a chart: who made it, when, and what it changed.
+    Log {
+        /// The chart. Without it, the one the ledger uses.
+        #[arg(value_name = "CHART")]
+        chart: Option<String>,
+    },
+    /// Write a chart as a file on standard output, with its ids and all its
+    /// versions, for `chart import` of another ledger. Nothing is sent
+    /// anywhere. The global --json changes nothing here: the file is JSON.
+    Export {
+        /// The chart. Without it, the one the ledger uses.
+        #[arg(value_name = "CHART")]
+        chart: Option<String>,
+    },
+    /// Take in a chart another ledger exported, with its ids. Importing it
+    /// again adds only the versions this ledger lacks.
+    Import {
+        /// The file.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+    /// Make many changes of a chart at once, read from a file of JSON lines, as
+    /// one version: all of them or none. A line is as in
+    /// {"add":{"name":"design","parent":"work","tags":["direct"]}} or
+    /// {"rename":{"account":"feat","name":"feature"}}; the documentation lists
+    /// the others.
+    Apply {
+        /// The file.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+}
+
+/// The chart a change is of, who makes it and whether it is kept.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChangeArgs {
+    /// The chart, by its name or its id. Without it, the one the ledger uses.
+    #[arg(long, value_name = "CHART")]
+    pub(crate) chart: Option<String>,
+
+    /// Who makes the change: a person or a tool. Kept with the version.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) writer: String,
+
+    /// Show what the change would be, and write nothing.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+}
+
+/// What `account` does. An account is named by its name or its id.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AccountAction {
+    /// List the accounts of a chart as a tree, with their ids, their tags and
+    /// what belongs to each.
+    List {
+        /// The chart, by its name or its id. Without it, the one the ledger
+        /// uses.
+        #[arg(long, value_name = "CHART")]
+        chart: Option<String>,
+
+        /// List the retired and the merged accounts too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show one account, and what a call labelled with it is read as now.
+    Show {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        /// The chart, by its name or its id. Without it, the one the ledger
+        /// uses.
+        #[arg(long, value_name = "CHART")]
+        chart: Option<String>,
+    },
+    /// Add an account.
+    Add {
+        /// Its name, which no other account of the chart has.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// What belongs to it, in one line, for whoever labels.
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+
+        /// The account it goes under. Without it, it is at the top.
+        #[arg(long, value_name = "ACCOUNT")]
+        under: Option<String>,
+
+        /// A tag of it, a word of your own. Can be given more than once.
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Give an account another name. Its id stays, and so does what was
+    /// labelled with it.
+    Rename {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        /// The name it has from now on.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Say what belongs to an account.
+    #[command(group(
+        ArgGroup::new("said").required(true).multiple(false).args(["description", "clear"])
+    ))]
+    Describe {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        /// What belongs to it, in one line.
+        #[arg(value_name = "TEXT")]
+        description: Option<String>,
+
+        /// Take the description away.
+        #[arg(long)]
+        clear: bool,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Put an account, with what is under it, under another or at the top.
+    #[command(group(
+        ArgGroup::new("place").required(true).multiple(false).args(["under", "top"])
+    ))]
+    Move {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        /// The account it goes under.
+        #[arg(long, value_name = "ACCOUNT")]
+        under: Option<String>,
+
+        /// Put it at the top.
+        #[arg(long)]
+        top: bool,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Give an account tags, or take tags from it.
+    #[command(group(
+        ArgGroup::new("tags").required(true).multiple(true).args(["add", "remove"])
+    ))]
+    Tag {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        /// A tag it gets. Can be given more than once.
+        #[arg(long, value_name = "TAG")]
+        add: Vec<String>,
+
+        /// A tag it loses. Can be given more than once.
+        #[arg(long, value_name = "TAG")]
+        remove: Vec<String>,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Merge an account into another: what was labelled with the first is read
+    /// as the second from now on, and what is under the first goes under the
+    /// second.
+    Merge {
+        /// The account that is given no more.
+        #[arg(value_name = "FROM")]
+        from: String,
+
+        /// The account it is read as.
+        #[arg(value_name = "INTO")]
+        into: String,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Give an account by no rule any more. What was labelled with it stays, a
+    /// session labelled by hand included.
+    Retire {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
+    /// Give a retired or a merged account again.
+    Restore {
+        /// The account.
+        #[arg(value_name = "ACCOUNT")]
+        account: String,
+
+        #[command(flatten)]
+        change: ChangeArgs,
+    },
 }
 
 /// What `work` does.

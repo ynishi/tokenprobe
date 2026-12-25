@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142296722,
+  "expires": null,
+  "frame": [
+    {
+      "address": "63978dae33706f0d1ea22d7e5da924ae9c336aeb",
+      "hash": "sha256:e8ec3bca2f5ad0c52255c2d9751306cd4d409370bc80068808c0276bdac5ba0d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "58"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb118c680351"
+    },
+    {
+      "address": "eaded5a3fa8fd1aa66f242525fb9ea242f7884a0",
+      "hash": "sha256:1c4360185abc6bc11e2bf95068c89662748f4d7d175f816372a0e776cbf51793",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2a9a2-0348-7403-bca1-f79d6f97c11f",
+  "kind": "decision",
+  "reason": "The maintainer approved on 2026-12-24 the design of the chart of accounts: accounts are managed by the user or taken from a chart tokenprobe provides, the chart, its versions and its accounts have UUIDs, and a chart is shared by use or by copy.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:11a2a869547e09be32af0102e8c5f80c2f6cec3f699a6b043d77e7f66452d19d",
+  "seen_address": "de8ddaf64610a4981f84dfc4ff39132b37b061e1",
+  "subject": "01a28fee-8ead-76b1-8dad-1b0696c684e2",
+  "v": 1,
+  "verb": "approve"
+}

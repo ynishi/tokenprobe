@@ -1362,7 +1362,7 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
     world.place_commit(&world.repo.dropped, &["--work", "w-made"], "stated");
 
     // Each command, and whether it writes a moment here.
-    let commands: [(&[&str], bool); 14] = [
+    let commands: [(&[&str], bool); 22] = [
         (&["export", "--format", "json"], true),
         (&["classes", "--template", "conventional", "--sorted"], true),
         (&["work", "export"], true),
@@ -1380,6 +1380,24 @@ fn every_json_document_that_writes_a_time_states_its_form_as_the_export_does() {
             &["correct", "not-made", commit, "--session", SESSION],
             false,
         ),
+        (&["chart", "list"], false),
+        (
+            &["chart", "derive", "mine", "--use", "--writer", "me"],
+            true,
+        ),
+        (&["chart", "log"], true),
+        (&["chart", "use", "conventional", "--writer", "me"], false),
+        (&["account", "list"], false),
+        (&["account", "show", "fix"], false),
+        (
+            &[
+                "account", "retire", "fix", "--chart", "mine", "--writer", "me",
+            ],
+            true,
+        ),
+        (&["chart", "new", "empty", "--writer", "me"], true),
+        // `chart export` is not here: it writes a file for `chart import`, whose
+        // form is documented as a file format, its times included.
     ];
     let mut sentence = None;
     for (arguments, writes) in commands {

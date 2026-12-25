@@ -43,6 +43,11 @@
 //!              Ledger::labels  ──> app::label::read_labels(files)
 //! prompts      Ledger::read_submissions ──> files.submissions(): the submissions of every
 //!                                           session, and the prompt files not read
+//! charts       Ledger::{charts, chart, used_chart, open_chart, derive_chart, change_chart, use_chart,
+//!                        import_chart} ──> app::charts (files, ids, clock, the chart
+//!                                          adapter's id, the provided chart)
+//!              Ledger::class_rules    ──> app::charts::rules_for: the chart the rules name
+//!              Ledger::rules_template ──> infra::classes::template, for the chart used
 //! classes      Ledger::classes ──> app::classes::classes(files, files, kinds, traits,
 //!                                                        files, scope, rules)
 //! ```
@@ -58,8 +63,8 @@
 //! when the directory cannot be created or read, is not a ledger (a reading open
 //! only: [`StoreError::NotALedger`]) or says it is of a later version of the
 //! format ([`StoreError::NewerLedger`]), and [`OpenError::Adapter`] when the name or
-//! version of an adapter is refused, which is a defect of the build
-//! (a unit test checks the constants). [`Ledger::ingest`] returns an [`IngestError`],
+//! version of an adapter is refused, or the provided chart cannot be read, each a defect of the build
+//! (unit tests check them). [`Ledger::ingest`] returns an [`IngestError`],
 //! [`Ledger::import_transcripts`] an [`ImportError`], [`Ledger::receive_events`]
 //! a [`ReceiveError`], [`Ledger::hook`] a [`HookError`], [`Ledger::calls`] a
 //! [`ReadError`], [`Ledger::links`] a [`ReadLinksError`], [`Ledger::correct`] a
@@ -77,6 +82,11 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::app::calls::{ReadCalls, ReadError, calls};
+use crate::app::charts::{
+    AskedChange, Changing, ChartError, ChartPorts, ChartRef, Charts, Imported, RulesChartError,
+    asked_or_used, change, charts, choose, derive, import_chart, lineage, open_chart, rules_for,
+    used, used_id,
+};
 use crate::app::classes::{ClassPorts, ReadClasses, ReadClassesError, classes};
 use crate::app::correction::{CorrectError, CorrectPorts, correct};
 use crate::app::hook::{HookError, HookOutcome, HookPorts, take_hook};
@@ -98,8 +108,9 @@ use crate::app::work::{
     read_declarations, read_marks, read_place_facts, scope_of,
 };
 use crate::domain::call::Calls;
-use crate::domain::classify::ClassRules;
-use crate::domain::ids::{SessionId, ToolCallId};
+use crate::domain::chart::{Chart, ChartId, ChartName};
+use crate::domain::classify::{ClassRules, WrittenRules};
+use crate::domain::ids::{SessionId, ToolCallId, WriterName};
 use crate::domain::label::{KeptLabel, LabelText, Labels};
 use crate::domain::link::correction::{KeptCorrection, Proposal};
 use crate::domain::observation::Fact;
@@ -108,6 +119,8 @@ use crate::domain::placement::{WorkDeclaration, WorkDeclarations};
 use crate::domain::prompt::Submissions;
 use crate::domain::uncounted::{Damaged, UnreadableCounts};
 use crate::domain::work::{VariableSeen, WorkAsked, WorkId, WorkLabel, WorkMarks, WorkScope};
+use crate::infra::chart_file::{ChartFileError, provided};
+use crate::infra::classes::template;
 use crate::infra::claude_code::{
     ClaudeCodeKinds, ClaudeCodeTraits, TranscriptFiles, adapter_id, decode, events_adapter_id,
     hook_adapter_id, kind_reader, read_hook_from,
@@ -129,6 +142,8 @@ pub struct Ledger {
     correction_adapter: AdapterId,
     label_adapter: AdapterId,
     work_adapter: AdapterId,
+    chart_adapter: AdapterId,
+    provided: Chart,
     kinds: ClaudeCodeKinds,
     traits: ClaudeCodeTraits,
     git: GitRepositories,
@@ -165,6 +180,10 @@ pub enum OpenError {
     /// and not of the directory.
     #[error(transparent)]
     Adapter(#[from] AdapterIdError),
+    /// The chart tokenprobe provides is not a chart: a defect of the build, and
+    /// not of the directory.
+    #[error(transparent)]
+    Provided(#[from] ChartFileError),
 }
 
 /// Opens the ledger in `dir` to write to it, creating the directory, its layout
@@ -200,6 +219,8 @@ fn with(files: FileLedger) -> Result<Ledger, OpenError> {
         correction_adapter: correction_adapter_id()?,
         label_adapter: label_adapter_id()?,
         work_adapter: work_adapter_id()?,
+        chart_adapter: chart_adapter_id()?,
+        provided: provided()?,
         kinds: kind_reader()?,
         traits: ClaudeCodeTraits,
         git: GitRepositories::new(),
@@ -580,6 +601,93 @@ impl Ledger {
         }
     }
 
+    /// The chart tokenprobe provides.
+    pub fn provided_chart(&self) -> &Chart {
+        &self.provided
+    }
+
+    /// Every chart the ledger has, the provided one first, with those that
+    /// cannot be read.
+    pub fn charts(&self) -> Result<Charts, ChartError> {
+        charts(&self.chart_ports())
+    }
+
+    /// The chart `asked` names, or the one the ledger uses when it names none.
+    pub fn chart(&self, asked: Option<&ChartRef>) -> Result<Chart, ChartError> {
+        asked_or_used(&self.chart_ports(), asked)
+    }
+
+    /// The chart the ledger uses, by its id.
+    pub fn used_chart(&self) -> Result<ChartId, ChartError> {
+        used_id(&self.chart_ports())
+    }
+
+    /// Opens an empty chart named `name`.
+    pub fn open_chart(&self, name: ChartName, writer: WriterName) -> Result<Chart, ChartError> {
+        open_chart(&self.chart_ports(), name, writer)
+    }
+
+    /// Copies `source` into a chart named `name`, whose accounts have ids of
+    /// their own.
+    pub fn derive_chart(
+        &self,
+        source: &Chart,
+        name: ChartName,
+        writer: WriterName,
+    ) -> Result<Chart, ChartError> {
+        derive(&self.chart_ports(), source, name, writer)
+    }
+
+    /// Makes the changes `asked` one version of `chart`, all or none; with
+    /// [`Changing::Try`] nothing is written.
+    pub fn change_chart(
+        &self,
+        chart: &Chart,
+        asked: Vec<AskedChange>,
+        writer: WriterName,
+        changing: Changing,
+    ) -> Result<Chart, ChartError> {
+        change(&self.chart_ports(), chart, asked, writer, changing)
+    }
+
+    /// Chooses `chart` as the one the ledger uses.
+    pub fn use_chart(&self, chart: &Chart, writer: WriterName) -> Result<(), ChartError> {
+        choose(&self.chart_ports(), chart, writer)
+    }
+
+    /// Takes `chart`, read from a file, into the ledger with its ids.
+    pub fn import_chart(&self, chart: Chart) -> Result<Imported, ChartError> {
+        import_chart(&self.chart_ports(), chart)
+    }
+
+    /// The rules `written`, read against the chart they name.
+    pub fn class_rules(&self, written: WrittenRules) -> Result<ClassRules, RulesChartError> {
+        rules_for(&self.chart_ports(), written)
+    }
+
+    /// The template named `name` for the chart the ledger uses; none when there
+    /// is no template of that name.
+    pub fn rules_template(&self, name: &str) -> Result<Option<RulesTemplate>, ChartError> {
+        let ports = self.chart_ports();
+        let lineage = lineage(&ports, used(&ports)?)?;
+        Ok(
+            template(name, self.provided.id(), &lineage).map(|text| RulesTemplate {
+                text,
+                cut: lineage.cut(),
+            }),
+        )
+    }
+
+    fn chart_ports(&self) -> ChartPorts<'_> {
+        ChartPorts {
+            charts: &self.files,
+            ids: &self.ids,
+            clock: &self.clock,
+            adapter: &self.chart_adapter,
+            provided: &self.provided,
+        }
+    }
+
     /// The calls of `scope` classified under `rules`, the account holding the
     /// calls it was made from, and what their kinds were read with (REQ-27).
     /// Nothing is written.
@@ -609,6 +717,26 @@ const CORRECTION_ADAPTER_NAME: &str = "tokenprobe-correct";
 /// The adapter a correction is kept as, from the package.
 fn correction_adapter_id() -> Result<AdapterId, AdapterIdError> {
     AdapterId::new(CORRECTION_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+}
+
+/// A template of rules made for the chart a ledger uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesTemplate {
+    /// The text of the rules file.
+    pub text: String,
+    /// The chart that the one used, or one before it, was copied from and that
+    /// the ledger does not have: the rows that give accounts of the provided
+    /// chart could not be made.
+    pub cut: Option<ChartId>,
+}
+
+/// The name of the commands that make and change charts, which the ledger keeps
+/// with each version (ADR-38); its version is the core's.
+const CHART_ADAPTER_NAME: &str = "tokenprobe-chart";
+
+/// The adapter a version of a chart is kept as, from the package.
+fn chart_adapter_id() -> Result<AdapterId, AdapterIdError> {
+    AdapterId::new(CHART_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
 }
 
 /// The name of the command that gives a session a label, which the ledger keeps

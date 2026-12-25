@@ -32,6 +32,9 @@
 //! - [`calls`]: read the ledger and build [`crate::domain::call::Calls`], the
 //!   one way in for every reader, with the kind of each call's event as a
 //!   [`ports::KindReader`] reads it and the list the kinds were read with.
+//! - [`charts`]: open, copy, change, choose, import and read the charts of
+//!   accounts, and read a set of rules against the chart it names
+//!   ([`ports::chart::ChartStore`], [`ports::chart::ChartIds`]).
 //! - [`hook`]: take in a hook before a tool call (keep the mark of each journal
 //!   of HEAD) and a hook after it (keep the commit sighting, when it is worth
 //!   keeping), record an input that cannot be read, and read the sightings back
@@ -59,6 +62,7 @@
 //! at the edge, so that nothing past this layer sees them.
 
 pub mod calls;
+pub mod charts;
 pub mod classes;
 pub mod correction;
 pub mod hook;

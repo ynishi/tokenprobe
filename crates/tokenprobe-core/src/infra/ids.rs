@@ -1,7 +1,8 @@
-//! UUID version 7 ids for observations, as the ledger's [`IdSource`].
+//! UUID version 7 ids, for observations ([`IdSource`]) and for what charts of
+//! accounts are made of ([`ChartIds`]).
 //!
 //! ```text
-//! Uuid::now_v7() ──> ObservationId
+//! Uuid::now_v7() ──> ObservationId | the id of a chart, a version, an account, ..
 //! ```
 //!
 //! Invariant: the ids are version 7 UUIDs, which carry the time they were made
@@ -17,15 +18,22 @@
 use uuid::Uuid;
 
 use crate::app::ports::IdSource;
+use crate::app::ports::chart::ChartIds;
 use crate::domain::ids::ObservationId;
 
-/// Makes a version 7 UUID for each observation.
+/// Makes a version 7 UUID for each thing that has an id.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7Ids;
 
 impl IdSource for UuidV7Ids {
     fn next(&self) -> ObservationId {
         ObservationId::from_uuid(Uuid::now_v7())
+    }
+}
+
+impl ChartIds for UuidV7Ids {
+    fn new_id(&self) -> Uuid {
+        Uuid::now_v7()
     }
 }
 

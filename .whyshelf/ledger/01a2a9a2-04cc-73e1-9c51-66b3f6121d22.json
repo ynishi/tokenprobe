@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798142297093,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "75946dbef4b15e72a0d3dff8242c790ea931acb6",
+      "hash": "sha256:b03980fbeccf2d574e863232526e55fabfa0536e2471404c35a6e2f22c4d1ac0",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02"
+    }
+  ],
+  "id": "01a2a9a2-04cc-73e1-9c51-66b3f6121d22",
+  "kind": "decision",
+  "reason": "The text of this document did not change. What it stands on changed with the chart of accounts (REQ-41, REQ-42, REQ-50), approved by the maintainer on 2026-12-24, and it still says what it said.",
+  "revision": "0cb62677b2ef4ede6a50c793be5d78e252798fc5",
+  "seen": "sha256:53c7a9e71cc5c871d0f782eaca1cd85212bf8ee6517699b1e1fd18b518b04da1",
+  "seen_address": "1b68be10928999e79202d6f8cfd6a94ebe110ef3",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de",
+  "v": 1,
+  "verb": "approve"
+}

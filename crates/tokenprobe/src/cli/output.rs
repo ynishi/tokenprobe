@@ -76,8 +76,7 @@
 //!   `output/links.rs` the `differing` of `ClaimOutput` (held as the words of
 //!   `wire_names::sighting_field`) and the copies `LinkedRunOutput` and
 //!   `LinkedPlace` (of `LinkedRun`), `SightingNameOutput` (of `SightingName`),
-//!   `ReplacedOutput` (of `Judgement`) and `ReasonMembers`; and the `kind` and
-//!   `share` of a place in the sorted entries.
+//!   `ReplacedOutput` (of `Judgement`) and `ReasonMembers`.
 //! - A value of a call in an export is written as the pair `value` and
 //!   `absent_reason` (`Observed`): the value and `null`, or `null` and the name of the reason
 //!   the core gives for its absence. Its cost is the one the provider reported
@@ -111,6 +110,7 @@
 //!   test walks it or lists it with a reason.
 
 mod call;
+mod chart;
 mod classes;
 mod correct;
 mod links;
@@ -148,6 +148,7 @@ use super::error::CliError;
 use super::listen::Tally;
 use super::location::{Location, Source};
 
+pub(crate) use chart::{AccountOutput, AccountsOutput, ChartOutput, ChartVersions, ChartsOutput};
 pub(crate) use classes::LabelOutput;
 pub(crate) use correct::CorrectOutput;
 pub(crate) use links::LinksOutput;

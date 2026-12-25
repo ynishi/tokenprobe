@@ -24,7 +24,7 @@
 //! - No file holds a path, the text of a prompt or anything of what was done:
 //!   ids and words only.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::app::ports::{AdapterId, StoreError};
 use crate::domain::commit::{CommitHash, ObjectHash};
@@ -36,20 +36,11 @@ use crate::domain::placement::{
 use crate::domain::prompt::PromptRef;
 use crate::domain::time::Timestamp;
 use crate::domain::work::{WorkId, WorkLabel};
+use crate::infra::chart_file::present_or_null;
 
 use super::dto::{
     AdapterDto, VERSION, adapter_from_dto, adapter_to_dto, parse, serialize, text_id, unreadable,
 };
-
-/// Reads a member that may be `null`, and refuses a file that leaves it out:
-/// with a reader of its own, a missing member is an error and not `None`.
-fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
 
 // ---- what the files share ------------------------------------------------------
 

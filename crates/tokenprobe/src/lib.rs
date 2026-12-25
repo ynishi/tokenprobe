@@ -9,8 +9,8 @@
 //!
 //! tokenprobe keeps a ledger of what coding agents did: every model call, with
 //! the tokens and the cost the provider reported, and the prompt, the run and the
-//! session it belongs to. It puts each call in a kind of work and in a piece of
-//! work, and links the commits the agent made to the run that made them, by
+//! session it belongs to. It gives each call an account of a chart of accounts,
+//! which you manage, and a piece of work, and links the commits the agent made to the run that made them, by
 //! records taken while the work happens; what was put afterwards by an estimate is
 //! marked as one. Each call is written as a line, with its labels and what each of
 //! them rests on. tokenprobe adds nothing up over the lines and judges nothing:
@@ -45,7 +45,8 @@
 //! (`infra::claude_code::hook_settings`), and the repository a hook runs in,
 //! read with git (`infra::git::GitRepositories`), and
 //! `infra::rfc3339`, the one place a date or a time is read from text, and the rules of
-//! classification a user writes, with their template (`infra::classes`), and
+//! classification a user writes, with their template (`infra::classes`), a chart of
+//! accounts as a file (`infra::chart_file`), and
 //! the translation of calls into the spans of the OpenTelemetry GenAI
 //! conventions (`infra::otel_genai::export`), with the names under which the
 //! core's kinds are written to the outside (`infra::wire_names`).
@@ -58,10 +59,8 @@
 //!
 //! `--ledger` and `--json` apply to every command and may be given before or
 //! after the command's name (`setup` has no ledger and ignores `--ledger`;
-//! `export` is always JSON and ignores `--json`, as do `classes --sorted` and
-//! `work export`; `hook` prints nothing and ignores `--json`; `classes --template
-//! <NAME> --print` opens no ledger, ignores `--ledger`, `--json` and `--session`
-//! (the parser still checks them), and prints the template's JSON; the settings that `setup` shows put
+//! `export` is always JSON and ignores `--json`, as do `classes`, `chart export`
+//! and `work export`; `hook` prints nothing and ignores `--json`; the settings that `setup` shows put
 //! `--ledger` after `hook`, see its section). The parser's definition (`src/cli/args.rs`) is
 //! the description of the arguments, and `tokenprobe --help` prints it; this
 //! section adds what the help cannot say.
@@ -94,17 +93,18 @@
 //! path.
 //!
 //! A ledger is a directory with the marker `ledger.json` in it, `{"v":1}`, or
-//! `{"v":2}` once a fact of format 2 has been kept, which a command
+//! `{"v":2}` or `{"v":3}` once a fact of that format has been kept, which a command
 //! that writes (`import`, `listen`, `hook`, `correct`, `label`) writes when it
-//! makes the ledger. The marker is raised to 2 by the first write of a fact of a
+//! makes the ledger. The marker is raised by the first write of a fact of a
 //! later format, under a lock, and is never lowered: a ledger that no such fact
 //! was written into stays 1, and every build reads it, while a build that knows
-//! only format 1 refuses a ledger of 2.
+//! only an earlier format refuses it.
 //!
 //! | format | kinds of fact |
 //! |--------|---------------|
 //! | 1 | the observations and those that differed from them, the unreadable inputs, the head marks, the commit sightings, the corrections and the labels |
 //! | 2 | the prompt submission, the prompt stamp and the work mark (ADR-101, ADR-106); the tool call tie and its dispute, the transcript's tool use and its dispute, the run start and its dispute, and the call's instruction and its dispute (ADR-109); the work placement, the key of a work placement and the work declaration (ADR-110) |
+//! | 3 | the version of a chart of accounts, the choice of the chart in use, and the workspace the ledger's own charts belong to (ADR-147) |
 //!
 //! The first fact of format 2 raises the ledger to format 2, and a build that
 //! knows only format 1 refuses to read the ledger from then on. A change of
@@ -115,7 +115,10 @@
 //! 3. Import the transcripts of the earlier records again: the new facts are
 //!    added, and a call already there is counted as the same.
 //!
-//! No file of the ledger is rewritten by a raise, so this one needs no
+//! The first chart made, imported or chosen raises it to format 3; a ledger that
+//! uses the provided chart and never chose another stays as it was.
+//!
+//! No file of the ledger is rewritten by a raise, so these need no
 //! migration script. A later format that changes the form of a kind already
 //! there comes with a migration script.
 //!
@@ -124,9 +127,10 @@
 //! they are.
 //!
 //! `import`, `listen` and `hook` create the
-//! directory when it does not exist, and `correct`, `label` and the marks,
+//! directory when it does not exist, and `correct`, `label`, what `chart` and
+//! `account` write, and the marks,
 //! declarations and placements of `work` need a ledger that is already there. A command that only reads (`report`, `reconcile`,
-//! `links`, `classes`, `export`, `work status`, `work export`) lays nothing out and
+//! `links`, `classes`, `export`, `work status`, `work export`, and what `chart` and `account` show or try) lays nothing out and
 //! makes nothing: it refuses a directory that is not a ledger, one line that
 //! names the directory and says it is not a ledger, with exit code 2, and the
 //! directory is left as it was. A directory that does not exist is not a
@@ -135,7 +139,7 @@
 //! with a version this program does not know, is refused too, and the message
 //! says to use a newer build, rather than read as if it were this layout.
 //!
-//! The rules file the user names (`classes --rules`) is read before the ledger is
+//! The file the user names (`classes --rules`, `chart import`, `chart apply`) is read before the ledger is
 //! opened, so that a file that is wrong is refused first and touches no ledger. A
 //! usage error (a choice of `--rules` and `--template` that is neither or both) is
 //! the parser's, and comes before anything is read.
@@ -294,6 +298,7 @@
 //! | file | who writes it | described in |
 //! |------|---------------|--------------|
 //! | the rules of classification | you, or a template tokenprobe ships | [`infra::classes`] |
+//! | a chart of accounts, and the changes given to `chart apply` | `chart export`, and you | [`infra::chart_file`] |
 //! | the ledger's directory | tokenprobe | [`infra::fact_store::files`] |
 //! | the session records and the events of Claude Code, which are read | Claude Code | [`infra::claude_code`] |
 //! | the settings of the hooks | you, from what `setup --print` shows | the section `setup --print` below |
@@ -658,7 +663,10 @@
 //! ## `label --session <ID> <LABEL>`
 //!
 //! Gives a session a word for its kind of work, such as `fix` or `research`,
-//! which a rule of `classes` can name (REQ-22). The session is named by the
+//! which a rule of `classes` can name (REQ-22). The template `conventional` reads
+//! as an account the name of any account of the chart in use, an earlier name of
+//! it included; a word that is none is kept, and is told by no row of the
+//! template. The session is named by the
 //! option `--session`, as `correct` names it, and the word is the one argument.
 //! A label is a new fact that follows the last label of the session, which is the
 //! one the session has;
@@ -1072,38 +1080,131 @@
 //! text of a message: a piece of work is its id and its label, a scope a
 //! worktree's digest or a session id (see Security).
 //!
+//! ## `chart list | new | derive | use | log | export | import | apply`
+//!
+//! The charts of accounts of the ledger (REQ-41, ADR-147). A chart is a tree of
+//! accounts, each with an id, a name, what belongs to it, and tags of your own
+//! words, such as `direct`. The accounts are what `classes` labels a call with.
+//! tokenprobe provides one chart, named `conventional`: the kinds of
+//! conventional commits with `research` and `planning` under `work`, tagged
+//! `direct`, and what Claude Code does around the work under `overhead`, tagged
+//! `indirect`. A ledger uses it until another chart is chosen.
+//!
+//! ```text
+//! $ tokenprobe chart derive mine --use --writer me
+//! $ tokenprobe account add design --under work --tag direct --writer me
+//! ledger: ledger (from argument)
+//! chart: mine (<id>), a copy of <id>, used by the ledger
+//! version <id>, written by me at 2026-12-24T10:00:00Z
+//!   add design (<id>) under work [direct]
+//! ```
+//!
+//! | command | what it does |
+//! |---------|--------------|
+//! | `list` | every chart, the provided one first, and which one the ledger uses; a chart whose files cannot be read is listed with why |
+//! | `new <NAME> --writer <NAME> [--use]` | opens an empty chart |
+//! | `derive <NAME> [--from <CHART>] --writer <NAME> [--use]` | copies the active accounts of a chart into one of your own, with new ids, each naming the account it is a copy of; a later version of the chart copied changes nothing in the copy |
+//! | `use <CHART> --writer <NAME>` | chooses the chart the ledger uses; choosing the one it uses writes nothing |
+//! | `log [<CHART>]` | every version of a chart: who made it, when, and what it changed |
+//! | `export [<CHART>]` | the chart as a file on standard output, with its ids and all its versions, in the form of [`infra::chart_file`]; `--json` changes nothing |
+//! | `import <FILE>` | takes such a file in, ids kept: the versions the ledger lacks are written, so importing it again writes nothing |
+//! | `apply <FILE> [--chart <CHART>] --writer <NAME> [--dry-run]` | makes the changes of a file of JSON lines ([`infra::chart_file`] lists them), all as one version or none |
+//!
+//! A chart is named by its name or its id; two charts can have one name, and are
+//! then named by their ids. Where none is named it is the one the ledger uses.
+//! Every change is a new version that says who made it (REQ-61), and no version
+//! is rewritten. A chart is changed only in the ledger that made it: the
+//! provided chart, and one that was imported, are used as they are or copied,
+//! and a change of one is refused with the command that copies it. Nothing is
+//! sent anywhere: a chart goes from one ledger to another as the file you carry
+//! (REQ-35).
+//!
+//! With `--json`, `chart list` is one document, `ChartsOutput` in
+//! `src/cli/output/chart.rs`: `{"v":1,"ledger":…,"charts":[<chart>],
+//! "unread":[{"id","reason","used"}]}`, a `<chart>` being
+//! `{"id","name","version","owner","origin"}` with `used` here: `version` is the
+//! id of its last version, `owner` is `"system"` or `{"workspace":<id>}`, and
+//! `origin`, the chart and the version it was copied from, or `null`. Every
+//! command here and below that makes, changes, chooses or takes in a chart, and
+//! `chart log`, write `ChartOutput`: `{"v":1,"ledger":…,"conventions":{"time":…},
+//! "chart":<chart>,"used","says","versions":[…]}`. `says` is what the versions
+//! listed are: `written` by the command, `tried` by one with `--dry-run`, or
+//! `held`, for `log`; a version is written as a file of a chart has it.
+//!
+//! ## `account list | show | add | rename | describe | move | tag | merge | retire | restore`
+//!
+//! The accounts of one chart: the one the ledger uses, or the one `--chart`
+//! names. An account is named by its name or its id.
+//!
+//! | command | what it does |
+//! |---------|--------------|
+//! | `list [--all]` | the accounts as a tree, with their ids, tags and descriptions; `--all` adds the retired and the merged ones |
+//! | `show <ACCOUNT>` | one account, the path to it, and what a label that names it is read as now |
+//! | `add <NAME> [--description <TEXT>] [--under <ACCOUNT>] [--tag <TAG>]…` | adds an account |
+//! | `rename <ACCOUNT> <NAME>` | gives it another name; its id stays, and so does every label |
+//! | `describe <ACCOUNT> <TEXT>` or `--clear` | says what belongs to it |
+//! | `move <ACCOUNT> --under <ACCOUNT>` or `--top` | puts it, with what is under it, elsewhere in the tree |
+//! | `tag <ACCOUNT> [--add <TAG>]… [--remove <TAG>]…` | gives it tags or takes them |
+//! | `merge <FROM> <INTO>` | what was labelled with the first is read as the second, the first named beside it; what is under the first goes under the second |
+//! | `retire <ACCOUNT>` | no rule gives it any more; what was labelled with it stays, and so does a session labelled with it by hand. One with active accounts under it is refused |
+//! | `restore <ACCOUNT>` | a retired or merged account is given again |
+//!
+//! There is no delete: a label in another ledger that uses the chart could name
+//! the account. Those that change the chart take `--writer <NAME>`, which is
+//! required, and `--dry-run`, which shows the change and writes nothing: the ids
+//! it shows are not those the change will have. A change that leaves every account
+//! as it was is refused. No two
+//! accounts of a chart have one name, a retired one included, and none is named
+//! `unclassified` or `not_observed`.
+//!
+//! With `--json`, `list` is `AccountsOutput`: `{"v":1,"ledger":…,"chart":…}`, the
+//! chart as above with `accounts`, a parent before what is under it. An account
+//! is `{"id","name","description","parent","tags","state","merged_into",
+//! "origin"}`: `state` is `active`, `retired` or `merged`, `merged_into` the
+//! account it was merged into, and `origin` the account it is a copy of. `show`
+//! is `AccountOutput`: the chart without its accounts, the `account`, its `path`
+//! (the names from the top) and `read_as`, the account it is read as, itself
+//! when it was not merged.
+//!
 //! ## `classes --rules <FILE> | --template <NAME> --sorted | --print [--session <ID>]`
 //!
-//! Puts each call of the range in a kind of work and in `direct` or `indirect`,
-//! under rules of classification you write or a template tokenprobe ships, and
-//! writes the calls so sorted, one line each (REQ-22, REQ-23, ADR-134). The rules
-//! read what the ledger
+//! Gives each call of the range an account of a chart, under rules of
+//! classification you write or a template tokenprobe makes for the chart in use,
+//! and writes the calls so sorted, one line each (REQ-22, REQ-23, REQ-50,
+//! ADR-134). The rules read what the ledger
 //! holds that is not content of the work: where the run sits, the type of the
 //! agent, the model, what the call's event says it was for, and the session's
 //! label; their form and the template are described in
-//! [`infra::classes`]. A call no rule of an axis covers is
-//! `unclassified` on that axis, and never folded into a kind
-//! (REQ-25). A call that a row could not be read against is in a place of its
-//! own, `not_observed`, on that axis, and is neither unclassified nor `direct`:
-//! what a call was made for is in its event alone, so a call that no event
-//! observed (a call the records of a session hold, and no event) is not told by
-//! a row that reads it, and the row is not read for it. Without the events, then,
-//! a rule of the template that reads the purpose cannot give the call `indirect`,
-//! and the call is `not_observed` rather than `direct`; the same holds for a kind
-//! of a rule that reads the purpose. Nothing classified is kept: the same calls
+//! [`infra::classes`]. A call no row covers is `unclassified`, and never folded
+//! into an account (REQ-25). A call that a row could not be read against is
+//! `not_observed`, and is neither unclassified nor in an account: what a call was
+//! made for is in its event alone, so a call that no event observed (a call the
+//! records of a session hold, and no event) is not told by a row that reads it.
+//! Nothing classified is kept: the same calls
 //! under changed rules give a changed classification. Lines written under rules of
 //! another `id`, `version` or `sha256` are not to be put against each other.
+//!
+//! The rules name a chart and its accounts by id. They are read against the last
+//! version of that chart; when the ledger uses another, a notice on standard error
+//! says so. A row that gives an account merged into another gives that one. A row
+//! that gives a retired account is refused, unless it reads the label of the
+//! session, which was given by hand and stays (REQ-51). Rules of the earlier format, which listed kinds and
+//! shares by name, are refused with what to change.
 //!
 //! One of `--rules` and `--template` is required, and not both, and one of
 //! `--sorted` and `--print`, and not both: the parser refuses anything else as a
 //! usage error (exit code 2). `--template <NAME> --print` prints a template to
-//! start from, and opens no ledger; it does not go with `--rules`.
+//! start from, for the chart the ledger uses; where there is no ledger it is the
+//! one for the provided chart, and a notice on standard error says so. It does
+//! not go with `--rules`. A chart that is a copy of one the ledger does not have
+//! gets no row for the agents and the purposes, which are told by the accounts of
+//! the provided chart, and a notice says which chart to import.
 //!
 //! `--sorted` writes JSON Lines: the header, the lines of the calls in the
 //! order of their request ids, and the end line, written to standard output as
 //! they are made. The global `--json` changes nothing. It reads only, and needs a
 //! directory that is a ledger
-//! (see "Where the ledger lives"); what is wrong with the rules
+//! (see "Where the ledger lives"); a file of rules that is wrong
 //! is told before the ledger is opened.
 //!
 //! ```text
@@ -1122,12 +1223,15 @@
 //! ```text
 //! {"v":2,"kind":"header","format":"tokenprobe.sorted_entries",
 //!  "ledger":{"from":"argument"},"session":null,
-//!  "rules":{"id":"conventional","version":"1","date":"2026-12-13","sha256":"<64 hex digits>"},
+//!  "rules":{"id":"conventional","version":"2","date":"2026-12-24","sha256":"<64 hex digits>"},
+//!  "chart":{"id":"<id>","name":"conventional","version":"<id>","owner":"system","origin":null,
+//!           "accounts":[{"id":"<id>","name":"work","description":"…","parent":null,"tags":[],
+//!                        "state":"active","merged_into":null,"origin":null},…]},
 //!  "kind_sources":[{"adapter":{"name":"…","version":"…"},"measured_with":"…"}],
 //!  "conventions":{"input":"excludes cache reads and cache writes",
 //!                 "time":"RFC 3339 in UTC: …","work":"where the call stands on the axis of work, …",
 //!                 "placed":"the route the call was placed through: …",
-//!                 "not_observed":"class: …"},
+//!                 "class":"the account the call was given, …"},
 //!  "cost":{"notice":"The reported cost is not a bill."}}
 //! {"kind":"sorted_entry","request_id":"req_ex01","session":"e1000000-0000-4000-8000-000000000000",
 //!  "run":{"kind":"main"},"agent_types":[],
@@ -1136,7 +1240,7 @@
 //!            "instructed_by":null,"stopped_at":null,"marks":[],"late":null},
 //!  "model":"example-model-small",
 //!  "occurred_at":{"value":"2026-12-13T10:00:00Z","absent_reason":null},"presence":"both",
-//!  "class":{"kind":"fix","kind_row":1,"share":"direct","share_row":3},
+//!  "class":{"place":"account","account":"<id>","name":"fix","row":1,"merged_from":null},
 //!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"marks":[]}
 //! {"kind":"sorted_entry","request_id":"req_ex02","session":"e1000000-0000-4000-8000-000000000000",
 //!  "run":{"kind":"agent","id":"a1","parent":{"kind":"main"}},"agent_types":["Explore"],
@@ -1146,7 +1250,7 @@
 //!            "instructed_by":null,"stopped_at":null,"marks":[],"late":null},
 //!  "model":"example-model-other",
 //!  "occurred_at":{"value":null,"absent_reason":"not_carried"},"presence":"transcript_only",
-//!  "class":{"kind":"research","kind_row":8,"share":"not_observed","share_row":null},
+//!  "class":{"place":"not_observed","account":null,"name":null,"row":null,"merged_from":null},
 //!  "tokens":{…},"cache_write_split":{…},"reported_cost":{…},"marks":[]}
 //! {"kind":"end","entries":2,"unreadable_records":0,"damaged_files":{"count":0,"files":[]},
 //!  "place_damaged_files":{"count":0,"files":[]}}
@@ -1163,15 +1267,17 @@
 //! | `ledger` (header) | the rule that decided where the ledger was (`from`: `argument`, `environment` or `default`); its path is never written |
 //! | `session` (header) | the session asked for, or `null` for all |
 //! | `rules` (header) | the rules the calls were sorted under: `id`, `version`, `date` and `sha256` (the digest of their text) |
+//! | `chart` (header) | the chart the rules name, as its last version has it: its `id`, `name`, `version`, `owner` and `origin`, and every account of it, the retired and the merged ones included, as `account list --json` writes them. A reader finds here the tree and the tags of the accounts the lines name |
 //! | `kind_sources` (header) | what the kinds of the calls were read with, as `reconcile` writes it |
-//! | `conventions` (header) | what the members mean: `input`, `time`, `work` and `placed` are those of an export, the same sentences, written first; `not_observed` says what the place `not_observed` is |
+//! | `conventions` (header) | what the members mean: `input`, `time`, `work` and `placed` are those of an export, the same sentences, written first; `class` says what the `class` of a line is |
 //! | `cost` (header) | the `notice` that the reported cost is not a bill, as in an export |
 //! | `request_id`, `session`, `run`, `model`, `prompt`, `work`, `placed`, `occurred_at`, `presence`, `tokens`, `cache_write_split`, `reported_cost`, `marks` | the call, as an export writes it (see `--format json`), its time, its work and its route included: the same text for the same call |
 //! | `agent_types` | the types of the agent the call's observations name (such as `Explore`, which a rule's `agent` reads): none for a call of the main run, one, or more than one when the observations do not agree (a rule that reads `agent` covers no such call) |
-//! | `class` | where the call is on each axis and the row that gave it, as the core holds them |
-//! | `kind` (of `class`) | the kind of work: a kind the rules list, `unclassified` (no row covers the call) or `not_observed` (a row read the purpose of the call, and no event observed it) |
-//! | `kind_row` | the index in `kind_rules` of the row that gave the kind; `null` when the kind is `unclassified` or `not_observed`, no row having given it |
-//! | `share`, `share_row` | the same for the share: `direct`, `indirect`, `unclassified` or `not_observed`, and the index in `share_rules` |
+//! | `class` | the account the call was given with the row that gave it, or why it has none, as the core holds it |
+//! | `place` (of `class`) | `account`, `unclassified` (no row covers the call) or `not_observed` (a row read the purpose of the call, and no event observed it). The members below are `null` for the last two |
+//! | `account`, `name` | the account, by its id and by its name in `chart` |
+//! | `row` | the index in `rules` of the row that gave it |
+//! | `merged_from` | when the row gives an account that was merged into `account`, that first one, with its `account` and `name`; `null` otherwise |
 //! | `entries` (end) | how many lines of calls the document holds, as the core counts the calls |
 //! | `unreadable_records`, `damaged_files` (end) | what could not be read, as in `report`: a reader that finds no end line was given a cut document, and one that finds a damaged file knows the calls it held are not among the lines. The command also says on standard error how many files were damaged, when any were; the exit code is 0 as without them. The label files are among them, and a label a file could not give is not read |
 //! | `place_damaged_files` (end) | the files of the whole ledger a place is decided from that could not be read, as in an export (see `--format json`) |
@@ -1899,7 +2005,7 @@
 //! |------|---------|
 //! | 0 | the command did what it was asked, and where it asks a question the answer is yes: a report of an empty ledger is 0, so is a `links` whatever it finds (it asks no question: a commit left unlinked is no answer of no), so is a `reconcile` in which every call that can be compared agrees (a range with no call included; a call that agrees with a note only, `agreeing_marked`, agrees; a call only the events saw, of a kind the record does not carry, `outside_record`, is not asked to agree and does not change the answer, a session of nothing else included), so is a `listen` that was stopped by a signal, and so is an `export` that wrote its end line, whatever it holds: `export` asks no question, and a call left out of `--format otel-genai` for having no time does not change its code; so are `classes --sorted` (a call left unclassified or not observed is no answer of no) and `work export` that wrote their end line, and a `label` that recorded a label or found the same one already kept; and so is a `hook` whatever happens, an input it could not read, a ledger it could not open and a wrong argument after its name included, because a hook that exits with 2 stops the tool call it hooks; and so is a `correct` that recorded a correction, or found the same one already kept by another command |
 //! | 1 | the command answered no: `reconcile` found a call with a finding that points to a disagreement, or one that only one path observed and the other should have (`in_disagreement`, `missing_from_record`, `missing_from_events`): a call only the events saw is one the record should have unless its kind is one the record does not carry, so an event of a kind that is not listed, or with no kind, answers no. It is an answer, not a failure: the whole output is on standard output and standard error is empty. `work place --stdin` exits with 1 too when not every line was kept or already kept (`written` is `none` or `part`): each line's result is on standard output, and what stopped the writing, when something did, is on standard error |
-//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `classes` given neither or both of `--rules` and `--template`, or of `--sorted` and `--print`, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `correct`, `label`, `classes`, `export` or `work` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, a mark of `work` is refused (the scope has nothing open to stop or nothing stopped to continue, no start declared the work, the work has another label, the directory is in no worktree, no session is named, a work mark file cannot be read, or another command marked the scope at the same time: nothing is written) or was written and could not be read back, a `work declare` is refused (another label) or was written and could not be read back, a `work place` of one placement is refused (the message says why: the words of `work place` above) or was accepted and could not be written, what `work place` is given is not a placement (a value that is not an id, a missing option, a line of standard input that is not one), or what it checks against cannot be read, the id or the label given to `work` is not valid, the rules given to `classes --rules` cannot be read or are not valid, labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, the input converted for `--format otel-genai` does not fit, a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
+//! | 2 | the command could not, which `hook` never says after its name: the arguments are wrong (the parser's usage error, `setup` without `--print` included, `classes` given neither or both of `--rules` and `--template`, or of `--sorted` and `--print`, and one before the name of `hook` that hides it), the ledger's location cannot be worked out, `report`, `reconcile`, `links`, `correct`, `label`, `chart`, `account`, `classes`, `export` or `work` is given a directory that is not a ledger (one line that names it and says so, and nothing is created in it), or a ledger of a later version than the program reads, a `label` is refused (the ledger has no call of the session, or another command recorded another label at the same time) or wrote the label and could not read it back, the session or the word given to `label` is not valid, a mark of `work` is refused (the scope has nothing open to stop or nothing stopped to continue, no start declared the work, the work has another label, the directory is in no worktree, no session is named, a work mark file cannot be read, or another command marked the scope at the same time: nothing is written) or was written and could not be read back, a `work declare` is refused (another label) or was written and could not be read back, a `work place` of one placement is refused (the message says why: the words of `work place` above) or was accepted and could not be written, what `work place` is given is not a placement (a value that is not an id, a missing option, a line of standard input that is not one), or what it checks against cannot be read, the id or the label given to `work` is not valid, the rules given to `classes --rules` cannot be read, are not valid, or do not fit the chart they name, a word or a file given to `chart` or `account` is not valid, a chart or an account named is not there or cannot be read, a change of a chart is refused (the message says why, and for a chart that is not the ledger's own which command copies it: nothing is written), a chart was made and could not be chosen (the message says so), labels follow one that is not kept and is in no file, the ledger cannot be opened or read (a stray or foreign entry in it, two commit sightings of one identity, and corrections that follow one that is not kept and is in no file; a file that cannot be read back is not this: it is a damaged file, and the command goes on), a `correct` is refused (no sighting claims the commit, nothing in the ledger names the run, there is no link to remove, or another command recorded another correction at the same time: nothing is written, and the message says why), a `correct` that wrote the correction and could not read the corrections again to show it (a file that cannot be read, corrections that are not one chain, or the correction gone: the message begins `the correction is recorded`, where the others about a correction that could not be made begin `the correction is not recorded`, and running the command again adds the same correction to the chain once more, so look at `links` first), the hash given to `correct` is not 40 lowercase hexadecimal digits or an id it is given is not valid, the path given to `import` cannot be imported, `listen` cannot listen on the port or fails to serve, the input converted for `--format otel-genai` does not fit, a call happened before 1970 and `--format otel-genai` cannot give it a time, or the output cannot be written (a closed pipe included) |
 //!
 //! What was stored before a failure stays, and the same `import` can be run
 //! again once the cause is fixed.
@@ -1958,17 +2064,18 @@
 //! added to it as one is to `made_by`: a new reason raises `v`.
 //!
 //! The ledger is marked with the version of its format: `ledger.json` holds
-//! `{"v":1}`, or `{"v":2}` from the first fact of format 2 kept in it (a prompt
+//! `{"v":1}`, `{"v":3}` from the first chart of accounts or choice of one kept in
+//! it, or else `{"v":2}` from the first fact of format 2 kept in it (a prompt
 //! submission, a prompt stamp, a work mark, a work declaration, or a work
 //! placement and its key, which `work` writes, a tie of a tool
 //! call, which `hook` writes, or a tool use, a run start or an instruction of a
 //! call, which `import` writes from a transcript), which
-//! only a first write of a fact of format 2 raises, under a lock, and nothing
+//! only a first write of a fact of a later format raises, under a lock, and nothing
 //! lowers (ADR-101). A program refuses a ledger whose marker names a later
 //! version than it reads, and a reading command refuses a directory without the
 //! marker (ADR-85). A build from before the prompt submissions reads only format
-//! 1, so it refuses a ledger of 2 as one of a later version, and a ledger
-//! that nothing of format 2 was written into is read by both.
+//! 1, so it refuses a ledger of 2 or 3 as one of a later version, and a ledger
+//! that nothing of a later format was written into is read by both.
 //!
 //! `export --format otel-genai` has no `v`: its lines are not a document of
 //! tokenprobe's, but the form of the OpenTelemetry file exporter for OTLP's JSON,
@@ -1988,7 +2095,8 @@
 //! `TOKENPROBE_WORK`, the piece of work the hook stamps a submitted prompt with;
 //! and `CLAUDE_CODE_SESSION_ID`, the session the marks of `work` are for.
 //! It reads the transcripts at the path given to `import`, the rules of classification
-//! at the path given to `classes --rules`, and reads and
+//! at the path given to `classes --rules`, the chart and the changes at the paths given to
+//! `chart import` and `chart apply`, and reads and
 //! writes the files of the ledger's directory; it makes no outgoing network
 //! connection, sends nothing anywhere and checks for no update (REQ-35). The
 //! one thing it opens is the listener of `listen`, at `127.0.0.1`, which no
@@ -2138,10 +2246,9 @@
 //!   observation that differs until the ledger is imported anew. An event names every agent the user defined
 //!   `custom`, which tells no agent apart and is read as no name.
 //! - Classification reads no content of the work, so a call no rule covers by
-//!   its run, agent, model, purpose or label stays unclassified: in this
-//!   project's own records, the type of the agent alone left most calls
-//!   unclassified, and a label on the session is what covers the main run and
-//!   the agents of the general types.
+//!   its run, agent, model, purpose or label is given no account. The type of
+//!   the agent does not tell what the main run and the agents of the general
+//!   types work on; a label on the session is what covers them.
 //! - 0.1.0 classifies by rules only (see [`infra::classes`]): a rule reads the
 //!   run, the agent, the model, the purpose of the call and the label of the
 //!   session. There is no classification by a model reading the content of the
@@ -2149,20 +2256,21 @@
 //!   A label belongs to a whole session, not to a part of it. The `purpose` of a
 //!   call is read from its event only, so a call that no event observed (every
 //!   call of a ledger made from the session records alone) is not told by a row
-//!   that reads it: it is `not_observed` on that axis, and not `direct` nor
-//!   unclassified. Under the template `conventional`, whose indirect rows all
-//!   name a purpose, such a call is `not_observed` as to its share, and a ledger
-//!   made from the session records alone has no `direct` call and no `indirect`
-//!   one. Send the events (see `setup --print`) to have them. A kind that the
-//!   template gives by the label of a session or the type of an agent does not
-//!   read the purpose, and is given as before. One template ships,
-//!   `conventional`.
+//!   that reads it: it is `not_observed`, unless a row before that one gives it an
+//!   account. The template `conventional` reads the label of the session first,
+//!   then the type of the agent, then the purpose: every call of a labelled
+//!   session goes to the account of the label, those for its title, a summary or
+//!   a compaction included, and in a session with no label such a call is told by
+//!   its event only. Send the events (see `setup --print`) to have them told.
 //! - A call is told as being made for a purpose from the event of the call. An
 //!   event that carries no purpose (no `query_source`) is an observed event that
 //!   says nothing of one, and a row that reads the purpose does not hold for its
-//!   call: the call is not `not_observed`, it goes on to the next row. The share
-//!   of a call is therefore as good as the events received: one received later
-//!   moves the call from `not_observed` to the place its purpose gives.
+//!   call: the call is not `not_observed`, it goes on to the next row. An event
+//!   received later moves the call from `not_observed` to the account its purpose
+//!   gives.
+//! - A chart is changed only where it was made. There is no way to take a later
+//!   version of a chart into a copy of it but to make the same changes there, and
+//!   nothing says who else may read a chart: a file of it is yours to give.
 //! - The cost of a call is the one the provider reported in its event, written as
 //!   it was reported. It is not a bill. A call that no event observed has none, and
 //!   tokenprobe computes none: it holds no price of any model (REQ-44).

@@ -18,9 +18,11 @@
 //!                             │        place (one | --stdin) ─> Ledger::work_place ─> WorkPlaceOutput | lines
 //!                             │        export ─> Ledger::links, work_facts_naming ─> CommitPlaces::of
 //!                             │                    ─> one line per piece of work and per commit ─> out
-//!                             ├─ classes: --rules FILE | --template NAME ─> files::rules_of ─> ClassRules
+//!                             ├─ chart, account: chart_asked, account_asked ─> Ledger::{charts, chart, ..}
+//!                             │                    ─> ChartsOutput | ChartOutput | AccountsOutput | the file
+//!                             ├─ classes: --rules FILE | --template NAME ─> WrittenRules ─> Ledger::class_rules
 //!                             │             --sorted: Ledger::classes ─> SortedEntries::of ─> out, a line each
-//!                             │           --template NAME --print ─> the template (no ledger)
+//!                             │           --template NAME --print ─> the template for the chart used
 //!                             ├─ export: Ledger::read_calls ─┬─ json: one line per call ─> out
 //!                             │                              └─ otel-genai: otel_genai::export
 //!                             │                                   ─> one line per span ─> out
@@ -49,8 +51,11 @@
 //! do. `correct`, `label` and the marks of `work` write to a ledger that is
 //! there: they open the directory to read first, so that one that is not a
 //! ledger is refused and nothing is made in it, and then to write. The rules of
-//! `classes` are read by [`files::rules_of`] before the ledger is opened.
-//! `setup` and `classes --print` do not touch a ledger.
+//! `classes --rules` are read before the ledger is opened, and so is every word
+//! and file given to `chart` and `account`, whose commands open the ledger as
+//! `work status` does when they write nothing and as `label` does when they
+//! write. `classes --print` opens it to read, and prints the template for the
+//! provided chart where there is none. `setup` does not touch a ledger.
 //!
 //! The rules of this code, stated here and nowhere else:
 //!
@@ -79,11 +84,11 @@
 //!   many it refused.
 
 mod args;
+mod chart;
 mod classes;
 mod correct;
 mod error;
 mod export;
-mod files;
 mod hook;
 mod label;
 mod links;
@@ -270,6 +275,12 @@ pub(crate) fn run(
                     )
                 }
             }
+        }
+        Command::Chart { action } => {
+            chart::run(args, environment, platform, chart::chart_asked(action)?)
+        }
+        Command::Account { action } => {
+            chart::run(args, environment, platform, chart::account_asked(action)?)
         }
         Command::Classes {
             rules,

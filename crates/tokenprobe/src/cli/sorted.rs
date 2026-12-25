@@ -1,13 +1,14 @@
 //! `classes --sorted`: writes the calls as they were sorted, one JSON line each,
-//! for another tool to read (REQ-22, REQ-23, REQ-35, REQ-39, REQ-56; ADR-134).
+//! for another tool to read (REQ-23, REQ-35, REQ-39, REQ-50, REQ-51, REQ-56;
+//! ADR-134, ADR-147).
 //!
 //! ```text
 //! Ledger::place_facts() ─> PlaceFacts (submissions, stamps, records of runs,
 //!                          work placements; no declarations; no commit named)
 //! ReadClasses ─ account, PlaceFacts ─> SortedEntries::of
 //!
-//!   SortedHeader (the rule that located the ledger, the rules, what the kinds
-//!                 were read with)                                           ─┐
+//!   SortedHeader (the rule that located the ledger, the rules, the chart, what
+//!                 the kinds were read with)                                 ─┐
 //!   for each entry, in the order of Calls::iter: SortedEntryLine::of         ├─> out, a line each
 //!   SortedEnd (ExactSizeIterator::len, what could not be read,               │
 //!              the files a place is decided from not read)                  ─┘
@@ -20,8 +21,8 @@
 //! - It writes to the writer `main` handed to [`super::run`], as `export` does,
 //!   and flushes it before it returns. The global `--json` changes nothing: the
 //!   output is always JSON lines.
-//! - It decides nothing: the entries, in their order, with the place of each on
-//!   each axis, are the core's values
+//! - It decides nothing: the entries, in their order, with the account and the
+//!   piece of work of each, are the core's values
 //!   ([`tokenprobe::domain::sorted::SortedEntries`]), and the number on the end
 //!   line is the count they give. Nothing is added up.
 //! - The rules are read, and the calls are read once, by [`super::classes`].
@@ -76,7 +77,7 @@ pub(super) fn run(
         &SortedHeader::new(from, session, rules, read.kind_sources()),
     )?;
     for entry in entries {
-        write_line(out, &SortedEntryLine::of(&entry, rules))?;
+        write_line(out, &SortedEntryLine::of(&entry, rules.chart()))?;
     }
     write_line(out, &SortedEnd::new(number, unreadable, facts.damaged()))?;
     out.flush().map_err(CliError::Write)?;

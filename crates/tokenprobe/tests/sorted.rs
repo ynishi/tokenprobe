@@ -20,6 +20,12 @@ use tokenprobe::infra::rfc3339::parse_time;
 )]
 mod members;
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod provided;
+
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
 const AGENT_A: &str = "a5555555555555555";
@@ -29,27 +35,18 @@ const REQ_2: &str = "req_ee0200000000000000000002";
 const REQ_3: &str = "req_ee0200000000000000000003";
 const REQ_4: &str = "req_ee0200000000000000000004";
 
-/// The rules these tests sort under: the kind of a session labelled `fix`, and
-/// of a call made for compaction, and the share of a call made for compaction
-/// and of every other call of an observed run. Two rows read what an event says
-/// (`purpose`), so a call no event observed is told by neither.
-const RULES: &str = r#"{
-  "v": 1,
-  "id": "sorted-test",
-  "version": "1",
-  "date": "2026-12-13",
-  "kinds": ["tidy", "fix"],
-  "kind_rules": [
-    { "when": { "label": "fix" }, "kind": "fix" },
-    { "when": { "purpose": "compact" }, "kind": "tidy" }
-  ],
-  "share_rules": [
-    { "when": { "purpose": "compact" }, "share": "indirect" },
-    { "when": { "run": "main" }, "share": "direct" },
-    { "when": { "run": "agent" }, "share": "direct" }
-  ]
+/// The rules these tests sort under: the account of a session labelled `fix`,
+/// and of a call made for compaction. The second row reads what an event says
+/// (`purpose`), so a call no event observed is not told by it.
+fn rules_text() -> String {
+    provided::rules(
+        "sorted-test",
+        &[
+            (r#"{"label": "fix"}"#, "fix"),
+            (r#"{"purpose": "compact"}"#, "compaction"),
+        ],
+    )
 }
-"#;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(concat!(
@@ -219,7 +216,7 @@ fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         &["label", "--session", SESSION_A, "fix"],
     ));
     let rules = dir.join("rules.json");
-    fs::write(&rules, RULES).expect("written");
+    fs::write(&rules, rules_text()).expect("written");
     (dir, ledger, rules)
 }
 
@@ -254,6 +251,20 @@ fn the_document_is_a_header_a_line_for_each_call_and_an_end() {
         sorted.header["rules"]["sha256"].as_str().map(str::len),
         Some(64)
     );
+    // The chart is written whole, so that a reader needs no other file.
+    let chart = &sorted.header["chart"];
+    assert_eq!(chart["id"], provided::chart());
+    assert_eq!(chart["name"], "conventional");
+    assert_eq!(chart["owner"], "system");
+    let accounts = chart["accounts"].as_array().expect("a list");
+    let fix = accounts
+        .iter()
+        .find(|account| account["name"] == "fix")
+        .expect("there");
+    assert_eq!(fix["id"], provided::account("fix"));
+    assert_eq!(fix["parent"], provided::account("work"));
+    assert_eq!(fix["tags"], json!(["direct"]));
+    assert_eq!(fix["state"], "active");
     // The ledger is named by the rule that located it, never by its path.
     assert_eq!(sorted.header["ledger"], json!({"from": "argument"}));
 
@@ -291,8 +302,19 @@ fn each_call_is_in_the_place_the_rules_give_it_and_says_which_row_gave_it() {
     let (_, ledger, rules) = built("places");
     let sorted = sorted(&classes_sorted(&ledger, &rules, &[]));
 
-    // A session labelled `fix`: its calls are of that kind by the first row, and
-    // no event said what they were for, so their share is not observed.
+    let given = |name: &str, row: usize| {
+        json!({
+            "place": "account", "account": provided::account(name), "name": name, "row": row,
+            "merged_from": null
+        })
+    };
+    let place = |place: &str| {
+        json!({
+            "place": place, "account": null, "name": null, "row": null, "merged_from": null
+        })
+    };
+
+    // A session labelled `fix`: its calls have that account by the first row.
     let a_calls: Vec<&Value> = sorted
         .entries
         .iter()
@@ -300,13 +322,10 @@ fn each_call_is_in_the_place_the_rules_give_it_and_says_which_row_gave_it() {
         .collect();
     assert!(!a_calls.is_empty());
     for call in &a_calls {
-        assert_eq!(call["class"]["kind"], "fix", "{call}");
-        assert_eq!(call["class"]["kind_row"], 0, "{call}");
-        assert_eq!(call["class"]["share"], "not_observed", "{call}");
-        assert_eq!(call["class"]["share_row"], Value::Null, "{call}");
+        assert_eq!(call["class"], given("fix", 0), "{call}");
     }
 
-    // A session with no label and no event: neither axis can be told.
+    // A session with no label and no event: it cannot be told.
     let b_calls: Vec<&Value> = sorted
         .entries
         .iter()
@@ -314,36 +333,25 @@ fn each_call_is_in_the_place_the_rules_give_it_and_says_which_row_gave_it() {
         .collect();
     assert!(!b_calls.is_empty());
     for call in &b_calls {
-        assert_eq!(call["class"]["kind"], "not_observed", "{call}");
-        assert_eq!(call["class"]["kind_row"], Value::Null, "{call}");
-        assert_eq!(call["class"]["share"], "not_observed", "{call}");
+        assert_eq!(call["class"], place("not_observed"), "{call}");
     }
 
-    // Two calls whose event says they were for compaction: tidy and indirect.
+    // Two calls whose event says they were for compaction.
     let first = entry(&sorted, REQ_1);
-    assert_eq!(first["class"]["kind"], "tidy");
-    assert_eq!(first["class"]["kind_row"], 1);
-    assert_eq!(first["class"]["share"], "indirect");
-    assert_eq!(first["class"]["share_row"], 0);
+    assert_eq!(first["class"], given("compaction", 1));
     assert_eq!(first["run"], json!({"kind": "main"}));
     assert_eq!(first["agent_types"], json!([]));
 
-    // The agent's run holds a call that is tidy and one whose event says nothing
-    // of its purpose, which no row covers: each call is in a place of its own.
+    // The agent's run holds a call for compaction and one whose event says
+    // nothing of its purpose, which no row covers: each call is told by itself.
     let second = entry(&sorted, REQ_2);
-    assert_eq!(second["class"]["kind"], "tidy");
+    assert_eq!(second["class"], given("compaction", 1));
     assert_eq!(second["run"]["id"], NESTED_AGENT);
     let third = entry(&sorted, REQ_3);
-    assert_eq!(third["class"]["kind"], "unclassified");
-    assert_eq!(third["class"]["kind_row"], Value::Null);
-    assert_eq!(third["class"]["share"], "direct");
-    assert_eq!(third["class"]["share_row"], 2);
+    assert_eq!(third["class"], place("unclassified"));
     assert_eq!(third["run"]["id"], NESTED_AGENT);
     assert_eq!(third["agent_types"].as_array().map(Vec::len), Some(1));
-
-    let fourth = entry(&sorted, REQ_4);
-    assert_eq!(fourth["class"]["kind"], "unclassified");
-    assert_eq!(fourth["class"]["share"], "direct");
+    assert_eq!(entry(&sorted, REQ_4)["class"], place("unclassified"));
 
     // The agents of the transcript's session carry the type their meta names.
     let agent_a: Vec<&Value> = a_calls
@@ -469,14 +477,14 @@ fn the_values_of_a_call_are_those_of_an_export_and_the_time_is_rfc_3339() {
         sorted.header["conventions"]["input"]
     );
     assert!(
-        sorted.header["conventions"]["not_observed"]
+        sorted.header["conventions"]["class"]
             .as_str()
             .is_some_and(|text| !text.is_empty())
     );
 }
 
 #[test]
-fn a_ledger_of_session_records_alone_has_every_share_not_observed() {
+fn a_ledger_of_session_records_alone_does_not_tell_an_unlabelled_call() {
     let dir = fresh_dir("records_only");
     let ledger = dir.join("ledger");
     document(&in_ledger(
@@ -492,9 +500,7 @@ fn a_ledger_of_session_records_alone_has_every_share_not_observed() {
     let sorted = sorted(&run);
     assert!(!sorted.entries.is_empty());
     for entry in &sorted.entries {
-        assert_eq!(entry["class"]["share"], "not_observed", "{entry}");
-        assert_eq!(entry["class"]["share_row"], Value::Null, "{entry}");
-        assert_eq!(entry["class"]["kind"], "unclassified", "{entry}");
+        assert_eq!(entry["class"]["place"], "not_observed", "{entry}");
     }
     assert_eq!(sorted.header["rules"]["id"], "conventional");
 }

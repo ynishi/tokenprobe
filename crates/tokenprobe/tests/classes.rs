@@ -10,6 +10,12 @@ use std::process::Command;
 
 use serde_json::Value;
 
+#[allow(
+    dead_code,
+    reason = "a helper shared by several test targets; each uses part of it"
+)]
+mod provided;
+
 const SESSION_A: &str = "a5000000-0000-4000-8000-000000000000";
 const SESSION_B: &str = "b5000000-0000-4000-8000-000000000000";
 
@@ -129,11 +135,7 @@ fn what_the_user_wrote_is_refused_before_the_ledger_is_looked_for() {
     let dir = fresh_dir("before_ledger");
     let absent = dir.join("absent");
     let rules = dir.join("bad.json");
-    fs::write(
-        &rules,
-        r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [{"when": {}, "kind": "a"}], "share_rules": []}"#,
-    )
-    .expect("written");
+    fs::write(&rules, provided::rules("b", &[("{}", "fix")])).expect("written");
     let cases: [(&[&str], &str); 3] = [
         (
             &["classes", "--rules", text_of(&rules), "--sorted"],
@@ -179,11 +181,17 @@ fn a_label_puts_the_calls_of_its_session_in_its_kind_and_the_last_label_counts()
     assert!(entries.iter().any(|entry| entry["session"] == SESSION_A));
     for entry in &entries {
         let expected = if entry["session"] == SESSION_A {
-            "fix"
+            serde_json::json!(["account", "fix"])
         } else {
-            "unclassified"
+            // No row reads the call but those of the purpose, which no event said.
+            serde_json::json!(["not_observed", null])
         };
-        assert_eq!(entry["class"]["kind"], expected, "{entry}");
+        let class = &entry["class"];
+        assert_eq!(
+            serde_json::json!([class["place"], class["name"]]),
+            expected,
+            "{entry}"
+        );
     }
 }
 
@@ -193,31 +201,25 @@ fn a_rule_that_names_the_agent_s_type_covers_the_agents_and_not_the_main_runs() 
     let rules = dir.join("rules.json");
     fs::write(
         &rules,
-        r#"{
-  "v": 1,
-  "id": "by-agent",
-  "version": "1",
-  "date": "2026-12-13",
-  "kinds": ["delegated"],
-  "kind_rules": [{ "when": { "agent": "general-purpose" }, "kind": "delegated" }],
-  "share_rules": []
-}
-"#,
+        provided::rules(
+            "by-agent",
+            &[(r#"{"agent": "general-purpose"}"#, "research")],
+        ),
     )
     .expect("written");
     let (_, entries, _) = sorted(&ledger, ["--rules", text_of(&rules)]);
-    let mut kinds = BTreeSet::new();
+    let mut places = BTreeSet::new();
     for entry in &entries {
-        let expected = if entry["run"]["kind"] == "main" {
-            "unclassified"
+        let (place, account) = if entry["run"]["kind"] == "main" {
+            ("unclassified", Value::Null)
         } else {
-            "delegated"
+            ("account", Value::from(provided::account("research")))
         };
-        assert_eq!(entry["class"]["kind"], expected, "{entry}");
-        assert_eq!(entry["class"]["share"], "unclassified", "{entry}");
-        kinds.insert(expected);
+        assert_eq!(entry["class"]["place"], place, "{entry}");
+        assert_eq!(entry["class"]["account"], account, "{entry}");
+        places.insert(place);
     }
-    assert_eq!(kinds.len(), 2);
+    assert_eq!(places.len(), 2);
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn the_text_of_a_label_names_the_session_and_the_label() {
 }
 
 #[test]
-fn a_template_is_printed_without_a_ledger() {
+fn a_template_is_printed_without_a_ledger_for_the_provided_chart_and_says_so() {
     let dir = fresh_dir("print");
     let ledger = dir.join("none");
     let run = in_ledger(
@@ -240,7 +242,9 @@ fn a_template_is_printed_without_a_ledger() {
         &["classes", "--template", "conventional", "--print"],
     );
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert_eq!(run.stdout, tokenprobe::infra::classes::CONVENTIONAL);
+    let rules: Value = serde_json::from_str(&run.stdout).expect("JSON");
+    assert_eq!(rules["chart"], provided::chart());
+    assert!(run.stderr.contains("is not a ledger"), "{}", run.stderr);
     assert!(!ledger.exists());
 }
 
@@ -264,11 +268,7 @@ fn what_is_refused_writes_nothing_and_says_why() {
         "{message}"
     );
     let rules = dir.join("bad.json");
-    fs::write(
-        &rules,
-        r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [{"when": {}, "kind": "a"}], "share_rules": []}"#,
-    )
-    .expect("written");
+    fs::write(&rules, provided::rules("b", &[("{}", "fix")])).expect("written");
     let message = failure(&in_ledger(
         &ledger,
         true,
@@ -276,6 +276,53 @@ fn what_is_refused_writes_nothing_and_says_why() {
     ));
     assert!(message.contains("names no member"), "{message}");
     assert!(!ledger.join("labels").exists());
+}
+
+#[test]
+fn rules_that_list_kinds_are_refused_with_what_to_change() {
+    let (dir, ledger) = imported("old_rules");
+    let rules = dir.join("old.json");
+    fs::write(
+        &rules,
+        r#"{"v": 1, "id": "b", "version": "1", "date": "2026-12-13", "kinds": ["a"], "kind_rules": [], "share_rules": []}"#,
+    )
+    .expect("written");
+    let line = failure(&in_ledger(
+        &ledger,
+        false,
+        &["classes", "--rules", text_of(&rules), "--sorted"],
+    ));
+    for said in [
+        "`v` is 1",
+        "`chart`",
+        "`account`",
+        "tokenprobe classes --template conventional --print",
+        "tokenprobe account list",
+    ] {
+        assert!(line.contains(said), "{said}: {line}");
+    }
+}
+
+#[test]
+fn rules_of_a_chart_the_ledger_does_not_have_are_refused() {
+    let (dir, ledger) = imported("other_chart");
+    let rules = dir.join("rules.json");
+    let other = "01a00000-0000-7000-8000-000000000001";
+    fs::write(
+        &rules,
+        provided::rules("b", &[(r#"{"run": "main"}"#, "fix")]).replace(&provided::chart(), other),
+    )
+    .expect("written");
+    let line = failure(&in_ledger(
+        &ledger,
+        false,
+        &["classes", "--rules", text_of(&rules), "--sorted"],
+    ));
+    assert!(
+        line.contains(&format!("the ledger has no chart {other}"))
+            && line.contains("tokenprobe chart import"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -374,6 +421,6 @@ fn a_label_file_that_cannot_be_read_is_named_in_the_end_line_and_labels_nothing(
             .is_some_and(|reason| !reason.is_empty())
     );
     for entry in &entries {
-        assert_eq!(entry["class"]["kind"], "unclassified", "{entry}");
+        assert_eq!(entry["class"]["place"], "not_observed", "{entry}");
     }
 }

@@ -19,8 +19,10 @@
 //! - [`ledger`]: [`ledger::Ledger`] and [`ledger::open`], the one composition of
 //!   the parts above. A caller outside the crate opens a ledger with it and
 //!   never wires the parts itself.
+//! - [`chart_file`]: a chart of accounts as a file, exported and imported, the
+//!   chart tokenprobe provides, and the lines that ask for changes of one.
 //! - [`classes`]: [`classes::read`], which reads the file a user writes as rules
-//!   of classification into a [`crate::domain::classify::ClassRules`], checked,
+//!   of classification into a [`crate::domain::classify::WrittenRules`], checked,
 //!   and the template tokenprobe ships.
 //! - [`otel_genai`]: [`otel_genai::export`], which makes the calls of a range
 //!   the spans of the OpenTelemetry GenAI conventions, with the conversion of the
@@ -41,6 +43,7 @@
 //! so that nothing past this layer sees them. An adapter that grows large
 //! moves to a crate of its own.
 
+pub mod chart_file;
 pub mod classes;
 pub mod claude_code;
 pub mod clock;

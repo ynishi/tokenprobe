@@ -17,14 +17,17 @@
 //! [`RunStartStore`](crate::app::ports::tie::RunStartStore),
 //! [`InstructionStore`](crate::app::ports::tie::InstructionStore)), and the port
 //! of work placements and declarations
-//! ([`PlacementStore`](crate::app::ports::placement::PlacementStore)) as well.
+//! ([`PlacementStore`](crate::app::ports::placement::PlacementStore)) and that of
+//! charts of accounts ([`ChartStore`](crate::app::ports::chart::ChartStore)) as
+//! well.
 //!
 //! # Layout
 //!
 //! ```text
 //! <dir>/
-//!   ledger.json                                   the marker: {"v":1}, or {"v":2} once a
-//!                                                 prompt submission is kept; see Format
+//!   ledger.json                                   the marker: {"v":1}, {"v":2} once a prompt
+//!                                                 submission is kept, or {"v":3} once a
+//!                                                 chart is; see Format
 //!   raise.lock                                    made by the first raise of the marker;
 //!                                                 empty, and never removed
 //!   facts/v1/<path>/<hh>/<digest>.json            one observation, written once
@@ -60,6 +63,10 @@
 //!                                                named by the id of the call alone (ADR-112)
 //!   work_tool_call_disputes/v1/<hh>/<dispute>.json
 //!                                                a later one of the id that is not equal
+//!   charts/v1/<chart>/<key>.json                 one version of a chart of accounts, written
+//!                                                once, in the directory of the chart's id
+//!   chart_uses/v1/<key>.json                     one choice of the chart that is used
+//!   workspace/v1/workspace.json                  the workspace the charts made here belong to
 //!
 //!   <path>    "event" or "transcript": the path the observation came from
 //!   <digest>  lowercase hex SHA-256 of ObservationKey::canonical() (UTF-8)
@@ -80,7 +87,9 @@
 //! [Records of tool calls, run starts and instructions](#records-of-tool-calls-run-starts-and-instructions),
 //! and the names of the work placements, their keys and the work declarations
 //! under
-//! [Work placements, their keys and work declarations](#work-placements-their-keys-and-work-declarations).
+//! [Work placements, their keys and work declarations](#work-placements-their-keys-and-work-declarations),
+//! and those of the charts under
+//! [Charts, their choices and the workspace](#charts-their-choices-and-the-workspace).
 //!
 //! `ledger.json` is the marker of the ledger. It holds the format of the ledger
 //! and nothing else (see [Format](#format) and [Opening](#opening)); a directory
@@ -197,6 +206,10 @@
 //! sent_key(key) look at the one name of the key ──> none | not a file | read and check
 //! declarations() walk work_declarations/v1 ──> read, map and check EVERY
 //!                           declaration ──> the declarations, and the damaged files
+//! chart(id)   list charts/v1/<id> ──> read, map and check EVERY version ──> none | the
+//!                           chart | an error when one of them cannot be read
+//! uses()      list chart_uses/v1 ──> every choice, or an error when one cannot be read
+//! workspace() look at the one name ──> none | not a file | read and check
 //! ```
 //!
 //! A document is accepted only under the name of what it holds: a fact file
@@ -302,10 +315,10 @@
 //! a record without it, and every record written before it existed, is of no
 //! session that could be told, and is read as such.
 //!
-//! The marker file `ledger.json` is `{"v":1}`, or `{"v":2}` once a prompt
-//! submission is kept: the format of the ledger (see [Format](#format)) and
+//! The marker file `ledger.json` is `{"v":1}`, `{"v":2}` once a prompt
+//! submission is kept, or `{"v":3}` once a chart is: the format of the ledger (see [Format](#format)) and
 //! nothing else. Its `v` is not the `v` of the files of the kinds, which stays 1
-//! for every kind. The files `ledger-v1.json` and `ledger-v2.json` under the
+//! for every kind. The files `ledger-v1.json`, `ledger-v2.json` and `ledger-v3.json` under the
 //! crate's `tests/golden/` hold them, and a test compares each with what the code
 //! writes.
 //!
@@ -834,6 +847,51 @@
 //! {"v":1,"adapter":{"name":"tokenprobe","version":"0.1.0"},"subject":{"prompt":{"session":"sess_01","prompt":"prompt_01"}},"after":"abab…ab","says":{"work":"issue-12"},"basis":"estimate","method":"window/1","writer":"reader","key":"reader/p1","batch":"b-1","placed_at":1700000000000000000,"made_in":null}
 //! ```
 //!
+//! # Charts, their choices and the workspace
+//!
+//! A version of a chart of accounts, the choice of the chart the ledger uses, and
+//! the workspace its own charts belong to (REQ-41; ADR-147). All three are kinds
+//! of format 3. The chart tokenprobe provides is not kept: it is in the build.
+//!
+//! - The key of a version is the SHA-256 of the text `chart version`, the id of
+//!   the chart and the id of the version it follows (or `first`), one to a line.
+//!   So the versions of a chart are one chain, and of two that follow one version
+//!   one is kept. The file is `charts/v1/<chart>/<key>.json`, in the directory
+//!   named by the id of the chart.
+//! - The key of a choice is the SHA-256 of the text `chart use` and the id of the
+//!   choice it follows (or `first`), one to a line. The file is
+//!   `chart_uses/v1/<key>.json`.
+//! - The workspace is one file under one name, made with the first chart made
+//!   here.
+//! - A file of these that cannot be read is not a damaged file beside the rest,
+//!   but an error of the chart, or of the choices, it is of: a chart read without
+//!   one of its versions would give accounts another name. The other charts are
+//!   read.
+//! - The members of `opening` and of `version` are those of a chart's file
+//!   ([`crate::infra::chart_file`]). A time is written as text there, and so it
+//!   is here. `opening` is `null` in every version but the first.
+//!
+//! The first version of a chart, which adds an account, and the next, which gives
+//! it another name:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/chart-version-first-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/chart-version-after-v1.json")]
+#![doc = "```"]
+//!
+//! The choice of that chart, and the workspace it belongs to:
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/chart-use-v1.json")]
+#![doc = "```"]
+//!
+#![doc = "```json"]
+#![doc = include_str!("../../../../tests/golden/workspace-v1.json")]
+#![doc = "```"]
+//!
 //! # Opening
 //!
 //! There are two ways in (ADR-85).
@@ -856,7 +914,7 @@
 //! a command that is given a wrong directory leaves it as it was and says that
 //! it is not a ledger, and a ledger that is only read is never written to. The
 //! directories of marks, of sightings, of
-//! corrections, of labels, of prompts and of every kind of format 2 are made by the first write that needs
+//! corrections, of labels, of prompts and of every kind of a later format are made by the first write that needs
 //! them, and a reader that finds one missing finds nothing in it. Opening
 //! removes nothing and never raises the marker. A hook opens the ledger in
 //! every process it runs in, so a process that opens it may find the temporary
@@ -880,7 +938,8 @@
 //! submissions, the prompt stamps, the work marks, the tool call ties, the
 //! transcript tool uses, the run starts and the call instructions, and the
 //! disputes of the last four, and the work placements, their keys and the work
-//! declarations, are the second. The highest format among the kinds is the highest
+//! declarations, are the second; the charts, their choices and the workspace are
+//! the third. The highest format among the kinds is the highest
 //! marker this build reads, worked out from them and written nowhere else.
 //!
 //! ```text
@@ -894,6 +953,8 @@
 //!                 the id of the tool call), or a run start, a tool use or a call
 //!                 instruction by an import, or a work placement, its key or a
 //!                 work declaration
+//!   3             a chart of accounts was made, changed, taken in or chosen; a
+//!                 build of an earlier format would label calls under another one
 //!   later         refused: NewerLedger, nothing read or written
 //! ```
 //!
@@ -971,6 +1032,7 @@
 //!   identity that has no first one, so nothing was written. The caller is wrong,
 //!   not a file; fix the caller.
 
+mod chart;
 mod correction;
 mod correction_dto;
 mod dto;
