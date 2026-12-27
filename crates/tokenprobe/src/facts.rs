@@ -147,7 +147,9 @@ pub fn found(facts: &[Fact], unreadable: &[UnreadableInput], path: Path, at: Mom
                 let id = fact.key().request_id().as_str();
                 let digest = Sha256::digest(id);
                 let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-                let why = format!("a call holds a value that is no word: {why}");
+                let why = format!(
+                    "a call holds a value that is no word: {why} (the digest is that of its id)"
+                );
                 found.unread.extend(unread(&digest, 0, &why));
             }
         }

@@ -232,6 +232,7 @@ fn what_no_exporter_sends_is_refused_and_what_cannot_be_read_is_counted() {
         state.contains("calls: 0\n") && state.contains("could not be read: 1\n"),
         "{state}"
     );
+    assert!(state.contains("\n    event, 7 bytes, received "), "{state}");
 }
 
 #[test]

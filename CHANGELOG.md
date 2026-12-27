@@ -8,6 +8,13 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `tokenprobe report` names each input that could not be read, under its reason:
+  whether it came as a record or an event, its size, when it was received and its
+  SHA-256. `tokenprobe import` says on standard error the file and the line of
+  each line it could not read as a record; the ledger keeps no path.
+
 ## [0.2.0] - 2026-12-27
 
 tokenprobe is written anew around one thing: each call is a line of a ledger, and

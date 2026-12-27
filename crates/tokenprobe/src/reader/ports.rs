@@ -29,13 +29,27 @@ impl InputDigest {
     }
 }
 
-/// An input that could not be read as a fact, as the ledger keeps it: what it
-/// was and why it was refused, never its bytes (ADR-42).
+/// Where in a file an input was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The file.
+    pub path: PathBuf,
+    /// The number of the line in the file.
+    pub line: u64,
+}
+
+/// An input that could not be read as a fact: what it was and why it was
+/// refused, never its bytes (ADR-42), and where it was when it was a line of a
+/// file.
+///
+/// The ledger keeps no [`Place`]: a path names the user and the place of the
+/// work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadableInput {
     digest: InputDigest,
     size: u64,
     reason: String,
+    place: Option<Place>,
 }
 
 impl UnreadableInput {
@@ -47,7 +61,20 @@ impl UnreadableInput {
             digest,
             size,
             reason,
+            place: None,
         }
+    }
+
+    /// The same input, with where it was.
+    #[must_use]
+    pub fn at(mut self, place: Place) -> Self {
+        self.place = Some(place);
+        self
+    }
+
+    /// Where the input was; `None` when it was no line of a file.
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 
     /// The digest of the input's bytes.
