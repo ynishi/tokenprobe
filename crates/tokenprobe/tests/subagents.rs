@@ -764,3 +764,81 @@ fn an_agent_labels_a_subagent_before_it_is_imported_and_a_hand_cannot() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+/// What `import` and then `report` say of these records, imported into an empty ledger.
+fn imported_and_reported(test: &str, records: &[(String, String)]) -> (String, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, text) in records {
+        let path = dir.join("records").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let shelf = Shelf {
+        ledger: dir.join("ledger.jsonl"),
+    };
+    let records = dir.join("records");
+    let imported = shelf.ok(&["import", records.to_str().unwrap()]);
+    (imported, shelf.ok(&["report"]))
+}
+
+/// ADR-152: the copy a fork holds is another record of the call, and no difference.
+#[test]
+fn a_copy_is_counted_apart_from_a_call_on_which_what_was_received_differs() {
+    let start = || json!({"description": "placeholder", "prompt": "placeholder"});
+    let spawn = |agent| response(2, "req_spawn", agent, Some(("toolu_1", "Agent", start())));
+    let below = format!("{SESSION}/subagents");
+    let mut records = vec![
+        (
+            format!("{SESSION}.jsonl"),
+            format!(
+                "{}\n{}\n",
+                line(1, None, None, json!({"promptId": FIRST})),
+                spawn(None)
+            ),
+        ),
+        (
+            format!("{below}/agent-{AGENT}.jsonl"),
+            format!(
+                "{}\n{}\n",
+                line(1, None, Some(AGENT), json!({"promptId": FIRST})),
+                spawn(Some(AGENT))
+            ),
+        ),
+        (
+            format!("{below}/agent-{AGENT}.meta.json"),
+            json!({"agentType": "fork", "toolUseId": "toolu_1"}).to_string(),
+        ),
+    ];
+    let (imported, reported) = imported_and_reported("copy_apart", &records);
+    assert!(
+        imported.starts_with(
+            "calls: 1 new, 0 held from the events, 0 held already, 1 held from another record\n\
+             of the calls added, those on which what was received differs: 0\n"
+        ),
+        "{imported}"
+    );
+    assert!(
+        reported.contains("on which what was received differs: 0\n"),
+        "{reported}"
+    );
+
+    // Two records of one call with different tokens.
+    let one = response(3, "req_twice", None, None);
+    let mut other = one.clone();
+    other["uuid"] = json!(id(4));
+    other["message"]["usage"]["output_tokens"] = json!(5);
+    records[0].1 += &format!("{one}\n{other}\n");
+    let (imported, reported) = imported_and_reported("copy_and_difference", &records);
+    assert!(
+        imported.starts_with(
+            "calls: 2 new, 0 held from the events, 0 held already, 2 held from another record\n\
+             of the calls added, those on which what was received differs: 1\n"
+        ),
+        "{imported}"
+    );
+    assert!(
+        reported.contains("on which what was received differs: 1\n"),
+        "{reported}"
+    );
+}

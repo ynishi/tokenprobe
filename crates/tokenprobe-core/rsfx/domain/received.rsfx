@@ -115,8 +115,8 @@ pub enum Came {
     Joined,
     /// This is held already.
     Same,
-    /// Something else is held from this path.
-    Differs,
+    /// Another record of it, that says something else, is held from this path: a copy is one.
+    Again,
 }
 
 /// Everything received of one call, the first received first.
@@ -138,7 +138,7 @@ impl Held {
         if self.said.contains(received) {
             Came::Same
         } else if self.said.iter().any(|said| said.path == received.path) {
-            Came::Differs
+            Came::Again
         } else {
             Came::Joined
         }

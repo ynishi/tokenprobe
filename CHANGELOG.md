@@ -25,6 +25,11 @@ and this project adheres to
   instruction it answers, when the record names the line the compaction followed.
   The calls after it serve a prompt, and take its labels. A ledger that imported
   such a record before is set right by running `tokenprobe import` on it again.
+- `tokenprobe import` and `tokenprobe listen` no longer say that a call differs
+  because another record holds it, such as the copy in the record of a fork.
+  They count that apart, as held from another record or event, and say on a line
+  of their own on how many of the calls they added what was received differs, in
+  the sense `tokenprobe report` has for all calls.
 
 ## [0.2.0] - 2026-12-27
 

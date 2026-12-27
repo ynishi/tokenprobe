@@ -179,6 +179,32 @@ fn what_the_paths_differ_on_is_on_the_row_with_what_each_said() {
 }
 
 #[test]
+fn what_listen_says_differs_is_what_report_says_differs() {
+    let ledger = ledger("differ_counted");
+    ok(
+        &ledger,
+        &["import", &format!("{FIXTURES}/claude_code/two_prompts")],
+    );
+    let listener = Listener::start(&ledger);
+    let model = |name: &str| format!("\"model\",\"value\":{{\"stringValue\":\"{name}\"}}");
+    let body = events("two_prompts_events").replacen(&model("model-a"), &model("model-c"), 1);
+    listener.events(&body);
+    let said = listener.stop();
+    assert!(
+        said.starts_with(
+            "calls: 1 new, 4 held from the records, 0 held already, 0 held from another event\n\
+             of the calls added, those on which what was received differs: 1\n"
+        ),
+        "{said}"
+    );
+    let state = ok(&ledger, &["report"]);
+    assert!(
+        state.contains("on which what was received differs: 1\n"),
+        "{state}"
+    );
+}
+
+#[test]
 fn a_call_the_client_makes_around_the_work_has_its_account_by_its_purpose() {
     let ledger = ledger("purpose");
     let listener = Listener::start(&ledger);
