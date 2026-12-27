@@ -10,7 +10,7 @@ use tokenprobe_core::domain::chart::{AccountAt, Chart};
 use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::received::{Difference, Path, Paths};
 use tokenprobe_core::domain::route::{Served, Stop};
-use tokenprobe_core::domain::row::{CallRow, Marks, Placed, Row, Source, ToolCallRow, Why};
+use tokenprobe_core::domain::row::{CallRow, Ground, Marks, Placed, Row, Source, ToolCallRow, Why};
 use tokenprobe_core::domain::rules::{Field, When};
 use tokenprobe_core::domain::tree::State;
 use tokenprobe_core::domain::words::ChartId;
@@ -31,6 +31,7 @@ pub fn header(book: &Book) -> Value {
             "prompt": "the one the record names; `serves` is the one the call was made for",
             "account": "one at most: the sums by account make up the whole with the rows that have none",
             "tags": "any number: the sums by tag overlap",
+            "from": "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), or, for a tag, the account of the row (`of` says what that one rests on)",
             "time": "RFC 3339 in UTC",
         },
     }})
@@ -183,14 +184,13 @@ fn placed(placed: &Placed, book: &Book) -> Value {
             named,
             account,
             source: from,
-            strength: how_sure,
         } => json!({
             "id": uuid(account.0),
             "path": accounts.path(*account).iter().map(|name| name.as_str()).collect::<Vec<_>>(),
             "retired": accounts.account(*account).is_some_and(|at| at.state() == State::Retired),
             "given_as": given_as(named),
             "from": source(from),
-            "strength": strength(*how_sure),
+            "strength": strength(from.strength),
         }),
         Placed::Unlabelled(why) => {
             let mut value = json!({ "unlabelled": unlabelled(why) });
@@ -235,40 +235,40 @@ fn served(served: &Served) -> Value {
     }
 }
 
+/// An account or a tag's source, with all it rests on, as every output takes it from here.
 pub fn source(source: &Source) -> Value {
-    match source {
-        Source::Label(id, on, evidence) => {
-            let on = match on {
-                Subject::Call(_) => "call",
-                Subject::Prompt(_) => "prompt",
-                Subject::Session(_) => "session",
-                Subject::Agent(_) => "agent",
-                Subject::ToolCall(_) => "tool_call",
+    let mut value = match &source.ground {
+        Ground::Label { id, on, made_with } => {
+            let (on, on_id) = match on {
+                Subject::Call(id) => ("call", id.as_str()),
+                Subject::Prompt(id) => ("prompt", id.as_str()),
+                Subject::Session(id) => ("session", id.as_str()),
+                Subject::Agent(id) => ("agent", id.as_str()),
+                Subject::ToolCall(id) => ("tool_call", id.as_str()),
                 // One that waits for its record reaches no row.
-                Subject::MadeWith(_) => "made_with",
+                Subject::MadeWith(id) => ("made_with", id.as_str()),
             };
-            json!({
-                "label": Uuid::from_u128(id.0).to_string(),
-                "on": on,
-                "by": evidence.by.as_str(),
-                "at": time_text(Timestamp::from_unix_nanos(evidence.at.0)),
-                "strength": strength(evidence.strength),
-            })
-        }
-        Source::Rule(name, rules, by, at, when) => json!({
-            "rule": name.as_str(),
-            "when": asked(when),
-            "rules": uuid(rules.0),
-            "by": by.as_str(),
-            "at": time_text(Timestamp::from_unix_nanos(at.0)),
-            "strength": strength(Strength::Estimate),
-        }),
-        Source::Account(at, how_sure) => {
-            let mut value = given_as(at);
-            value["strength"] = json!(strength(*how_sure));
+            let mut value = json!({ "label": uuid(id.0), "on": on, "on_id": on_id });
+            if let Some(tool_call) = made_with {
+                value["made_with"] = json!(tool_call.as_str());
+            }
             value
         }
-    }
+        Ground::Rule { name, rules, read } => json!({
+            "rule": name.as_str(),
+            "when": asked(read),
+            "rules": uuid(rules.0),
+        }),
+        Ground::Account { named, of } => {
+            let mut value = given_as(named);
+            value["of"] = self::source(of);
+            value
+        }
+    };
+    value["by"] = json!(source.by.as_str());
+    value["at"] = json!(time_text(Timestamp::from_unix_nanos(source.at.0)));
+    value["strength"] = json!(strength(source.strength));
+    value
 }
 
 /// What a rule asked, the fields it left out left out.

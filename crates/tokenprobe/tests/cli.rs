@@ -750,6 +750,47 @@ fn a_span_has_the_cache_in_its_input_and_the_labels_of_the_call() {
     assert_eq!(unlabelled, rows[1]["account"]["unlabelled"]);
     let tags = value(&spans[0], "tokenprobe.tags").unwrap();
     assert_eq!(tags["values"][0]["stringValue"], "#a");
+    let from = |list: &str| -> Vec<String> {
+        let found = value(&spans[0], &format!("tokenprobe.tags.from.{list}")).unwrap();
+        let values = found["values"].as_array().unwrap();
+        values
+            .iter()
+            .map(|value| text(&value["stringValue"]).to_string())
+            .collect()
+    };
+    let times = from("at");
+    assert!(!times.is_empty() && times.iter().all(|at| at.ends_with('Z')));
+    for list in ["tag", "by", "strength", "source"] {
+        assert_eq!(from(list).len(), times.len(), "{list}");
+    }
+    // A tag rests on the same in the spans as in the rows.
+    let labelled = shelf.rows();
+    let in_rows = labelled[0]["tags"].as_array().unwrap().iter();
+    let in_rows: Vec<Value> = in_rows
+        .flat_map(|tag| tag["from"].as_array().unwrap().clone())
+        .collect();
+    let in_spans = from("source");
+    let in_spans: Vec<Value> = in_spans
+        .iter()
+        .map(|source| serde_json::from_str(source).unwrap())
+        .collect();
+    assert_eq!(in_spans, in_rows);
+    for member in ["by", "at", "strength"] {
+        let each: Vec<&str> = in_spans.iter().map(|from| text(&from[member])).collect();
+        assert_eq!(from(member), each, "{member}");
+    }
+    // The tag the account has rests on what gave the account.
+    let account = &labelled[0]["account"]["from"];
+    let of_account: Vec<&Value> = in_rows
+        .iter()
+        .filter(|from| from["of"] != Value::Null)
+        .collect();
+    assert_eq!(of_account.len(), 1);
+    assert_eq!(&of_account[0]["of"], account);
+    assert!(account["label"].is_string());
+    for member in ["by", "at", "strength"] {
+        assert_eq!(of_account[0][member], account[member], "{member}");
+    }
 }
 
 #[test]

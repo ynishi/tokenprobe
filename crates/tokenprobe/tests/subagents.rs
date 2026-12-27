@@ -376,6 +376,15 @@ fn an_agent_labels_the_work_it_is_doing_and_the_import_finds_which_that_was() {
         (&from["on"], &from["by"], &from["strength"]),
         (&json!("agent"), &json!("claude-code"), &json!("record"))
     );
+    assert_eq!(
+        (&from["on_id"], &from["made_with"]),
+        (&json!(AGENT), &json!("toolu_label_agent"))
+    );
+    let from = &shelf.row("req_main_second")["account"]["from"];
+    assert_eq!(
+        (&from["on_id"], &from["made_with"]),
+        (&json!(SECOND), &json!("toolu_label_main"))
+    );
 }
 
 #[test]
