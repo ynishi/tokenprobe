@@ -409,7 +409,7 @@ pub mod domain {
 
             use crate::domain::route::Answers;
 
-            use crate::domain::row::{CallRow, Placed, Row, Source, Why, rows};
+            use crate::domain::row::{CallRow, Ground, Placed, Row, Source, Why, rows};
 
             use crate::domain::rules::When;
 
@@ -609,7 +609,11 @@ pub mod domain {
                     Says::Tag(tag.clone()),
                 );
                 let strength = |of| match row(&made, of).marks.tags[&tag].first() {
-                    Some(Source::Label(_, _, evidence)) => evidence.strength,
+                    Some(Source {
+                        strength,
+                        ground: Ground::Label { .. },
+                        ..
+                    }) => *strength,
                     other => panic!("{other:?}"),
                 };
                 assert_eq!(
@@ -664,8 +668,115 @@ pub mod domain {
                 };
                 made.take(version(13, Some(10), vec![merge])).unwrap();
                 let tags = row(&made, "c").marks.tags;
-                let from = tags[&Tag::new("one").unwrap()].first();
-                assert_eq!(from, Some(&Source::Account(named, Strength::Record)));
+                match tags[&Tag::new("one").unwrap()].first() {
+                    Some(Source {
+                        strength,
+                        ground: Ground::Account { named: given, .. },
+                        ..
+                    }) => {
+                        assert_eq!((*given, *strength), (named, Strength::Record));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            /// REQ-53: a label given with a tool call names it; one whose subject was named does not.
+            #[test]
+            fn a_label_given_for_the_work_being_done_rests_on_its_tool_call() {
+                let mut made = book(vec![call("c", None, "p"), asked("t1", "c")]);
+                let found = Tag::new("found").unwrap();
+                let named = Tag::new("named").unwrap();
+                let tool = ToolCallId::new("t1").unwrap();
+                label(
+                    &mut made,
+                    1,
+                    Subject::MadeWith(tool.clone()),
+                    Says::Tag(found.clone()),
+                );
+                label(
+                    &mut made,
+                    2,
+                    Subject::Prompt(prompt("p")),
+                    Says::Tag(named.clone()),
+                );
+                let tags = row(&made, "c").marks.tags;
+                let made_with = |tag: &Tag| match tags[tag].first() {
+                    Some(Source {
+                        ground: Ground::Label { made_with, .. },
+                        ..
+                    }) => made_with.clone(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!((made_with(&found), made_with(&named)), (Some(tool), None));
+            }
+
+            /// REQ-61: a tag of an account says who gave the account, when, and what it rests on.
+            #[test]
+            fn a_tag_of_an_account_rests_on_what_the_account_rests_on() {
+                let named = AccountAt {
+                    chart: ChartId(1),
+                    version: VersionId(10),
+                    account: AccountId(11),
+                };
+                let mut made = book([own_chart(), vec![call("c", None, "p")]].concat());
+                label(&mut made, 1, Subject::Call(id("c")), Says::Account(named));
+                let marks = row(&made, "c").marks;
+                let Placed::Given {
+                    source: account, ..
+                } = marks.placed
+                else {
+                    panic!("no account")
+                };
+                let ground = Ground::Account {
+                    named,
+                    of: Box::new(account.clone()),
+                };
+                let Source {
+                    by, at, strength, ..
+                } = account;
+                let tag = Source {
+                    by,
+                    at,
+                    strength,
+                    ground,
+                };
+                assert_eq!(marks.tags[&Tag::new("one").unwrap()].first(), Some(&tag));
+            }
+
+            /// REQ-53: the tag of an account a rule gave rests on that rule.
+            #[test]
+            fn a_tag_of_an_account_a_rule_gave_rests_on_the_rule() {
+                let name = RuleName::new("r").unwrap();
+                let when = When::new(Some(Model::new("m").unwrap()), None, None).unwrap();
+                let rules = vec![Rule {
+                    name: name.clone(),
+                    when: when.clone(),
+                    account: AccountId(11),
+                }];
+                let by = Writer::new("me").unwrap();
+                let rules = Rules {
+                    id: RulesId(5),
+                    by,
+                    at: Moment(0),
+                    chart: ChartId(1),
+                    rules,
+                };
+                let made =
+                    book([own_chart(), vec![Entry::Rules(rules), call("c", None, "p")]].concat());
+                let tags = row(&made, "c").marks.tags;
+                let Some(Source {
+                    ground: Ground::Account { of, .. },
+                    ..
+                }) = tags[&Tag::new("one").unwrap()].first()
+                else {
+                    panic!("{tags:?}")
+                };
+                let ground = Ground::Rule {
+                    name,
+                    rules: RulesId(5),
+                    read: when,
+                };
+                assert_eq!((&of.ground, of.strength), (&ground, Strength::Estimate));
             }
 
             /// ADR-153: a label given before the import is kept and counted as waiting.
@@ -3297,6 +3408,16 @@ pub mod domain {
         //!
         //! A tool call has its own label nearer than all of these, which are those of its call.
         //! ```
+        //!
+        //! Each account and tag of a row carries what it rests on in one type, [`Source`]: who gave it,
+        //! when, how sure it is on the row, and one of three grounds:
+        //!
+        //! ```text
+        //! a label               its id, what it was put on and, when an agent gave it for the work it
+        //!                       was doing, the tool call it was given with
+        //! a rule                its name, the version of the rules, the fields it read and their values
+        //! the account of a row  the account as it was given, and what that account itself rests on
+        //! ```
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -3306,7 +3427,7 @@ pub mod domain {
 
         use crate::domain::chart::AccountAt;
 
-        use crate::domain::label::{Evidence, Label, Settled, Strength, Subject};
+        use crate::domain::label::{Label, Settled, Strength, Subject};
 
         use crate::domain::received::Whole;
 
@@ -3321,16 +3442,50 @@ pub mod domain {
             ToolName, Writer,
         };
 
-        /// What gave a label of a row.
+        /// What gave an account or a tag of a row, and what that rests on.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        pub enum Source {
-            /// A label put on this subject, and what it rests on. Its strength is that of the label on
-            /// this row: no surer than the way it came by.
-            Label(LabelId, Subject, Evidence),
-            /// A row of the rules: their version, who put them in place, when, and what it asked.
-            Rule(RuleName, RulesId, Writer, Moment, When),
-            /// The account of the row, which had the tag: as it was given, and how sure that is.
-            Account(AccountAt, Strength),
+        pub struct Source {
+            /// Who gave it: the writer of the label, or who put the rules in place.
+            pub by: Writer,
+            /// When the label or the rules were received.
+            pub at: Moment,
+            /// How sure it is on this row: no surer than the way it came by.
+            pub strength: Strength,
+            /// What it rests on.
+            pub ground: Ground,
+        }
+
+        /// What a [`Source`] rests on.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Ground {
+            /// A label.
+            Label {
+                /// Its id.
+                id: LabelId,
+                /// What it was put on: of one given for the work its writer was doing, what that was
+                /// found to be.
+                on: Subject,
+                /// The tool call it was given with, by whose record that work was found. None when the
+                /// subject was named.
+                made_with: Option<ToolCallId>,
+            },
+            /// A row of the rules.
+            Rule {
+                /// Its name.
+                name: RuleName,
+                /// The version of the rules.
+                rules: RulesId,
+                /// What it asked, which is also what it read of the call: it holds only when they are the
+                /// same.
+                read: When,
+            },
+            /// The account of the row, which has the tag.
+            Account {
+                /// The account as it was given.
+                named: AccountAt,
+                /// What that account itself rests on.
+                of: Box<Source>,
+            },
         }
 
         /// Why a row has no account.
@@ -3358,10 +3513,8 @@ pub mod domain {
                 /// The account of the chart in use it is read as: another when that one was merged, or
                 /// when the chart in use is a copy.
                 account: AccountId,
-                /// What gave it.
+                /// What gave it, with how sure it is.
                 source: Source,
-                /// How sure it is.
-                strength: Strength,
             },
             /// It has none.
             Unlabelled(Why),
@@ -3486,19 +3639,23 @@ pub mod domain {
             let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
             for subject in &subjects {
                 for (tag, label) in labels.tags(subject) {
-                    let (source, _) = from_label(label, subject, of);
-                    tags.entry(tag.clone()).or_default().insert(source);
-                }
-            }
-            if let Placed::Given {
-                named, strength, ..
-            } = &placed
-            {
-                let own = book.charts().as_given(named).map(|account| account.tags());
-                for tag in own.into_iter().flatten() {
                     tags.entry(tag.clone())
                         .or_default()
-                        .insert(Source::Account(*named, *strength));
+                        .insert(from_label(label, subject, of));
+                }
+            }
+            if let Placed::Given { named, source, .. } = &placed {
+                let own = book.charts().as_given(named).map(|account| account.tags());
+                for tag in own.into_iter().flatten() {
+                    tags.entry(tag.clone()).or_default().insert(Source {
+                        by: source.by.clone(),
+                        at: source.at,
+                        strength: source.strength,
+                        ground: Ground::Account {
+                            named: *named,
+                            of: Box::new(source.clone()),
+                        },
+                    });
                 }
             }
             let gathered = book
@@ -3525,20 +3682,31 @@ pub mod domain {
             subjects
         }
 
-        /// The label as the source of a row, and how sure it is there: no surer than the way it came by.
-        fn from_label(
-            label: &Label,
-            on: &Subject,
-            of: Option<(&Call, &Served)>,
-        ) -> (Source, Strength) {
+        /// The label as the source of a row, as sure there as it is and no surer than the way it came by.
+        /// `on` is what it holds on: a label given with a tool call keeps that as its own subject.
+        fn from_label(label: &Label, on: &Subject, of: Option<(&Call, &Served)>) -> Source {
             let way = match (on, of) {
                 (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
                 _ => Strength::Record,
             };
-            let mut evidence = label.evidence.clone();
-            evidence.strength = evidence.strength.max(way);
-            let strength = evidence.strength;
-            (Source::Label(label.id, on.clone(), evidence), strength)
+            let made_with = match &label.subject {
+                Subject::MadeWith(tool) => Some(tool.clone()),
+                Subject::Call(_)
+                | Subject::ToolCall(_)
+                | Subject::Agent(_)
+                | Subject::Prompt(_)
+                | Subject::Session(_) => None,
+            };
+            Source {
+                by: label.evidence.by.clone(),
+                at: label.evidence.at,
+                strength: label.evidence.strength.max(way),
+                ground: Ground::Label {
+                    id: label.id,
+                    on: on.clone(),
+                    made_with,
+                },
+            }
         }
 
         fn placed(
@@ -3554,12 +3722,11 @@ pub mod domain {
                     let Some(account) = book.charts().read(named.chart, named.account) else {
                         return Placed::Unlabelled(Why::OtherChart(named.chart));
                     };
-                    let (source, strength) = from_label(label, subject, of);
+                    let source = from_label(label, subject, of);
                     return Placed::Given {
                         named,
                         account,
                         source,
-                        strength,
                     };
                 }
             }
@@ -3579,13 +3746,21 @@ pub mod domain {
                     if book.charts().used().accounts().active(account).is_err() {
                         return Placed::Unlabelled(Why::Retired(rule.name.clone()));
                     }
-                    let (by, when) = (rules.by.clone(), rule.when.clone());
-                    let source = Source::Rule(rule.name.clone(), rules.id, by, rules.at, when);
+                    let (name, read) = (rule.name.clone(), rule.when.clone());
+                    let source = Source {
+                        by: rules.by.clone(),
+                        at: rules.at,
+                        strength: Strength::Estimate,
+                        ground: Ground::Rule {
+                            name,
+                            rules: rules.id,
+                            read,
+                        },
+                    };
                     Placed::Given {
                         named,
                         account,
                         source,
-                        strength: Strength::Estimate,
                     }
                 }
                 Said::NotObserved(rule, field) => {

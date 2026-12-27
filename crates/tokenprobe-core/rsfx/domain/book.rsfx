@@ -371,7 +371,7 @@ mod tests {
     use crate::domain::chart::{AccountAt, Version};
     use crate::domain::label::{Evidence, Strength};
     use crate::domain::route::Answers;
-    use crate::domain::row::{CallRow, Placed, Row, Source, Why, rows};
+    use crate::domain::row::{CallRow, Ground, Placed, Row, Source, Why, rows};
     use crate::domain::rules::When;
     use crate::domain::tag::Tag;
     use crate::domain::tree::Change;
@@ -515,7 +515,7 @@ mod tests {
         let tag = Tag::new("t").unwrap();
         label(&mut made, 1, Subject::Prompt(prompt("p1")), Says::Tag(tag.clone()));
         let strength = |of| match row(&made, of).marks.tags[&tag].first() {
-            Some(Source::Label(_, _, evidence)) => evidence.strength,
+            Some(Source { strength, ground: Ground::Label { .. }, .. }) => *strength,
             other => panic!("{other:?}"),
         };
         assert_eq!((strength("c1"), strength("c2")), (Strength::Record, Strength::Estimate));
@@ -547,8 +547,62 @@ mod tests {
         let merge = Change::Merge { from: AccountId(11), into: AccountId(12) };
         made.take(version(13, Some(10), vec![merge])).unwrap();
         let tags = row(&made, "c").marks.tags;
-        let from = tags[&Tag::new("one").unwrap()].first();
-        assert_eq!(from, Some(&Source::Account(named, Strength::Record)));
+        match tags[&Tag::new("one").unwrap()].first() {
+            Some(Source { strength, ground: Ground::Account { named: given, .. }, .. }) => {
+                assert_eq!((*given, *strength), (named, Strength::Record));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// REQ-53: a label given with a tool call names it; one whose subject was named does not.
+    #[test]
+    fn a_label_given_for_the_work_being_done_rests_on_its_tool_call() {
+        let mut made = book(vec![call("c", None, "p"), asked("t1", "c")]);
+        let found = Tag::new("found").unwrap();
+        let named = Tag::new("named").unwrap();
+        let tool = ToolCallId::new("t1").unwrap();
+        label(&mut made, 1, Subject::MadeWith(tool.clone()), Says::Tag(found.clone()));
+        label(&mut made, 2, Subject::Prompt(prompt("p")), Says::Tag(named.clone()));
+        let tags = row(&made, "c").marks.tags;
+        let made_with = |tag: &Tag| match tags[tag].first() {
+            Some(Source { ground: Ground::Label { made_with, .. }, .. }) => made_with.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((made_with(&found), made_with(&named)), (Some(tool), None));
+    }
+
+    /// REQ-61: a tag of an account says who gave the account, when, and what it rests on.
+    #[test]
+    fn a_tag_of_an_account_rests_on_what_the_account_rests_on() {
+        let named = AccountAt { chart: ChartId(1), version: VersionId(10), account: AccountId(11) };
+        let mut made = book([own_chart(), vec![call("c", None, "p")]].concat());
+        label(&mut made, 1, Subject::Call(id("c")), Says::Account(named));
+        let marks = row(&made, "c").marks;
+        let Placed::Given { source: account, .. } = marks.placed else { panic!("no account") };
+        let ground = Ground::Account { named, of: Box::new(account.clone()) };
+        let Source { by, at, strength, .. } = account;
+        let tag = Source { by, at, strength, ground };
+        assert_eq!(marks.tags[&Tag::new("one").unwrap()].first(), Some(&tag));
+    }
+
+    /// REQ-53: the tag of an account a rule gave rests on that rule.
+    #[test]
+    fn a_tag_of_an_account_a_rule_gave_rests_on_the_rule() {
+        let name = RuleName::new("r").unwrap();
+        let when = When::new(Some(Model::new("m").unwrap()), None, None).unwrap();
+        let rules = vec![Rule { name: name.clone(), when: when.clone(), account: AccountId(11) }];
+        let by = Writer::new("me").unwrap();
+        let rules = Rules { id: RulesId(5), by, at: Moment(0), chart: ChartId(1), rules };
+        let made = book([own_chart(), vec![Entry::Rules(rules), call("c", None, "p")]].concat());
+        let tags = row(&made, "c").marks.tags;
+        let Some(Source { ground: Ground::Account { of, .. }, .. }) =
+            tags[&Tag::new("one").unwrap()].first()
+        else {
+            panic!("{tags:?}")
+        };
+        let ground = Ground::Rule { name, rules: RulesId(5), read: when };
+        assert_eq!((&of.ground, of.strength), (&ground, Strength::Estimate));
     }
 
     /// ADR-153: a label given before the import is kept and counted as waiting.

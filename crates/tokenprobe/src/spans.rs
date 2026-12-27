@@ -8,7 +8,9 @@
 //! - What the conventions have no name for is under `tokenprobe.`: the labels and the cost among it.
 //!   What gave the account is under `tokenprobe.account.from.`. The lists under
 //!   `tokenprobe.tags.from.` go together, one place for each thing that gave a tag: the tag, who
-//!   gave it and how sure it is. The tag of an account is by whoever gave the account.
+//!   gave it, when, how sure it is, and as `source` all of what it rests on, the JSON text of
+//!   what the rows have in `from`. Who, when and how sure of the tag of an account are those of
+//!   the account.
 //! - A value that is absent is not written, never as zero; why there is none is, where a reader would
 //!   miss it. A call without a time is no span, and the scope of each line counts them.
 //! - The ids are made from the session and the call, so the same ledger gives the same lines.
@@ -25,6 +27,8 @@ use tokenprobe_core::domain::route::Served;
 use tokenprobe_core::domain::row::{CallRow, Marks, Placed, Row};
 use uuid::Uuid;
 
+use crate::reader::domain::time::Timestamp;
+use crate::reader::rfc3339::time_text;
 use crate::view::{source, stopped, strength, unlabelled};
 
 /// The version of the conventions that is followed.
@@ -160,7 +164,6 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
     match &row.marks.placed {
         Placed::Given {
             account,
-            strength: how_sure,
             source: from,
             ..
         } => {
@@ -169,7 +172,7 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
             let path = path.iter().map(|name| name.to_string());
             attributes.push(text("tokenprobe.account.id", &id));
             attributes.push(texts("tokenprobe.account.path", path));
-            attributes.push(text("tokenprobe.account.strength", strength(*how_sure)));
+            attributes.push(text("tokenprobe.account.strength", strength(from.strength)));
             flat("tokenprobe.account.from", &source(from), &mut attributes);
         }
         Placed::Unlabelled(why) => {
@@ -213,26 +216,25 @@ fn flat(key: &str, value: &Value, attributes: &mut Vec<Value>) {
     }
 }
 
-/// What gave each tag: who, and how sure.
-fn tags_from(marks: &Marks) -> [Value; 3] {
-    let of_account = match &marks.placed {
-        Placed::Given { source: from, .. } => source(from)["by"].clone(),
-        Placed::Unlabelled(_) => Value::Null,
-    };
-    let (mut tags, mut writers, mut strengths) = (Vec::new(), Vec::new(), Vec::new());
+/// What gave each tag: who, when, how sure, and all of what it rests on.
+fn tags_from(marks: &Marks) -> [Value; 5] {
+    let (mut tags, mut writers, mut times) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut strengths, mut sources) = (Vec::new(), Vec::new());
     for (tag, from) in &marks.tags {
         for one in from {
-            let one = source(one);
-            let by = one["by"].as_str().or(of_account.as_str());
             tags.push(tag.to_string());
-            writers.push(by.unwrap_or_default().to_string());
-            strengths.push(one["strength"].as_str().unwrap_or_default().to_string());
+            writers.push(one.by.to_string());
+            times.push(time_text(Timestamp::from_unix_nanos(one.at.0)));
+            strengths.push(strength(one.strength).to_string());
+            sources.push(source(one).to_string());
         }
     }
     [
         texts("tokenprobe.tags.from.tag", tags.into_iter()),
         texts("tokenprobe.tags.from.by", writers.into_iter()),
+        texts("tokenprobe.tags.from.at", times.into_iter()),
         texts("tokenprobe.tags.from.strength", strengths.into_iter()),
+        texts("tokenprobe.tags.from.source", sources.into_iter()),
     ]
 }
 

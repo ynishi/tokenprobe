@@ -14,6 +14,10 @@ and this project adheres to
   whether it came as a record or an event, its size, when it was received and its
   SHA-256. `tokenprobe import` says on standard error the file and the line of
   each line it could not read as a record; the ledger keeps no path.
+- `rows` and `spans` say more of what each account and tag rests on: the id of
+  what a label was put on, the tool call an agent gave it with for its work, and,
+  for a tag of an account, who gave that account, when, and what it rests on. The
+  spans also say when each tag was given.
 
 ## [0.2.0] - 2026-12-27
 

@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798379699095,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "795f445866edbfe941cba1f12d2e1175011e758a",
+      "hash": "sha256:d671bcbb2be93ab075606f33c285a69e45149139a02acb5947fee5e1ae5d24a9",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "53"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0c24eef225"
+    },
+    {
+      "address": "09ceaf833556072f3c20f7387eacd6c02be539dc",
+      "hash": "sha256:4645518ea4c33105524d0c87e91884c44a2da6a771d102dff33ebfd0a1e15c55",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "61"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb14e87e3a11"
+    }
+  ],
+  "id": "01a2b7c8-7c41-77c1-bae6-69b83dfb3d1a",
+  "kind": "decision",
+  "reason": "Issue #173. The maintainer agreed on 2026-12-27 to what a label rests on, as shown in a table: a rule with what it read, a tool call an agent labelled its work with, a subject a person named, and the account a tag belongs to; and that a label given by hand carries no reason in words",
+  "revision": "74510f83624de591b68e58770cae0d66f9604698",
+  "seen": "sha256:ecf44ae6520d5621901793d85bbd59f8903dbd7be7b92028ed024d9e16900550",
+  "seen_address": "536cb9cad50f7a4047a2096f15aa04063c6b1766",
+  "subject": "01a2b77a-0c35-75e5-90a3-ff7c1b564e33",
+  "v": 1,
+  "verb": "approve"
+}
