@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366457973,
+  "expires": null,
+  "frame": [
+    {
+      "address": "03781ce6efea1c654f48355afc8d0f558fdcc18d",
+      "hash": "sha256:a9c5dfef6d0933ee46cfd94aea314b8d22edca592f524c6f6a7f61acede9fbf8",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    },
+    {
+      "address": "44e2ff2267b1a5b4305824869c54ada63b2b406e",
+      "hash": "sha256:5cd369f5f28b082ca5230f2f94b6a84dfc6a63b1f389d0393fd7e418ecd97ff7",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "150"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-f175-71ef-8f91-335eaf9d14d4"
+    }
+  ],
+  "id": "01a2b6fe-7118-7059-adfe-5659a2e35385",
+  "kind": "decision",
+  "reason": "Issue #180. Approved again on 2026-12-27 with its text unchanged, after REQ-59 and ADR-150, which it rests on, were changed and approved; it was read against them and holds.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:74a9b461c6b498a9f374779f3b4d144f521a8820e843a5f69359c5737ed3801d",
+  "seen_address": "c19adba5a9a41842364cf28dc2d07da21ce1dc2f",
+  "subject": "01a28fda-fd48-7440-acf9-663b0fbca039",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,332 @@
+//! A call put together from what was received of it. The provider's events and the session records
+//! are two paths that tell of the same calls, by one id:
+//!
+//! ```text
+//! event  ──┐  tokens, model, time, purpose, cost, session, run: of the event when there is one
+//!          ├─> Whole
+//! record ──┘  a value the event does not carry is taken from the record
+//! ```
+//!
+//! What always holds:
+//!
+//! - The two paths are never added together: a call has one value of each kind, or none.
+//! - Nothing is chosen among records of one path that differ in their tokens: they are absent.
+//! - Where what was received differs, the call says the field and what each path said. The time is
+//!   not compared: the paths tell two moments of one call.
+//! - A response written in the records of several sessions is one call, and the other sessions are
+//!   named; that is no difference.
+
+use std::collections::BTreeSet;
+
+use crate::domain::call::{Call, Run, Tokens};
+use crate::domain::words::{AgentId, Digest, Model, Moment, Reason, SessionId};
+
+/// Where a call was received from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Path {
+    /// The provider's events, sent while it works.
+    Event,
+    /// The session records it writes.
+    Record,
+}
+
+/// A call as one path told it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Received {
+    /// The path.
+    pub path: Path,
+    /// The call.
+    pub call: Call,
+    /// Its tokens.
+    pub tokens: Tokens,
+}
+
+/// An input that could not be read. Its bytes are not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The digest of its bytes: the same input received again is one.
+    pub digest: Digest,
+    /// How many bytes it has.
+    pub size: u64,
+    /// The path it came by.
+    pub path: Path,
+    /// Why it could not be read.
+    pub why: Reason,
+    /// When it was received.
+    pub at: Moment,
+}
+
+/// Which paths told of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paths {
+    /// Both.
+    Both,
+    /// The events alone.
+    EventsAlone,
+    /// The records alone.
+    RecordsAlone,
+}
+
+/// A field on which what was received differs, with each value and the path that said it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Difference {
+    /// The tokens.
+    Tokens(Vec<(Path, Tokens)>),
+    /// The model.
+    Model(Vec<(Path, Model)>),
+    /// The session.
+    Session(Vec<(Path, SessionId)>),
+    /// The run; none is the session itself.
+    Run(Vec<(Path, Option<AgentId>)>),
+}
+
+/// A call as everything received of it makes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whole {
+    /// The call.
+    pub call: Call,
+    /// Its tokens; none when the records of the path they are of differ.
+    pub tokens: Option<Tokens>,
+    /// Which paths told of it.
+    pub paths: Paths,
+    /// Where they, or two records of one, differ.
+    pub differences: Vec<Difference>,
+    /// The other sessions whose records hold the same response.
+    pub copied_in: BTreeSet<SessionId>,
+}
+
+/// What receiving a call comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came {
+    /// It was not held.
+    New,
+    /// It was held from the other path alone.
+    Joined,
+    /// This is held already.
+    Same,
+    /// Something else is held from this path.
+    Differs,
+}
+
+/// Everything received of one call, the first received first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    said: Vec<Received>,
+    whole: Whole,
+}
+
+impl Held {
+    /// What was received first.
+    pub fn new(first: Received) -> Held {
+        let whole = put_together(&first, &[]);
+        Held { said: vec![first], whole }
+    }
+
+    /// What receiving this comes to, now that the call is held.
+    pub fn came(&self, received: &Received) -> Came {
+        if self.said.contains(received) {
+            Came::Same
+        } else if self.said.iter().any(|said| said.path == received.path) {
+            Came::Differs
+        } else {
+            Came::Joined
+        }
+    }
+
+    /// Takes one more in.
+    pub fn take(&mut self, received: Received) {
+        self.said.push(received);
+        let first_event = self.said.iter().position(|said| said.path == Path::Event);
+        let base = first_event.unwrap_or(0);
+        if let Some(chosen) = self.said.get(base) {
+            self.whole = put_together(chosen, &self.said);
+        }
+    }
+
+    /// The call as all of it makes it.
+    pub fn whole(&self) -> &Whole {
+        &self.whole
+    }
+}
+
+fn agent(call: &Call) -> Option<&AgentId> {
+    match &call.run {
+        Run::Main => None,
+        Run::Agent { id, .. } => Some(id),
+    }
+}
+
+/// The values of the first, and what the first does not carry of the second.
+fn filled(mut call: Call, from: &Call) -> Call {
+    call.prompt = call.prompt.or_else(|| from.prompt.clone());
+    call.model = call.model.or_else(|| from.model.clone());
+    call.purpose = call.purpose.or_else(|| from.purpose.clone());
+    call.at = call.at.or(from.at);
+    call.cost = call.cost.or_else(|| from.cost.clone());
+    if let (Run::Agent { id, name }, Run::Agent { id: same, name: said }) = (&mut call.run, &from.run)
+        && id == same
+        && name.is_none()
+    {
+        name.clone_from(said);
+    }
+    call
+}
+
+/// Whether two records are one response, told in two sessions.
+fn is_copy(one: &Received, other: &Received) -> bool {
+    let mut as_other = one.clone();
+    as_other.call.session = other.call.session.clone();
+    as_other.call.prompt = other.call.prompt.clone();
+    one.call.session != other.call.session && as_other == *other
+}
+
+/// The values that are not all the same, each once with its path; none when they are.
+fn differing<T: PartialEq>(said: Vec<(Path, T)>) -> Option<Vec<(Path, T)>> {
+    let mut each: Vec<(Path, T)> = Vec::new();
+    for one in said {
+        if !each.contains(&one) {
+            each.push(one);
+        }
+    }
+    let first = each.first()?;
+    each.iter().any(|(_, value)| *value != first.1).then_some(each)
+}
+
+/// The tokens to compare: a path that does not say the lifetimes of the cache writes does not
+/// differ from one that does.
+fn comparable(tokens: Tokens, all: &[&Received]) -> Tokens {
+    let split = all.iter().all(|said| said.tokens.cache_write_split.is_some());
+    Tokens { cache_write_split: tokens.cache_write_split.filter(|_| split), ..tokens }
+}
+
+fn put_together(chosen: &Received, said: &[Received]) -> Whole {
+    let session = &chosen.call.session;
+    let mut told: Vec<&Received> = vec![chosen];
+    let mut copied_in = BTreeSet::new();
+    for one in said {
+        // Of copies, the one that stays is that of the session of the call, else the first.
+        let mut copies = said.iter().filter(|other| one.path == Path::Record && is_copy(one, other));
+        let stays = copies.clone().find(|other| other.call.session == *session).or(copies.next());
+        let is_of_call = one.call.session == *session;
+        if !is_of_call && stays.is_some_and(|stays| stays.call.session == *session || told.contains(&stays)) {
+            copied_in.insert(one.call.session.clone());
+        } else if !told.contains(&one) {
+            told.push(one);
+        }
+    }
+    let call = told.iter().filter(|one| one.call.session == *session);
+    let call = call.fold(chosen.call.clone(), |call, one| filled(call, &one.call));
+
+    let of_path = |path| told.iter().any(|one| one.path == path);
+    let paths = match (of_path(Path::Event), of_path(Path::Record)) {
+        (true, false) => Paths::EventsAlone,
+        (false, _) => Paths::RecordsAlone,
+        (true, true) => Paths::Both,
+    };
+    let tokens = |of: Vec<&Received>| -> Vec<(Path, Tokens)> {
+        of.iter().map(|one| (one.path, comparable(one.tokens, &of))).collect()
+    };
+    let same_path = told.iter().copied().filter(|one| one.path == chosen.path).collect();
+    let undecided = differing(tokens(same_path)).is_some();
+
+    let models = told.iter().filter_map(|one| Some((one.path, one.call.model.clone()?)));
+    let sessions = told.iter().map(|one| (one.path, one.call.session.clone()));
+    let runs = told.iter().map(|one| (one.path, agent(&one.call).cloned()));
+    let differences = [
+        differing(tokens(told.clone())).map(Difference::Tokens),
+        differing(models.collect()).map(Difference::Model),
+        differing(sessions.collect()).map(Difference::Session),
+        differing(runs.collect()).map(Difference::Run),
+    ];
+    Whole {
+        call,
+        tokens: (!undecided).then_some(chosen.tokens),
+        paths,
+        differences: differences.into_iter().flatten().collect(),
+        copied_in,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::words::{AgentName, CallId, PromptId};
+
+    fn received(path: Path, session: &str, input: u64) -> Received {
+        let call = Call {
+            id: CallId::new("c").unwrap(),
+            session: SessionId::new(session).unwrap(),
+            run: Run::Main,
+            prompt: None,
+            model: Some(Model::new("m").unwrap()),
+            purpose: None,
+            at: None,
+            cost: None,
+        };
+        let tokens = Tokens { input, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None };
+        Received { path, call, tokens }
+    }
+
+    fn whole(said: Vec<Received>) -> Whole {
+        let mut said = said.into_iter();
+        let mut held = Held::new(said.next().unwrap());
+        said.for_each(|one| held.take(one));
+        held.whole().clone()
+    }
+
+    #[test]
+    fn the_event_gives_the_values_and_the_record_what_it_lacks_in_either_order() {
+        let event = received(Path::Event, "s", 5);
+        let mut record = received(Path::Record, "s", 7);
+        record.call.prompt = Some(PromptId::new("p").unwrap());
+        for said in [vec![event.clone(), record.clone()], vec![record.clone(), event.clone()]] {
+            let made = whole(said);
+            assert_eq!(made.tokens, Some(event.tokens));
+            assert_eq!((made.paths, &made.call.prompt), (Paths::Both, &record.call.prompt));
+            let [Difference::Tokens(values)] = made.differences.as_slice() else {
+                panic!("{:?}", made.differences)
+            };
+            assert!(values.contains(&(Path::Event, event.tokens)) && values.contains(&(Path::Record, record.tokens)));
+        }
+    }
+
+    #[test]
+    fn records_that_differ_in_tokens_leave_none_until_an_event_says_them() {
+        let records = vec![received(Path::Record, "s", 1), received(Path::Record, "s", 2)];
+        assert_eq!(whole(records.clone()).tokens, None);
+        let event = received(Path::Event, "s", 2);
+        let made = whole([records, vec![event.clone()]].concat());
+        assert_eq!(made.tokens, Some(event.tokens));
+        assert_eq!(made.differences.len(), 1);
+    }
+
+    #[test]
+    fn a_response_in_the_records_of_two_sessions_is_no_difference() {
+        let (here, copy) = (received(Path::Record, "a", 1), received(Path::Record, "b", 1));
+        let sessions = |names: &[&str]| -> BTreeSet<SessionId> {
+            names.iter().map(|name| SessionId::new(name).unwrap()).collect()
+        };
+        let made = whole(vec![here.clone(), copy.clone()]);
+        assert_eq!((made.differences, made.copied_in), (Vec::new(), sessions(&["b"])));
+        // The event says which session made it, whichever record came first.
+        let made = whole(vec![here.clone(), copy, received(Path::Event, "b", 1)]);
+        assert_eq!(made.call.session.as_str(), "b");
+        assert_eq!((made.differences, made.copied_in), (Vec::new(), sessions(&["a"])));
+        // The event is of neither session: the first of the copies stands for them, and differs.
+        let made = whole(vec![here, received(Path::Record, "b", 1), received(Path::Event, "z", 1)]);
+        assert!(matches!(made.differences.as_slice(), [Difference::Session(said)] if said.len() == 2));
+        assert_eq!(made.copied_in, sessions(&["b"]));
+    }
+
+    #[test]
+    fn the_name_of_a_subagent_is_taken_from_the_record() {
+        let run = |name: Option<&str>| Run::Agent {
+            id: AgentId::new("a").unwrap(),
+            name: name.map(|name| AgentName::new(name).unwrap()),
+        };
+        let (mut event, mut record) = (received(Path::Event, "s", 1), received(Path::Record, "s", 1));
+        (event.call.run, record.call.run) = (run(None), run(Some("Explore")));
+        let made = whole(vec![event, record]);
+        assert_eq!((made.call.run, made.differences), (run(Some("Explore")), Vec::new()));
+    }
+}

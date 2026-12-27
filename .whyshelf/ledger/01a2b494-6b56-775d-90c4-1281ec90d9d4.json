@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325954730,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5935bc2f803c2333e1734005a2b0eb42f3a1e6c4",
+      "hash": "sha256:4e3a10636466b1732b253245077fb49898d5e5374691cbe938596f0d31292937",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa1558615df"
+    },
+    {
+      "address": "b2981d3e6fab00ba2192ef41c20876869e77524b",
+      "hash": "sha256:6293f632aae8e0e9b410ddfd0c8a84144a4a88ae60ee5f091024b855d0d108a4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a2b494-6b56-775d-90c4-1281ec90d9d4",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Follows from the requirements the maintainer approved in this session: the new decisions of the rewrite, and the documents that were read again and still say what holds.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:cf596a8d14e9b9d0d4cd69c12adcc2994554e82be0c0a30b9dee27e4da99c53a",
+  "seen_address": "0fa62e37d0c749580cbaae8a4d6558f05b46f44a",
+  "subject": "01a2318a-3c83-75ea-8d4c-ec443eaf0ef5",
+  "v": 1,
+  "verb": "approve"
+}

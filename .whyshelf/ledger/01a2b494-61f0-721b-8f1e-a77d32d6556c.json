@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325952452,
+  "id": "01a2b494-61f0-721b-8f1e-a77d32d6556c",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "A piece of work is a tag (REQ-57, ADR-148): it has no marks, stamps, declarations or placements of its own. How an agent labels the prompt it is working in is open in ADR-146.",
+  "seen": {
+    "hash": "sha256:c66214836e2935380ab5e0777c7a2d843c1091d4d29a423238b73a7c25b7676a",
+    "state": "at"
+  },
+  "subject": "01a28fda-fd48-7440-acf9-66341cb1b9bd",
+  "v": 1,
+  "verb": "retire"
+}

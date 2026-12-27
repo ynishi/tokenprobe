@@ -11,6 +11,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # against. The scripts take it as an argument and CI installs this version.
 whyshelf_version := "0.5.0"
 
+# The rsfx the Rust of the core is generated with (`rsfx-gen`).
+rsfx_version := "0.1.0"
+
 default:
     @just --list
 
@@ -58,6 +61,21 @@ spec-gate-pushed $before:
 # not asked of every setup; where it is missing this fails and does not skip.
 script-lint:
     shellcheck scripts/*.sh
+
+# Checks the rsfx files of the core, tries their properties, and generates
+# the Rust of the crate from them, with the rsfx of `rsfx_version`, which it
+# installs for this checkout alone.
+rsfx-gen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install rsfx --version {{rsfx_version}} --locked --root target/rsfx-tool
+    rsfx=target/rsfx-tool/bin/rsfx
+    core=crates/tokenprobe-core
+    "$rsfx" --work-dir target/rsfx-work check "$core/rsfx/lib.rsfx"
+    "$rsfx" --work-dir target/rsfx-work test "$core/rsfx/lib.rsfx"
+    "$rsfx" emit-rust "$core/rsfx/lib.rsfx" > target/rsfx-work/lib.rs
+    rustfmt --edition 2024 target/rsfx-work/lib.rs
+    cp target/rsfx-work/lib.rs "$core/src/lib.rs"
 
 # One worktree per issue, cut from a freshly fetched origin/main.
 worktree-new type slug:

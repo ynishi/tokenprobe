@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325954730,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2f9641ef506ef3b830a1f11c34cc705a5474b3df",
+      "hash": "sha256:d0f48154be15a79bb5c075fe6ef04773e143947b458f832b9bdd4276b0bc1fc0",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "149"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-f060-7151-bcbd-0cb6ec5b8b10"
+    }
+  ],
+  "id": "01a2b494-6e59-77f9-b018-16768561925e",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Follows from the requirements the maintainer approved in this session: the new decisions of the rewrite, and the documents that were read again and still say what holds.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:16bf1fd6928e4136a60f8620133b9e02b178b1fe1fb82cf915ac8fb13232d14d",
+  "seen_address": "a36afeb721feca0a30a2815b238a36bfdea57776",
+  "subject": "01a28767-d7ae-7068-962c-3899e737716b",
+  "v": 1,
+  "verb": "approve"
+}

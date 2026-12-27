@@ -1,0 +1,306 @@
+//! The book: everything the ledger holds, made by taking its entries in one after the other.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::domain::call::{Call, Run};
+use crate::domain::chart::{ChartEntry, ChartRefused, Charts};
+use crate::domain::group::Group;
+use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
+use crate::domain::route::{Link, Routes, Served};
+use crate::domain::row::Unsorted;
+use crate::domain::provided;
+use crate::domain::received::{Came, Held, Received, Unread};
+use crate::domain::rules::{Rule, Rules, Said};
+use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
+
+/// One thing the ledger holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A call, or what another record of a call held already says of it.
+    Call(Received),
+    /// An input that could not be read.
+    Unread(Unread),
+    /// A record that ties calls, tool calls and subagents.
+    Link(Link),
+    /// Of the charts of accounts.
+    Chart(ChartEntry),
+    /// The rules, in place of the ones before.
+    Rules(Rules),
+    /// A group, in place of the one of its name.
+    Group(Group),
+    /// A label.
+    Label(Label),
+}
+
+/// Why an entry is not taken in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The chart refuses the change, or the account of a label.
+    Chart(ChartRefused),
+    /// The account of a rule cannot be given.
+    Rule(RuleName, ChartRefused),
+    /// The label does not follow the last one.
+    Label(BrokenLabels),
+    /// No call of the ledger is of this subject.
+    NoCall(Subject),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Chart(refused) => refused.fmt(f),
+            Refused::Rule(rule, refused) => write!(f, "the rule {rule}: {refused}"),
+            Refused::Label(broken) => broken.fmt(f),
+            Refused::NoCall(Subject::Call(id)) => write!(f, "the ledger has no call {id}"),
+            Refused::NoCall(Subject::ToolCall(id)) => write!(f, "the ledger has no tool call {id}"),
+            Refused::NoCall(Subject::Prompt(id)) => write!(f, "no call of a session itself is in the prompt {id}"),
+            Refused::NoCall(Subject::Session(id)) => write!(f, "no call is of the session {id}"),
+            Refused::NoCall(Subject::Agent(id)) => write!(f, "no call is of the subagent {id}"),
+            Refused::NoCall(Subject::MadeWith(id)) => write!(f, "no call asked for the tool call {id}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What the ledger could not give back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassedOver {
+    /// How many of its lines could not be read.
+    pub lines: usize,
+    /// Why each entry that rests on something the ledger does not hold was not taken in.
+    pub entries: Vec<Refused>,
+}
+
+/// Everything the ledger holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Book {
+    passed_over: PassedOver,
+    calls: BTreeMap<CallId, Held>,
+    unread: BTreeMap<Digest, Unread>,
+    sessions: BTreeSet<SessionId>,
+    agents: BTreeSet<AgentId>,
+    /// The prompts of the calls the sessions made themselves: those a label can be put on.
+    prompts: BTreeSet<PromptId>,
+    routes: Routes,
+    charts: Charts,
+    /// The provided ones, until others are put in place.
+    rules: Rules,
+    groups: BTreeMap<GroupName, Group>,
+    labels: Labels,
+}
+
+impl Default for Book {
+    fn default() -> Book {
+        Book {
+            passed_over: PassedOver::default(),
+            calls: BTreeMap::new(),
+            unread: BTreeMap::new(),
+            sessions: BTreeSet::new(),
+            agents: BTreeSet::new(),
+            prompts: BTreeSet::new(),
+            routes: Routes::default(),
+            charts: Charts::default(),
+            rules: provided::rules(),
+            groups: BTreeMap::new(),
+            labels: Labels::default(),
+        }
+    }
+}
+
+impl Book {
+    /// Takes in the entries that could be read back, `unreadable` lines being lost.
+    ///
+    /// Each was accepted when it was written, so one refused now rests on what was lost. A label
+    /// is kept all the same: it was the last of its subject when it was given, and it reaches its
+    /// calls when they are imported again. Anything else is passed over, and said to be.
+    pub fn read(&mut self, entries: Vec<Entry>, unreadable: usize) {
+        self.passed_over.lines += unreadable;
+        for entry in entries {
+            if let Entry::Label(label) = entry {
+                self.labels.put(label);
+            } else if let Err(refused) = self.take(entry) {
+                self.passed_over.entries.push(refused);
+            }
+        }
+    }
+
+    /// What the ledger could not give back.
+    pub fn passed_over(&self) -> &PassedOver {
+        &self.passed_over
+    }
+
+    /// Takes a new entry in. What is refused changes nothing.
+    pub fn take(&mut self, entry: Entry) -> Result<(), Refused> {
+        match entry {
+            Entry::Call(received) => {
+                let call = &received.call;
+                self.sessions.insert(call.session.clone());
+                match &call.run {
+                    Run::Main => self.prompts.extend(call.prompt.clone()),
+                    Run::Agent { id, .. } => {
+                        self.agents.insert(id.clone());
+                    }
+                }
+                match (self.receives(&received), self.calls.get_mut(&received.call.id)) {
+                    (Came::Same, _) => {}
+                    (_, Some(held)) => held.take(received),
+                    (_, None) => {
+                        self.calls.insert(received.call.id.clone(), Held::new(received));
+                    }
+                }
+            }
+            Entry::Unread(unread) => {
+                self.unread.entry(unread.digest.clone()).or_insert(unread);
+            }
+            Entry::Link(link) => self.routes.take(link),
+            Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
+            Entry::Rules(rules) => {
+                let used = self.charts.used();
+                if rules.chart != used.id() {
+                    return Err(Refused::Chart(ChartRefused::NotUsed(rules.chart)));
+                }
+                for rule in &rules.rules {
+                    let given = used.accounts().active(rule.account);
+                    given.map_err(|refused| Refused::Rule(rule.name.clone(), refused.into()))?;
+                }
+                self.rules = rules;
+            }
+            Entry::Group(group) => {
+                self.groups.insert(group.name.clone(), group);
+            }
+            Entry::Label(label) => {
+                if !self.has(&label.subject) {
+                    return Err(Refused::NoCall(label.subject));
+                }
+                if let Says::Account(account) = &label.says {
+                    self.charts.can_be_given(account).map_err(Refused::Chart)?;
+                }
+                self.labels.take(label).map_err(Refused::Label)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What receiving this would come to.
+    pub fn receives(&self, received: &Received) -> Came {
+        self.calls.get(&received.call.id).map_or(Came::New, |held| held.came(received))
+    }
+
+    /// The inputs that could not be read, each once.
+    pub fn unread(&self) -> impl Iterator<Item = &Unread> {
+        self.unread.values()
+    }
+
+    /// Whether this input is held as one that could not be read.
+    pub fn holds_unread(&self, digest: &Digest) -> bool {
+        self.unread.contains_key(digest)
+    }
+
+    /// The sessions a call is of.
+    pub fn sessions(&self) -> impl Iterator<Item = &SessionId> {
+        self.sessions.iter()
+    }
+
+    fn has(&self, subject: &Subject) -> bool {
+        match subject {
+            Subject::Call(id) => self.calls.contains_key(id),
+            Subject::ToolCall(id) => self.routes.has_tool_call(id),
+            Subject::Prompt(id) => self.prompts.contains(id),
+            Subject::Session(id) => self.sessions.contains(id),
+            Subject::Agent(id) => self.agents.contains(id),
+            // An agent labels while it works, before its record is imported.
+            Subject::MadeWith(_) => true,
+        }
+    }
+
+    /// The call of this id, as everything received of it makes it.
+    pub fn call(&self, id: &CallId) -> Option<&Call> {
+        self.calls.get(id).map(|held| &held.whole().call)
+    }
+
+    /// The prompt the call served.
+    pub fn served(&self, call: &Call) -> Served {
+        self.routes.served(call, |id| self.call(id))
+    }
+
+    /// Every call and every tool call, each owed a row.
+    pub fn unsorted(&self) -> Vec<Unsorted> {
+        let calls = self.calls.values().map(|held| Unsorted::call(held.whole().clone()));
+        calls.chain(self.routes.tool_calls().map(|id| self.unsorted_tool_call(id))).collect()
+    }
+
+    fn unsorted_tool_call(&self, id: &ToolCallId) -> Unsorted {
+        let asker = self.routes.asker(id);
+        let call = asker.and_then(|(call, _)| self.call(call)).cloned();
+        Unsorted::tool_call(id.clone(), asker.and_then(|(_, tool)| tool.clone()), call)
+    }
+
+    /// What ties the calls of subagents to the prompts they served.
+    pub fn routes(&self) -> &Routes {
+        &self.routes
+    }
+
+    /// The charts.
+    pub fn charts(&self) -> &Charts {
+        &self.charts
+    }
+
+    /// The rules in place.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Whether the rule is in force. One the user wrote always is. A provided one is not when the
+    /// chart in use has no active account for it: the user took that account out.
+    pub fn enforces(&self, rule: &Rule) -> bool {
+        let used = self.charts.used();
+        let account = self.charts.read(self.rules.chart, rule.account);
+        self.rules.id != provided::RULES
+            || account.is_some_and(|account| used.accounts().active(account).is_ok())
+    }
+
+    /// What the rules say of the call.
+    pub fn ruled(&self, call: &Call) -> Said<'_> {
+        // The provided rules ask for purposes of calls that no session record holds, so a call
+        // whose purpose nothing says is not one of them, and not one that was not observed.
+        let by_event = |rule: &Rule| rule.when.purpose.is_none() || call.purpose.is_some();
+        let own = self.rules.id != provided::RULES;
+        self.rules.of(call, |rule| self.enforces(rule) && (own || by_event(rule)))
+    }
+
+    /// The groups, by name.
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.values()
+    }
+
+    /// The labels.
+    pub fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    /// The labels that hold now, each on what it reaches.
+    pub fn settled(&self) -> Settled {
+        self.labels.settled(|tool_call| self.made_in(tool_call))
+    }
+
+    /// The subject itself, or what its tool call was made in when that is known.
+    pub fn found(&self, subject: &Subject) -> Subject {
+        match subject {
+            Subject::MadeWith(tool_call) => {
+                self.made_in(tool_call).unwrap_or_else(|| subject.clone())
+            }
+            known => known.clone(),
+        }
+    }
+
+    /// What the one who made the tool call was working on.
+    fn made_in(&self, tool_call: &ToolCallId) -> Option<Subject> {
+        let call = self.call(self.routes.asked_by(tool_call)?)?;
+        match &call.run {
+            Run::Main => call.prompt.clone().map(Subject::Prompt),
+            Run::Agent { id, .. } => Some(Subject::Agent(id.clone())),
+        }
+    }
+}

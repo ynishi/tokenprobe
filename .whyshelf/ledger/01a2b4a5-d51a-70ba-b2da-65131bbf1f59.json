@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798327093461,
+  "expires": null,
+  "frame": [
+    {
+      "address": "59e60f6611d19c533f62a3eb5e9ff1b15019c3fe",
+      "hash": "sha256:fb4ef574e32a4acb0d1d649bb7be9ce06a55e50570d32667b575d1deb7248014",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "149"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-f060-7151-bcbd-0cb6ec5b8b10"
+    }
+  ],
+  "id": "01a2b4a5-d51a-70ba-b2da-65131bbf1f59",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer saw the wording that adds a subagent to what a label can be given to, and approved it with the decisions on turns a notice began and on the tool an agent labels its work with",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:87c39dab642f4394788049f312992d7666b767b1edfb2a03eb5e7a050d281788",
+  "seen_address": "b5fe3df4655c4b44c452ed7a73854b505e4aed9f",
+  "subject": "01a2b492-f5d1-7524-a42c-95f0644e9bb0",
+  "v": 1,
+  "verb": "approve"
+}

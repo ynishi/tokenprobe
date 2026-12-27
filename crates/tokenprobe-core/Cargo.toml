@@ -1,6 +1,6 @@
 [package]
 name = "tokenprobe-core"
-description = "Core (SDK) of tokenprobe: Label every call of agent work with its account and its piece of work, with the evidence for each label"
+description = "The labelling core of tokenprobe, generated from the rsfx files under rsfx/ (just rsfx-gen)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,15 +10,11 @@ repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/tokenprobe-core"
 readme.workspace = true
-# The layer rules are checked against the workspace's arch-lint.toml, which is not in this package.
-exclude = ["tests/architecture.rs"]
 
+# No dependency: the core touches nothing outside, and rsfx checks it and tries its properties
+# with rustc alone.
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
-uuid = { workspace = true, features = ["v7", "std"] }
 
-[dev-dependencies]
-arch-lint.workspace = true
+# rsfx 0.1.0 leaves an empty line between the comment of a port and its trait.
+[lints.clippy]
+empty_line_after_doc_comments = "allow"

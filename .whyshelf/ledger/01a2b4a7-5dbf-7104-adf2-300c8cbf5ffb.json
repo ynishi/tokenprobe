@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798327196846,
+  "expires": null,
+  "frame": [
+    {
+      "address": "4f10904a907df0bd13d04cb127e2bf626e245c90",
+      "hash": "sha256:a42c030418fea49e05737d925a11b3e0570a7fca5ff40417346a7fd5d03252c5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "63"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2b490-198c-76e6-b0c6-b14eadf7871a"
+    }
+  ],
+  "id": "01a2b4a7-5dbf-7104-adf2-300c8cbf5ffb",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Each was read again: the decision on labels and the term tag now name a subagent as the approved requirements do, and the others hold as they are worded",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:dbc0b0663812e018aceb90af5b40c197166cc6c563215130270cf01891a91465",
+  "seen_address": "458e4fe8b5acb3544b74a5592b5f701889c5b53d",
+  "subject": "01a2b490-1aac-74a8-9274-08a4dad87c61",
+  "v": 1,
+  "verb": "approve"
+}

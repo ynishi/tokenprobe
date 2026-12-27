@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798326016871,
+  "id": "01a2b495-5d1a-7536-962d-1789c259bf16",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "What they said of the calls one path alone holds is in ADR-152; no reconciliation answers or reports any more (REQ-30).",
+  "seen": {
+    "hash": "sha256:fe631fad51ad06b7733000111b01283138d30aa4bdf36b0244ea6fec7bf65530",
+    "state": "at"
+  },
+  "subject": "01a23b47-1b7c-75cc-84c5-a99e2a6eda4e",
+  "v": 1,
+  "verb": "retire"
+}

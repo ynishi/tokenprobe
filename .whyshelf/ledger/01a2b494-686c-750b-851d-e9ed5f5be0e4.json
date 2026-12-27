@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325953195,
+  "id": "01a2b494-686c-750b-851d-e9ed5f5be0e4",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Overtaken: the ledger is one file (ADR-150), a later label takes the place of the last (ADR-148), and the time in a row is stated by ADR-90 and ADR-136.",
+  "seen": {
+    "hash": "sha256:0732d3b4b1a49c7a0a30c5227544b0e12bd8f553ffcf228f6750ef19008ed465",
+    "state": "at"
+  },
+  "subject": "01a28242-eca3-749c-a2b1-346ca7f2687a",
+  "v": 1,
+  "verb": "retire"
+}

@@ -1,0 +1,97 @@
+//! Labels as they are asked for by name, from the command line or by an agent, given to the ledger.
+
+use std::collections::BTreeSet;
+use std::error::Error;
+
+use tokenprobe_core::app::{self, Labelled};
+use tokenprobe_core::domain::chart::{AccountAt, Chart};
+use tokenprobe_core::domain::label::{Says, Strength, Subject};
+use tokenprobe_core::domain::tag::Tag;
+use tokenprobe_core::domain::tree::{Account, State};
+use tokenprobe_core::domain::words::{AccountId, Writer};
+
+use crate::ledger::LedgerFile;
+use crate::system::{NewIds, StartedAt, tried};
+
+/// What to say of the subjects.
+#[derive(Default)]
+pub struct Asked {
+    /// The account, by its name.
+    pub account: Option<String>,
+    /// Take back the account.
+    pub no_account: bool,
+    /// The tags to give.
+    pub tags: Vec<String>,
+    /// The tags to take back.
+    pub no_tags: Vec<String>,
+}
+
+/// Gives all of what is asked to every subject, or none of it.
+pub fn give(
+    ledger: &LedgerFile,
+    subjects: &[Subject],
+    asked: &Asked,
+    by: &Writer,
+    strength: Strength,
+) -> Result<Labelled, Box<dyn Error>> {
+    let mut says = Vec::new();
+    if let Some(name) = &asked.account {
+        let (book, _) = app::book(ledger)?;
+        says.push(Says::Account(given_now(book.charts().used(), name)?));
+    }
+    if asked.no_account {
+        says.push(Says::NoAccount);
+    }
+    says.extend(tags(&asked.tags)?.into_iter().map(Says::Tag));
+    says.extend(tags(&asked.no_tags)?.into_iter().map(Says::NoTag));
+    if subjects.is_empty() || says.is_empty() {
+        return Err("nothing to label, or nothing to label it with".into());
+    }
+    let batch: Vec<(Subject, Says)> = subjects
+        .iter()
+        .flat_map(|subject| says.iter().map(|says| (subject.clone(), says.clone())))
+        .collect();
+    let clock = StartedAt::read().ok_or("the clock of this machine cannot be read")?;
+    let given = tried(|| {
+        let (batch, by) = (batch.clone(), by.clone());
+        app::label(
+            batch,
+            by,
+            strength,
+            &clock,
+            &mut NewIds,
+            ledger,
+            &mut ledger.clone(),
+        )
+    });
+    Ok(given?)
+}
+
+/// The account of this name, as a label given now names it.
+fn given_now(chart: &Chart, name: &str) -> Result<AccountAt, Box<dyn Error>> {
+    let at = chart.named_now(named(chart, name)?);
+    at.ok_or_else(|| format!("the chart {} has no version yet", chart.name()).into())
+}
+
+/// The account of this name.
+pub fn named(chart: &Chart, name: &str) -> Result<AccountId, Box<dyn Error>> {
+    chart.accounts().named(name).ok_or_else(|| {
+        let known: Vec<&str> = active(chart)
+            .map(|account| account.name().as_str())
+            .collect();
+        let (chart, known) = (chart.name(), known.join(", "));
+        format!("the chart {chart} has no account named {name}; it has: {known}").into()
+    })
+}
+
+/// The accounts that can be given.
+pub fn active(chart: &Chart) -> impl Iterator<Item = &Account> {
+    let accounts = chart.accounts().accounts().map(|(_, account)| account);
+    accounts.filter(|account| account.state() == State::Active)
+}
+
+/// The texts as tags.
+pub fn tags(texts: &[String]) -> Result<BTreeSet<Tag>, Box<dyn Error>> {
+    let tags: Result<_, _> = texts.iter().map(|text| Tag::new(text)).collect();
+    Ok(tags?)
+}

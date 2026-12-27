@@ -1,0 +1,16 @@
+//! The rules of labelling. Nothing here reads a file, a clock or a random source: ids and times
+//! are handed in.
+
+pub mod book;
+pub mod call;
+pub mod chart;
+pub mod group;
+pub mod label;
+pub mod provided;
+pub mod received;
+pub mod route;
+pub mod row;
+pub mod rules;
+pub mod tag;
+pub mod tree;
+pub mod words;

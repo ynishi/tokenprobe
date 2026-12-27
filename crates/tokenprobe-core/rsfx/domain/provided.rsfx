@@ -1,0 +1,123 @@
+//! The chart and the rules tokenprobe provides, so that nobody starts from nothing. Their ids never
+//! change and are never used again: ledgers name them. A change of the chart is a version more,
+//! after the ones there; other rules have another id.
+
+use crate::domain::chart::{Chart, Owner, Version};
+use crate::domain::rules::{Rule, Rules, When};
+use crate::domain::tag::Tag;
+use crate::domain::tree::Change;
+use crate::domain::words::{
+    AccountId, AccountName, AgentName, ChartId, ChartName, Description, Moment, Purpose, RuleName, RulesId,
+    VersionId, Writer,
+};
+
+const CHART: ChartId = ChartId(0x01a2a9b1_3593_7182_b5dd_99abdc4c3442);
+const FIRST: VersionId = VersionId(0x01a2a9b1_3594_76be_adf7_fe517dcc9cf4);
+/// The day the first version was written.
+const WRITTEN: Moment = Moment(1_798_070_400_000_000_000);
+
+const WORK: AccountId = AccountId(0x01a2a9b1_3595_7a96_a4cc_0af93973f738);
+const OVERHEAD: AccountId = AccountId(0x01a2a9b1_3596_7a5f_ad2a_451868f01191);
+
+/// Its accounts: the id, the name, the one it is under, its tag, and what belongs to it.
+type Provided = (AccountId, &'static str, Option<AccountId>, Option<&'static str>, &'static str);
+const ACCOUNTS: [Provided; 13] = [
+    (WORK, "work", None, None,
+     "The work itself, by its kind"),
+    (OVERHEAD, "overhead", None, None,
+     "What the agent's tool does around the work"),
+    (AccountId(0x01a2a9b1_3597_7a03_9c94_91705dcbfddf), "feat", Some(WORK), Some("direct"),
+     "A new behaviour or a change of one"),
+    (AccountId(0x01a2a9b1_3598_7a9c_9079_41de61e67383), "fix", Some(WORK), Some("direct"),
+     "A defect put right"),
+    (AccountId(0x01a2a9b1_3599_70f6_89fc_4abaf1c3e613), "refactor", Some(WORK), Some("direct"),
+     "The code changed and its behaviour not"),
+    (AccountId(0x01a2a9b1_359a_76a2_9ca7_5dce18a518a4), "docs", Some(WORK), Some("direct"),
+     "Documentation"),
+    (AccountId(0x01a2a9b1_359b_7709_b803_835b41f4e088), "test", Some(WORK), Some("direct"),
+     "Tests, and checks that run by themselves"),
+    (AccountId(0x01a2a9b1_359c_746f_8c8d_71e3d6c30da7), "chore", Some(WORK), Some("direct"),
+     "Builds, dependencies, releases and other upkeep"),
+    (AccountId(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba), "research", Some(WORK), Some("direct"),
+     "Reading and finding out, in the code or outside it"),
+    (AccountId(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff), "planning", Some(WORK), Some("direct"),
+     "Deciding what to do and how, before it is done"),
+    (AccountId(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434), "session-title", Some(OVERHEAD), Some("indirect"),
+     "The title given to a session"),
+    (AccountId(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe), "agent-summary", Some(OVERHEAD), Some("indirect"),
+     "The summary of a subagent's run"),
+    (AccountId(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687), "compaction", Some(OVERHEAD), Some("indirect"),
+     "The summary that shortens a long session"),
+];
+
+/// The chart.
+pub fn chart() -> Chart {
+    let add = |(account, name, parent, tag, description): Provided| Change::Add {
+        account,
+        name: AccountName::known(name),
+        parent,
+        tags: tag.and_then(|tag| Tag::new(tag).ok()).into_iter().collect(),
+        description: Some(Description::known(description)),
+        origin: None,
+    };
+    let changes = ACCOUNTS.into_iter().map(add).collect();
+    let version = Version { id: FIRST, after: None, by: Writer::known("tokenprobe"), at: WRITTEN, changes };
+    let empty = Chart::new(CHART, ChartName::known("conventional"), Owner::Provided, None);
+    // It is taken whole, as a test says.
+    empty.with(version).unwrap_or(empty)
+}
+
+/// The version of the rules.
+pub const RULES: RulesId = RulesId(0x01a2b4cb_7aa9_7937_95c4_39501ad16e63);
+
+/// Which account the calls the client makes around the work have, by what its events say they were
+/// for. No session record holds them.
+const PURPOSES: [(&str, &str, AccountId); 3] = [
+    ("session-title", "generate_session_title", AccountId(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434)),
+    ("agent-summary", "agent_summary", AccountId(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe)),
+    ("compaction", "compact", AccountId(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687)),
+];
+
+/// Which account the calls of a subagent of this type have: its name says what it is for.
+const AGENTS: [(&str, AccountId); 2] = [
+    ("Explore", AccountId(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba)),
+    ("Plan", AccountId(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff)),
+];
+
+/// The rules, asked until the user puts others in place.
+pub fn rules() -> Rules {
+    let around = PURPOSES.into_iter().map(|(name, purpose, account)| Rule {
+        name: RuleName::known(name),
+        when: When { purpose: Some(Purpose::known(purpose)), ..When::default() },
+        account,
+    });
+    let agents = AGENTS.into_iter().map(|(agent, account)| Rule {
+        name: RuleName::known(agent),
+        when: When { agent: Some(AgentName::known(agent)), ..When::default() },
+        account,
+    });
+    let rules = around.chain(agents).collect();
+    Rules { id: RULES, by: Writer::known("tokenprobe"), at: WRITTEN, chart: CHART, rules }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_whole_and_every_word_of_it_is_one() {
+        let chart = chart();
+        assert_eq!(chart.last(), Some(FIRST));
+        assert_eq!(chart.accounts().accounts().count(), ACCOUNTS.len());
+        assert!(chart.accounts().is_sound());
+        for (id, name, parent, tag, description) in ACCOUNTS {
+            let account = chart.accounts().account(id).unwrap();
+            assert_eq!(account.name(), &AccountName::new(name).unwrap());
+            assert_eq!(account.description(), Some(&Description::new(description).unwrap()));
+            assert_eq!((account.parent(), account.tags().len()), (parent, usize::from(tag.is_some())));
+        }
+        let named = |rule: &Rule| chart.accounts().active(rule.account).unwrap().name().to_string();
+        let given: Vec<String> = rules().rules.iter().map(named).collect();
+        assert_eq!(given, ["session-title", "agent-summary", "compaction", "research", "planning"]);
+    }
+}

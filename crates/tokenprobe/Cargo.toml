@@ -1,6 +1,6 @@
 [package]
 name = "tokenprobe"
-description = "Label every call of agent work with its account and its piece of work, with the evidence for each label"
+description = "Label every call of agent work with one account and any tags, and write the rows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,32 +10,21 @@ repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
-# The tests read the fixtures of tokenprobe-core, which are not in this package.
-exclude = ["tests/"]
-
-# One package is the library users depend on and the command they install
-# (`cargo install tokenprobe`). What only the command needs (the argument
-# parser, output formatting) is an optional dependency behind `cli`, so a
-# library user who writes `default-features = false` does not build it. Cargo
-# has no per-target dependencies (rust-lang/cargo#1982), so the feature is the
-# boundary.
-[features]
-default = ["cli"]
-cli = ["dep:axum", "dep:clap", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:tokio"]
 
 [[bin]]
 name = "tokenprobe"
 path = "src/main.rs"
-required-features = ["cli"]
-# The binary has the library's name; the command's doc is the "Command line"
-# section of the library's crate doc, the front page of `cargo doc`.
-doc = false
 
 [dependencies]
-axum = { workspace = true, optional = true }
-clap = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
+axum.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
 tokenprobe-core.workspace = true
-tokio = { workspace = true, optional = true }
+tokio.workspace = true
+uuid = { workspace = true, features = ["v7", "std", "serde"] }
+
+[dev-dependencies]
+serde_json.workspace = true

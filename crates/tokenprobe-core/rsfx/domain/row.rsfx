@@ -1,0 +1,246 @@
+//! The rows: each call, and each tool call, with its account, its tags and the groups they are
+//! gathered in.
+//!
+//! ```text
+//! account   the nearest hand: call, its subagent and those above, prompt, session; then the
+//!           rules; else why there is none
+//! tags      all of them: of each of these and of its account
+//!
+//! A tool call has its own label nearer than all of these, which are those of its call.
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::domain::book::Book;
+use crate::domain::call::{Call, Run};
+use crate::domain::chart::AccountAt;
+use crate::domain::label::{Evidence, Settled, Strength, Subject};
+use crate::domain::received::Whole;
+use crate::domain::route::Served;
+use crate::domain::rules::{Field, Said};
+use crate::domain::tag::Tag;
+use crate::domain::words::{
+    AccountId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId, ToolName,
+    Writer,
+};
+
+/// What gave a label of a row.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// A label put on this subject, and what it rests on.
+    Label(LabelId, Subject, Evidence),
+    /// A row of the rules: their version, who put them in place, and when.
+    Rule(RuleName, RulesId, Writer, Moment),
+    /// The account of the row, which had the tag in the version it was given under.
+    Account(AccountId),
+}
+
+/// Why a row has no account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// No hand and no rule gave one.
+    NotCovered,
+    /// This rule asks for a field that was not observed.
+    NotObserved(RuleName, Field),
+    /// It was given an account of this chart, for which the chart in use has none.
+    OtherChart(ChartId),
+    /// It is a tool call, and the call that asked for it is not known.
+    NoCall,
+}
+
+/// The account of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placed {
+    /// It has one.
+    Given {
+        /// The account as it was given.
+        named: AccountAt,
+        /// The account of the chart in use it is read as: another when that one was merged, or
+        /// when the chart in use is a copy.
+        account: AccountId,
+        /// What gave it.
+        source: Source,
+        /// How sure it is.
+        strength: Strength,
+    },
+    /// It has none.
+    Unlabelled(Why),
+}
+
+/// The labels of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marks {
+    /// Its account.
+    pub placed: Placed,
+    /// Its tags, each with everything that gave it.
+    pub tags: BTreeMap<Tag, BTreeSet<Source>>,
+    /// The groups that gather one of its tags.
+    pub groups: BTreeSet<GroupName>,
+}
+
+/// The row of a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallRow {
+    /// The call, as everything received of it makes it.
+    pub whole: Whole,
+    /// The prompt it served, through its subagents: a label on that prompt reaches it.
+    pub served: Served,
+    /// Its labels.
+    pub marks: Marks,
+}
+
+/// The row of a tool call. It has no tokens: they are on the row of the call that asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCallRow {
+    /// Its id.
+    pub id: ToolCallId,
+    /// The tool, when the record names it.
+    pub tool: Option<ToolName>,
+    /// The call that asked for it, with the prompt that served; none when the ledger does not hold
+    /// the call, or the records name two.
+    pub asked_by: Option<(Call, Served)>,
+    /// Its labels: its own, then those of that call.
+    pub marks: Marks,
+}
+
+/// A row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// Of a call.
+    Call(CallRow),
+    /// Of a tool call.
+    ToolCall(ToolCallRow),
+}
+
+enum Owed {
+    Call(Whole),
+    ToolCall(ToolCallId, Option<ToolName>, Option<Call>),
+}
+
+/// A call or a tool call that has no row yet. It is linear: a function that takes one and drops
+/// it does not compile, so none is left out of the rows.
+#[linear]
+pub struct Unsorted {
+    owed: Owed,
+}
+
+impl Unsorted {
+    /// A call that is owed a row.
+    pub fn call(whole: Whole) -> Unsorted {
+        Unsorted { owed: Owed::Call(whole) }
+    }
+
+    /// A tool call that is owed a row, with the call that asked for it.
+    pub fn tool_call(id: ToolCallId, tool: Option<ToolName>, asked_by: Option<Call>) -> Unsorted {
+        Unsorted { owed: Owed::ToolCall(id, tool, asked_by) }
+    }
+
+    /// Its row.
+    pub fn sorted(self, book: &Book, labels: &Settled) -> Row {
+        let Unsorted { owed } = self;
+        match owed {
+            Owed::Call(whole) => {
+                let served = book.served(&whole.call);
+                let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
+                Row::Call(CallRow { whole, served, marks })
+            }
+            Owed::ToolCall(id, tool, asked_by) => {
+                let asked_by = asked_by.map(|call| {
+                    let served = book.served(&call);
+                    (call, served)
+                });
+                let of = asked_by.as_ref().map(|(call, served)| (call, served));
+                let marks = marks(vec![Subject::ToolCall(id.clone())], of, book, labels);
+                Row::ToolCall(ToolCallRow { id, tool, asked_by, marks })
+            }
+        }
+    }
+}
+
+/// The labels of what stands on `own` and, farther off, on what the call stands on.
+fn marks(own: Vec<Subject>, of: Option<(&Call, &Served)>, book: &Book, labels: &Settled) -> Marks {
+    let mut subjects = own;
+    subjects.extend(of.into_iter().flat_map(|(call, served)| self::subjects(call, served)));
+    let placed = placed(of, &subjects, book, labels);
+    let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
+    for subject in &subjects {
+        for (tag, label) in labels.tags(subject) {
+            let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
+            tags.entry(tag.clone()).or_default().insert(source);
+        }
+    }
+    if let Placed::Given { named, account, .. } = &placed {
+        let own = book.charts().as_given(named).map(|account| account.tags());
+        for tag in own.into_iter().flatten() {
+            tags.entry(tag.clone()).or_default().insert(Source::Account(*account));
+        }
+    }
+    let gathered = book.groups().filter(|group| group.tags.iter().any(|tag| tags.contains_key(tag)));
+    let groups = gathered.map(|group| group.name.clone()).collect();
+    Marks { placed, tags, groups }
+}
+
+/// What a label of the call can be put on, the nearest first.
+fn subjects(call: &Call, served: &Served) -> Vec<Subject> {
+    let through = match (served, &call.run) {
+        (Served::Prompt { through, .. }, _) => through.clone(),
+        (Served::Stopped { .. }, Run::Agent { id, .. }) => vec![id.clone()],
+        (Served::Stopped { .. }, Run::Main) => Vec::new(),
+    };
+    let mut subjects = vec![Subject::Call(call.id.clone())];
+    subjects.extend(through.into_iter().map(Subject::Agent));
+    if let Served::Prompt { continued, .. } = served {
+        subjects.extend(continued.iter().cloned().map(Subject::Prompt));
+    }
+    subjects.extend(served.prompt().cloned().map(Subject::Prompt));
+    subjects.push(Subject::Session(call.session.clone()));
+    subjects
+}
+
+fn placed(
+    of: Option<(&Call, &Served)>,
+    subjects: &[Subject],
+    book: &Book,
+    labels: &Settled,
+) -> Placed {
+    for subject in subjects {
+        if let Some((named, label)) = labels.account(subject) {
+            // The nearest label decides, also when the chart in use cannot tell its account: one
+            // farther off would say something it was given over.
+            let Some(account) = book.charts().read(named.chart, named.account) else {
+                return Placed::Unlabelled(Why::OtherChart(named.chart));
+            };
+            let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
+            // A label is no surer than the way it came by.
+            let way = match (subject, of) {
+                (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
+                _ => Strength::Record,
+            };
+            let strength = label.evidence.strength.max(way);
+            return Placed::Given { named, account, source, strength };
+        }
+    }
+    let Some((call, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
+    let rules = book.rules();
+    match book.ruled(call) {
+        Said::Gives(rule) => {
+            // The rules are asked anew each time, so what they give is of the chart as it is now.
+            let account = book.charts().read(rules.chart, rule.account);
+            let named = account.and_then(|account| book.charts().used().named_now(account));
+            let (Some(account), Some(named)) = (account, named) else {
+                return Placed::Unlabelled(Why::OtherChart(rules.chart));
+            };
+            let source = Source::Rule(rule.name.clone(), rules.id, rules.by.clone(), rules.at);
+            Placed::Given { named, account, source, strength: Strength::Estimate }
+        }
+        Said::NotObserved(rule, field) => {
+            Placed::Unlabelled(Why::NotObserved(rule.name.clone(), field))
+        }
+        Said::Nothing => Placed::Unlabelled(Why::NotCovered),
+    }
+}
+
+/// The rows of these: one each, in the same order.
+pub fn rows(owed: Vec<Unsorted>, book: &Book, labels: &Settled) -> Vec<Row> {
+    owed.into_iter().map(|owed| owed.sorted(book, labels)).collect()
+}

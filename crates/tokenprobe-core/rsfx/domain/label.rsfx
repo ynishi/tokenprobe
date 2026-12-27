@@ -1,0 +1,209 @@
+//! Labels given by a person or an agent. A label is never changed or removed: a later one takes
+//! its place and names it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::domain::chart::AccountAt;
+use crate::domain::tag::Tag;
+use crate::domain::words::{
+    AgentId, CallId, LabelId, Moment, PromptId, SessionId, ToolCallId, Writer,
+};
+
+/// What a label is put on. One on more than a call reaches each of its calls.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Subject {
+    /// One call.
+    Call(CallId),
+    /// One tool call. It reaches neither the call that asked for it nor a subagent it started.
+    ToolCall(ToolCallId),
+    /// The calls of a subagent and of those it started.
+    Agent(AgentId),
+    /// The calls that served a prompt, those of its subagents among them.
+    Prompt(PromptId),
+    /// The calls of a session.
+    Session(SessionId),
+    /// What the one who made this tool call was working on: the prompt, of a session itself; the
+    /// subagent, of one. It is found when the record of the tool call is imported.
+    MadeWith(ToolCallId),
+}
+
+/// What a label says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// The subject is of this account.
+    Account(AccountAt),
+    /// The account given to this subject is taken back.
+    NoAccount,
+    /// The subject has this tag.
+    Tag(Tag),
+    /// The tag given to this subject is taken back.
+    NoTag(Tag),
+}
+
+/// How sure a label is, the surer first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strength {
+    /// It was taken while the work happened.
+    Record,
+    /// It was given afterwards.
+    Estimate,
+}
+
+/// What every label carries: it cannot be made without it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Evidence {
+    /// Who gave it.
+    pub by: Writer,
+    /// When it was received.
+    pub at: Moment,
+    /// How sure it is.
+    pub strength: Strength,
+}
+
+/// A label that was kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    /// Its id.
+    pub id: LabelId,
+    /// What it is put on.
+    pub subject: Subject,
+    /// What it says.
+    pub says: Says,
+    /// What it rests on.
+    pub evidence: Evidence,
+    /// The label it takes the place of.
+    pub replaces: Option<LabelId>,
+}
+
+/// The place a label takes: a subject has one account, and each tag once.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Account,
+    Tag(Tag),
+}
+
+impl Says {
+    fn place(&self) -> Place {
+        match self {
+            Says::Account(_) | Says::NoAccount => Place::Account,
+            Says::Tag(tag) | Says::NoTag(tag) => Place::Tag(tag.clone()),
+        }
+    }
+
+    fn takes_back(&self) -> bool {
+        matches!(self, Says::NoAccount | Says::NoTag(_))
+    }
+}
+
+/// The label does not name the last one of its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrokenLabels(pub LabelId);
+
+impl fmt::Display for BrokenLabels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the label {:032x} does not follow the last one of its subject", self.0.0)
+    }
+}
+
+impl std::error::Error for BrokenLabels {}
+
+/// The labels kept, each the last of its subject and place, with the order they came in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Labels {
+    last: BTreeMap<Subject, BTreeMap<Place, (u64, Label)>>,
+    taken: u64,
+}
+
+impl Labels {
+    /// The label, naming the one of its subject it takes the place of.
+    pub fn following(&self, id: LabelId, subject: Subject, says: Says, evidence: Evidence) -> Label {
+        let last = self.last.get(&subject).and_then(|places| places.get(&says.place()));
+        let replaces = last.map(|(_, last)| last.id);
+        Label { id, subject, says, evidence, replaces }
+    }
+
+    /// Takes a label in; it must name the last one of its place.
+    pub fn take(&mut self, label: Label) -> Result<(), BrokenLabels> {
+        let places = self.last.get(&label.subject);
+        let last = places.and_then(|places| places.get(&label.says.place()));
+        if label.replaces != last.map(|(_, last)| last.id) {
+            return Err(BrokenLabels(label.id));
+        }
+        self.put(label);
+        Ok(())
+    }
+
+    /// Puts a label that was kept before over the last one of its place, also when the one it
+    /// names is lost.
+    pub fn put(&mut self, label: Label) {
+        self.taken += 1;
+        let places = self.last.entry(label.subject.clone()).or_default();
+        places.insert(label.says.place(), (self.taken, label));
+    }
+
+    /// The labels that hold now. `found` says what a tool call was made in; a label whose tool
+    /// call it does not know waits, and reaches nothing.
+    pub fn settled(&self, found: impl Fn(&ToolCallId) -> Option<Subject>) -> Settled {
+        let mut all: Vec<&(u64, Label)> = self.last.values().flat_map(BTreeMap::values).collect();
+        all.sort_by_key(|(order, _)| *order);
+        let mut settled = Settled::default();
+        for (_, label) in all {
+            let on = match &label.subject {
+                Subject::MadeWith(tool) => found(tool).unwrap_or_else(|| label.subject.clone()),
+                known => known.clone(),
+            };
+            settled.put(on, label.clone());
+        }
+        settled
+    }
+}
+
+/// The labels that hold, by what they are put on: of those of one subject and place, the last,
+/// whichever way each was given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    last: BTreeMap<Subject, BTreeMap<Place, Label>>,
+}
+
+impl Settled {
+    /// Puts a label over the one that held.
+    pub fn put(&mut self, on: Subject, label: Label) {
+        self.last.entry(on).or_default().insert(label.says.place(), label);
+    }
+
+    /// Whether the subject has what the label would say already.
+    pub fn says(&self, on: &Subject, says: &Says) -> bool {
+        match self.last.get(on).and_then(|places| places.get(&says.place())) {
+            Some(last) => last.says == *says,
+            // What a tool call was made in is not known yet, nor what was given to it.
+            None => says.takes_back() && !matches!(on, Subject::MadeWith(_)),
+        }
+    }
+
+    /// The account given to this subject, with its label.
+    pub fn account(&self, subject: &Subject) -> Option<(AccountAt, &Label)> {
+        let label = self.last.get(subject)?.get(&Place::Account)?;
+        match label.says {
+            Says::Account(account) => Some((account, label)),
+            Says::NoAccount | Says::Tag(_) | Says::NoTag(_) => None,
+        }
+    }
+
+    /// The tags given to this subject, each with its label.
+    pub fn tags(&self, subject: &Subject) -> Vec<(&Tag, &Label)> {
+        let labels = self.last.get(subject).into_iter().flat_map(BTreeMap::values);
+        labels
+            .filter_map(|label| match &label.says {
+                Says::Tag(tag) => Some((tag, label)),
+                Says::Account(_) | Says::NoAccount | Says::NoTag(_) => None,
+            })
+            .collect()
+    }
+
+    /// How many labels wait for the record of the tool call they were given with.
+    pub fn waiting(&self) -> usize {
+        let waits = self.last.iter().filter(|(on, _)| matches!(on, Subject::MadeWith(_)));
+        waits.map(|(_, places)| places.len()).sum()
+    }
+}

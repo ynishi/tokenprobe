@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798327093461,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "dc9d0ce951bd57a131035a3fda6b7d5b8a555ee6",
+      "hash": "sha256:5ba055dbda8c6bd908185a12f25ccaddffed5f02bf3cf0a920111eb5ac689a7b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb01268b6e67"
+    }
+  ],
+  "id": "01a2b4a5-d421-70a7-9fca-0ead8dd22d4b",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer saw the wording that adds a subagent to what a label can be given to, and approved it with the decisions on turns a notice began and on the tool an agent labels its work with",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:a42c030418fea49e05737d925a11b3e0570a7fca5ff40417346a7fd5d03252c5",
+  "seen_address": "4f10904a907df0bd13d04cb127e2bf626e245c90",
+  "subject": "01a2b490-198c-76e6-b0c6-b14eadf7871a",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325773205,
+  "expires": null,
+  "frame": [],
+  "id": "01a2b491-b483-741a-9a58-5f8c04ca1839",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-26 that a call is labelled first and gathered afterwards: one account, any number of tags, groups of tags made at any time, no link of commits and no report of reconciliation. The maintainer read each change beside the text it replaces and approved them in this session.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:dc5ab1710374477a458720a36ede197750eb6b6c54b3da0ac857b04ac76cdcdb",
+  "seen_address": "bb9e73ee4615158047149ad087f21ac7e30c0f4d",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02",
+  "v": 1,
+  "verb": "approve"
+}
