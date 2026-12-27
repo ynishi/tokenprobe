@@ -19,6 +19,13 @@ and this project adheres to
   for a tag of an account, who gave that account, when, and what it rests on. The
   spans also say when each tag was given.
 
+### Fixed
+
+- A compaction in a subagent's record no longer ends the way from a call to the
+  instruction it answers, when the record names the line the compaction followed.
+  The calls after it serve a prompt, and take its labels. A ledger that imported
+  such a record before is set right by running `tokenprobe import` on it again.
+
 ## [0.2.0] - 2026-12-27
 
 tokenprobe is written anew around one thing: each call is a line of a ledger, and

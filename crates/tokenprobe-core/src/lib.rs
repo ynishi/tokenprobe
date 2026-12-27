@@ -2610,7 +2610,8 @@ pub mod domain {
         //! - The prompt id a subagent's call carries is never taken for the prompt it serves: it is the
         //!   one the session was in when the line was written.
         //! - No time and no order of lines is read, and no way that stops falls back to another.
-        //! - Two records of one thing that differ stop the way: neither is chosen.
+        //! - Two records of one thing that differ stop the way: neither is chosen. A record that tells no
+        //!   instruction says nothing of what is answered, and differs from none that tells one.
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -2803,6 +2804,18 @@ pub mod domain {
             }
         }
 
+        impl<K: Ord> Told<K, Answers> {
+            fn answer(&mut self, key: K, answers: Answers) {
+                let told = self.0.entry(key).or_default();
+                if answers != Answers::Untold {
+                    told.remove(&Answers::Untold);
+                } else if !told.is_empty() {
+                    return;
+                }
+                told.insert(answers);
+            }
+        }
+
         type Tool = (SessionId, ToolCallId);
 
         type Agent = (SessionId, AgentId);
@@ -2877,7 +2890,7 @@ pub mod domain {
                         agent,
                         answers,
                     } => {
-                        self.in_agent.add(((session, tool_call), agent), answers);
+                        self.in_agent.answer(((session, tool_call), agent), answers);
                     }
                     Link::Continues {
                         session,
@@ -2902,7 +2915,7 @@ pub mod domain {
                         call,
                         answers,
                     } => {
-                        self.calls.add(((session, agent), call), answers);
+                        self.calls.answer(((session, agent), call), answers);
                     }
                 }
             }
@@ -3230,6 +3243,32 @@ pub mod domain {
             fn records_that_differ_are_not_chosen_between() {
                 let mut links = nested();
                 links.push(in_main("t1", "other", None));
+                assert_eq!(served("b", &links), stopped(Stop::Disputed, "a"));
+            }
+
+            /// ADR-160: a record that tells no instruction differs from none that tells one.
+            #[test]
+            fn a_record_that_tells_no_instruction_does_not_dispute_one_that_does() {
+                let used = |answers| Link::UsedInAgent {
+                    session: session(),
+                    tool_call: tool("t2"),
+                    agent: agent("a"),
+                    answers,
+                };
+                let mut links = nested();
+                links.extend([answered("b", Answers::Untold), used(Answers::Untold)]);
+                let through = vec![agent("b"), agent("a")];
+                assert_eq!(served("b", &links), at("first", through.clone()));
+                links.reverse();
+                assert_eq!(served("b", &links), at("first", through));
+                // Two that tell different instructions stop the way as before.
+                let later = Answers::Later(Some(prompt("late")));
+                let of_call = [
+                    answered("a", Answers::Opening),
+                    answered("a", later.clone()),
+                ];
+                assert_eq!(served("a", &of_call), stopped(Stop::Disputed, "a"));
+                links.push(used(later));
                 assert_eq!(served("b", &links), stopped(Stop::Disputed, "a"));
             }
 

@@ -24,8 +24,8 @@ pub enum Answers {
 /// Where the parent links ended before an instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WalkEnd {
-    /// A compact summary: it names no line before it.
-    CompactSummary,
+    /// A line that marks a compaction and names no line of the file.
+    Compaction,
     /// A line whose origin is not known as an instruction: of a kind not
     /// known, or of the kind of an instruction on a line not of its shape.
     UnknownOrigin,

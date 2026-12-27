@@ -38,7 +38,9 @@
 //!   gives a call its prompt, ADR-44); and, for the instruction a call of a
 //!   subagent's run answers (ADR-149), `isMeta`, `isCompactSummary`,
 //!   `origin.kind`, `origin.from`, and of the blocks of `message.content` their
-//!   `type`, the `id` of a `tool_use` and the `tool_use_id` of a `tool_result`.
+//!   `type`, the `id` of a `tool_use` and the `tool_use_id` of a `tool_result`;
+//!   and, of a line that marks a compaction, `subtype`, `logicalParentUuid` and
+//!   `compactMetadata.preservedSegment.tailUuid` (ADR-160).
 //! - A response's `tool_use` blocks: `id` and `name`, of every tool; of
 //!   `SendMessage` `input.to` besides.
 //! - A line whose `origin.kind` is `task-notification` and that has no
