@@ -39,6 +39,10 @@ and this project adheres to
   They count that apart, as held from another record or event, and say on a line
   of their own on how many of the calls they added what was received differs, in
   the sense `tokenprobe report` has for all calls.
+- `tokenprobe listen` closes a connection that sends a part of the headers of a
+  request and then stops, and counts it; one with nothing to send stays open.
+  The body of a delivery of metrics is now taken in before it is answered, within
+  the same size and time as that of the logs.
 
 ## [0.2.0] - 2026-12-27
 

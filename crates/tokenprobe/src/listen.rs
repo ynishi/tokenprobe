@@ -2,9 +2,11 @@
 //! address alone, and keeps the calls they tell of. Nothing is sent anywhere.
 //!
 //! ```text
+//! a connection ─> headers of a request, within HEAD_WAIT of their first bytes ─> what is asked for
+//!                    └─ closed, and counted
 //! POST /v1/logs ─> guard ─> body, at most MAX_BODY, within BODY_WAIT ─> read ─> the ledger ─> received
 //!                    └─ refused        └─ refused                                 └─ not kept: sent again
-//! POST /v1/metrics ─> guard ─> received, not read
+//! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the ledger is finished
 //! ```
 //!
@@ -12,6 +14,9 @@
 //!
 //! - A page of a browser on this machine gets nothing in: a request with an `Origin`, for another
 //!   host than this address and port, or that is not plain JSON is refused.
+//! - A connection that sends nothing stays open. One that sends a part of the headers of a request
+//!   and no more is closed after [`HEAD_WAIT`]. What is measured are the headers that begin to
+//!   arrive while a request is waited for, not what came in behind the request before it.
 //! - A delivery is answered as received when what could be read of it is kept. A record that cannot be read
 //!   is counted and its reason written, since it would be no better when sent again.
 //! - A delivery cut off by the stop was not answered; sent again, what was kept of it adds nothing.
@@ -22,6 +27,8 @@
 //! - That what it says cannot be written is no reason to stop receiving.
 //! - The counts said at the stop are those of the deliveries, added up: a call on which what was
 //!   received differs counts once for each delivery that added to it.
+
+mod head;
 
 use std::error::Error;
 use std::future::poll_fn;
@@ -38,6 +45,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use tokenprobe_core::app::{self, Clock, Imported, Open, Stopped};
@@ -45,6 +53,7 @@ use tokenprobe_core::domain::received::Path as CallPath;
 use tokenprobe_core::domain::words::Moment;
 use tokio::net::TcpListener;
 
+use self::head::{Head, Heads};
 use crate::facts::{Found, found};
 use crate::ledger::{LOCK_WAIT, LedgerFile};
 use crate::system::{StartedAt, tried};
@@ -55,6 +64,8 @@ pub const PORT: u16 = 4318;
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// The longest the body of a request is waited for.
 const BODY_WAIT: Duration = Duration::from_secs(10);
+/// The longest the headers of a request are waited for, once they began to arrive.
+const HEAD_WAIT: Duration = Duration::from_secs(10);
 
 /// Why a request was refused.
 #[derive(Clone, Copy)]
@@ -66,11 +77,12 @@ enum Refusal {
     TooLong,
     Stalled,
     Broken,
+    StalledHead,
 }
 
 impl Refusal {
     /// Every one, each at the place its number names.
-    const ALL: [Refusal; 7] = [
+    const ALL: [Refusal; 8] = [
         Refusal::Origin,
         Refusal::Host,
         Refusal::NotJson,
@@ -78,6 +90,7 @@ impl Refusal {
         Refusal::TooLong,
         Refusal::Stalled,
         Refusal::Broken,
+        Refusal::StalledHead,
     ];
 
     fn why(self) -> &'static str {
@@ -89,6 +102,7 @@ impl Refusal {
             Refusal::TooLong => "a body that is too long",
             Refusal::Stalled => "a body that did not arrive in time",
             Refusal::Broken => "a body that could not be received",
+            Refusal::StalledHead => "headers that did not arrive in time",
         }
     }
 
@@ -97,7 +111,7 @@ impl Refusal {
             Refusal::Origin | Refusal::Host => StatusCode::FORBIDDEN,
             Refusal::NotJson | Refusal::Encoded => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Refusal::TooLong => StatusCode::PAYLOAD_TOO_LARGE,
-            Refusal::Stalled => StatusCode::REQUEST_TIMEOUT,
+            Refusal::Stalled | Refusal::StalledHead => StatusCode::REQUEST_TIMEOUT,
             Refusal::Broken => StatusCode::BAD_REQUEST,
         }
     }
@@ -279,15 +293,30 @@ async fn serve(ledger: LedgerFile, port: u16) -> Result<Arc<Shared>, Box<dyn Err
         port,
         tally: Mutex::default(),
     });
+    let serving = tokio::spawn(receive(listener, Arc::clone(&shared), HEAD_WAIT));
+    stop.asked().await;
+    serving.abort();
+    Ok(shared)
+}
+
+/// Answers what comes to `listener`, waiting `head_wait` for the headers of a request.
+async fn receive(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    head_wait: Duration,
+) -> io::Result<()> {
     let router = Router::new()
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn(head::served))
         .with_state(Arc::clone(&shared));
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
-    stop.asked().await;
-    serving.abort();
-    Ok(shared)
+    let heads = Heads {
+        listener,
+        shared,
+        wait: head_wait,
+    };
+    axum::serve(heads, router.into_make_service_with_connect_info::<Head>()).await
 }
 
 /// What the sender reads as received.
@@ -319,7 +348,9 @@ fn guard(headers: &HeaderMap, port: u16) -> Result<(), Refusal> {
     }
 }
 
-/// A request that passed the guard; it is checked before the body is read.
+/// A request that passed the guard; it is checked before the body is read. One refused is answered
+/// with its body unread, as is one for a path that is not there, and what comes of it later may be
+/// taken for headers and the connection closed: it is not an exporter's.
 struct Guarded;
 
 impl axum::extract::FromRequestParts<Arc<Shared>> for Guarded {
@@ -334,15 +365,22 @@ impl axum::extract::FromRequestParts<Arc<Shared>> for Guarded {
     }
 }
 
-async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -> Response {
-    let body = tokio::time::timeout(BODY_WAIT, Bytes::from_request(request, &shared)).await;
-    let body = match body {
-        Ok(Ok(body)) => body,
+/// The body of a request, waited for and bounded.
+async fn body_of(shared: &Arc<Shared>, request: Request) -> Result<Bytes, Refusal> {
+    match tokio::time::timeout(BODY_WAIT, Bytes::from_request(request, shared)).await {
+        Ok(Ok(body)) => Ok(body),
         Ok(Err(rejected)) if rejected.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return shared.refuse(Refusal::TooLong).into_response();
+            Err(Refusal::TooLong)
         }
-        Ok(Err(_)) => return shared.refuse(Refusal::Broken).into_response(),
-        Err(_) => return shared.refuse(Refusal::Stalled).into_response(),
+        Ok(Err(_)) => Err(Refusal::Broken),
+        Err(_) => Err(Refusal::Stalled),
+    }
+}
+
+async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -> Response {
+    let body = match body_of(&shared, request).await {
+        Ok(body) => body,
+        Err(why) => return shared.refuse(why).into_response(),
     };
     let since = Instant::now();
     match tokio::task::spawn_blocking(move || shared.take(&body, since)).await {
@@ -351,9 +389,13 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
     }
 }
 
-/// Metrics hold nothing that is used; they are answered so that they are not sent again.
-async fn metrics(_: Guarded) -> Response {
-    taken()
+/// Metrics hold nothing that is used; they are answered so that they are not sent again. The body
+/// is taken in first, so that what follows it on the connection is the next request.
+async fn metrics(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -> Response {
+    match body_of(&shared, request).await {
+        Ok(_) => taken(),
+        Err(why) => shared.refuse(why).into_response(),
+    }
 }
 
 /// The signals that stop the command.
@@ -399,5 +441,168 @@ impl Stop {
 
     async fn asked(&mut self) {
         let _ = poll_fn(|context| self.0.poll_recv(context)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpStream;
+    use std::thread::sleep;
+
+    use super::*;
+
+    /// How long headers are waited for here.
+    const WAIT: Duration = Duration::from_millis(500);
+    /// A time well over it.
+    const LONGER: Duration = Duration::from_millis(1500);
+    /// Time enough for what was sent to be read by itself.
+    const APART: Duration = Duration::from_millis(20);
+
+    /// Receives while `send` sends to the port, and gives what was counted.
+    fn listening(test: &str, send: impl FnOnce(u16) + Send + 'static) -> Arc<Shared> {
+        let name = format!("tokenprobe_listen_{test}_{}.jsonl", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        let ledger = LedgerFile::made(&path).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let shared = runtime.block_on(async {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let shared = Arc::new(Shared {
+                ledger,
+                open: Mutex::default(),
+                port,
+                tally: Mutex::default(),
+            });
+            let serving = tokio::spawn(receive(listener, Arc::clone(&shared), WAIT));
+            tokio::task::spawn_blocking(move || send(port))
+                .await
+                .unwrap();
+            serving.abort();
+            shared
+        });
+        drop(runtime);
+        let _ = std::fs::remove_file(&path);
+        shared
+    }
+
+    fn connect(port: u16) -> BufReader<TcpStream> {
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        BufReader::new(stream)
+    }
+
+    fn send(stream: &mut BufReader<TcpStream>, text: &str) {
+        stream.get_mut().write_all(text.as_bytes()).unwrap();
+    }
+
+    fn headers(port: u16, path: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+    }
+
+    /// The status of the next answer, which is read whole.
+    fn status(stream: &mut BufReader<TcpStream>) -> String {
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        let status = line.split(' ').nth(1).unwrap().to_string();
+        let mut length = 0;
+        while line != "\r\n" {
+            line.clear();
+            assert!(stream.read_line(&mut line).unwrap() > 0, "{status}");
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        stream.read_exact(&mut vec![0; length]).unwrap();
+        status
+    }
+
+    fn events() -> &'static str {
+        include_str!("../tests/fixtures/claude_code_events/two_prompts_events.json")
+    }
+
+    fn refused(shared: &Shared) -> [u64; Refusal::ALL.len()] {
+        shared.tally.lock().unwrap().refused
+    }
+
+    #[test]
+    fn headers_that_stop_half_way_close_the_connection_while_others_are_received() {
+        let shared = listening("stalled_head", |port| {
+            let mut stalled = connect(port);
+            send(&mut stalled, "POST /v1/logs HTTP/1.1\r\nHost:");
+            let mut other = connect(port);
+            send(&mut other, &headers(port, "/v1/logs", events()));
+            send(&mut other, events());
+            assert_eq!(status(&mut other), "200");
+            let mut answer = Vec::new();
+            stalled.read_to_end(&mut answer).unwrap();
+            assert_eq!(answer, b"");
+        });
+        let counted = refused(&shared);
+        assert_eq!(counted[Refusal::StalledHead as usize], 1);
+        assert_eq!(counted.iter().sum::<u64>(), 1);
+        assert_eq!(shared.tally.lock().unwrap().calls.new, 5);
+    }
+
+    #[test]
+    fn headers_that_stop_half_way_after_an_answer_close_the_connection_too() {
+        let shared = listening("stalled_later", |port| {
+            let mut stream = connect(port);
+            send(&mut stream, &headers(port, "/v1/metrics", "{}"));
+            send(&mut stream, "{}");
+            assert_eq!(status(&mut stream), "200");
+            send(&mut stream, "POST /v1/logs HTTP/1.1\r\nHost:");
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).unwrap();
+            assert_eq!(answer, b"");
+        });
+        assert_eq!(refused(&shared)[Refusal::StalledHead as usize], 1);
+    }
+
+    #[test]
+    fn a_connection_stays_open_between_deliveries_further_apart_than_the_wait() {
+        let shared = listening("kept_open", |port| {
+            let mut stream = connect(port);
+            sleep(LONGER);
+            for _ in 0..2 {
+                // In two parts, so that the wait has begun when the request is handed on.
+                let headers = headers(port, "/v1/logs", events());
+                let (first, rest) = headers.split_at(10);
+                send(&mut stream, first);
+                sleep(APART);
+                send(&mut stream, rest);
+                send(&mut stream, events());
+                assert_eq!(status(&mut stream), "200");
+                sleep(LONGER);
+            }
+        });
+        assert_eq!(refused(&shared), [0; Refusal::ALL.len()]);
+    }
+
+    #[test]
+    fn a_delivery_follows_metrics_on_the_same_connection() {
+        let shared = listening("after_metrics", |port| {
+            let mut stream = connect(port);
+            let metrics = "{}";
+            send(&mut stream, &headers(port, "/v1/metrics", metrics));
+            sleep(APART);
+            send(&mut stream, metrics);
+            assert_eq!(status(&mut stream), "200");
+            sleep(LONGER);
+            send(&mut stream, &headers(port, "/v1/logs", events()));
+            send(&mut stream, events());
+            assert_eq!(status(&mut stream), "200");
+        });
+        assert_eq!(refused(&shared), [0; Refusal::ALL.len()]);
     }
 }
