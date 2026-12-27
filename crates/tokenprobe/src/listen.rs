@@ -247,6 +247,7 @@ fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
         ("message addressees", unused.addressees),
         ("reported costs", unused.costs),
         ("purposes", unused.purposes),
+        ("prompts", unused.ways),
     ] {
         writeln!(out, "{what} that could not be used: {count}")?;
     }

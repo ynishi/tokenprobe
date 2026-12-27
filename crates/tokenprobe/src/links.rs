@@ -3,7 +3,7 @@
 
 use crate::reader::domain::instruction;
 use crate::reader::domain::observation::Parent;
-use crate::reader::domain::tie::{Addressee, RunStart, StartedBy, ToolUseRun};
+use crate::reader::domain::tie::{Addressee, CarriedPrompt, RunStart, StartedBy, ToolUseRun};
 use crate::reader::domain::tie::{TranscriptToolUse, UsedTool};
 use crate::reader::ports::TranscriptRecords;
 use tokenprobe_core::domain::route::{Answers, Link, Place};
@@ -14,6 +14,13 @@ pub fn links_of(records: &TranscriptRecords) -> Vec<Result<Link, NotAWord>> {
     let starts = records.run_starts().iter().map(started);
     let uses = records.tool_uses().iter().filter_map(|used| {
         let to = addressee(used.tool())?;
+        // Kept as made in no prompt, it would dispute a later record that tells which.
+        let unusable = ToolUseRun::Main {
+            prompt: CarriedPrompt::Unusable,
+        };
+        if *used.run() == unusable {
+            return None;
+        }
         Some(tool_use(used, to))
     });
     let answered = records.instructions().iter().map(|read| {

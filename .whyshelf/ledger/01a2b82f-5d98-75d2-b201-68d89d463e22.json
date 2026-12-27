@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798386441459,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2b82f-5d98-75d2-b201-68d89d463e22",
+  "kind": "decision",
+  "reason": "Issue #194. The maintainer chose on 2026-12-27 that a call stays on the rows with its tokens when a member that only leads to its prompt cannot be used, and was shown what held before and what holds now",
+  "revision": "b6830eb6abadeec6af64d3c37240626f67f7d257",
+  "seen": "sha256:8bfc4e05f2ce1eb979730b091b2891c5c5091f5cbeff3f6020d2471c6289859e",
+  "seen_address": "6bcc517448c01266d371f686f235ef135dc633a4",
+  "subject": "01a2b805-f978-761c-8e44-601e3be99d28",
+  "v": 1,
+  "verb": "approve"
+}

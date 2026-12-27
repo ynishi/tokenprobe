@@ -35,8 +35,7 @@
 //!            v
 //!          call lines grouped by (message id, request id)
 //!            │   prompt id: parentUuid chain through the index to the first promptId
-//!            │               a promptId that is not valid ───────> every line of the group
-//!            │                                                      is an unreadable input
+//!            │               a member it needs that cannot be used ──> no prompt
 //!            │   a line whose fact, but for its time, is one of the group's already:
 //!            │                                                   ──> repeated
 //!            │   any other line ─────────────────────────────────> begins a fact
@@ -48,8 +47,9 @@
 //!            │     parentUuid chain from the group's first line, on past a
 //!            │     compaction, to the first line of the copy, opening,
 //!            │     coordinator, peer, or an end
-//!            │     a member it needs that cannot be read ─> every line of the
-//!            │                                             group is unreadable
+//!            │     a member it needs that cannot be used ─> an end: not told
+//!            │   either way ended by such a member ─────────> counted once for
+//!            │     the group, as a way that could not be used; its facts are made
 //!            v
 //!          one Fact per line that begins one  ──> TranscriptBatch
 //!          a subagent's meta file: toolUseId, parentAgentId ──> a run start
@@ -78,6 +78,8 @@
 //!
 //! ```text
 //! a line of the copy ────────────────────────────────> Copied
+//! an opening, in a file with a line that may be one ──> NotReached(Unusable)
+//!   (its own id cannot be used, or, in a file with no copy, its isCompactSummary)
 //! an opening, the only one of the file ──────────────> Opening
 //! an opening, one of more ───────────────────────────> OpeningNotUnique
 //! user, isMeta, origin.kind coordinator ─────────────> MainRun(its promptId)
@@ -86,6 +88,7 @@
 //!   (a kind not known, or coordinator or peer on a line that is not a meta user line)
 //! no parent, not a line that marks a compaction ─────> NotReached(NoParent)
 //! a parent not in the file, or one the walk came by ─> NotReached(ParentNotInFile)
+//! a member the walk needs that cannot be used ───────> NotReached(Unusable)
 //! ```
 //!
 //! A compaction is marked by a line of `type` `system` and `subtype`
@@ -99,6 +102,10 @@
 //! neither ────────────────────────────────────────────────> NotReached(Compaction)
 //! a line it names that the walk came by ──────────────────> NotReached(ParentNotInFile)
 //! ```
+//!
+//! When the line that holds the starting `tool_use` has an id of its own that
+//! cannot be used, the copy cannot be told from the run's own lines: no call of the
+//! file is walked from, and each is `NotReached(Unusable)` and counted (ADR-161).
 //!
 //! A meta line of a task notification and one with no origin are passed over.
 //! No instruction is made in the main run's file: its calls are placed by their
@@ -148,38 +155,43 @@
 //!   line only kinds, ids, the name of a tool and the addressee of a message are
 //!   read; of a meta line only the kind and the sender of its origin.
 //! - The records of a batch (run starts, tool uses, instructions) count no line:
-//!   a line that gives one is counted as what it is beside them. A response whose
-//!   walk reaches a member it needs that cannot be read (`isMeta`, `origin`,
-//!   `isCompactSummary`, `parentUuid`, at a compaction
-//!   `compactMetadata.preservedSegment.tailUuid` and, when that leads to no line,
-//!   `logicalParentUuid`, a `promptId` of a coordinator line or an
-//!   `origin.from` of a peer line that is not an id) is unreadable, every line of
-//!   it, as for a `promptId` the chain of ADR-44 reaches that is not valid.
+//!   a line that gives one is counted as what it is beside them.
+//! - A member that serves only to find the prompt a call served, or the
+//!   instruction it answers, costs the call nothing but that when it cannot be
+//!   used (ADR-161): the call is read with its tokens. Such members are `uuid`,
+//!   `parentUuid`, a `promptId` that is not text or not an id, `isMeta`,
+//!   `isCompactSummary`, `origin`, `origin.kind`, the `origin.from` of a peer
+//!   line, and at a compaction `compactMetadata.preservedSegment.tailUuid` and,
+//!   when that leads to no line, `logicalParentUuid`. A walk ends at one and goes
+//!   no further: the chain of ADR-44 then gives no prompt id, and the walk to an
+//!   instruction is `NotReached(Unusable)`. A response line's own `uuid` is not
+//!   needed by its own walk, which goes from its parent. A response for which
+//!   either walk ended so is counted once, as a way that could not be used.
 //! - A `tool_use` block of a tool that ties a subagent whose `id` is not an id
 //!   makes its line unreadable; a meta file whose `toolUseId` is not an id makes
 //!   every line of its record unreadable. A message's `input.to` that is not an
 //!   id costs the addressee alone: the line is read, and the addressee counted
 //!   as a value that could not be used.
 //! - On a line that yields a fact, a value that is there and is not valid is
-//!   never dropped quietly: a member of another JSON type, an id the domain
-//!   refuses, a time that is not a time, a count that is not a whole number of
-//!   zero or more, an attribute member of another type, a prompt id that is not
-//!   valid on the line the chain reaches, make an unreadable input that names
-//!   the member. Absent means only that the member is not there, or that the
-//!   chain of `parentUuid` ends, or loops, before it reaches a prompt id
-//!   (REQ-4). A line without a call key is checked
-//!   for its chain members only, and an error response for its chain members,
-//!   its mark and its counts: it yields no fact, so nothing else of it is read.
+//!   never dropped quietly: of the members a call cannot be counted without, a
+//!   member of another JSON type, an id the domain refuses, a time that is not a
+//!   time, a count that is not a whole number of zero or more, an attribute
+//!   member of another type, make an unreadable input that names the member; a
+//!   member of the way to a prompt is counted as above. Absent means only that
+//!   the member is not there, that the chain of `parentUuid` ends, or loops,
+//!   before it reaches a prompt id, or that the way could not be used (REQ-4). A
+//!   line without a call key and an error response yield no fact: beside what
+//!   every line is read for, only the mark and the counts of an error response
+//!   are checked.
 //! - The chain of lines is never followed through a member of an unexpected
-//!   form. A response line whose `uuid` or `parentUuid` is there and is not text
-//!   (or null, for the parent) is an unreadable input. A line of another kind
-//!   with such a member makes the file's links unreadable: a chain that reaches
-//!   it by its parent, or that ends on a parent the file does not hold in such a
-//!   file, is a refusal, and every line of the response is an unreadable input
-//!   that names the member. "Not reached" is only: the parent is null or not
-//!   there, the parent is in no line of a file whose links can all be read, or
-//!   the chain loops; at a compaction, the lines it names count as the parent
-//!   does. A file in a `subagents` directory named `agent-<x>.jsonl`
+//!   form. A line, of whatever kind, whose `uuid` or `parentUuid` is there and is
+//!   not text (or null, for the parent), or is blank, makes the file's links
+//!   unreadable: a chain
+//!   that reaches it by its parent, or that ends on a parent the file does not
+//!   hold in such a file, cannot be used. "Not reached" is only: the parent is
+//!   null or not there, the parent is in no line of a file whose links can all be
+//!   read, or the chain loops; at a compaction, the lines it names count as the
+//!   parent does. A file in a `subagents` directory named `agent-<x>.jsonl`
 //!   is a subagent's file even when `<x>` is not an id the ledger accepts; no
 //!   line of it can be placed.
 //! - A member that is an object is read from a JSON object only, never by
@@ -203,7 +215,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::shape::{Member, digest_and_size, kept, opens_an_object, unreadable_of};
+use super::shape::{Member, kept, opens_an_object, unreadable_of};
 
 use crate::reader::object::Obj;
 use crate::reader::rfc3339::parse_time;
@@ -212,7 +224,7 @@ use crate::reader::system_files::is_system_file;
 use super::tied::{Tied, tied};
 use crate::reader::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::reader::domain::ids::{
-    AgentId, IdError, MessageId, ModelId, PromptId, RequestId, SessionId, ToolCallId,
+    AgentId, IdError, MessageId, ModelId, PromptId, RequestId, SessionId, ToolCallId, of_a_way,
 };
 use crate::reader::domain::instruction::{Answers, CallInstruction, WalkEnd};
 use crate::reader::domain::measured::{AbsentReason, Measured};
@@ -223,8 +235,8 @@ use crate::reader::domain::tie::{
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
-    AskedToolCall, IgnoredLines, InputDigest, Notice, Place, Skipped, SourceError, ToolCalls,
-    TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
+    AskedToolCall, IgnoredLines, Notice, Place, Skipped, SourceError, ToolCalls, TranscriptBatch,
+    TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
 };
 
 /// The session records below a path, as a source of facts.
@@ -1004,15 +1016,7 @@ fn read_line(line: &[u8], placement: &mut Placement) -> Read {
         Err(reason) => return Read::Refused(reason),
     };
     let kind = match &head.kind {
-        Member::Is(kind) if kind == "assistant" => match (&head.uuid, &head.parent_uuid) {
-            (Member::Wrong, _) => {
-                Kind::Unreadable("`uuid` is not text, and the chain of lines needs it".to_owned())
-            }
-            (_, Member::Wrong) => Kind::Unreadable(
-                "`parentUuid` is neither text nor null, and the chain of lines needs it".to_owned(),
-            ),
-            _ => read_assistant(line, placement),
-        },
+        Member::Is(kind) if kind == "assistant" => read_assistant(line, placement),
         Member::Is(_) => Kind::NoCall,
         Member::Missing | Member::Wrong => {
             Kind::Unreadable("the line has no member `type` that is text".to_owned())
@@ -1021,14 +1025,23 @@ fn read_line(line: &[u8], placement: &mut Placement) -> Read {
     let shape = LineShape::of(&head);
     Read::Line {
         start: Box::new(Start {
-            uuid: head.uuid,
+            uuid: line_id(head.uuid),
             link: Link {
                 prompt: head.prompt_id,
-                parent: head.parent_uuid,
+                parent: line_id(head.parent_uuid),
                 shape,
             },
         }),
         kind,
+    }
+}
+
+/// The id of a line, as the line itself or another one gives it. A blank one
+/// names no line, so it cannot be used, as one that is not text cannot.
+fn line_id(member: Member<String>) -> Member<String> {
+    match member {
+        Member::Is(text) if text.trim().is_empty() => Member::Wrong,
+        other => other,
     }
 }
 
@@ -1380,7 +1393,7 @@ const COMPACT_BOUNDARY: &str = "compact_boundary";
 /// The lines a line that marks a compaction names as the last one before it.
 #[derive(Clone, PartialEq)]
 struct Compaction {
-    /// `Wrong` when it, or an object above it, is not of its type.
+    /// `Wrong` when it is blank, or it or an object above it is not of its type.
     tail: Member<String>,
     logical_parent: Member<String>,
 }
@@ -1403,8 +1416,8 @@ impl Compaction {
             Member::Wrong => Member::Wrong,
         };
         Some(Compaction {
-            tail,
-            logical_parent: head.logical_parent_uuid.clone(),
+            tail: line_id(tail),
+            logical_parent: line_id(head.logical_parent_uuid.clone()),
         })
     }
 }
@@ -1417,8 +1430,8 @@ enum PastCompaction<'a> {
     NotHeld,
     /// It names no line.
     NotNamed,
-    /// A member the walk needs is not of its type: why.
-    Wrong(&'static str),
+    /// A member the walk needs is not of its type, or is blank.
+    Wrong,
 }
 
 /// The line before the compaction, as its line names it (ADR-160): the last one
@@ -1432,18 +1445,14 @@ fn past_compaction<'a>(
         Member::Is(tail) if index.contains_key(tail) => return PastCompaction::To(tail),
         Member::Is(_) => true,
         Member::Missing => false,
-        Member::Wrong => {
-            return PastCompaction::Wrong(
-                "`compactMetadata.preservedSegment.tailUuid`, or an object above it, is not of its type",
-            );
-        }
+        Member::Wrong => return PastCompaction::Wrong,
     };
     match &compaction.logical_parent {
         Member::Is(parent) if index.contains_key(parent) => PastCompaction::To(parent),
         Member::Is(_) => PastCompaction::NotHeld,
         Member::Missing if tail_named => PastCompaction::NotHeld,
         Member::Missing => PastCompaction::NotNamed,
-        Member::Wrong => PastCompaction::Wrong("`logicalParentUuid` is not text"),
+        Member::Wrong => PastCompaction::Wrong,
     }
 }
 
@@ -1507,62 +1516,74 @@ const PEER: &str = "peer";
 struct FileShape {
     copy: HashSet<String>,
     openings: HashSet<String>,
+    /// Whether a line that may be an opening, too, cannot be told to be one or
+    /// not to: then none is chosen (ADR-161).
+    openings_unsure: bool,
 }
 
 impl FileShape {
     /// The sets of the file whose lines are `index`, started by the tool call
-    /// `started_by` names (none: the metadata named none).
-    fn of(index: &HashMap<String, Link>, started_by: Option<&ToolCallId>) -> FileShape {
+    /// `started_by` names (none: the metadata named none). `unplaced` are its
+    /// lines whose own id cannot be used, which no walk comes to. None when one of
+    /// them holds the copy: which lines are copies cannot be told then, and one of
+    /// them would pass for a call of this run.
+    fn of(
+        index: &HashMap<String, Link>,
+        unplaced: &[Link],
+        started_by: Option<&ToolCallId>,
+    ) -> Option<FileShape> {
+        let started_by = started_by.map(ToolCallId::as_str);
+        let names = |ids: &[String]| ids.iter().any(|id| Some(id.as_str()) == started_by);
+        if unplaced.iter().any(|link| names(&link.shape.tool_uses)) {
+            return None;
+        }
         let mut copy: HashSet<String> = HashSet::new();
-        if let Some(started_by) = started_by {
-            let holders = index.iter().filter(|(_, link)| {
-                link.shape
-                    .tool_uses
-                    .iter()
-                    .any(|id| id == started_by.as_str())
-            });
-            for (uuid, link) in holders {
-                // The line of the copied `tool_use`, and every line its parent
-                // links reach.
-                copy.insert(uuid.clone());
-                let mut parent = &link.parent;
-                while let Member::Is(up) = parent {
-                    if !copy.insert(up.clone()) {
-                        break;
-                    }
-                    match index.get(up) {
-                        Some(next) => parent = &next.parent,
-                        None => break,
-                    }
+        for (uuid, link) in index {
+            if !names(&link.shape.tool_uses) {
+                continue;
+            }
+            // The line of the copied `tool_use`, and every line its parent links
+            // reach.
+            copy.insert(uuid.clone());
+            let mut parent = &link.parent;
+            while let Member::Is(up) = parent {
+                if !copy.insert(up.clone()) {
+                    break;
+                }
+                match index.get(up) {
+                    Some(next) => parent = &next.parent,
+                    None => break,
                 }
             }
         }
         let fork = !copy.is_empty();
-        let openings = index
+        let opens = |link: &Link| {
+            link.shape.is_user()
+                && if fork {
+                    // In a file holding the copy, the user line holding the result
+                    // of the starting `tool_use`, whatever else it says.
+                    names(&link.shape.tool_results)
+                } else {
+                    // Else, a user line that is not a compact summary and whose
+                    // parent links pass only attachment lines up to a line with no
+                    // parent (ADR-113).
+                    link.shape.is_compact_summary != Member::Is(true)
+                        && root_through_attachments(link, index)
+                }
+        };
+        let openings: HashMap<&String, &Link> = index
             .iter()
-            .filter(|(uuid, link)| {
-                !copy.contains(*uuid)
-                    && link.shape.is_user()
-                    && if fork {
-                        // In a file holding the copy, the user line holding the
-                        // result of the starting `tool_use`.
-                        started_by.is_some_and(|started_by| {
-                            link.shape
-                                .tool_results
-                                .iter()
-                                .any(|id| id == started_by.as_str())
-                        })
-                    } else {
-                        // Else, a user line that is not a compact summary and
-                        // whose parent links pass only attachment lines up to a
-                        // line with no parent (ADR-113).
-                        link.shape.is_compact_summary != Member::Is(true)
-                            && root_through_attachments(link, index)
-                    }
-            })
-            .map(|(uuid, _)| uuid.clone())
+            .filter(|(uuid, link)| !copy.contains(*uuid) && opens(link))
             .collect();
-        FileShape { copy, openings }
+        let may_be_summary = |link: &&Link| link.shape.is_compact_summary == Member::Wrong;
+        let openings_unsure =
+            unplaced.iter().any(opens) || (!fork && openings.values().any(may_be_summary));
+        let openings = openings.into_keys().cloned().collect();
+        Some(FileShape {
+            copy,
+            openings,
+            openings_unsure,
+        })
     }
 }
 
@@ -1627,28 +1648,23 @@ impl<T: Clone> Walks<T> {
     }
 }
 
-/// What the walk from a response found.
-#[derive(Clone)]
-enum Walked {
-    /// The instruction the call answers.
-    Answers(Answers),
-    /// A line the walk reached has a member it needs that cannot be read.
-    Refused(String),
-}
+/// Where a walk to an instruction ends at a member it needs and cannot use.
+const UNUSABLE: Answers = Answers::NotReached(WalkEnd::Unusable);
 
 /// The instruction the response that starts at `start` answers: the first line,
 /// following `parentUuid` through the lines of the file from the response's
 /// own, and past a compaction by the line it names, that is a line of the copy,
 /// an opening instruction, a later instruction of the main run, a message from
-/// another run, or where the links end. Ids and shapes only: no time and no order of lines is read.
+/// another run, or where the links end, or where a member it needs cannot be
+/// used. Ids and shapes only: no time and no order of lines is read.
 fn instruction_of(
     start: &Start,
     index: &HashMap<String, Link>,
     shape: &FileShape,
     links_unreadable: bool,
-    walks: &mut Walks<Walked>,
-) -> Walked {
-    let memo = Walks::<Walked>::holds_for(start, index);
+    walks: &mut Walks<Answers>,
+) -> Answers {
+    let memo = Walks::<Answers>::holds_for(start, index);
     let mut passed: Vec<String> = Vec::new();
     if let Member::Is(uuid) = &start.uuid {
         passed.push(uuid.clone());
@@ -1673,14 +1689,9 @@ fn walk_to_instruction(
     index: &HashMap<String, Link>,
     shape: &FileShape,
     links_unreadable: bool,
-    known: Option<&HashMap<String, Walked>>,
+    known: Option<&HashMap<String, Answers>>,
     passed: &mut Vec<String>,
-) -> Walked {
-    let refused = |why: &str| {
-        Walked::Refused(format!(
-            "{why}, so the instruction the call answers cannot be told"
-        ))
-    };
+) -> Answers {
     let mut visited: HashSet<&str> = HashSet::new();
     let mut uuid: Option<&str> = match &start.uuid {
         Member::Is(uuid) => Some(uuid.as_str()),
@@ -1691,47 +1702,48 @@ fn walk_to_instruction(
         if let Some(uuid) = uuid {
             visited.insert(uuid);
             if shape.copy.contains(uuid) {
-                return Walked::Answers(Answers::Copied);
+                return Answers::Copied;
             }
             if shape.openings.contains(uuid) {
-                return Walked::Answers(if shape.openings.len() == 1 {
+                return if shape.openings_unsure {
+                    UNUSABLE
+                } else if shape.openings.len() == 1 {
                     Answers::Opening
                 } else {
                     Answers::OpeningNotUnique
-                });
+                };
             }
         }
         let line = &link.shape;
         let is_meta = match line.is_meta {
             Member::Is(is_meta) => is_meta,
             Member::Missing => false,
-            Member::Wrong => return refused("`isMeta` is not true or false"),
+            Member::Wrong => return UNUSABLE,
         };
         let origin = match &line.origin_kind {
             Member::Is(kind) => Some(kind.as_str()),
             Member::Missing => None,
-            Member::Wrong => return refused("`origin` or `origin.kind` is not of its type"),
+            Member::Wrong => return UNUSABLE,
         };
         if line.is_user() && is_meta && origin == Some(COORDINATOR) {
             return match &link.prompt {
-                Member::Missing => Walked::Answers(Answers::MainRun(None)),
-                Member::Is(text) => match PromptId::try_from(text.as_str()) {
-                    Ok(prompt) => Walked::Answers(Answers::MainRun(Some(prompt))),
-                    Err(error) => refused(&format!(
-                        "`promptId` is not an id the ledger accepts: {error}"
-                    )),
-                },
-                Member::Wrong => refused("`promptId` is not text"),
+                Member::Missing => Answers::MainRun(None),
+                Member::Is(text) => {
+                    of_a_way(text).map_or(UNUSABLE, |id| Answers::MainRun(Some(id)))
+                }
+                Member::Wrong => UNUSABLE,
             };
         }
         if line.is_user() && is_meta && origin == Some(PEER) {
-            return match id_of::<AgentId>(&line.origin_from, "origin.from") {
-                Ok(sender) => Walked::Answers(Answers::OtherRun(sender)),
-                Err(reason) => refused(&reason),
+            return match &line.origin_from {
+                Member::Is(sender) => of_a_way(sender).map_or(UNUSABLE, Answers::OtherRun),
+                Member::Wrong => UNUSABLE,
+                // One that is not there is not one that cannot be used.
+                Member::Missing => Answers::NotReached(WalkEnd::UnknownOrigin),
             };
         }
         if line.is_compact_summary == Member::Wrong {
-            return refused("`isCompactSummary` is not true or false");
+            return UNUSABLE;
         }
         // An origin the walk does not know as an instruction stops it: one of a
         // kind not known, and one of the kind of an instruction on a line that
@@ -1740,34 +1752,31 @@ fn walk_to_instruction(
         if let Some(kind) = origin
             && !PASSED_ORIGINS.contains(&kind)
         {
-            return Walked::Answers(Answers::NotReached(WalkEnd::UnknownOrigin));
+            return Answers::NotReached(WalkEnd::UnknownOrigin);
         }
-        let unreadable_links = "a line of the file has a `uuid` or `parentUuid` that is not text";
         let parent = match (&link.parent, &line.compaction) {
             (Member::Is(parent), _) => parent.as_str(),
             (Member::Missing, Some(compaction)) => match past_compaction(compaction, index) {
                 PastCompaction::To(before) => before,
-                PastCompaction::NotHeld if links_unreadable => return refused(unreadable_links),
+                PastCompaction::NotHeld if links_unreadable => return UNUSABLE,
                 PastCompaction::NotHeld | PastCompaction::NotNamed => {
-                    return Walked::Answers(Answers::NotReached(WalkEnd::Compaction));
+                    return Answers::NotReached(WalkEnd::Compaction);
                 }
-                PastCompaction::Wrong(why) => return refused(why),
+                PastCompaction::Wrong => return UNUSABLE,
             },
-            (Member::Missing, None) => {
-                return Walked::Answers(Answers::NotReached(WalkEnd::NoParent));
-            }
-            (Member::Wrong, _) => return refused("`parentUuid` is neither text nor null"),
+            (Member::Missing, None) => return Answers::NotReached(WalkEnd::NoParent),
+            (Member::Wrong, _) => return UNUSABLE,
         };
         // A loop names no line outside it to go on to: the links end there as
         // they end on a parent the file does not hold.
         if visited.contains(parent) {
-            return Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile));
+            return Answers::NotReached(WalkEnd::ParentNotInFile);
         }
         let Some(next) = index.get(parent) else {
             return if links_unreadable {
-                refused(unreadable_links)
+                UNUSABLE
             } else {
-                Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile))
+                Answers::NotReached(WalkEnd::ParentNotInFile)
             };
         };
         if let Some(walked) = known.and_then(|known| known.get(parent)) {
@@ -1797,30 +1806,12 @@ struct Start {
     link: Link,
 }
 
-/// Which input a line was: the digest of its bytes and their number.
-struct LineId {
-    digest: InputDigest,
-    size: u64,
-}
-
-struct CallLine {
-    id: LineId,
-    /// The number of the line in its file.
-    number: u64,
-    call: Call,
-}
-
 /// The lines of a response with one key.
 struct Group {
     /// How many response lines of the file came before its first.
     first_seen: usize,
     start: Start,
-    lines: Vec<CallLine>,
-}
-
-fn line_id(line: &[u8]) -> LineId {
-    let (digest, size) = digest_and_size(line);
-    LineId { digest, size }
+    lines: Vec<Call>,
 }
 
 /// The line without its line break: `\n`, and the `\r` before it if any.
@@ -1866,6 +1857,8 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
     let mut groups: HashMap<ObservationKey, Group> = HashMap::new();
     let mut responses: usize = 0;
     let mut links_unreadable = false;
+    // The lines whose own id cannot be used.
+    let mut unplaced: Vec<Link> = Vec::new();
     // The one place a line is given its number.
     for (number, segment) in (1u64..).zip(segments) {
         let line = without_break(segment);
@@ -1887,13 +1880,14 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
                         .entry(uuid.clone())
                         .or_insert_with(|| start.link.clone());
                 }
-                // A line that is not a response and whose own id or parent is not
-                // text may be a link a chain needs; a chain that ends on a parent
-                // the file does not hold cannot then be said not to reach one.
-                if !matches!(kind, Kind::Call(_))
-                    && (start.uuid == Member::Wrong || start.link.parent == Member::Wrong)
-                {
+                // A line whose own id or parent cannot be used may be a link a chain
+                // needs; a chain that ends on a parent the file does not hold cannot
+                // then be said not to reach one.
+                if start.uuid == Member::Wrong || start.link.parent == Member::Wrong {
                     links_unreadable = true;
+                }
+                if start.uuid == Member::Wrong {
+                    unplaced.push(start.link.clone());
                 }
                 match kind {
                     Kind::NoCall => {
@@ -1911,24 +1905,17 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
                             .unreadable
                             .push(unreadable_of(line, reason).at(place()));
                     }
-                    Kind::Call(call) => {
-                        let call_line = CallLine {
-                            id: line_id(line),
-                            number,
-                            call: *call,
-                        };
-                        match groups.entry(call_line.call.key.clone()) {
-                            Entry::Occupied(mut group) => group.get_mut().lines.push(call_line),
-                            Entry::Vacant(slot) => {
-                                slot.insert(Group {
-                                    first_seen: responses,
-                                    start: *start,
-                                    lines: vec![call_line],
-                                });
-                                responses = responses.saturating_add(1);
-                            }
+                    Kind::Call(call) => match groups.entry(call.key.clone()) {
+                        Entry::Occupied(mut group) => group.get_mut().lines.push(*call),
+                        Entry::Vacant(slot) => {
+                            slot.insert(Group {
+                                first_seen: responses,
+                                start: *start,
+                                lines: vec![*call],
+                            });
+                            responses = responses.saturating_add(1);
                         }
-                    }
+                    },
                 }
             }
         }
@@ -1954,7 +1941,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
             StartedBy::ToolCall { tool_call, .. } => Some(tool_call),
             StartedBy::NotCarried => None,
         };
-        let shape = FileShape::of(&index, tool_call);
+        let shape = FileShape::of(&index, &unplaced, tool_call);
         (agent, shape)
     });
 
@@ -1963,13 +1950,11 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
     let mut prompts = Walks::new();
     let mut instructions = Walks::new();
     for group in groups {
-        let prompt = match prompt_of(&group.start, &index, links_unreadable, &mut prompts) {
+        let reached = prompt_of(&group.start, &index, links_unreadable, &mut prompts);
+        let prompt_unusable = matches!(reached, Prompt::Unusable);
+        let prompt = match reached {
             Prompt::Found(id) => Measured::Present(id),
-            Prompt::NotReached => Measured::Absent(AbsentReason::NotCarried),
-            Prompt::Refused(reason) => {
-                refuse(group.lines, &reason, file, found);
-                continue;
-            }
+            Prompt::NotReached | Prompt::Unusable => Measured::Absent(AbsentReason::NotCarried),
         };
         // The run of the file's lines: the instruction a call of a subagent's
         // run answers, or the prompt of a call of the main run, by the rule that
@@ -1978,33 +1963,39 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
             None => ToolUseRun::Main {
                 prompt: match &prompt {
                     Measured::Present(id) => CarriedPrompt::Carried(id.clone()),
+                    Measured::Absent(_) if prompt_unusable => CarriedPrompt::Unusable,
                     Measured::Absent(_) => CarriedPrompt::NotCarried,
                 },
             },
-            Some((agent, shape)) => {
-                match instruction_of(
-                    &group.start,
-                    &index,
-                    shape,
-                    links_unreadable,
-                    &mut instructions,
-                ) {
-                    Walked::Answers(answers) => ToolUseRun::Agent {
-                        agent: agent.clone(),
-                        answers,
-                    },
-                    Walked::Refused(reason) => {
-                        refuse(group.lines, &reason, file, found);
-                        continue;
-                    }
-                }
-            }
+            Some((agent, shape)) => ToolUseRun::Agent {
+                agent: agent.clone(),
+                answers: shape.as_ref().map_or(UNUSABLE, |shape| {
+                    instruction_of(
+                        &group.start,
+                        &index,
+                        shape,
+                        links_unreadable,
+                        &mut instructions,
+                    )
+                }),
+            },
         };
+        let answer_unusable = matches!(
+            &run,
+            ToolUseRun::Agent {
+                answers: UNUSABLE,
+                ..
+            }
+        );
+        // Once for the response, whichever of its ways it was, or both.
+        if prompt_unusable || answer_unusable {
+            found.unused.ways = found.unused.ways.saturating_add(1);
+        }
         if let (ToolUseRun::Agent { agent, answers }, Some(first)) = (&run, group.lines.first()) {
             found.instructions.push(CallInstruction::new(
-                first.call.session.clone(),
+                first.session.clone(),
                 agent.clone(),
-                first.call.request.clone(),
+                first.request.clone(),
                 answers.clone(),
             ));
         }
@@ -2015,18 +2006,18 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
             found.unused.addressees = found
                 .unused
                 .addressees
-                .saturating_add(line.call.unused_addressees);
-            for (id, tool) in std::mem::take(&mut line.call.tool_uses) {
+                .saturating_add(line.unused_addressees);
+            for (id, tool) in std::mem::take(&mut line.tool_uses) {
                 found.tool_uses.push(TranscriptToolUse::new(
-                    CallKey::new(line.call.session.clone(), id),
+                    CallKey::new(line.session.clone(), id),
                     tool,
                     run.clone(),
                 ));
             }
-            if firsts.iter().any(|first| first.same_but_time(&line.call)) {
+            if firsts.iter().any(|first| first.same_but_time(&line)) {
                 found.repeated = found.repeated.saturating_add(1);
             } else {
-                firsts.push(line.call);
+                firsts.push(line);
             }
         }
         for call in firsts {
@@ -2039,19 +2030,6 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes every line of a response an unreadable input for `reason`.
-fn refuse(lines: Vec<CallLine>, reason: &str, file: &Path, found: &mut Found) {
-    for line in lines {
-        let place = Place {
-            path: file.to_path_buf(),
-            line: line.number,
-        };
-        found
-            .unreadable
-            .push(UnreadableInput::new(line.id.digest, line.id.size, reason.to_owned()).at(place));
-    }
-}
-
 /// What the chain from a response reached.
 #[derive(Clone)]
 enum Prompt {
@@ -2059,8 +2037,8 @@ enum Prompt {
     Found(PromptId),
     /// The chain ended, or came back to a line it had seen, before one.
     NotReached,
-    /// The line the chain reached has a `promptId` that is not valid.
-    Refused(String),
+    /// The chain needs a member that cannot be used: it ends there.
+    Unusable,
 }
 
 /// The prompt id of the response that starts at `start`: the first `promptId`
@@ -2105,36 +2083,22 @@ fn walk_to_prompt(
     loop {
         match &link.prompt {
             Member::Is(text) => {
-                return match PromptId::try_from(text.as_str()) {
-                    Ok(id) => Prompt::Found(id),
-                    Err(error) => Prompt::Refused(format!(
-                        "`promptId` is not an id the ledger accepts: {error}"
-                    )),
-                };
+                return of_a_way(text).map_or(Prompt::Unusable, Prompt::Found);
             }
-            Member::Wrong => return Prompt::Refused("`promptId` is not text".to_owned()),
+            Member::Wrong => return Prompt::Unusable,
             Member::Missing => {}
         }
         let parent = match &link.parent {
             Member::Is(parent) => parent,
             Member::Missing => return Prompt::NotReached,
-            Member::Wrong => {
-                return Prompt::Refused(
-                    "`parentUuid` is neither text nor null, so the chain of lines cannot be followed"
-                        .to_owned(),
-                );
-            }
+            Member::Wrong => return Prompt::Unusable,
         };
         if !visited.insert(parent.as_str()) {
             return Prompt::NotReached;
         }
         let Some(next) = index.get(parent.as_str()) else {
             return if links_unreadable {
-                Prompt::Refused(
-                    "a line of the file has a `uuid` or `parentUuid` that is not text, so the \
-                     chain of lines cannot be followed"
-                        .to_owned(),
-                )
+                Prompt::Unusable
             } else {
                 Prompt::NotReached
             };
@@ -2860,38 +2824,37 @@ mod tests {
         assert_eq!(after_compaction("compaction-names-not-held", names), ends);
     }
 
-    /// That `r2` of `lines` alone is unreadable, for a reason that names `member`.
-    fn only_the_later_call_is_unreadable(name: &str, lines: &[String], member: &str) {
+    /// That both calls of `lines` are read, and only the way of `r2` cannot be used.
+    fn only_the_way_of_the_later_call_is_untold(name: &str, lines: &[String]) {
         let found = read_lines(name, Some("{}"), lines);
-        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
-        assert_eq!(found.unreadable.len(), 1, "{:?}", found.unreadable);
-        let said = format!("{:?}", found.unreadable);
-        assert!(said.contains(member), "{said}");
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), Answers::Opening), (request("r2"), UNUSABLE)],
+            "{name}"
+        );
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!((found.facts.len(), found.unused.ways), (2, 1), "{name}");
     }
 
     #[test]
-    fn a_name_that_is_not_of_its_type_makes_the_call_after_the_compaction_unreadable() {
-        for (name, names, member) in [
+    fn a_name_that_is_not_of_its_type_leaves_the_call_after_the_compaction_untold() {
+        for (name, names) in [
             (
                 "tail",
                 json!({ "logicalParentUuid": "a1",
                     "compactMetadata": { "preservedSegment": { "tailUuid": 7 } } }),
-                "tailUuid",
             ),
             (
                 "segment",
                 json!({ "compactMetadata": { "preservedSegment": "a1" } }),
-                "tailUuid",
             ),
-            ("metadata", json!({ "compactMetadata": ["a1"] }), "tailUuid"),
-            (
-                "logical-parent",
-                json!({ "logicalParentUuid": 7 }),
-                "logicalParentUuid",
-            ),
+            ("metadata", json!({ "compactMetadata": ["a1"] })),
+            ("logical-parent", json!({ "logicalParentUuid": 7 })),
+            ("blank-tail", tail(" ")),
+            ("blank-parent", json!({ "logicalParentUuid": "" })),
         ] {
             let lines = compacted_once(names);
-            only_the_later_call_is_unreadable(&format!("compaction-wrong-{name}"), &lines, member);
+            only_the_way_of_the_later_call_is_untold(&format!("compaction-wrong-{name}"), &lines);
         }
     }
 
@@ -2899,7 +2862,7 @@ mod tests {
     fn a_line_named_and_not_held_may_be_one_whose_id_cannot_be_read() {
         let mut lines = compacted_once(tail("not-in-the-file"));
         lines.push(json!({ "type": "system", "uuid": 7, "sessionId": "s" }).to_string());
-        only_the_later_call_is_unreadable("compaction-unreadable-link", &lines, "`uuid`");
+        only_the_way_of_the_later_call_is_untold("compaction-unreadable-link", &lines);
     }
 
     #[test]
@@ -3203,19 +3166,27 @@ mod tests {
     }
 
     #[test]
-    fn an_instruction_line_whose_ids_cannot_be_read_makes_the_response_unreadable() {
-        for (name, origin, prompt, member) in [
+    fn an_instruction_line_whose_ids_cannot_be_used_leaves_the_response_untold() {
+        for (name, origin, prompt) in [
             (
                 "coordinator-prompt",
                 json!({ "kind": "coordinator" }),
                 json!(7),
-                "`promptId`",
             ),
             (
                 "peer-sender",
                 json!({ "kind": "peer", "from": "" }),
                 json!("p1"),
-                "`origin.from`",
+            ),
+            (
+                "coordinator-blank",
+                json!({ "kind": "coordinator" }),
+                json!(" "),
+            ),
+            (
+                "peer-blank",
+                json!({ "kind": "peer", "from": " " }),
+                json!("p1"),
             ),
         ] {
             let lines = vec![
@@ -3227,21 +3198,118 @@ mod tests {
             let found = read_lines(name, Some(r#"{"toolUseId":"t0"}"#), &lines);
             assert_eq!(
                 answers(&found),
-                vec![(request("r0"), Answers::Opening)],
+                vec![(request("r0"), Answers::Opening), (request("r1"), UNUSABLE)],
                 "{name}"
             );
-            let reasons: Vec<&str> = found
-                .unreadable
-                .iter()
-                .map(UnreadableInput::reason)
-                .collect();
-            assert_eq!(reasons.len(), 1, "{name}: {reasons:?}");
-            assert!(reasons[0].contains(member), "{name}: {reasons:?}");
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!((found.facts.len(), found.unused.ways), (2, 1), "{name}");
         }
     }
 
     #[test]
-    fn each_line_of_a_response_that_is_refused_has_its_own_number() {
+    fn a_message_that_names_no_sender_is_no_instruction_and_is_not_counted() {
+        let lines = vec![
+            line("user", "l1", None, json!({})),
+            said("a0", Some("l1"), "r0"),
+            meta_line("e1", "a0", json!({ "kind": "peer" }), json!("p1")),
+            said("a1", Some("e1"), "r1"),
+        ];
+        let found = read_lines("peer-of-none", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        let unknown = Answers::NotReached(WalkEnd::UnknownOrigin);
+        assert_eq!(answers(&found)[1], (request("r1"), unknown));
+        assert_eq!((found.unreadable.len(), found.unused.ways), (0, 0));
+    }
+
+    #[test]
+    fn a_copy_on_a_line_whose_id_cannot_be_used_leaves_every_call_of_the_file_untold() {
+        let holder = response(
+            "k1",
+            Some("k0"),
+            "r0",
+            Some("a1"),
+            json!([{ "type": "tool_use", "id": "t0", "name": "Agent", "input": {} }]),
+        );
+        let mut holder: Value = serde_json::from_str(&holder).expect("a line");
+        holder["uuid"] = json!(7);
+        // Without the copy, `k0` has the shape of the run's own opening.
+        let lines = vec![
+            line("user", "k0", None, json!({ "promptId": "p0" })),
+            holder.to_string(),
+            said("b1", Some("k0"), "r1"),
+        ];
+        let found = read_lines("unplaced-copy", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r0"), UNUSABLE), (request("r1"), UNUSABLE)]
+        );
+        assert_eq!((found.facts.len(), found.unused.ways), (2, 2));
+    }
+
+    #[test]
+    fn a_line_that_may_be_a_summary_is_not_taken_for_the_opening() {
+        let lines = vec![
+            line(
+                "user",
+                "l1",
+                None,
+                json!({ "promptId": "p1", "isCompactSummary": "yes" }),
+            ),
+            said("a1", Some("l1"), "r1"),
+        ];
+        let found = read_lines("opening-or-summary", Some("{}"), &lines);
+        assert_eq!(answers(&found), vec![(request("r1"), UNUSABLE)]);
+        assert_eq!((found.facts.len(), found.unused.ways), (1, 1));
+    }
+
+    #[test]
+    fn no_opening_is_chosen_beside_a_line_that_may_be_one() {
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            said("a1", Some("l1"), "r1"),
+            line("user", "l2", None, json!({ "isCompactSummary": "yes" })),
+            said("a2", Some("l2"), "r2"),
+        ];
+        let found = read_lines("opening-beside-one", Some("{}"), &lines);
+        assert_eq!(
+            answers(&found),
+            vec![(request("r1"), UNUSABLE), (request("r2"), UNUSABLE)]
+        );
+        assert_eq!((found.facts.len(), found.unused.ways), (2, 2));
+    }
+
+    #[test]
+    fn no_opening_is_chosen_beside_a_root_whose_id_cannot_be_used() {
+        let mut other: Value =
+            serde_json::from_str(&line("user", "l2", None, json!({}))).expect("a line");
+        other["uuid"] = json!(7);
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            said("a1", Some("l1"), "r1"),
+            other.to_string(),
+        ];
+        let found = read_lines("opening-beside-unplaced", Some("{}"), &lines);
+        assert_eq!(answers(&found), vec![(request("r1"), UNUSABLE)]);
+        assert_eq!((found.facts.len(), found.unused.ways), (1, 1));
+    }
+
+    #[test]
+    fn the_opening_of_a_fork_is_told_by_its_result_alone() {
+        let holder = json!([{ "type": "tool_use", "id": "t0", "name": "Agent", "input": {} }]);
+        let result = json!({ "isCompactSummary": "yes",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t0" }] } });
+        let lines = vec![
+            line("user", "k0", None, json!({ "promptId": "p0" })),
+            response("k1", Some("k0"), "r0", Some("a1"), holder),
+            line("user", "o1", Some("k1"), result),
+            said("b1", Some("o1"), "r1"),
+        ];
+        let found = read_lines("fork-summary", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        assert_eq!(answers(&found)[1], (request("r1"), Answers::Opening));
+        assert_eq!(found.unused.ways, 0);
+    }
+
+    #[test]
+    fn a_response_of_several_lines_whose_way_cannot_be_used_is_counted_once() {
         let lines = vec![
             line("user", "l1", None, json!({})),
             said("a0", Some("l1"), "r0"),
@@ -3250,12 +3318,156 @@ mod tests {
             said("a2", Some("a0"), "r2"),
             said("a3", Some("a1"), "r1"),
         ];
-        let found = read_lines("refused-lines", Some(r#"{"toolUseId":"t0"}"#), &lines);
-        let numbers: Vec<Option<u64>> = found
-            .unreadable
+        let found = read_lines("untold-lines", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        // Both walks of `r1` end at the line that cannot be used.
+        assert_eq!(
+            (found.facts.len(), found.repeated, found.unused.ways),
+            (3, 1, 1)
+        );
+    }
+
+    /// The prompt of each fact, by request id.
+    fn prompts(found: &Found) -> Vec<(&str, Option<&str>)> {
+        found
+            .facts
             .iter()
-            .map(|input| input.place().map(|place| place.line))
-            .collect();
-        assert_eq!(numbers, [Some(4), Some(6)]);
+            .map(|fact| {
+                let prompt = match fact.prompt() {
+                    Measured::Present(id) => Some(id.as_str()),
+                    Measured::Absent(_) => None,
+                };
+                (fact.key().request_id().as_str(), prompt)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_member_of_the_way_to_a_prompt_that_cannot_be_used_keeps_the_call_with_none() {
+        let under = |uuid: &str, more: Value| line("system", uuid, Some("a0"), more);
+        for (name, between, parent, own, prompt, ways) in [
+            (
+                "prompt-type",
+                Some(under("x", json!({ "promptId": 7 }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            (
+                "prompt-id",
+                Some(under("x", json!({ "promptId": "" }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            (
+                "parent",
+                Some(under("x", json!({ "parentUuid": 7 }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            (
+                "uuid",
+                Some(under("x", json!({ "uuid": 7 }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            (
+                "own-parent",
+                None,
+                "a0",
+                Some(("parentUuid", json!(7))),
+                None,
+                1,
+            ),
+            (
+                "blank-parent",
+                Some(under("x", json!({ "parentUuid": " " }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            (
+                "blank-uuid",
+                Some(under("x", json!({ "uuid": " " }))),
+                "x",
+                None,
+                None,
+                1,
+            ),
+            // Its own id is not needed by the way from it.
+            (
+                "own-uuid",
+                None,
+                "a0",
+                Some(("uuid", json!(7))),
+                Some("p1"),
+                0,
+            ),
+        ] {
+            let mut later = response("a1", Some(parent), "r1", None, json!([]));
+            if let Some((member, value)) = own {
+                let mut changed: Value = serde_json::from_str(&later).expect("a line");
+                changed[member] = value;
+                later = changed.to_string();
+            }
+            let mut lines = vec![
+                line("user", "l1", None, json!({ "promptId": "p1" })),
+                response("a0", Some("l1"), "r0", None, json!([])),
+            ];
+            lines.extend(between);
+            lines.push(later);
+            let found = read_lines(&format!("prompt-way-{name}"), None, &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!(
+                prompts(&found),
+                vec![("r0", Some("p1")), ("r1", prompt)],
+                "{name}"
+            );
+            assert_eq!(found.unused.ways, ways, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_member_of_the_way_to_an_instruction_that_cannot_be_used_keeps_the_call_untold() {
+        let under = |kind: &str, more: Value| line(kind, "x", Some("a0"), more);
+        for (name, between) in [
+            ("uuid", under("system", json!({ "uuid": 7 }))),
+            ("parent", under("system", json!({ "parentUuid": 7 }))),
+            ("blank-uuid", under("system", json!({ "uuid": " " }))),
+            ("blank-parent", under("system", json!({ "parentUuid": "" }))),
+            ("meta", under("user", json!({ "isMeta": "yes" }))),
+            (
+                "summary",
+                under("user", json!({ "isCompactSummary": "yes" })),
+            ),
+            ("origin", under("user", json!({ "origin": "coordinator" }))),
+            (
+                "origin-kind",
+                under("user", json!({ "origin": { "kind": 7 } })),
+            ),
+        ] {
+            let lines = vec![
+                instruction("l1", None),
+                said("a0", Some("l1"), "r0"),
+                between,
+                said("a1", Some("x"), "r1"),
+            ];
+            let found = read_lines(&format!("answer-way-{name}"), Some("{}"), &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!(
+                answers(&found),
+                vec![(request("r0"), Answers::Opening), (request("r1"), UNUSABLE)],
+                "{name}"
+            );
+            assert_eq!((found.facts.len(), found.unused.ways), (2, 1), "{name}");
+        }
     }
 }

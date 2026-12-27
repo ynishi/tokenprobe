@@ -517,6 +517,71 @@ fn a_name_or_an_addressee_that_cannot_be_used_keeps_the_call() {
     assert_eq!(output_of(&shelf.rows()), 6);
 }
 
+#[test]
+fn a_call_whose_way_to_a_prompt_cannot_be_used_keeps_its_tokens() {
+    let line = |request: &str, agent: Option<&str>| {
+        response(request, agent, "").replace(r#""parentUuid":null"#, r#""parentUuid":7"#)
+    };
+    let (main, main_records) = records_of("way_of_the_session");
+    std::fs::write(main_records.join("s1.jsonl"), line("r1", None) + "\n").unwrap();
+    let (sub, sub_records) = records_of("way_of_a_subagent");
+    let subagents = sub_records.join("s1").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(subagents.join("agent-a1.meta.json"), "{}").unwrap();
+    std::fs::write(
+        subagents.join("agent-a1.jsonl"),
+        line("r2", Some("a1")) + "\n",
+    )
+    .unwrap();
+    // An id that is only space.
+    let (blank, blank_records) = records_of("way_to_a_blank");
+    let line = response("r3", None, "").replace(r#""type":"#, r#""promptId":" ","type":"#);
+    std::fs::write(blank_records.join("s1.jsonl"), line + "\n").unwrap();
+    for (shelf, records) in [
+        (main, main_records),
+        (sub, sub_records),
+        (blank, blank_records),
+    ] {
+        let said = import(&shelf, &records);
+        assert!(
+            said.contains("calls whose way to a prompt could not be used: 1\n"),
+            "{said}"
+        );
+        let report = shelf.ok(&["report"]);
+        assert!(
+            report.contains("inputs that could not be read: 0\n"),
+            "{report}"
+        );
+        assert_eq!(output_of(&shelf.rows()), 2);
+    }
+}
+
+/// ADR-161: only the ids a way goes by are refused when they are blank. The others cost no call.
+#[test]
+fn a_blank_id_beside_the_way_costs_no_call() {
+    let (shelf, records) = records_of("blank_beside");
+    let block = r#"{"type":"tool_use","id":" ","name":"Agent","input":{}}"#;
+    std::fs::write(records.join("s1.jsonl"), response("r1", None, block) + "\n").unwrap();
+    let subagents = records.join("s1").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(
+        subagents.join("agent-a1.meta.json"),
+        r#"{"toolUseId":" ","parentAgentId":" "}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        subagents.join("agent-a1.jsonl"),
+        response("r2", Some("a1"), "") + "\n",
+    )
+    .unwrap();
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 2 new"), "{said}");
+    assert!(
+        said.contains("records that could not be read: 0\n"),
+        "{said}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_read_is_named_and_the_rest_is_imported() {

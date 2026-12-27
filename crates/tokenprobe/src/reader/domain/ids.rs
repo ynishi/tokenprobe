@@ -53,6 +53,13 @@ pub(crate) fn validate(text: &str) -> Result<(), IdError> {
     Ok(())
 }
 
+/// The id a way to a prompt goes by, none when it cannot be used (ADR-161): the
+/// ledger refuses one that is only space, too.
+pub(crate) fn of_a_way<'a, T: TryFrom<&'a str>>(text: &'a str) -> Option<T> {
+    let blank = text.trim().is_empty();
+    (!blank).then(|| T::try_from(text).ok()).flatten()
+}
+
 /// Defines a text id: a newtype whose only way in is a checked `TryFrom<&str>`.
 macro_rules! id_newtype {
     ($(#[$meta:meta])* $name:ident) => {

@@ -361,6 +361,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
             "message addressees that could not be used",
             unused.addressees,
         ),
+        ("calls whose way to a prompt could not be used", unused.ways),
     ] {
         writeln!(out, "{what}: {count}")?;
     }
