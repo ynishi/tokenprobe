@@ -304,6 +304,30 @@ fn a_call_the_ledger_held_as_untold_is_placed_by_another_import() {
     assert!(shelf.tagged("#first").contains(&"req_compacted".to_owned()));
 }
 
+/// ADR-161: a way that could not be used says nothing a later record would dispute.
+#[test]
+fn a_prompt_that_could_not_be_used_is_told_by_another_import() {
+    let whole = records(AGENT);
+    let first = format!(r#""promptId":"{FIRST}""#);
+    for (name, unusable) in [
+        ("number", r#""promptId":7"#),
+        ("blank", r#""promptId":" ""#),
+    ] {
+        let mut broken = whole.clone();
+        assert!(broken[0].1.contains(&first));
+        broken[0].1 = broken[0].1.replace(&first, unusable);
+        let shelf = Shelf::of(&format!("told_again_{name}"), &broken);
+        assert_eq!(shelf.row("req_main_first")["prompt"], Value::Null);
+        let opening = shelf.row("req_opening");
+        assert!(opening["serves"]["stopped"].is_string(), "{opening}");
+        assert!(opening["tokens"]["input"].is_u64(), "{opening}");
+        shelf.import(&whole);
+        for call in ["req_main_first", "req_opening", "req_nested"] {
+            assert_eq!(shelf.row(call)["serves"]["prompt"], FIRST, "{name}: {call}");
+        }
+    }
+}
+
 #[test]
 fn a_call_whose_prompt_cannot_be_told_says_why_and_takes_no_label_of_a_prompt() {
     let shelf = Shelf::of("stops", &records(NESTED));

@@ -87,9 +87,12 @@
 //! An attribute whose member is not there is not kept; a member that is there
 //! with a value of another JSON type is not left out silently: the line is an
 //! unreadable input that names the member. A meta file whose `agentType` is not
-//! text is the exception: its calls are read with no name, and counted as values
-//! that could not be used. A record carries no cost per call, so the fact's
-//! reported cost is absent (REQ-4).
+//! text is one exception: its calls are read with no name, and counted as values
+//! that could not be used. The members that only lead to the prompt a call served
+//! are the other: one that cannot be used leaves the call with no prompt, or
+//! with no instruction told, and the call is counted (ADR-161, see
+//! `transcript`). A record carries no cost per call, so the fact's reported cost
+//! is absent (REQ-4).
 //!
 //! # What an event reads and keeps
 //!

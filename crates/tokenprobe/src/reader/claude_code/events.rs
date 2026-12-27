@@ -24,6 +24,8 @@
 //!                           an attribute that cannot be scanned, a key twice,
 //!                           a value missing, of another encoding,
 //!                           or refused by the domain ──────────────> unreadable input
+//!                             but for `prompt.id` alone: the call is read
+//!                             without it, and counted
 //!                           no `request_id` ───────────────────────> without call key
 //!                           else ──────────────────────────────────> one Fact
 //! ```
@@ -53,7 +55,10 @@
 //!   main run, a parent with no agent is unreadable.
 //! - The time is the record's `timeUnixNano`, to the nanosecond. A time of 0 means
 //!   the provider did not know it, so the time is absent and not the epoch.
-//! - The prompt is `prompt.id`, absent when the attribute is not there.
+//! - The prompt is `prompt.id`, absent when the attribute is not there. One that
+//!   is there and cannot be used (another encoding, not an id) is absent too,
+//!   and counted as a way to a prompt that could not be used: the call is read
+//!   (ADR-161).
 //! - The cache write split is present when both `cache_creation_5m_tokens` and
 //!   `cache_creation_1h_tokens` are, absent when both are not, and unreadable
 //!   when only one is.
@@ -87,9 +92,9 @@
 //!   `Key`, so a key that is not scanned cannot be asked for.
 //! - A record's raw bytes are held only while it is read; the batch keeps the
 //!   digest and the size of an unreadable one and never its bytes.
-//! - A value that is there and is not valid is never dropped quietly: the cost
-//!   and `agent.name` are counted as values that could not be used; a kept
-//!   attribute of another encoding than the one stated (the price of not
+//! - A value that is there and is not valid is never dropped quietly: the cost,
+//!   `agent.name` and `prompt.id` are counted as values that could not be used; a
+//!   kept attribute of another encoding than the one stated (the price of not
 //!   guessing: the whole call is unreadable), an id the domain refuses, a count
 //!   that is not a whole number of zero or more, a time that is not digits or
 //!   that 64 bits cannot hold, a key that appears twice, make an unreadable
@@ -120,7 +125,9 @@ use serde_json::value::RawValue;
 use super::shape::{Member, kept, opens_an_object, unreadable_of};
 use crate::reader::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::reader::domain::cost::{Decimal, DecimalError};
-use crate::reader::domain::ids::{AgentId, IdError, ModelId, PromptId, RequestId, SessionId};
+use crate::reader::domain::ids::{
+    AgentId, IdError, ModelId, PromptId, RequestId, SessionId, of_a_way,
+};
 use crate::reader::domain::measured::{AbsentReason, Measured};
 use crate::reader::domain::observation::{Fact, ObservationKey, RunRef};
 use crate::reader::domain::time::Timestamp;
@@ -746,10 +753,17 @@ fn call_of(
     let key = ObservationKey::Event(id_of::<RequestId>(&request, Key::RequestId)?);
     let session = id_of::<SessionId>(&scanned.required_text(Key::SessionId)?, Key::SessionId)?;
     let model = id_of::<ModelId>(&scanned.required_text(Key::Model)?, Key::Model)?;
-    let prompt = match scanned.text(Key::PromptId)? {
-        Some(text) => Measured::Present(id_of::<PromptId>(&text, Key::PromptId)?),
-        None => Measured::Absent(AbsentReason::NotCarried),
+    let mut unused = Unused::default();
+    let told = match scanned.text(Key::PromptId) {
+        Ok(None) => None,
+        Ok(Some(text)) => Some(of_a_way::<PromptId>(&text)),
+        Err(_) => Some(None),
     };
+    unused.ways = u64::from(told == Some(None));
+    let prompt = told.flatten().map_or(
+        Measured::Absent(AbsentReason::NotCarried),
+        Measured::Present,
+    );
     let agent = optional_id_of::<AgentId>(scanned, Key::AgentId)?;
     let parent = optional_id_of::<AgentId>(scanned, Key::ParentAgentId)?;
     let run = RunRef::from_ids(agent, parent).map_err(|error| {
@@ -782,7 +796,6 @@ fn call_of(
             ));
         }
     };
-    let mut unused = Unused::default();
     let reported_cost = cost_of(scanned).unwrap_or_else(|_| {
         unused.costs = 1;
         Measured::Absent(AbsentReason::NotCarried)
@@ -1022,6 +1035,35 @@ mod tests {
         assert!(batch.unreadable().is_empty(), "{:?}", batch.unreadable());
         assert_eq!(batch.facts().len(), 1);
         assert_eq!((batch.unused().costs, batch.unused().agent_names), (1, 1));
+    }
+
+    #[test]
+    fn a_prompt_id_that_cannot_be_used_is_counted_and_the_call_and_its_cost_are_read() {
+        let attribute = |key: &str, value: &str| format!(r#"{{"key":"{key}","value":{value}}}"#);
+        let text =
+            |key: &str, value: &str| attribute(key, &format!(r#"{{"stringValue":"{value}"}}"#));
+        let mut attributes = vec![
+            text("event.name", CALL_EVENT),
+            text("request_id", "r"),
+            text("session.id", "s"),
+            text("model", "m"),
+            attribute("prompt.id", r#"{"intValue":7}"#),
+            attribute("cost_usd_micros", r#"{"intValue":5}"#),
+        ];
+        for key in ["input", "output", "cache_read", "cache_creation"] {
+            attributes.push(attribute(&format!("{key}_tokens"), r#"{"intValue":1}"#));
+        }
+        let body = format!(
+            r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"attributes":[{}]}}]}}]}}]}}"#,
+            attributes.join(",")
+        );
+        let batch = decode(body.as_bytes());
+        assert!(batch.unreadable().is_empty(), "{:?}", batch.unreadable());
+        assert_eq!(batch.facts().len(), 1);
+        let fact = &batch.facts()[0];
+        assert_eq!(fact.prompt(), &Measured::Absent(AbsentReason::NotCarried));
+        assert!(matches!(fact.reported_cost(), Measured::Present(_)));
+        assert_eq!(batch.unused().ways, 1);
     }
 
     #[test]

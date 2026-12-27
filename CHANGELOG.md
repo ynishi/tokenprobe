@@ -19,6 +19,15 @@ and this project adheres to
   for a tag of an account, who gave that account, when, and what it rests on. The
   spans also say when each tag was given.
 
+### Changed
+
+- A call is no longer left off the rows as an input that could not be read when
+  only a member that leads to its prompt cannot be used, in a session record or
+  as the prompt id of an event. It is kept with its tokens, with no prompt or
+  with the row saying that the way could not be told. `tokenprobe import` counts
+  such calls on a line of their own, and `tokenprobe listen` counts them among
+  what it says when it stops.
+
 ### Fixed
 
 - A compaction in a subagent's record no longer ends the way from a call to the

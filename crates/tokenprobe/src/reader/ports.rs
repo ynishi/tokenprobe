@@ -403,6 +403,9 @@ pub struct Unused {
     pub costs: u64,
     /// What calls were for, as their events state it.
     pub purposes: u64,
+    /// The ways from calls to their prompts, one for each call: a member of a
+    /// record that only leads to the prompt, or the prompt id of an event.
+    pub ways: u64,
 }
 
 impl Unused {
@@ -412,6 +415,7 @@ impl Unused {
         self.addressees = self.addressees.saturating_add(other.addressees);
         self.costs = self.costs.saturating_add(other.costs);
         self.purposes = self.purposes.saturating_add(other.purposes);
+        self.ways = self.ways.saturating_add(other.ways);
     }
 }
 

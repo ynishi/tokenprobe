@@ -47,6 +47,8 @@ pub enum CarriedPrompt {
     Carried(PromptId),
     /// The record carried no prompt id.
     NotCarried,
+    /// The way to the prompt id needs a member that cannot be used (ADR-161).
+    Unusable,
 }
 
 impl CarriedPrompt {
@@ -54,7 +56,7 @@ impl CarriedPrompt {
     pub fn prompt(&self) -> Option<&PromptId> {
         match self {
             Self::Carried(prompt) => Some(prompt),
-            Self::NotCarried => None,
+            Self::NotCarried | Self::Unusable => None,
         }
     }
 }

@@ -33,6 +33,8 @@ pub enum WalkEnd {
     NoParent,
     /// A parent that is not in the file.
     ParentNotInFile,
+    /// A member the way needs is there and cannot be used.
+    Unusable,
 }
 
 /// The instruction a call answers, named by the session, the agent id and the
