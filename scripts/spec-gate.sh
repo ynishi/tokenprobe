@@ -259,8 +259,18 @@ check_approved() {
         return
     }
     # A document a named one replaces is deprecated by that, and is not what the
-    # named one stands on, so a `replaces` link is left out of the chain.
-    keys="$(printf '%s' "$trace" | jq -r '[.root.doc.key] + [.upstream[]? | select(.to.state == "resolved" and .means != "replaces") | .to.doc.key] | unique | .[]')" || {
+    # named one stands on, nor is what that document stood on. The trace holds
+    # both, so the links are walked from the named one, and none that is a
+    # `replaces`. A document another link leads to is in the chain all the same.
+    keys="$(printf '%s' "$trace" | jq -r '
+        [.upstream[]? | select(.to.state == "resolved" and .means != "replaces")
+            | {from: (.from.key // error("a link says not whose it is")), to: .to.doc.key}] as $links
+        | {chain: [.root.doc.key], last: [.root.doc.key]}
+        | until(.last == [];
+            . as {$chain, $last}
+            | ([$links[] | select(.from | IN($last[])) | .to] | unique | . - $chain) as $next
+            | {chain: ($chain + $next), last: $next})
+        | .chain | unique | .[]')" || {
         problem "whyshelf trace $key gave no readable documents"
         return
     }

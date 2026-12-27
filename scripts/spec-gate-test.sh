@@ -84,19 +84,29 @@ status_docs() {
     printf '{"docs":[%s]}' "$docs" >"$STUB_DIR/status.json"
 }
 
-# trace_of KEY ROOT [UPSTREAM[=MEANS]]...: what `whyshelf trace -- KEY` answers.
-# An upstream entry has the link, its meaning (`depends`, `informs` or
-# `replaces`, `depends` unless given) and the document it reaches.
+# trace_of KEY ROOT [[FROM>]UPSTREAM[=MEANS]]...: what `whyshelf trace -- KEY`
+# answers. An upstream entry has the document the link is of (ROOT unless
+# given, and left out when FROM is empty), the link, its meaning (`depends`,
+# `informs` or `replaces`, `depends` unless given) and the document it reaches.
 trace_of() {
-    local name="$1" root="$2" ups="" k means
+    local name="$1" root="$2" ups="" k means from of
     shift 2
     for k; do
         means="depends"
+        from="$root"
+        if [[ "$k" == *">"* ]]; then
+            from="${k%%>*}"
+            k="${k#*>}"
+        fi
         if [[ "$k" == *=* ]]; then
             means="${k#*=}"
             k="${k%%=*}"
         fi
-        ups="${ups:+$ups,}{\"link\":\"link-$means\",\"means\":\"$means\",\"to\":{\"doc\":{\"key\":\"$k\"},\"state\":\"resolved\"}}"
+        of=""
+        if [ -n "$from" ]; then
+            of="\"from\":{\"key\":\"$from\"},"
+        fi
+        ups="${ups:+$ups,}{$of\"link\":\"link-$means\",\"means\":\"$means\",\"to\":{\"doc\":{\"key\":\"$k\"},\"state\":\"resolved\"}}"
     done
     printf '{"root":{"doc":{"key":"%s"}},"upstream":[%s]}' "$root" "$ups" >"$STUB_DIR/trace-$name.json"
 }
@@ -263,6 +273,41 @@ trace_of ADR-1 adr:ADR-1 adr:ADR-2 adr:ADR-0=replaces
 commit "replaces" "Refs #1" "Whyshelf-Within: ADR-1"
 run branch 0.5.0
 expect "5 replaces does not excuse a pending upstream" 1 "adr:ADR-2"
+
+# Nor is what the replaced one stood on, however far up the replacing one is.
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-0 deprecated fresh" "adr:ADR-9 retired fresh"
+trace_of ADR-1 adr:ADR-1 adr:ADR-2=informs "adr:ADR-2>adr:ADR-0=replaces" "adr:ADR-0>adr:ADR-9=informs"
+commit "past replaced" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 what a replaced document stood on is not owed" 0
+
+# It is owed when another way leads to it.
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-0 deprecated fresh" "adr:ADR-9 retired fresh"
+trace_of ADR-1 adr:ADR-1 adr:ADR-0=replaces "adr:ADR-0>adr:ADR-9" adr:ADR-2 "adr:ADR-2>adr:ADR-9"
+commit "past replaced and not" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 what another way leads to is owed" 1 "adr:ADR-9"
+
+# An approval is asked of the whole way up, not of the first step.
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-3 pending none"
+trace_of ADR-1 adr:ADR-1 adr:ADR-2 "adr:ADR-2>adr:ADR-3" "adr:ADR-3>adr:ADR-1"
+commit "far upstream" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 far upstream pending, in a ring" 1 "adr:ADR-3"
+
+# A link that does not say whose it is cannot be walked, and is no pass.
+begin
+gate_names ADR-1
+trace_of ADR-1 adr:ADR-1 ">adr:ADR-2"
+commit "a link of none" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 link without its document" 1 "no readable documents"
 
 # What `whyshelf gate` says of the documents named has to be readable.
 begin
