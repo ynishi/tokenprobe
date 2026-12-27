@@ -1,0 +1,118 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366457600,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "0f53953a4f0d77b3bb1a27431e54315315ebd991",
+      "hash": "sha256:c15ed423860a9d564730cb6a4af4db7f792c1e34fe7803befb24b3f5833e4d67",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "61f834ef7e78e4b23f1c59ac0e5a901ecb13208f",
+      "hash": "sha256:0ce75fd0fc47ad615047092712df7937eff52b7e284533ad6e4db31118db6377",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "47"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb069cf76ec0"
+    },
+    {
+      "address": "1e36e7c79d7f5222c7c27bbdc79069f6e5ffd561",
+      "hash": "sha256:29a52dcb80adc359e1963609a9735463de419a2680c7188743ccd9b2ad712e66",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "49"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0842400d0e"
+    },
+    {
+      "address": "b7684c1b348c38d5192b7b8cc65368c02cee1c68",
+      "hash": "sha256:0cdda4da989cbbd42148872bbf89de5ba9331725739d7e06877a6d198b0f0df5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2b6fe-6fa2-752a-8044-faefe698c049",
+  "kind": "decision",
+  "reason": "Issue #180. Approved again on 2026-12-27 with its text unchanged, after REQ-59 and ADR-150, which it rests on, were changed and approved; it was read against them and holds.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:fb4ef574e32a4acb0d1d649bb7be9ce06a55e50570d32667b575d1deb7248014",
+  "seen_address": "59e60f6611d19c533f62a3eb5e9ff1b15019c3fe",
+  "subject": "01a2b492-f060-7151-bcbd-0cb6ec5b8b10",
+  "v": 1,
+  "verb": "approve"
+}

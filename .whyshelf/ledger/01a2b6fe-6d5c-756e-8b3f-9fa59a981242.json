@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366457018,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    }
+  ],
+  "id": "01a2b6fe-6d5c-756e-8b3f-9fa59a981242",
+  "kind": "decision",
+  "reason": "Issue #180. The maintainer approved on 2026-12-27 that a prompt gets its account by a label alone and a rule gives one to calls, after being shown the sentence of REQ-59 before and after; ADR-146, open until then, records it.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+  "seen_address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325951077,
+  "id": "01a2b494-5ebc-7573-8952-0a0febdf758a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "No commit is linked to a run any more: REQ-45 is retired, and a commit is a tag the user gives (REQ-63, ADR-148).",
+  "seen": {
+    "hash": "sha256:b19cb0412708ff30ebc48a674286e13a1200f4c04aadc2a10a1a2aec10bde92b",
+    "state": "at"
+  },
+  "subject": "01a28fda-fd48-7440-acf9-6628b19a7d77",
+  "v": 1,
+  "verb": "retire"
+}

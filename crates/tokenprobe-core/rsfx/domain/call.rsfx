@@ -1,0 +1,65 @@
+//! One call to the provider: the line item everything else is said about.
+
+use crate::domain::words::{
+    AgentId, AgentName, CallId, Model, Moment, PromptId, Purpose, ReportedCost, SessionId,
+};
+
+/// The tokens of a call, in four kinds that do not overlap: input is without cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tokens {
+    /// Input, without what was read from or written to the cache.
+    pub input: u64,
+    /// Output.
+    pub output: u64,
+    /// Read from the cache.
+    pub cache_read: u64,
+    /// Written to the cache.
+    pub cache_write: u64,
+    /// The cache writes by their lifetime, when the record says it.
+    pub cache_write_split: Option<CacheWriteSplit>,
+}
+
+/// Cache writes by lifetime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheWriteSplit {
+    /// Kept five minutes.
+    pub five_minutes: u64,
+    /// Kept one hour.
+    pub one_hour: u64,
+}
+
+/// Where in its session a call was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// By the session itself.
+    Main,
+    /// By a subagent.
+    Agent {
+        /// The subagent.
+        id: AgentId,
+        /// The type it was started as, when the record says it.
+        name: Option<AgentName>,
+    },
+}
+
+/// A call without its tokens, which are kept apart: see [`received`](crate::domain::received). A
+/// value that was not observed is absent, never zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// Its id.
+    pub id: CallId,
+    /// Its session.
+    pub session: SessionId,
+    /// Its run.
+    pub run: Run,
+    /// The prompt its record names. Of a subagent it is not the one it served: see `route`.
+    pub prompt: Option<PromptId>,
+    /// Its model.
+    pub model: Option<Model>,
+    /// What it was for. Only the provider's events say it.
+    pub purpose: Option<Purpose>,
+    /// When it was made.
+    pub at: Option<Moment>,
+    /// The cost the provider reported.
+    pub cost: Option<ReportedCost>,
+}

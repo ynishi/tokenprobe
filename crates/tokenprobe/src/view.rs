@@ -1,0 +1,302 @@
+//! The rows as JSON lines, for another tool to group and add up.
+
+use crate::reader::domain::time::Timestamp;
+use crate::reader::rfc3339::time_text;
+use serde_json::{Value, json};
+use tokenprobe_core::app::Sorted;
+use tokenprobe_core::domain::book::Book;
+use tokenprobe_core::domain::call::{Run, Tokens};
+use tokenprobe_core::domain::chart::{AccountAt, Chart};
+use tokenprobe_core::domain::label::{Strength, Subject};
+use tokenprobe_core::domain::received::{Difference, Path, Paths};
+use tokenprobe_core::domain::route::{Served, Stop};
+use tokenprobe_core::domain::row::{CallRow, Marks, Placed, Row, Source, ToolCallRow, Why};
+use tokenprobe_core::domain::rules::Field;
+use tokenprobe_core::domain::tree::State;
+use tokenprobe_core::domain::words::{AccountId, ChartId};
+use uuid::Uuid;
+
+use crate::facts::is_never_recorded;
+
+/// The first line: how to read the others.
+pub fn header(book: &Book) -> Value {
+    json!({ "tokenprobe_rows": {
+        "version": 1,
+        "chart": chart(book.charts().used()),
+        "conventions": {
+            "row": "`call`, or `tool_call`: one has no tokens, they are on the row of the call in `asked_by`",
+            "input": "without cache",
+            "tokens": "null when the records of a call differ and no event tells of it; `received.differences` has what each said",
+            "reported_cost": "what the provider reported, in USD; not a bill; absent when none was reported",
+            "prompt": "the one the record names; `serves` is the one the call was made for",
+            "account": "one at most: the sums by account make up the whole with the rows that have none",
+            "tags": "any number: the sums by tag overlap",
+            "time": "RFC 3339 in UTC",
+        },
+    }})
+}
+
+/// The chart the accounts of the rows are of.
+fn chart(chart: &Chart) -> Value {
+    json!({
+        "id": uuid(chart.id().0),
+        "name": chart.name().as_str(),
+        "version": chart.last().map(|version| uuid(version.0)),
+    })
+}
+
+/// The last line: a reader that does not find it did not get every row. `labels_waiting` counts
+/// the labels an agent gave whose record is not imported yet; they reach no row above.
+/// `passed_over` counts what the ledger could not give back: when it is not zero, a call or a
+/// label may be missing above.
+pub fn end(sorted: &Sorted) -> Value {
+    let is_call = |row: &&Row| matches!(row, Row::Call(_));
+    let calls = sorted.rows.iter().filter(is_call).count();
+    let passed_over = sorted.book.passed_over();
+    json!({ "end": {
+        "calls": calls,
+        "tool_calls": sorted.rows.len() - calls,
+        "labels_waiting": sorted.waiting,
+        "passed_over": { "lines": passed_over.lines, "entries": passed_over.entries.len() },
+    }})
+}
+
+/// The line of a row.
+pub fn row(row: &Row, book: &Book) -> Value {
+    match row {
+        Row::Call(row) => call(row, book),
+        Row::ToolCall(row) => tool_call(row, book),
+    }
+}
+
+fn call(row: &CallRow, book: &Book) -> Value {
+    let whole = &row.whole;
+    let call = &whole.call;
+    let events_alone = whole.paths == Paths::EventsAlone;
+    json!({
+        "row": "call",
+        "call": call.id.as_str(),
+        "session": call.session.as_str(),
+        "prompt": call.prompt.as_ref().map(|id| id.as_str()),
+        "serves": served(&row.served),
+        "run": run(&call.run),
+        "model": call.model.as_ref().map(|model| model.as_str()),
+        "purpose": call.purpose.as_ref().map(|purpose| purpose.as_str()),
+        "at": call.at.map(|at| time_text(Timestamp::from_unix_nanos(at.0))),
+        "tokens": whole.tokens.as_ref().map(tokens),
+        "reported_cost": call.cost.as_ref().map(|cost| cost.as_str()),
+        "account": placed(&row.marks.placed, book),
+        "tags": tags(&row.marks),
+        "groups": groups(&row.marks),
+        "received": {
+            "by": match whole.paths {
+                Paths::Both => "both",
+                Paths::EventsAlone => "events",
+                Paths::RecordsAlone => "records",
+            },
+            // Of a call the events alone told of: whether that is as it has to be.
+            "never_recorded": events_alone
+                .then(|| call.purpose.as_ref().is_some_and(is_never_recorded)),
+            "differences": whole.differences.iter().map(difference).collect::<Vec<_>>(),
+            "copied_in": whole.copied_in.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        },
+    })
+}
+
+fn tokens(tokens: &Tokens) -> Value {
+    json!({
+        "input": tokens.input,
+        "output": tokens.output,
+        "cache_read": tokens.cache_read,
+        "cache_write": tokens.cache_write,
+        "cache_write_split": tokens.cache_write_split.map(|split| json!({
+            "five_minutes": split.five_minutes,
+            "one_hour": split.one_hour,
+        })),
+    })
+}
+
+fn difference(difference: &Difference) -> Value {
+    fn said<T>(field: &str, said: &[(Path, T)], value: impl Fn(&T) -> Value) -> Value {
+        let each = said.iter().map(|(path, one)| {
+            let path = match path {
+                Path::Event => "event",
+                Path::Record => "record",
+            };
+            json!({ "path": path, "value": value(one) })
+        });
+        json!({ "field": field, "said": each.collect::<Vec<_>>() })
+    }
+    match difference {
+        Difference::Tokens(each) => said("tokens", each, tokens),
+        Difference::Model(each) => said("model", each, |model| json!(model.as_str())),
+        Difference::Session(each) => said("session", each, |id| json!(id.as_str())),
+        Difference::Run(each) => said("run", each, |agent| match agent {
+            None => json!("main"),
+            Some(id) => json!({ "agent": id.as_str() }),
+        }),
+    }
+}
+
+fn tool_call(row: &ToolCallRow, book: &Book) -> Value {
+    let asked_by = row.asked_by.as_ref();
+    json!({
+        "row": "tool_call",
+        "tool_call": row.id.as_str(),
+        "tool": row.tool.as_ref().map(|name| name.as_str()),
+        "asked_by": asked_by.map(|(call, _)| call.id.as_str()),
+        "session": asked_by.map(|(call, _)| call.session.as_str()),
+        "serves": asked_by.map(|(_, prompt)| served(prompt)),
+        "run": asked_by.map(|(call, _)| run(&call.run)),
+        "account": placed(&row.marks.placed, book),
+        "tags": tags(&row.marks),
+        "groups": groups(&row.marks),
+    })
+}
+
+fn run(run: &Run) -> Value {
+    match run {
+        Run::Main => json!("main"),
+        Run::Agent { id, name } => {
+            json!({ "agent": id.as_str(), "name": name.as_ref().map(|name| name.as_str()) })
+        }
+    }
+}
+
+fn tags(marks: &Marks) -> Vec<Value> {
+    let tags = marks.tags.iter();
+    tags.map(|(tag, from)| {
+        json!({ "tag": tag.to_string(), "from": from.iter().map(source).collect::<Vec<_>>() })
+    })
+    .collect()
+}
+
+fn groups(marks: &Marks) -> Vec<&str> {
+    marks.groups.iter().map(|name| name.as_str()).collect()
+}
+
+fn placed(placed: &Placed, book: &Book) -> Value {
+    let accounts = book.charts().used().accounts();
+    match placed {
+        Placed::Given {
+            named,
+            account,
+            source: from,
+            strength: how_sure,
+        } => json!({
+            "id": uuid(account.0),
+            "path": accounts.path(*account).iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+            "retired": accounts.account(*account).is_some_and(|at| at.state() == State::Retired),
+            "given_as": given_as(named),
+            "from": source(from),
+            "strength": strength(*how_sure),
+        }),
+        Placed::Unlabelled(why) => {
+            let mut value = json!({ "unlabelled": unlabelled(why) });
+            match why {
+                Why::OtherChart(ChartId(id)) => value["chart"] = json!(uuid(*id)),
+                Why::NotObserved(rule, field) => {
+                    value["rule"] = json!(rule.as_str());
+                    value["field"] = json!(match field {
+                        Field::Model => "model",
+                        Field::Agent => "agent",
+                        Field::Purpose => "purpose",
+                    });
+                }
+                Why::NotCovered | Why::NoCall => {}
+            }
+            value
+        }
+    }
+}
+
+fn given_as(at: &AccountAt) -> Value {
+    json!({ "chart": uuid(at.chart.0), "version": uuid(at.version.0), "account": uuid(at.account.0) })
+}
+
+fn served(served: &Served) -> Value {
+    match served {
+        Served::Prompt {
+            id,
+            through,
+            continued,
+        } => json!({
+            "prompt": id.as_str(),
+            "through": through.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
+            "continued": continued.iter().map(|prompt| prompt.as_str()).collect::<Vec<_>>(),
+            "strength": strength(served.strength()),
+        }),
+        Served::Stopped { why, at } => json!({
+            "stopped": stopped(*why),
+            "at": at.as_ref().map(|agent| agent.as_str()),
+        }),
+    }
+}
+
+fn source(source: &Source) -> Value {
+    match source {
+        Source::Label(id, on, evidence) => {
+            let on = match on {
+                Subject::Call(_) => "call",
+                Subject::Prompt(_) => "prompt",
+                Subject::Session(_) => "session",
+                Subject::Agent(_) => "agent",
+                Subject::ToolCall(_) => "tool_call",
+                // One that waits for its record reaches no row.
+                Subject::MadeWith(_) => "made_with",
+            };
+            json!({
+                "label": Uuid::from_u128(id.0).to_string(),
+                "on": on,
+                "by": evidence.by.as_str(),
+                "at": time_text(Timestamp::from_unix_nanos(evidence.at.0)),
+                "strength": strength(evidence.strength),
+            })
+        }
+        Source::Rule(name, rules, by, at) => json!({
+            "rule": name.as_str(),
+            "rules": uuid(rules.0),
+            "by": by.as_str(),
+            "at": time_text(Timestamp::from_unix_nanos(at.0)),
+            "strength": strength(Strength::Estimate),
+        }),
+        Source::Account(AccountId(id)) => json!({ "account": uuid(*id) }),
+    }
+}
+
+fn uuid(id: u128) -> String {
+    Uuid::from_u128(id).to_string()
+}
+
+/// How sure, as every output writes it.
+pub fn strength(strength: Strength) -> &'static str {
+    match strength {
+        Strength::Record => "record",
+        Strength::Estimate => "estimate",
+    }
+}
+
+/// Why the prompt a call served cannot be told, as every output writes it.
+pub fn stopped(why: Stop) -> &'static str {
+    match why {
+        Stop::NoPrompt => "no_prompt",
+        Stop::AnswerNotSeen => "answer_not_seen",
+        Stop::AnswerUntold => "answer_untold",
+        Stop::FromOtherAgent => "from_other_agent",
+        Stop::NotConfirmed => "not_confirmed",
+        Stop::StartNotSeen => "start_not_seen",
+        Stop::ToolCallNotSeen => "tool_call_not_seen",
+        Stop::Disputed => "disputed",
+        Stop::Loops => "loops",
+    }
+}
+
+/// Why a row has no account, as every output writes it.
+pub fn unlabelled(why: &Why) -> &'static str {
+    match why {
+        Why::NotCovered => "not_covered",
+        Why::NotObserved(..) => "not_observed",
+        Why::OtherChart(_) => "other_chart",
+        Why::NoCall => "call_not_known",
+    }
+}

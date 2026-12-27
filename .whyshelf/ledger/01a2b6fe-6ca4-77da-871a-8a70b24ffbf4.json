@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366456834,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "dc9d0ce951bd57a131035a3fda6b7d5b8a555ee6",
+      "hash": "sha256:5ba055dbda8c6bd908185a12f25ccaddffed5f02bf3cf0a920111eb5ac689a7b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb01268b6e67"
+    },
+    {
+      "address": "958c438014f28fca3444f20c30791914cb04a6ff",
+      "hash": "sha256:64e890654118f52c230a1696a2d0530af5ad6993c6c986e910748dcd45d1c2b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "50"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb096f292e93"
+    }
+  ],
+  "id": "01a2b6fe-6ca4-77da-871a-8a70b24ffbf4",
+  "kind": "decision",
+  "reason": "Issue #180. The maintainer approved on 2026-12-27 that a chart can be given another name in the ledger it was made in, as no version, after being shown the change.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:09a42f54da55a6dcb50b95b202ee2cf7f06fad2fe2e6e8a7a77d39cb837ed75e",
+  "seen_address": "9af6b6f3f76c9b4b92a1a1f4fa02c342cd7d0fde",
+  "subject": "01a2b4be-b142-71d2-93e4-ab6e73492b9e",
+  "v": 1,
+  "verb": "approve"
+}

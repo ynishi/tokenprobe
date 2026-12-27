@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325954730,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5935bc2f803c2333e1734005a2b0eb42f3a1e6c4",
+      "hash": "sha256:4e3a10636466b1732b253245077fb49898d5e5374691cbe938596f0d31292937",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa1558615df"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "b2981d3e6fab00ba2192ef41c20876869e77524b",
+      "hash": "sha256:6293f632aae8e0e9b410ddfd0c8a84144a4a88ae60ee5f091024b855d0d108a4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9abd89dfaf41"
+    }
+  ],
+  "id": "01a2b494-6d5c-7306-8f81-425ec586f343",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Follows from the requirements the maintainer approved in this session: the new decisions of the rewrite, and the documents that were read again and still say what holds.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:6db1cba0ff3851d20b5133825815d2f18dc9a51b7a8b98eca38a534e3f015389",
+  "seen_address": "715b2c7d1465a5d54cace9bd8b90fe9c75c4ee1a",
+  "subject": "01a2380d-73a2-74cb-b60c-cc25f9bdb761",
+  "v": 1,
+  "verb": "approve"
+}

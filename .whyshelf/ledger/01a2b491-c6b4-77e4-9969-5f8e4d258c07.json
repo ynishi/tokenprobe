@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325777876,
+  "id": "01a2b491-c6b4-77e4-9969-5f8e4d258c07",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-26 that no commit is linked to a run: a commit is a tag the user gives (REQ-63). Approved by the maintainer in this session.",
+  "seen": {
+    "hash": "sha256:482d5f466433bf7c95408fdf2d522543921f861d60a565a9d2fd8a6514a18ea3",
+    "state": "at"
+  },
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb04bb7df35c",
+  "v": 1,
+  "verb": "retire"
+}

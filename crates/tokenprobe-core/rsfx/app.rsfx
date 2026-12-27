@@ -1,0 +1,363 @@
+//! What the commands do, over the ports.
+//!
+//! A command reads the ledger once, works out every entry it would add, and writes them in one
+//! go (the grade of `LedgerWrite`): a batch is kept whole or refused whole.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::domain::book::{Book, Entry, Refused};
+use crate::domain::chart::{ChartEntry, ChartRefused, CopiedFrom, Version, Whole};
+use crate::domain::group::Group;
+use crate::domain::label::{Evidence, Says, Strength, Subject};
+use crate::domain::received::{Came, Received, Unread};
+use crate::domain::route::Link;
+use crate::domain::row::{Row, rows};
+use crate::domain::rules::{Rule, Rules};
+use crate::domain::tree::Change;
+use crate::domain::words::{AccountId, ChartId, ChartName, LabelId, Moment, RulesId, VersionId, Writer};
+
+/// How far a ledger was read. A write says it, so that nothing is written over what another
+/// process added meanwhile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Position(pub u64);
+
+/// What came of a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// Everything is kept, and the ledger goes on from here.
+    Kept(Position),
+    /// The ledger is not where it was read; nothing is kept.
+    Moved,
+}
+
+/// The ledger could not be read or written, as the adapter says it.
+#[derive(Debug)]
+pub struct LedgerFailed(pub Box<dyn std::error::Error + Send + Sync>);
+
+/// What a ledger was read as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lines {
+    /// Whether they are all of the ledger, and not only what was added since it was read.
+    pub all: bool,
+    /// The entries, in the order they were kept.
+    pub entries: Vec<Entry>,
+    /// How many whole lines could not be read, and were passed over.
+    pub unreadable: usize,
+    /// How far that is.
+    pub position: Position,
+}
+
+/// Reads the ledger.
+#[effect]
+pub trait LedgerRead {
+    /// What was added after a position, or all of the ledger when it is not the one that was read
+    /// up to there. After the start it is all of it.
+    fn lines(&self, after: Position) -> Result<Lines, LedgerFailed>;
+}
+
+/// Writes the ledger.
+#[effect]
+pub trait LedgerWrite {
+    /// Keeps all of the entries or none. No entry is no write.
+    fn append(&mut self, after: Position, entries: Vec<Entry>) -> Result<Written, LedgerFailed>;
+}
+
+/// Tells the time.
+#[effect]
+pub trait Clock {
+    /// Now.
+    fn now(&self) -> Moment;
+}
+
+/// Makes ids.
+#[effect]
+pub trait Ids {
+    /// An id never made before.
+    fn next(&mut self) -> u128;
+}
+
+/// A command that adds to the ledger.
+pub type Adding = { LedgerRead, mut LedgerWrite[1] };
+/// A command that says who did it and when: it gives labels, or changes a chart.
+pub type Signing = { LedgerRead, mut LedgerWrite[1], Clock, mut Ids };
+
+/// Why a command did nothing.
+#[derive(Debug)]
+pub enum Stopped {
+    /// The ledger failed.
+    Ledger(LedgerFailed),
+    /// What was asked for is refused.
+    Refused(Refused),
+    /// Another process wrote meanwhile; asking again is safe.
+    Moved,
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stopped::Ledger(failed) => failed.0.fmt(f),
+            Stopped::Refused(refused) => write!(f, "{refused}; nothing was kept"),
+            Stopped::Moved => f.write_str("another process wrote to the ledger; run it again"),
+        }
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// The book as far as the ledger was read. The default has read nothing.
+#[derive(Default)]
+pub struct Open {
+    book: Book,
+    position: Position,
+}
+
+/// The book with what was added to the ledger since.
+fn caught_up(open: Open) -> Result<Open, Stopped>
+    with { LedgerRead }
+{
+    let Open { book, position } = open;
+    let lines = LedgerRead::lines(position).map_err(Stopped::Ledger)?;
+    let mut book = if lines.all { Book::default() } else { book };
+    book.read(lines.entries, lines.unreadable);
+    Ok(Open { book, position: lines.position })
+}
+
+/// The book as the ledger holds it.
+pub fn book() -> Result<(Book, Position), Stopped>
+    with { LedgerRead }
+{
+    let Open { book, position } = caught_up(Open::default())?;
+    Ok((book, position))
+}
+
+fn keep(after: Position, entries: Vec<Entry>) -> Result<Position, Stopped>
+    with { mut LedgerWrite[1] }
+{
+    match LedgerWrite::append(after, entries).map_err(Stopped::Ledger)? {
+        Written::Kept(position) => Ok(position),
+        Written::Moved => Err(Stopped::Moved),
+    }
+}
+
+/// How many calls an import received, by what came of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Imported {
+    /// Not held before.
+    pub new: u64,
+    /// Held from the other path alone.
+    pub joined: u64,
+    /// Held already.
+    pub same: u64,
+    /// Held already from this path, and saying something else.
+    pub differing: u64,
+    /// Links not held before.
+    pub links: u64,
+    /// Inputs that could not be read, not held before.
+    pub unread: u64,
+}
+
+/// Keeps the calls, the links and the record of what could not be read that are not held yet.
+///
+/// It goes on from a book that is open and gives it back with what was kept, so that one who
+/// imports again and again reads only what is new. When it stops, the book is to be opened again.
+pub fn import(
+    open: Open,
+    calls: Vec<Received>,
+    links: Vec<Link>,
+    unread: Vec<Unread>,
+) -> Result<(Imported, Open), Stopped>
+    with Adding
+{
+    let Open { mut book, position } = caught_up(open)?;
+    let mut imported = Imported::default();
+    let mut entries = Vec::new();
+    for call in calls {
+        match book.receives(&call) {
+            Came::New => imported.new += 1,
+            Came::Joined => imported.joined += 1,
+            Came::Differs => imported.differing += 1,
+            Came::Same => {
+                imported.same += 1;
+                continue;
+            }
+        }
+        let entry = Entry::Call(call);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+    }
+    for link in links {
+        if book.routes().holds(&link) {
+            continue;
+        }
+        let entry = Entry::Link(link);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+        imported.links += 1;
+    }
+    for input in unread {
+        if book.holds_unread(&input.digest) {
+            continue;
+        }
+        let entry = Entry::Unread(input);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+        imported.unread += 1;
+    }
+    let position = keep(position, entries)?;
+    Ok((imported, Open { book, position }))
+}
+
+/// Keeps what a group gathers.
+pub fn group(group: Group) -> Result<(), Stopped>
+    with Adding
+{
+    let (mut book, position) = book()?;
+    let entry = Entry::Group(group);
+    book.take(entry.clone()).map_err(Stopped::Refused)?;
+    keep(position, vec![entry])?;
+    Ok(())
+}
+
+/// Puts rules in place of those before, as another version. The same rules again are none.
+pub fn rules(chart: ChartId, rules: Vec<Rule>, by: Writer) -> Result<(), Stopped>
+    with Signing
+{
+    let (mut book, position) = book()?;
+    let held = book.rules();
+    let mut entries = Vec::new();
+    if held.chart != chart || held.rules != rules {
+        let version = Rules { id: RulesId(Ids::next()), by, at: Clock::now(), chart, rules };
+        let entry = Entry::Rules(version);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+    }
+    keep(position, entries)?;
+    Ok(())
+}
+
+/// What is asked of the charts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChartAsked {
+    /// Make a chart with no account, and use it.
+    Open(ChartName),
+    /// Make a copy of the chart in use, whose accounts have ids of their own, and use it.
+    Copy(ChartName),
+    /// Use this chart from now on.
+    Use(ChartId),
+    /// Give the chart in use another name.
+    Rename(ChartName),
+    /// Change the chart in use, by one version more.
+    Change(Vec<Change>),
+    /// Take in a chart of another ledger. It is not used until that is asked.
+    Take(Whole),
+}
+
+/// Does what is asked of the charts, or nothing.
+pub fn chart(asked: ChartAsked, by: Writer) -> Result<(), Stopped>
+    with Signing
+{
+    let (mut book, position) = book()?;
+    let used = book.charts().used();
+    let at = Clock::now();
+    let entries = match asked {
+        ChartAsked::Open(name) => {
+            let id = ChartId(Ids::next());
+            vec![ChartEntry::Opened { id, name, copied_from: None }, ChartEntry::Used(id)]
+        }
+        ChartAsked::Copy(name) => {
+            let Some(last) = used.last() else {
+                let empty = ChartRefused::Empty(used.name().clone());
+                return Err(Stopped::Refused(Refused::Chart(empty)));
+            };
+            let copied_from = Some(CopiedFrom { chart: used.id(), version: last });
+            let id = ChartId(Ids::next());
+            let mut new = BTreeMap::new();
+            for account in used.accounts().kept() {
+                new.insert(account, AccountId(Ids::next()));
+            }
+            let changes = used.accounts().copied(&new);
+            let version = Version { id: VersionId(Ids::next()), after: None, by, at, changes };
+            vec![
+                ChartEntry::Opened { id, name, copied_from },
+                ChartEntry::Versioned { chart: id, version },
+                ChartEntry::Used(id),
+            ]
+        }
+        ChartAsked::Use(id) if id == used.id() => Vec::new(),
+        ChartAsked::Use(id) => vec![ChartEntry::Used(id)],
+        ChartAsked::Rename(name) if name == *used.name() => Vec::new(),
+        ChartAsked::Rename(name) => vec![ChartEntry::Renamed { chart: used.id(), name }],
+        ChartAsked::Change(changes) => {
+            let version = Version { id: VersionId(Ids::next()), after: used.last(), by, at, changes };
+            vec![ChartEntry::Versioned { chart: used.id(), version }]
+        }
+        ChartAsked::Take(whole) => {
+            let held = book.charts().get(whole.id).is_some_and(|held| held.whole() == whole);
+            if held { Vec::new() } else { vec![ChartEntry::Taken(whole)] }
+        }
+    };
+    let entries: Vec<Entry> = entries.into_iter().map(Entry::Chart).collect();
+    for entry in &entries {
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+    }
+    keep(position, entries)?;
+    Ok(())
+}
+
+/// How many labels a batch gave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Labelled {
+    /// Kept.
+    pub new: u64,
+    /// Held already.
+    pub already: u64,
+}
+
+/// Gives every label of the batch, or none. The same batch given twice is kept once.
+pub fn label(batch: Vec<(Subject, Says)>, by: Writer, strength: Strength) -> Result<Labelled, Stopped>
+    with Signing
+{
+    let (mut book, position) = book()?;
+    let mut holding = book.settled();
+    let at = Clock::now();
+    let mut labelled = Labelled::default();
+    let mut entries = Vec::new();
+    for (subject, says) in batch {
+        let evidence = Evidence { by: by.clone(), at, strength };
+        let on = book.found(&subject);
+        if holding.says(&on, &says) {
+            labelled.already += 1;
+            continue;
+        }
+        let id = LabelId(Ids::next());
+        let label = book.labels().following(id, subject, says, evidence);
+        holding.put(on, label.clone());
+        let entry = Entry::Label(label);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+        labelled.new += 1;
+    }
+    keep(position, entries)?;
+    Ok(labelled)
+}
+
+/// The rows, and what they were made with.
+pub struct Sorted {
+    /// Every call as a row, then every tool call.
+    pub rows: Vec<Row>,
+    /// The book they are read with.
+    pub book: Book,
+    /// How many labels wait for the record of the tool call they were given with.
+    pub waiting: usize,
+}
+
+/// Every call and every tool call as a row.
+pub fn sorted() -> Result<Sorted, Stopped>
+    with { LedgerRead }
+{
+    let (book, _) = book()?;
+    let labels = book.settled();
+    let rows = rows(book.unsorted(), &book, &labels);
+    Ok(Sorted { rows, waiting: labels.waiting(), book })
+}

@@ -119,8 +119,8 @@ warnings denied, so a broken link fails it.
 
 What goes where:
 
-- **Crate doc** of the umbrella crate (`crates/tokenprobe/src/lib.rs`, the one
-  users depend on): what the project is, a glossary of its words, one worked
+- **Crate doc** of the command (`crates/tokenprobe/src/main.rs`): what the
+  project is, a glossary of its words, one worked
   example of use from start to end, a map of which crate and module holds which
   topic, a diagram of the layers and of the dependencies between the crates,
   and the sections Security (the trust boundary, what is read from the
@@ -130,19 +130,16 @@ What goes where:
   diagram of the flow through it (the write path and the read path when they
   differ), the invariants it keeps, and what each of its errors means and how
   to fix it.
-- **Command line** (a section of the umbrella crate's doc): the commands with
-  an example each, the output format, and the exit codes and what each one
-  promises. The command is the umbrella package's own binary (`src/main.rs`,
-  behind the default `cli` feature), named as the library is, so `cargo doc`
-  leaves the binary out (`doc = false`) and this section is where its use is
-  read.
+- **Command line**: the help of each command (`tokenprobe <command> --help`),
+  written beside its arguments in the code.
+- **The core** (`crates/tokenprobe-core`) is written in rsfx, under `rsfx/`, and
+  its comments are written there. `src/lib.rs` is made from it by `just rsfx-gen`
+  and is never edited by hand; a change of the core holds both. Only that recipe
+  needs rsfx, so `just check` runs without it.
 
-The command lives in the umbrella package so that users have one name, for
-the library and for `cargo install`. What only the command needs is an
-optional dependency of the `cli` feature (Cargo has no per-target
-dependencies), and a library user writes `default-features = false`. A daemon
-of the same user is a subcommand; a server that someone hosts for others is a
-package of its own, `tokenprobe-server`, with its own binary.
+The command is one package, so that users have one name for `cargo install`. A
+daemon of the same user is a subcommand; a server that someone hosts for others
+is a package of its own, `tokenprobe-server`, with its own binary.
 
 Diagrams are ASCII in a ` ```text ` block, so they read the same in the
 source and in `cargo doc`. Write about this project only: no state of a task in

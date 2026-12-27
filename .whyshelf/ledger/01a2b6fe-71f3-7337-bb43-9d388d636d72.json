@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366458181,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "795f445866edbfe941cba1f12d2e1175011e758a",
+      "hash": "sha256:d671bcbb2be93ab075606f33c285a69e45149139a02acb5947fee5e1ae5d24a9",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "53"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0c24eef225"
+    },
+    {
+      "address": "63848982df434e181e7bf53d84cca778a70ed2a4",
+      "hash": "sha256:3645aeedd94368ce5f4494b177c7946a3b447d3b2094d871a73992a3f2cfeac4",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "55"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0e58fae943"
+    }
+  ],
+  "id": "01a2b6fe-71f3-7337-bb43-9d388d636d72",
+  "kind": "decision",
+  "reason": "The core is written in rsfx, now taken from crates.io; the decision is the same, and the grounds say what rsfx does today",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:44923a7174c1040de5d5a9d757e02795bb472d4d2f752d66af3a7c258b059132",
+  "seen_address": "56e1c65d1e39f773ecd415a9e0dafcdf99607e79",
+  "subject": "01a2b492-f28e-7008-8685-ce2197db277f",
+  "v": 1,
+  "verb": "approve"
+}

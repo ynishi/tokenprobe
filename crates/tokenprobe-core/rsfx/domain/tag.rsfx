@@ -1,0 +1,91 @@
+//! A tag: a word a user puts on anything, to gather rows by afterwards. What it means is the
+//! user's; nothing here turns on what one says.
+//!
+//! ```text
+//! #refactor        a word
+//! #commit:a1b2     a kind and an id of that kind
+//! ```
+
+use std::fmt;
+
+use crate::domain::words::MOST_BYTES;
+
+/// A tag, held without the `#` it is written with.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tag(String);
+
+/// Why a text is not a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotATag {
+    /// Nothing stands after the `#`, before the `:` or after it.
+    Empty,
+    /// It is longer than a tag may be.
+    TooLong,
+    /// It holds a space, a control character, or a `#` or `,` inside.
+    Character(char),
+}
+
+impl fmt::Display for NotATag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotATag::Empty => f.write_str("a tag is #word or #kind:id, with no part empty"),
+            NotATag::TooLong => f.write_str("a tag has at most 256 bytes"),
+            NotATag::Character(found) => write!(f, "a tag cannot hold {found:?}"),
+        }
+    }
+}
+
+impl std::error::Error for NotATag {}
+
+impl Tag {
+    /// The text as a tag; the `#` in front can be left out.
+    pub fn new(text: &str) -> Result<Tag, NotATag> {
+        let bare = text.strip_prefix('#').unwrap_or(text);
+        if bare.len() > MOST_BYTES {
+            return Err(NotATag::TooLong);
+        }
+        let refused = |c: &char| c.is_whitespace() || c.is_control() || matches!(c, '#' | ',');
+        if let Some(found) = bare.chars().find(refused) {
+            return Err(NotATag::Character(found));
+        }
+        let whole = match bare.split_once(':') {
+            Some((kind, id)) => !kind.is_empty() && !id.is_empty(),
+            None => !bare.is_empty(),
+        };
+        if whole { Ok(Tag(bare.to_string())) } else { Err(NotATag::Empty) }
+    }
+
+    /// The kind, of a tag that has one: `commit` of `#commit:a1b2`.
+    pub fn kind(&self) -> Option<&str> {
+        self.0.split_once(':').map(|(kind, _)| kind)
+    }
+
+    /// The text without the `#`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_is_a_word_or_a_kind_and_an_id() {
+        let tag = Tag::new("#commit:a1b2").unwrap();
+        assert_eq!((tag.kind(), tag.to_string().as_str()), (Some("commit"), "#commit:a1b2"));
+        assert_eq!(Tag::new("refactor"), Tag::new("#refactor"));
+        assert_eq!(Tag::new("url:a:b").unwrap().kind(), Some("url"));
+        for empty in ["", "#", "commit:", ":a"] {
+            assert_eq!(Tag::new(empty), Err(NotATag::Empty), "{empty}");
+        }
+        assert_eq!(Tag::new("two words"), Err(NotATag::Character(' ')));
+        assert_eq!(Tag::new("##a"), Err(NotATag::Character('#')));
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798366457216,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2b6fe-6e27-70d8-801a-6d546895732e",
+  "kind": "decision",
+  "reason": "Issue #180. The maintainer approved on 2026-12-27 that a prompt gets its account by a label alone and a rule gives one to calls, after being shown the sentence of REQ-59 before and after; ADR-146, open until then, records it.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:ecffc2d1717f3e3dc5281b2f4967a930520013d970317a8a27e8feb7bb26ce26",
+  "seen_address": "522dcde89f757cf11f6ae975a9213d624badab41",
+  "subject": "01a28fee-8ead-76b1-8dad-1b0696c684e2",
+  "v": 1,
+  "verb": "approve"
+}

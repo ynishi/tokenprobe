@@ -1,19 +1,18 @@
 # tokenprobe
 
-Label every call of agent work with its account and its piece of work, with the evidence for each label
+Label every call of agent work with one account and any tags, and write the rows
 
 tokenprobe reads the records a coding agent keeps of its work into a ledger on
-your machine, gives each model call an account of a chart of accounts you manage
-and the piece of work it was made for, links the commits the agent made to the run that made them, and
-writes each call as a line with its labels, its tokens, the cost the provider
-reported and what each label rests on. It adds nothing up and judges nothing:
-that is for what reads the lines. Nothing is sent anywhere. It reads Claude Code
-only.
+your machine, and treats each model call as one line of it. A call gets one
+account of a chart you manage, and any number of tags. What comes out is a row
+for each call, with its labels, its tokens and the cost the provider reported,
+and another tool groups the rows and adds them up. tokenprobe adds nothing up
+and judges nothing. Nothing is sent anywhere. It reads Claude Code only.
 
 ## Install
 
-You need `git`, and Rust 1.95, the version this project is built and tested
-with (`rustup` installs it; an older one is not checked).
+You need the version of Rust that `rust-toolchain.toml` names, which this project
+is built and tested with (`rustup` installs it; an older one is not checked).
 
 ```sh
 cargo install --locked tokenprobe
@@ -24,22 +23,24 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
 ## From nothing to labelled calls
 
-1. Let tokenprobe see the commits the agent makes. Print the settings:
+- See what to set, and set it. The command changes nothing itself:
 
    ```sh
-   tokenprobe setup --print
+   tokenprobe setup
    ```
 
-   Merge the `{"hooks": …}` part it prints into the Claude Code settings of
-   your project (`.claude/settings.json` or `.claude/settings.local.json`), as
-   the line above it says. The command changes nothing itself. The hook
-   command it prints is the absolute path of the `tokenprobe` that ran
-   `setup`, so that Claude Code can run it wherever it starts.
+   It writes the variables that make Claude Code send its events to your machine,
+   the command that receives them (`tokenprobe listen`), and the one that gives
+   the agent the tool it labels its work with (`tokenprobe mcp`). The events are
+   what says the cost of a call and what it was for; without them the tokens are
+   still there, from the session records.
 
-2. Work in Claude Code in that project as you always do, and let it commit
-   with its Bash tool. Each commit it makes is kept in the ledger as it happens.
+- Work in Claude Code as you always do. An agent that has the tool `label` puts
+   an account and tags on what it is doing, while it does it. Say in your own
+   instructions to it when to, for example with the tag `#issue:12` when it takes
+   up an issue, and `#commit:a1b2` when it has made a commit.
 
-3. Read the session records into the ledger. Claude Code keeps them under
+- Read the session records into the ledger. Claude Code keeps them under
    `$HOME/.claude/projects/`, one directory for each project, named after the
    project's absolute path with every character other than a letter or a digit
    written as `-` (`ls $HOME/.claude/projects/` shows them):
@@ -48,97 +49,82 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    tokenprobe import $HOME/.claude/projects/<the directory of your project>
    ```
 
-   The ledger is a directory with a `ledger.json` in it (`--ledger <DIR>`,
-   `TOKENPROBE_LEDGER`, or the default of your platform). `import`, `listen` and
-   the hooks make it; a command that only reads it, such as `report`, refuses a
-   directory that is not a ledger, in one line that names it, and makes
-   nothing.
+   Doing it again adds only what is new. The ledger is one file, which is only
+   ever added to (`--ledger <FILE>`, `TOKENPROBE_LEDGER`, or the default of your
+   platform).
 
-4. See the state of the intake: how many calls were read, and which records and
-   files could not be:
+- See what was taken in, what could not be read, and what is left without an
+   account:
 
    ```sh
    tokenprobe report
    ```
 
-5. Write the calls, one JSON line each, with the account and the piece of work
-   of each:
+- Write the rows, a JSON line for each call and for each tool call:
 
    ```sh
-   tokenprobe classes --template conventional --sorted
+   tokenprobe rows
    ```
 
-   The accounts are those of the chart tokenprobe provides (`feat`, `fix`,
-   `research` and others), until you make your own. Copy it, and change the copy
-   as your work needs:
+   `tokenprobe spans` writes the calls as spans of the OpenTelemetry GenAI
+   conventions, for a tool that reads those.
 
-   ```sh
-   tokenprobe account list
-   tokenprobe chart derive mine --use --writer me
-   tokenprobe account add design --under work --tag direct --writer me
-   tokenprobe account rename chore upkeep --writer me
-   ```
+## Accounts, tags and groups
 
-   An account keeps its id through every rename, and is retired or merged, never
-   deleted, so a call labelled with it stays labelled. `tokenprobe chart export`
-   and `chart import` carry a chart to another ledger as a file, ids kept.
+A call has one account at most, so the sums by account make up the whole with
+the rows that have none. It has any number of tags, so the sums by tag overlap.
+A group is a name for some tags, made whenever you need it, and a change of it
+relabels nothing:
 
-   `tokenprobe label --session <ID> <ACCOUNT>` labels a whole session with the
-   name of an account. The other rules are yours to write: print the template,
-   change it, and give the file instead.
+```sh
+tokenprobe group set release '#commit:a1b2' '#refactor'
+```
 
-   ```sh
-   tokenprobe classes --template conventional --print > rules.json
-   tokenprobe classes --rules rules.json --sorted
-   ```
+The accounts are those of the chart tokenprobe provides (`feat`, `fix`,
+`research` and others) until you make your own. Copy it, and change the copy as
+your work needs:
 
-6. List which run made which commit, with the evidence of each link:
+```sh
+tokenprobe chart list
+tokenprobe chart copy mine
+tokenprobe chart add design --under work --tag '#direct'
+tokenprobe chart rename chore upkeep
+tokenprobe chart name team
+```
 
-   ```sh
-   tokenprobe links
-   ```
+An account keeps its id through every rename, and is retired or merged, never
+deleted, so a call labelled with it stays labelled. `chart export` and `chart
+import` carry a chart to another ledger as a file, ids kept.
 
-A piece of work is named by you, or by the agent. `tokenprobe work start <ID>`
-in a worktree puts the prompts submitted there from then on in that work;
-`tokenprobe mcp`, which `setup --print` shows how to register, lets the agent
-mark the prompt it is working in; and `tokenprobe work place` puts a prompt, a
-call or a commit in a piece of work afterwards, with its basis. `tokenprobe work
-export` writes the pieces of work and the commits as lines of their own.
+You can label afterwards as well: a call, a tool call, a prompt, a subagent or a
+session.
 
-What no rule takes is `unclassified`, and what depends on something the ledger
-never saw, such as the purpose of a call when no event reached it, is
-`not_observed`; neither is folded into an account. A call in no piece of work says
-why. A label is corrected by adding a new one (`tokenprobe correct`, `label`,
-`work place`), never by removing the first. The lines hold no prompt text and no
-path of your machine.
+```sh
+tokenprobe label --by me --session <ID> --account research --tag '#refactor'
+```
 
-The session records carry the tokens of each call, not its cost. The cost is the
-one Claude Code reports for each call, which it sends in its events: run
-`tokenprobe listen` while you work, and start Claude Code from a shell with the
-`export` lines `setup --print` shows. Each call is then seen by two paths that
-check each other (`tokenprobe reconcile`). tokenprobe computes no cost and ships
-no prices; the reported cost is not a bill.
+A label is changed by giving another, never by removing the first, and each row
+says what gave it its account. Where no label gives one, the rules do
+(`tokenprobe rules list`, and `rules set` for your own), by the model, the kind
+of agent or what the call was for. A call that nothing covers says so and is in
+no account.
 
-A file of the ledger that cannot be read back is never skipped quietly: every
-command that reads facts says how many such files it met, `damaged files: N`
-with each one named, or in the end line of its output.
+A row holds no prompt text and no path of your machine. tokenprobe computes no
+cost and ships no prices; the reported cost is not a bill.
 
-The documentation of every command, every file format and the known limits is
-the crate documentation (`cargo doc --open -p tokenprobe`, or
-<https://docs.rs/tokenprobe>).
+The documentation of the code and the known limits is the crate documentation
+(`cargo doc --open -p tokenprobe`).
 
 ## Crates
 
 | crate | role |
 |---|---|
-| `tokenprobe` | Umbrella: the name users depend on and the `tokenprobe` command (`cargo install tokenprobe`). Re-exports the core; the command and what only it needs are behind the default `cli` feature, so a library user writes `default-features = false`. |
-| `tokenprobe-core` | Core (SDK): `domain` (pure rules and types), `app` (use cases and their ports), `infra` (adapters with real I/O). |
+| `tokenprobe` | The command: reads what Claude Code writes and sends, keeps the ledger file, and writes the rows. |
+| `tokenprobe-core` | What a call, an account, a label and a row are, and the use cases on them. It touches no file, no clock and no network. |
 
-A server that someone hosts for others becomes a crate of its own,
-`tokenprobe-server`, with its own binary, when it is needed.
-
-The layer rules are in `arch-lint.toml` and run with `cargo test`. A crate or layer
-that does not fit the project is deleted, together with its `arch-lint.toml` scope.
+The core is written in rsfx, a language that extends Rust, under
+`crates/tokenprobe-core/rsfx`. The Rust made from it is in the repository, so
+building needs only Rust.
 
 ## License
 

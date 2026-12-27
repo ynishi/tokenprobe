@@ -1,0 +1,171 @@
+//! Ids and names: values that are checked once, where they come in.
+
+use std::fmt;
+
+/// The most bytes a word can have.
+pub const MOST_BYTES: usize = 256;
+
+/// Why a text is not a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAWord {
+    /// It is empty, or only space.
+    Empty,
+    /// It is longer than [`MOST_BYTES`].
+    TooLong,
+    /// It holds a control character.
+    Control,
+}
+
+impl fmt::Display for NotAWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NotAWord::Empty => "it is empty",
+            NotAWord::TooLong => "it is longer than 256 bytes",
+            NotAWord::Control => "it holds a control character",
+        })
+    }
+}
+
+impl std::error::Error for NotAWord {}
+
+fn checked(text: &str) -> Result<String, NotAWord> {
+    if text.trim().is_empty() {
+        return Err(NotAWord::Empty);
+    }
+    if text.len() > MOST_BYTES {
+        return Err(NotAWord::TooLong);
+    }
+    if text.chars().any(char::is_control) {
+        return Err(NotAWord::Control);
+    }
+    Ok(text.to_string())
+}
+
+macro_rules! word {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            /// The text as this kind of word, or why it is none.
+            pub fn new(text: &str) -> Result<Self, NotAWord> {
+                checked(text).map(Self)
+            }
+
+            /// A word of the core itself, which a test checks.
+            #[allow(dead_code)]
+            pub(crate) fn known(text: &'static str) -> Self {
+                Self(text.to_string())
+            }
+
+            /// The text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+word!(
+    /// The id the provider gives a call.
+    CallId
+);
+word!(
+    /// The id of a session.
+    SessionId
+);
+word!(
+    /// The id of a prompt.
+    PromptId
+);
+word!(
+    /// The id the provider gives a tool call.
+    ToolCallId
+);
+word!(
+    /// The id of a subagent.
+    AgentId
+);
+word!(
+    /// The digest of the bytes of an input.
+    Digest
+);
+word!(
+    /// Why an input could not be read; it never quotes the input.
+    Reason
+);
+word!(
+    /// The name of a tool.
+    ToolName
+);
+word!(
+    /// The name of a model.
+    Model
+);
+word!(
+    /// The type a subagent was started as.
+    AgentName
+);
+word!(
+    /// What the provider says a call was for.
+    Purpose
+);
+word!(
+    /// The cost the provider reported, in the text it was received in.
+    ReportedCost
+);
+word!(
+    /// Who gave a label.
+    Writer
+);
+word!(
+    /// The name of an account, for people; it can change.
+    AccountName
+);
+word!(
+    /// What belongs to an account, for whoever picks one.
+    Description
+);
+word!(
+    /// The name of a chart, for people to choose it by.
+    ChartName
+);
+word!(
+    /// The name of a row of the rules.
+    RuleName
+);
+word!(
+    /// The name of a group.
+    GroupName
+);
+
+/// The id of an account: the same through every rename. Made outside the domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AccountId(pub u128);
+
+/// The id of a chart. Made outside the domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChartId(pub u128);
+
+/// The id of a version of a chart. Made outside the domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VersionId(pub u128);
+
+/// The id of a version of the rules. Made outside the domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RulesId(pub u128);
+
+/// The id of a label. Made outside the domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LabelId(pub u128);
+
+/// A moment, in nanoseconds since the Unix epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Moment(pub i64);

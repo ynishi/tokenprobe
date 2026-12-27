@@ -1,0 +1,120 @@
+//! The rules that give a call its account when no hand did. They read fields that are not content.
+
+use crate::domain::call::{Call, Run};
+use crate::domain::words::{
+    AccountId, AgentName, ChartId, Model, Moment, Purpose, RuleName, RulesId, Writer,
+};
+
+/// What a rule asks of a call; what is absent is not asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct When {
+    /// The model.
+    pub model: Option<Model>,
+    /// The type of the subagent that made it.
+    pub agent: Option<AgentName>,
+    /// What the provider says it was for.
+    pub purpose: Option<Purpose>,
+}
+
+/// One row of the rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    /// Its name, which the rows it labels carry.
+    pub name: RuleName,
+    /// What it asks.
+    pub when: When,
+    /// The account it gives.
+    pub account: AccountId,
+}
+
+/// One version of the rules, in the order they are asked; the first that holds gives the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// The id of this version.
+    pub id: RulesId,
+    /// Who put it in place.
+    pub by: Writer,
+    /// When.
+    pub at: Moment,
+    /// The chart their accounts are of.
+    pub chart: ChartId,
+    /// The rows.
+    pub rules: Vec<Rule>,
+}
+
+/// A field a rule asked for and the ledger never saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// The model.
+    Model,
+    /// The type of the subagent.
+    Agent,
+    /// What the call was for.
+    Purpose,
+}
+
+/// What the rules say of a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said<'a> {
+    /// This rule gives the account.
+    Gives(&'a Rule),
+    /// This rule could hold, but a field it asks for was not observed.
+    NotObserved(&'a Rule, Field),
+    /// No rule holds.
+    Nothing,
+}
+
+enum Holds {
+    Yes,
+    No,
+    Unseen(Field),
+}
+
+fn holds<T: PartialEq>(asked: &Option<T>, seen: Option<&T>, field: Field) -> Holds {
+    match (asked, seen) {
+        (None, _) => Holds::Yes,
+        (Some(_), None) => Holds::Unseen(field),
+        (Some(asked), Some(seen)) if asked == seen => Holds::Yes,
+        (Some(_), Some(_)) => Holds::No,
+    }
+}
+
+impl When {
+    fn holds(&self, call: &Call) -> Holds {
+        let agent = match (&self.agent, &call.run) {
+            // The session itself is no subagent: that was observed.
+            (Some(_), Run::Main) => Holds::No,
+            (asked, Run::Main) => holds(asked, None, Field::Agent),
+            (asked, Run::Agent { name, .. }) => holds(asked, name.as_ref(), Field::Agent),
+        };
+        let parts = [
+            holds(&self.model, call.model.as_ref(), Field::Model),
+            agent,
+            holds(&self.purpose, call.purpose.as_ref(), Field::Purpose),
+        ];
+        let mut unseen = None;
+        for part in parts {
+            match part {
+                Holds::No => return Holds::No,
+                Holds::Unseen(field) => unseen = unseen.or(Some(field)),
+                Holds::Yes => {}
+            }
+        }
+        unseen.map_or(Holds::Yes, Holds::Unseen)
+    }
+}
+
+impl Rules {
+    /// What the rules say of the call, those that are not `asked` passed over. A rule that may hold stops the search: the ones after it
+    /// would give an account the first might have given otherwise.
+    pub fn of(&self, call: &Call, asked: impl Fn(&Rule) -> bool) -> Said<'_> {
+        for rule in self.rules.iter().filter(|rule| asked(rule)) {
+            match rule.when.holds(call) {
+                Holds::Yes => return Said::Gives(rule),
+                Holds::Unseen(field) => return Said::NotObserved(rule, field),
+                Holds::No => {}
+            }
+        }
+        Said::Nothing
+    }
+}

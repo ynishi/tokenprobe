@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325983688,
+  "expires": null,
+  "frame": [
+    {
+      "address": "6d2ddf06ccc460edfb6ca89f1282b6071241acb9",
+      "hash": "sha256:f8ece67d1b84e96a150c136015d7145d56f9b1bafabd794ce6bec58f039b0e45",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "134"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a28fda-fd48-7440-acf9-662f83f50ccd"
+    },
+    {
+      "address": "6ce40ab064d209dfbfa40e05b84e912d28af3a88",
+      "hash": "sha256:0e0dbb0f40baa71c9f2e2fae52110f3749233104b5206cb03fb5d5982d512800",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "148"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-ef5a-7119-ad98-065b171ef803"
+    },
+    {
+      "address": "2f9641ef506ef3b830a1f11c34cc705a5474b3df",
+      "hash": "sha256:d0f48154be15a79bb5c075fe6ef04773e143947b458f832b9bdd4276b0bc1fc0",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "149"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-f060-7151-bcbd-0cb6ec5b8b10"
+    }
+  ],
+  "id": "01a2b494-dd6c-7732-99b5-3a53ad48bd6a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Follows from the requirements the maintainer approved in this session; the definitions now say what the ledger and a row hold.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:982269ba870d3f03411c4ddbb446bce865b730877f0eeab07864332419ce58ab",
+  "seen_address": "f2e9a140dab9b5ac0e12e66e97d3fcc1cdf1567f",
+  "subject": "01a28fda-fd48-7440-acf9-6640b1ae62de",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,9 +1,0 @@
-ledger: <LEDGER> (from argument)
-session: all
-calls: 7
-findings: no findings
-calls without a prompt id: 3
-submitted with no call in the ledger: observed, 1 of the submissions seen (damaged prompt files: 0)
-  prompt c7000000-0000-4000-8000-0000000000b3 (session c7000000-0000-4000-8000-000000000000)
-unreadable records: 0
-damaged files: 0

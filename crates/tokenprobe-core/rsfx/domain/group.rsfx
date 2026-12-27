@@ -1,0 +1,16 @@
+//! A group: tags gathered under one name, after the rows were labelled. It is said again at any
+//! time and touches no label.
+
+use std::collections::BTreeSet;
+
+use crate::domain::tag::Tag;
+use crate::domain::words::GroupName;
+
+/// A group. A row is in it when it has any of the tags; with no tag left, no row is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// Its name.
+    pub name: GroupName,
+    /// The tags it gathers.
+    pub tags: BTreeSet<Tag>,
+}

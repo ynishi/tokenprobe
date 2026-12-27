@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798325773205,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0846227f48372c26c5e3985f2622ad2d5797e768",
+      "hash": "sha256:530caa5b7cade2f418fc1212fbc050b0b3dadc78f24580868ba8a493a3bb48f2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "63"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2b490-198c-76e6-b0c6-b14eadf7871a"
+    }
+  ],
+  "id": "01a2b491-b572-77fa-934e-2a57a9e73aa1",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-26 that a call is labelled first and gathered afterwards: one account, any number of tags, groups of tags made at any time, no link of commits and no report of reconciliation. The maintainer read each change beside the text it replaces and approved them in this session.",
+  "revision": "c09963aaccf08030dcee840661fd462a441c030e",
+  "seen": "sha256:dbc0b0663812e018aceb90af5b40c197166cc6c563215130270cf01891a91465",
+  "seen_address": "458e4fe8b5acb3544b74a5592b5f701889c5b53d",
+  "subject": "01a2b490-1aac-74a8-9274-08a4dad87c61",
+  "v": 1,
+  "verb": "approve"
+}
