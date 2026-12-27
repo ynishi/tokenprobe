@@ -1,14 +1,20 @@
-//! `report`: what the ledger took in and what it could not, in counts. Nothing is added up.
+//! `report`: what the ledger took in and what it could not. Nothing is added up.
+//!
+//! What was taken in is told in counts. The inputs that could not be read are counted by why, and
+//! each is named under its reason: the path it came by, its size, when it was received and the
+//! digest of its bytes.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use tokenprobe_core::app;
-use tokenprobe_core::domain::received::Paths;
+use tokenprobe_core::domain::received::{Path, Paths, Unread};
 use tokenprobe_core::domain::row::{CallRow, Placed, Row};
 
 use crate::Outcome;
 use crate::ledger::LedgerFile;
+use crate::reader::domain::time::Timestamp;
+use crate::reader::rfc3339::time_text;
 use crate::view::unlabelled;
 
 pub fn run(ledger: &LedgerFile) -> Outcome<()> {
@@ -32,9 +38,9 @@ pub fn run(ledger: &LedgerFile) -> Outcome<()> {
             *without.entry(unlabelled(why)).or_default() += 1;
         }
     }
-    let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut unread: BTreeMap<&str, Vec<&Unread>> = BTreeMap::new();
     for input in sorted.book.unread() {
-        *unread.entry(input.why.as_str()).or_default() += 1;
+        unread.entry(input.why.as_str()).or_default().push(input);
     }
 
     let mut out = io::stdout().lock();
@@ -65,10 +71,23 @@ pub fn run(ledger: &LedgerFile) -> Outcome<()> {
     writeln!(
         out,
         "inputs that could not be read: {}",
-        unread.values().sum::<usize>()
+        unread.values().map(Vec::len).sum::<usize>()
     )?;
-    for (why, count) in &unread {
-        writeln!(out, "  {why}: {count}")?;
+    for (why, inputs) in &unread {
+        writeln!(out, "  {why}: {}", inputs.len())?;
+        for input in inputs {
+            let came_by = match input.path {
+                Path::Record => "record",
+                Path::Event => "event",
+            };
+            writeln!(
+                out,
+                "    {came_by}, {} bytes, received {}, sha256 {}",
+                input.size,
+                time_text(Timestamp::from_unix_nanos(input.at.0)),
+                input.digest.as_str()
+            )?;
+        }
     }
     let passed_over = sorted.book.passed_over();
     writeln!(

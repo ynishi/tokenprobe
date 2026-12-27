@@ -206,7 +206,7 @@ use crate::reader::domain::tie::{
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
-    AskedToolCall, IgnoredLines, InputDigest, Notice, Skipped, SourceError, ToolCalls,
+    AskedToolCall, IgnoredLines, InputDigest, Notice, Place, Skipped, SourceError, ToolCalls,
     TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
 };
 
@@ -1686,6 +1686,8 @@ struct LineId {
 
 struct CallLine {
     id: LineId,
+    /// The number of the line in its file.
+    number: u64,
     call: Call,
 }
 
@@ -1745,14 +1747,21 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
     let mut groups: HashMap<ObservationKey, Group> = HashMap::new();
     let mut responses: usize = 0;
     let mut links_unreadable = false;
-    for segment in segments {
+    // The one place a line is given its number.
+    for (number, segment) in (1u64..).zip(segments) {
         let line = without_break(segment);
         if session.is_none() {
             session = session_of(line);
         }
         read_tool_calls(line, &mut found.tool_calls);
+        let place = || Place {
+            path: file.to_path_buf(),
+            line: number,
+        };
         match read_line(line, &mut placement) {
-            Read::Refused(reason) => found.unreadable.push(unreadable_of(line, reason)),
+            Read::Refused(reason) => found
+                .unreadable
+                .push(unreadable_of(line, reason).at(place())),
             Read::Line { start, kind } => {
                 if let Member::Is(uuid) = &start.uuid {
                     index
@@ -1779,11 +1788,14 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
                         found.error_responses = found.error_responses.saturating_add(1);
                     }
                     Kind::Unreadable(reason) => {
-                        found.unreadable.push(unreadable_of(line, reason));
+                        found
+                            .unreadable
+                            .push(unreadable_of(line, reason).at(place()));
                     }
                     Kind::Call(call) => {
                         let call_line = CallLine {
                             id: line_id(line),
+                            number,
                             call: *call,
                         };
                         match groups.entry(call_line.call.key.clone()) {
@@ -1836,7 +1848,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
             Prompt::Found(id) => Measured::Present(id),
             Prompt::NotReached => Measured::Absent(AbsentReason::NotCarried),
             Prompt::Refused(reason) => {
-                refuse(group.lines, &reason, found);
+                refuse(group.lines, &reason, file, found);
                 continue;
             }
         };
@@ -1863,7 +1875,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
                         answers,
                     },
                     Walked::Refused(reason) => {
-                        refuse(group.lines, &reason, found);
+                        refuse(group.lines, &reason, file, found);
                         continue;
                     }
                 }
@@ -1909,13 +1921,15 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
 }
 
 /// Makes every line of a response an unreadable input for `reason`.
-fn refuse(lines: Vec<CallLine>, reason: &str, found: &mut Found) {
+fn refuse(lines: Vec<CallLine>, reason: &str, file: &Path, found: &mut Found) {
     for line in lines {
-        found.unreadable.push(UnreadableInput::new(
-            line.id.digest,
-            line.id.size,
-            reason.to_owned(),
-        ));
+        let place = Place {
+            path: file.to_path_buf(),
+            line: line.number,
+        };
+        found
+            .unreadable
+            .push(UnreadableInput::new(line.id.digest, line.id.size, reason.to_owned()).at(place));
     }
 }
 
@@ -2927,5 +2941,24 @@ mod tests {
             assert_eq!(reasons.len(), 1, "{name}: {reasons:?}");
             assert!(reasons[0].contains(member), "{name}: {reasons:?}");
         }
+    }
+
+    #[test]
+    fn each_line_of_a_response_that_is_refused_has_its_own_number() {
+        let lines = vec![
+            line("user", "l1", None, json!({})),
+            said("a0", Some("l1"), "r0"),
+            meta_line("c1", "a0", json!({ "kind": "coordinator" }), json!(7)),
+            said("a1", Some("c1"), "r1"),
+            said("a2", Some("a0"), "r2"),
+            said("a3", Some("a1"), "r1"),
+        ];
+        let found = read_lines("refused-lines", Some(r#"{"toolUseId":"t0"}"#), &lines);
+        let numbers: Vec<Option<u64>> = found
+            .unreadable
+            .iter()
+            .map(|input| input.place().map(|place| place.line))
+            .collect();
+        assert_eq!(numbers, [Some(4), Some(6)]);
     }
 }

@@ -79,6 +79,11 @@
 //!   What it held is gone: calls come back when their record is imported again; labels, charts and
 //!   rules do not. A version of a chart that follows a lost one is passed over too. `report` and the
 //!   last line of the rows count both.
+//! - `report` shows what the ledger keeps. The files and directories that could not be read, the
+//!   files that were gone, the lines still being written and what was passed over, such as a
+//!   response without an id, are said by the `import` that met them only.
+//! - So are the file and the line of a record that could not be read, on standard error: the ledger
+//!   keeps no path.
 
 mod charts;
 mod facts;
@@ -173,7 +178,9 @@ enum Command {
     /// the record of the session is imported.
     Mcp,
     /// Show the state of the intake: the calls and the inputs that could not be read, and what is
-    /// left without an account. No token and no cost is added up.
+    /// left without an account. No token and no cost is added up. The files that could not
+    /// be read or were gone, the lines still being written and what was passed over are said by
+    /// `import` only, when it runs.
     Report,
     /// Write a JSON line for each call, with its tokens, its account, its tags and its groups, then
     /// one for each tool call, with the call that asked for it.
@@ -282,6 +289,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     let at = StartedAt::read().ok_or("the clock of this machine cannot be read")?;
     let transcripts::Read {
         found,
+        unread_at,
         links,
         unfinished,
         without_id,
@@ -321,6 +329,13 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     )?;
     for input in &found.unread {
         writeln!(out, "  {}", input.why)?;
+    }
+    for (place, why) in &unread_at {
+        eprintln!(
+            "tokenprobe: {}, line {}, could not be read: {why}",
+            place.path.display(),
+            place.line
+        );
     }
     for (what, count) in [
         (

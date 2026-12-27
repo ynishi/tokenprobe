@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude_code");
 
@@ -764,4 +765,38 @@ fn the_state_of_the_intake_is_kept_and_an_input_that_was_not_read_counts_once() 
     assert!(before > 0);
     shelf.ok(&["import", &format!("{FIXTURES}/unreadable")]);
     assert_eq!(counted(&shelf), before);
+}
+
+#[test]
+fn an_input_that_was_not_read_is_told_by_its_line_and_by_its_digest() {
+    let shelf = Shelf::of("told", "unreadable");
+    let file = format!("{FIXTURES}/unreadable/c1000000-0000-4000-8000-000000000000.jsonl");
+    let records = std::fs::read_to_string(&file).unwrap();
+    // The third line of the fixture is not JSON.
+    let line = records.lines().nth(2).unwrap();
+
+    let again = shelf.run(&["import", &format!("{FIXTURES}/unreadable")]);
+    let said = String::from_utf8(again.stderr).unwrap();
+    assert!(
+        said.contains(&format!("tokenprobe: {file}, line 3, could not be read: ")),
+        "{said}"
+    );
+
+    let digest: String = Sha256::digest(line)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let state = shelf.ok(&["report"]);
+    let named = state
+        .lines()
+        .find(|named| named.ends_with(&digest))
+        .unwrap();
+    assert!(
+        named.starts_with(&format!("    record, {} bytes, received ", line.len())),
+        "{state}"
+    );
+
+    let kept = std::fs::read_to_string(&shelf.ledger).unwrap();
+    assert!(!kept.contains(FIXTURES), "{kept}");
+    assert!(!kept.contains(".jsonl"), "{kept}");
 }

@@ -3,7 +3,7 @@
 use std::path::Path as FilePath;
 
 use crate::reader::claude_code::TranscriptFiles;
-use crate::reader::ports::{SourceError, TranscriptSource, Unopened, Unused};
+use crate::reader::ports::{Place, SourceError, TranscriptSource, Unopened, Unused};
 use tokenprobe_core::domain::received::Path;
 use tokenprobe_core::domain::route::Link;
 use tokenprobe_core::domain::words::Moment;
@@ -16,6 +16,8 @@ use crate::tool_calls::links_of_tool_calls;
 pub struct Read {
     /// The calls, and what could not be read.
     pub found: Found,
+    /// The lines that could not be read, each with why. The ledger does not keep where they are.
+    pub unread_at: Vec<(Place, String)>,
     /// What ties the calls of subagents to the rest.
     pub links: Vec<Link>,
     /// The last lines of files that are still being written: the next import reads them.
@@ -43,8 +45,14 @@ pub fn read(path: &FilePath, at: Moment) -> Result<Read, SourceError> {
     let mut links = links_of_tool_calls(batch.tool_calls());
     // A link of an id that is no word ties nothing: the call it is of was not kept either.
     links.extend(links_of(batch.records()).into_iter().flatten());
+    let unread_at = batch
+        .unreadable()
+        .iter()
+        .filter_map(|input| Some((input.place()?.clone(), input.reason().to_owned())))
+        .collect();
     Ok(Read {
         found,
+        unread_at,
         links,
         unfinished: batch.skipped().incomplete_lines(),
         without_id: batch.ignored().without_call_key(),
