@@ -8,16 +8,22 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - `tokenprobe report` names each input that could not be read, under its reason:
   whether it came as a record or an event, its size, when it was received and its
-  SHA-256. `tokenprobe import` says on standard error the file and the line of
-  each line it could not read as a record; the ledger keeps no path.
+  SHA-256. Of a call left out for a value the ledger refuses, it gives no size,
+  and the digest of its id. `tokenprobe import` says on standard error the file
+  and the line of each line it could not read as a record; the ledger keeps no
+  path.
 - `rows` and `spans` say more of what each account and tag rests on: the id of
   what a label was put on, the tool call an agent gave it with for its work, and,
   for a tag of an account, who gave that account, when, and what it rests on. The
   spans also say when each tag was given.
+- The README has instructions to copy into the `CLAUDE.md` of a project, that
+  make an agent label its own work.
 
 ### Changed
 
@@ -26,7 +32,12 @@ and this project adheres to
   as the prompt id of an event. It is kept with its tokens, with no prompt or
   with the row saying that the way could not be told. `tokenprobe import` counts
   such calls on a line of their own, and `tokenprobe listen` counts them among
-  what it says when it stops.
+  what it says when it stops. A ledger that left such a call out gets it by
+  running `tokenprobe import` on the record again; `tokenprobe report` goes on
+  naming the input that was kept then.
+- `tokenprobe-core`: what gave a label, `Source`, is a struct with a `Ground`, and
+  `Placed::Given` has no strength beside it; `Came::Differs` is `Came::Again`; and
+  `Imported` counts apart, as `again`, the calls held already from another record.
 
 ### Fixed
 
@@ -38,7 +49,8 @@ and this project adheres to
   because another record holds it, such as the copy in the record of a fork.
   They count that apart, as held from another record or event, and say on a line
   of their own on how many of the calls they added what was received differs, in
-  the sense `tokenprobe report` has for all calls.
+  the sense `tokenprobe report` has for all calls. `tokenprobe listen` adds these
+  up delivery by delivery, so a call can count more than once.
 - `tokenprobe listen` closes a connection that sends a part of the headers of a
   request and then stops, and counts it; one with nothing to send stays open.
   The body of a delivery of metrics is now taken in before it is answered, within
@@ -132,6 +144,7 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ynishi/tokenprobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ynishi/tokenprobe/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ynishi/tokenprobe/releases/tag/v0.1.0
