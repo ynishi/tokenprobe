@@ -235,6 +235,41 @@ fn what_no_exporter_sends_is_refused_and_what_cannot_be_read_is_counted() {
 }
 
 #[test]
+fn every_refusal_is_counted_by_its_reason() {
+    let ledger = ledger("counted");
+    let listener = Listener::start(&ledger);
+    let json = "Content-Type: application/json\r\n";
+    let origin = format!("{json}Origin: http://example.test\r\n");
+    assert_eq!(listener.send("/v1/logs", &origin, "{}"), "403");
+    assert_eq!(listener.send("/v1/logs", &origin, "{}"), "403");
+    assert_eq!(listener.send("/v1/metrics", "", "{}"), "415");
+    let encoded = format!("{json}Content-Encoding: gzip\r\n");
+    assert_eq!(listener.send("/v1/logs", &encoded, "{}"), "415");
+    let long = " ".repeat(4 * 1024 * 1024 + 1);
+    assert_eq!(listener.events(&long), "413");
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{}", listener.port)).unwrap();
+    write!(
+        stream,
+        "POST /v1/logs HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\
+         Content-Length: 0\r\n{json}\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    let said = listener.stop();
+    for line in [
+        "requests refused for an Origin, which a page of a browser sends: 2\n",
+        "requests refused for another host than this address and port: 1\n",
+        "requests refused for a content type other than application/json: 1\n",
+        "requests refused for an encoded body: 1\n",
+        "requests refused for a body that is too long: 1\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
+#[test]
 fn it_goes_on_from_what_others_wrote_and_begins_anew_with_another_ledger() {
     let records = format!("{FIXTURES}/claude_code/two_prompts");
     let sent = events("two_prompts_events");

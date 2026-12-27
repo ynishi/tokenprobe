@@ -2,8 +2,12 @@
 //!
 //! [`TranscriptFiles`] reads one `.jsonl` file, or every `.jsonl` file below a
 //! directory, and turns each response into facts (ADR-4, ADR-5, ADR-21, ADR-40,
-//! ADR-43, ADR-44, REQ-3, REQ-8). The members it reads and the attributes it
+//! ADR-43, ADR-44, REQ-43, REQ-8). The members it reads and the attributes it
 //! keeps are listed once, in [`super`].
+//!
+//! The same read gives what the lines say of the tool calls of every tool:
+//! which response asked for which, and which prompt a notice of a finished one
+//! began.
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -50,7 +54,14 @@
 //!          run starts, tool uses, instructions ──> the batch's records
 //! ```
 //!
-//! The instruction a call of a subagent's run answers (ADR-109). Before any
+//! A tool call that runs on in the background ends with a notice, which begins
+//! a prompt of its own. The record marks such a line by its origin; the tool
+//! call it is about stands in its text as `<tool-use-id>`, as measured with
+//! Claude Code. When that form changes, no link is made. Of a response's
+//! `tool_use` blocks only the id and the name of the tool are kept; a block of
+//! a form not known is passed over alone, and counted.
+//!
+//! The instruction a call of a subagent's run answers (ADR-149). Before any
 //! walk, two sets of lines are decided by ids and shape, never by the order of
 //! lines: the copy (the lines holding a `tool_use` whose id is the meta file's
 //! `toolUseId`, and every line their parent links reach) and the openings (in a
@@ -89,8 +100,9 @@
 //! attribute `claude_code.agent_name`; a meta file without it gives the facts no such attribute, and no
 //! fact of the main run has one. A line that does not fit (an agent id in a
 //! file that is not a subagent's, no agent id or another one in a subagent's
-//! file, no meta file, one that cannot be read, or one whose `agentType` is not
-//! text) cannot be placed, and is an unreadable input that says why.
+//! file, no meta file, or one that cannot be read) cannot be placed, and is an
+//! unreadable input that says why. An `agentType` that is not text gives the
+//! facts no name, and is counted as a value that could not be used.
 //!
 //! Invariants:
 //!
@@ -102,8 +114,10 @@
 //!   provider is writing it still. It is not read, and is not an unreadable
 //!   input; it is counted apart ([`Skipped::incomplete_lines`]), and the import
 //!   after the one that skipped it, which finds its line break, reads it whole
-//!   (ADR-84). A file that is gone when it is read, after it was listed, is
+//!   (ADR-132). A file that is gone when it is read, after it was listed, is
 //!   skipped and counted apart too ([`Skipped::files_gone`]): it is no error.
+//!   A file or a directory below the path that cannot be read is named with the
+//!   reason in the batch, and the rest is read.
 //! - One fact for each response and each distinct fact in it. One response is
 //!   written as several lines that repeat one usage, and a line whose fact is
 //!   one the response already has, apart from its time, is a repeat and yields
@@ -125,10 +139,11 @@
 //!   `isCompactSummary`, `parentUuid`, a `promptId` of a coordinator line or an
 //!   `origin.from` of a peer line that is not an id) is unreadable, every line of
 //!   it, as for a `promptId` the chain of ADR-44 reaches that is not valid.
-//! - A `tool_use` block of a tool that ties a subagent whose `id`, or, of a message,
-//!   `input.to`, is not an id makes its line unreadable; a meta file whose
-//!   `toolUseId` is not an id makes every line of its record unreadable, as its
-//!   other members do.
+//! - A `tool_use` block of a tool that ties a subagent whose `id` is not an id
+//!   makes its line unreadable; a meta file whose `toolUseId` is not an id makes
+//!   every line of its record unreadable. A message's `input.to` that is not an
+//!   id costs the addressee alone: the line is read, and the addressee counted
+//!   as a value that could not be used.
 //! - On a line that yields a fact, a value that is there and is not valid is
 //!   never dropped quietly: a member of another JSON type, an id the domain
 //!   refuses, a time that is not a time, a count that is not a whole number of
@@ -191,8 +206,8 @@ use crate::reader::domain::tie::{
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
-    IgnoredLines, InputDigest, Skipped, SourceError, TranscriptBatch, TranscriptRecords,
-    TranscriptSource, UnreadableInput,
+    AskedToolCall, IgnoredLines, InputDigest, Notice, Skipped, SourceError, ToolCalls,
+    TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
 };
 
 /// The session records below a path, as a source of facts.
@@ -214,8 +229,15 @@ impl TranscriptFiles {
 impl TranscriptSource for TranscriptFiles {
     fn read(&self) -> Result<TranscriptBatch, SourceError> {
         let mut found = Found::default();
-        for file in transcript_files(&self.path)? {
-            read_file(&file, &mut found)?;
+        for file in transcript_files(&self.path, &mut found.unopened)? {
+            match read_file(&file, &mut found) {
+                Ok(()) => {}
+                // The path given itself: there is nothing else to read.
+                Err(error) if file == self.path => {
+                    return Err(io_error("reading a transcript file", &file, error));
+                }
+                Err(error) => found.unopened.push(unopened(&file, &error)),
+            }
         }
         Ok(TranscriptBatch::new(
             found.facts,
@@ -232,7 +254,8 @@ impl TranscriptSource for TranscriptFiles {
             found.run_starts,
             found.tool_uses,
             found.instructions,
-        )))
+        ))
+        .with_rest(found.tool_calls, found.unused, found.unopened))
     }
 }
 
@@ -255,6 +278,12 @@ struct Found {
     tool_uses: Vec<TranscriptToolUse>,
     /// The instructions the calls of the subagents' runs answer.
     instructions: Vec<CallInstruction>,
+    /// What the lines say of tool calls, of every tool.
+    tool_calls: ToolCalls,
+    /// The values that could not be used.
+    unused: Unused,
+    /// The files and directories that could not be read.
+    unopened: Vec<Unopened>,
 }
 
 // ---- which files ----------------------------------------------------------
@@ -271,8 +300,16 @@ fn is_jsonl(path: &Path) -> bool {
         .is_some_and(|extension| extension == "jsonl")
 }
 
-/// The files `path` names, in sorted path order.
-fn transcript_files(path: &Path) -> Result<Vec<PathBuf>, SourceError> {
+fn unopened(path: &Path, error: &io::Error) -> Unopened {
+    Unopened {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    }
+}
+
+/// The files `path` names, in sorted path order. A directory below it that
+/// cannot be listed is added to `failed` and passed over.
+fn transcript_files(path: &Path, failed: &mut Vec<Unopened>) -> Result<Vec<PathBuf>, SourceError> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -292,7 +329,8 @@ fn transcript_files(path: &Path) -> Result<Vec<PathBuf>, SourceError> {
     }
     if metadata.is_dir() {
         let mut found = Vec::new();
-        collect_files(path, &mut found)?;
+        collect_files(path, &mut found, failed)
+            .map_err(|error| io_error("listing a directory of transcripts", path, error))?;
         found.sort();
         return Ok(found);
     }
@@ -304,19 +342,28 @@ fn transcript_files(path: &Path) -> Result<Vec<PathBuf>, SourceError> {
 /// Adds the `.jsonl` files below `dir`. A symlink is neither a file nor a
 /// directory here, so it is not followed; other files are not transcripts, and
 /// neither are the files a file manager leaves (`._session.jsonl` among them).
-fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError> {
-    let what = "listing a directory of transcripts";
-    for entry in fs::read_dir(dir).map_err(|error| io_error(what, dir, error))? {
-        let entry = entry.map_err(|error| io_error(what, dir, error))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| io_error(what, dir, error))?;
+fn collect_files(
+    dir: &Path,
+    found: &mut Vec<PathBuf>,
+    failed: &mut Vec<Unopened>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
         if entry.file_name().to_str().is_some_and(is_system_file) {
             continue;
         }
         let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                failed.push(unopened(&path, &error));
+                continue;
+            }
+        };
         if file_type.is_dir() {
-            collect_files(&path, found)?;
+            if let Err(error) = collect_files(&path, found, failed) {
+                failed.push(unopened(&path, &error));
+            }
         } else if file_type.is_file() && is_jsonl(&path) {
             found.push(path);
         }
@@ -325,7 +372,7 @@ fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), SourceError
 }
 
 /// What every line is read for: its place in the chain of lines, and the shape
-/// that tells, in a subagent's file, the instruction a call answers (ADR-109).
+/// that tells, in a subagent's file, the instruction a call answers (ADR-149).
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Head {
@@ -473,6 +520,8 @@ struct Meta {
 struct MetaRead {
     parent: Option<AgentId>,
     agent_type: Option<String>,
+    /// The meta file gives a type that is not text.
+    agent_type_unusable: bool,
     started_by: StartedBy,
 }
 
@@ -640,6 +689,7 @@ fn attributes_of(
     usage: &Usage,
     agent_type: Option<&str>,
 ) -> Result<Attributes, String> {
+    // A type that cannot be used is counted where the fact is made.
     let mut pairs = Pairs::default();
     if let Some(name) = agent_type {
         pairs.text(kept::AGENT_NAME, "agentType", &Member::Is(name.to_owned()))?;
@@ -725,6 +775,11 @@ impl Placement {
             Some(Ok(meta)) => meta.agent_type.as_deref(),
             _ => None,
         }
+    }
+
+    /// Whether the meta file gives a type that is not text.
+    fn agent_type_unusable(&self) -> bool {
+        matches!(&self.meta, Some(Ok(meta)) if meta.agent_type_unusable)
     }
 
     /// The agent of a subagent's file and what its meta file says started its
@@ -813,9 +868,9 @@ fn read_meta(path: &Path) -> Result<MetaRead, String> {
     let meta: Meta =
         serde_json::from_slice(&bytes).map_err(|_| "its meta file is not valid JSON".to_owned())?;
     let parent = optional_id_of::<AgentId>(&meta.parent_agent_id, "parentAgentId")?;
+    let agent_type_unusable = matches!(meta.agent_type, Member::Wrong);
     let agent_type = match meta.agent_type {
-        Member::Missing => None,
-        Member::Wrong => return Err("`agentType` in its meta file is not text".to_owned()),
+        Member::Missing | Member::Wrong => None,
         Member::Is(text) => Some(text),
     };
     // The metadata names the tool call that started the run, and the run it was
@@ -829,6 +884,7 @@ fn read_meta(path: &Path) -> Result<MetaRead, String> {
     };
     Ok(MetaRead {
         parent,
+        agent_type_unusable,
         agent_type,
         started_by,
     })
@@ -844,6 +900,10 @@ struct Call {
     /// The tool calls of the tools whose calls are tied that the line holds, in
     /// the order of its blocks. Not part of the fact.
     tool_uses: Vec<(ToolCallId, UsedTool)>,
+    /// The messages among them whose addressee cannot be used.
+    unused_addressees: u64,
+    /// The type of the subagent is there and cannot be used.
+    unused_agent_type: bool,
     session: SessionId,
     model: ModelId,
     run: RunRef,
@@ -996,7 +1056,7 @@ fn call_of(
         id_of::<MessageId>(&message.id, "message.id")?,
         request.clone(),
     );
-    let tool_uses = tool_uses_of(&message.content)?;
+    let (tool_uses, unused_addressees) = tool_uses_of(&message.content)?;
     let session = id_of::<SessionId>(&line.session_id, "sessionId")?;
     let model = id_of::<ModelId>(&message.model, "message.model")?;
     let occurred_at = match &line.timestamp {
@@ -1040,6 +1100,8 @@ fn call_of(
         key,
         request,
         tool_uses,
+        unused_addressees,
+        unused_agent_type: placement.agent_type_unusable(),
         session,
         model,
         run,
@@ -1054,15 +1116,17 @@ fn call_of(
 /// blocks of a response's `message.content`: the `id` and the tool of each
 /// `tool_use` block whose `name` is in the table, and the addressee of a
 /// message. A block of another kind, or of a tool not in the table, is not read.
-/// An `id` or an addressee that is not an id makes the line unreadable.
+/// An `id` that is not an id makes the line unreadable. An addressee that
+/// cannot be used is left out, and counted in the second value.
 fn tool_uses_of(
     content: &Member<Vec<Member<Obj<Block>>>>,
-) -> Result<Vec<(ToolCallId, UsedTool)>, String> {
+) -> Result<(Vec<(ToolCallId, UsedTool)>, u64), String> {
     let Member::Is(blocks) = content else {
         // A text, or no content: no block.
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     };
     let mut uses = Vec::new();
+    let mut unused: u64 = 0;
     for block in blocks {
         let Member::Is(Obj(block)) = block else {
             continue;
@@ -1080,29 +1144,176 @@ fn tool_uses_of(
         let tool = match tool {
             Tied::SubagentStart => UsedTool::SubagentStart,
             Tied::SubagentMessage => UsedTool::SubagentMessage {
-                to: addressee_of(&block.input)?,
+                to: addressee_of(&block.input).unwrap_or_else(|| {
+                    unused = unused.saturating_add(1);
+                    Addressee::NotCarried
+                }),
             },
-            // A transcript's tool use names no worktree, and its input is not
-            // read (ADR-112).
         };
         uses.push((id, tool));
     }
-    Ok(uses)
+    Ok((uses, unused))
 }
 
 /// The addressee of a message's `tool_use`: the agent its `input.to` names, or
-/// none when it names none.
-fn addressee_of(input: &Member<Obj<BlockInput>>) -> Result<Addressee, String> {
+/// that it names none; nothing when what it gives cannot be used.
+fn addressee_of(input: &Member<Obj<BlockInput>>) -> Option<Addressee> {
     match input {
-        Member::Missing => Ok(Addressee::NotCarried),
-        Member::Wrong => Err("`message.content.input` is not an object".to_owned()),
+        Member::Missing => Some(Addressee::NotCarried),
+        Member::Wrong => None,
         Member::Is(Obj(BlockInput {
             to: Member::Missing,
-        })) => Ok(Addressee::NotCarried),
-        Member::Is(Obj(BlockInput { to })) => {
-            id_of::<AgentId>(to, "message.content.input.to").map(Addressee::Agent)
-        }
+        })) => Some(Addressee::NotCarried),
+        Member::Is(Obj(BlockInput { to })) => id_of::<AgentId>(to, "message.content.input.to")
+            .ok()
+            .map(Addressee::Agent),
     }
+}
+
+// ---- the tool calls of every tool ----------------------------------------
+
+/// The origin of a line that a notice of a finished tool call wrote.
+const NOTICE: &str = "task-notification";
+/// What stands around the id of the tool call in the text of a notice.
+const OPEN: &str = "<tool-use-id>";
+const CLOSE: &str = "</tool-use-id>";
+
+/// What a line is read for to tell the tool calls it asks for, or, of a notice,
+/// the ones it is about. A member of another form costs that member alone.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ToolLine {
+    session_id: Member<String>,
+    agent_id: Member<String>,
+    prompt_id: Member<String>,
+    request_id: Member<String>,
+    origin: Member<Obj<Origin>>,
+    message: Member<Obj<ToolMessage>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ToolMessage {
+    content: Member<ToolContent>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolContent {
+    Text(String),
+    Blocks(Vec<Member<Obj<ToolBlock>>>),
+}
+
+/// A block: its kind, the id and the name of a `tool_use`, and the text, which
+/// is looked at in a notice only.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ToolBlock {
+    #[serde(rename = "type")]
+    kind: Member<String>,
+    id: Member<String>,
+    name: Member<String>,
+    text: Member<String>,
+}
+
+/// Adds what a line says of tool calls. A line that is not a JSON object gives
+/// nothing: the reading of the calls counts it.
+fn read_tool_calls(line: &[u8], found: &mut ToolCalls) {
+    if !opens_an_object(line) {
+        return;
+    }
+    let Ok(line) = serde_json::from_slice::<ToolLine>(line) else {
+        return;
+    };
+    let Member::Is(Obj(ToolMessage { content })) = line.message else {
+        return;
+    };
+    let content = match content {
+        Member::Is(content) => content,
+        Member::Missing => return,
+        Member::Wrong => {
+            // Of a response alone: the blocks of other lines are no tool calls.
+            if id_of::<RequestId>(&line.request_id, "requestId").is_ok() {
+                found.blocks_passed_over = found.blocks_passed_over.saturating_add(1);
+            }
+            return;
+        }
+    };
+    let is_notice = matches!(
+        &line.origin,
+        Member::Is(Obj(Origin { kind: Member::Is(kind), .. })) if kind == NOTICE
+    );
+    if is_notice && line.agent_id == Member::Missing {
+        found
+            .notices
+            .extend(notice_of(&line.session_id, &line.prompt_id, content));
+        return;
+    }
+    let Ok(call) = id_of::<RequestId>(&line.request_id, "requestId") else {
+        return;
+    };
+    let ToolContent::Blocks(blocks) = content else {
+        return;
+    };
+    for block in blocks {
+        let Member::Is(Obj(block)) = block else {
+            found.blocks_passed_over = found.blocks_passed_over.saturating_add(1);
+            continue;
+        };
+        match &block.kind {
+            Member::Is(kind) if kind != "tool_use" => continue,
+            Member::Is(_) => {}
+            Member::Missing | Member::Wrong => {
+                found.blocks_passed_over = found.blocks_passed_over.saturating_add(1);
+                continue;
+            }
+        }
+        let Ok(tool_call) = id_of::<ToolCallId>(&block.id, "message.content.id") else {
+            found.blocks_passed_over = found.blocks_passed_over.saturating_add(1);
+            continue;
+        };
+        found.asked.push(AskedToolCall {
+            tool_call,
+            call: call.clone(),
+            tool: match block.name {
+                Member::Is(name) => Some(name),
+                Member::Missing | Member::Wrong => None,
+            },
+        });
+    }
+}
+
+/// The notice of a line, with every tool call its text names; the core follows
+/// none when there are several.
+fn notice_of(
+    session: &Member<String>,
+    prompt: &Member<String>,
+    content: ToolContent,
+) -> Option<Notice> {
+    let session = id_of::<SessionId>(session, "sessionId").ok()?;
+    let prompt = id_of::<PromptId>(prompt, "promptId").ok()?;
+    let text = match content {
+        ToolContent::Text(text) => text,
+        ToolContent::Blocks(blocks) => blocks
+            .into_iter()
+            .filter_map(|block| match block {
+                Member::Is(Obj(ToolBlock {
+                    text: Member::Is(text),
+                    ..
+                })) => Some(text),
+                _ => None,
+            })
+            .collect(),
+    };
+    let named = text.split(OPEN).skip(1);
+    let tool_calls = named
+        .filter_map(|rest| ToolCallId::try_from(rest.split_once(CLOSE)?.0.trim()).ok())
+        .collect();
+    Some(Notice {
+        session,
+        prompt,
+        tool_calls,
+    })
 }
 
 // ---- the instruction a call answers ---------------------------------------
@@ -1110,8 +1321,8 @@ fn addressee_of(input: &Member<Obj<BlockInput>>) -> Result<Addressee, String> {
 /// What a line says that the walk to the instruction a call answers reads: its
 /// kind, whether it is a meta line or a compact summary, the kind and the
 /// sender of its origin, and the ids of its `tool_use` and `tool_result` blocks
-/// (ADR-109). Ids and words only.
-#[derive(Clone, Default)]
+/// (ADR-149). Ids and words only.
+#[derive(Clone, Default, PartialEq)]
 struct LineShape {
     kind: Member<String>,
     is_meta: Member<bool>,
@@ -1273,7 +1484,39 @@ fn root_through_attachments(link: &Link, index: &HashMap<String, Link>) -> bool 
     }
 }
 
+/// What walks along the chain of lines of one file found, by the lines they
+/// passed, so that a line is walked from once: without it, a long file takes a
+/// time that grows with the square of its length.
+struct Walks<T> {
+    found: HashMap<String, T>,
+}
+
+impl<T: Clone> Walks<T> {
+    fn new() -> Walks<T> {
+        Walks {
+            found: HashMap::new(),
+        }
+    }
+
+    /// Whether what a walk from `start` finds is what a walk from the line the
+    /// index holds under its id finds. Two lines with one id need not agree.
+    fn holds_for(start: &Start, index: &HashMap<String, Link>) -> bool {
+        match &start.uuid {
+            Member::Is(uuid) => index.get(uuid).is_none_or(|link| *link == start.link),
+            Member::Missing | Member::Wrong => true,
+        }
+    }
+
+    /// Keeps what was found for every line passed.
+    fn keep(&mut self, passed: impl IntoIterator<Item = String>, result: &T) {
+        for uuid in passed {
+            self.found.insert(uuid, result.clone());
+        }
+    }
+}
+
 /// What the walk from a response found.
+#[derive(Clone)]
 enum Walked {
     /// The instruction the call answers.
     Answers(Answers),
@@ -1291,6 +1534,35 @@ fn instruction_of(
     index: &HashMap<String, Link>,
     shape: &FileShape,
     links_unreadable: bool,
+    walks: &mut Walks<Walked>,
+) -> Walked {
+    let memo = Walks::<Walked>::holds_for(start, index);
+    let mut passed: Vec<String> = Vec::new();
+    if let Member::Is(uuid) = &start.uuid {
+        passed.push(uuid.clone());
+    }
+    let walked = walk_to_instruction(
+        start,
+        index,
+        shape,
+        links_unreadable,
+        memo.then_some(&walks.found),
+        &mut passed,
+    );
+    if memo {
+        walks.keep(passed, &walked);
+    }
+    walked
+}
+
+/// The walk of [`instruction_of`]; `passed` takes the lines it goes on to.
+fn walk_to_instruction(
+    start: &Start,
+    index: &HashMap<String, Link>,
+    shape: &FileShape,
+    links_unreadable: bool,
+    known: Option<&HashMap<String, Walked>>,
+    passed: &mut Vec<String>,
 ) -> Walked {
     let refused = |why: &str| {
         Walked::Refused(format!(
@@ -1379,6 +1651,10 @@ fn instruction_of(
                 Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile))
             };
         };
+        if let Some(walked) = known.and_then(|known| known.get(parent)) {
+            return walked.clone();
+        }
+        passed.push(parent.to_owned());
         uuid = Some(parent);
         link = next;
     }
@@ -1387,7 +1663,7 @@ fn instruction_of(
 // ---- one file -----------------------------------------------------------
 
 /// What a line says about where it sits in a chain of lines.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Link {
     prompt: Member<String>,
     parent: Member<String>,
@@ -1434,24 +1710,24 @@ fn without_break(segment: &[u8]) -> &[u8] {
     }
 }
 
-fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
+fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         // The file was listed and is gone: the provider removed it, or a tool
         // moved it, between the listing and now. There is nothing to read, and
-        // that is no error of the read: it is counted apart (ADR-84).
+        // that is no error of the read: it is counted apart (ADR-132).
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             found.files_gone = found.files_gone.saturating_add(1);
             return Ok(());
         }
-        Err(error) => return Err(io_error("reading a transcript file", file, error)),
+        Err(error) => return Err(error),
     };
     let mut segments: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
     // A file that ends with a line break has an empty piece after the last one.
     // One that does not has a last piece the provider is writing still: it is
     // not a line yet, so it is not read as one (it would be recorded as
     // unreadable, and read whole by the next import all the same). It is counted
-    // apart, and the next import, which finds its line break, reads it (ADR-84).
+    // apart, and the next import, which finds its line break, reads it (ADR-132).
     match segments.last() {
         Some([]) => {
             segments.pop();
@@ -1474,6 +1750,7 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
         if session.is_none() {
             session = session_of(line);
         }
+        read_tool_calls(line, &mut found.tool_calls);
         match read_line(line, &mut placement) {
             Read::Refused(reason) => found.unreadable.push(unreadable_of(line, reason)),
             Read::Line { start, kind } => {
@@ -1552,8 +1829,10 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
 
     let mut groups: Vec<Group> = groups.into_values().collect();
     groups.sort_by_key(|group| group.first_seen);
+    let mut prompts = Walks::new();
+    let mut instructions = Walks::new();
     for group in groups {
-        let prompt = match prompt_of(&group.start, &index, links_unreadable) {
+        let prompt = match prompt_of(&group.start, &index, links_unreadable, &mut prompts) {
             Prompt::Found(id) => Measured::Present(id),
             Prompt::NotReached => Measured::Absent(AbsentReason::NotCarried),
             Prompt::Refused(reason) => {
@@ -1572,7 +1851,13 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
                 },
             },
             Some((agent, shape)) => {
-                match instruction_of(&group.start, &index, shape, links_unreadable) {
+                match instruction_of(
+                    &group.start,
+                    &index,
+                    shape,
+                    links_unreadable,
+                    &mut instructions,
+                ) {
                     Walked::Answers(answers) => ToolUseRun::Agent {
                         agent: agent.clone(),
                         answers,
@@ -1596,6 +1881,10 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
         for mut line in group.lines {
             // Every line of the response is read for its tool calls, a repeated
             // one too: a response writes each of its blocks on a line of its own.
+            found.unused.addressees = found
+                .unused
+                .addressees
+                .saturating_add(line.call.unused_addressees);
             for (id, tool) in std::mem::take(&mut line.call.tool_uses) {
                 found.tool_uses.push(TranscriptToolUse::new(
                     CallKey::new(line.call.session.clone(), id),
@@ -1610,6 +1899,9 @@ fn read_file(file: &Path, found: &mut Found) -> Result<(), SourceError> {
             }
         }
         for call in firsts {
+            if call.unused_agent_type {
+                found.unused.agent_names = found.unused.agent_names.saturating_add(1);
+            }
             found.facts.push(call.into_fact(prompt.clone()));
         }
     }
@@ -1628,6 +1920,7 @@ fn refuse(lines: Vec<CallLine>, reason: &str, found: &mut Found) {
 }
 
 /// What the chain from a response reached.
+#[derive(Clone)]
 enum Prompt {
     /// A line with a prompt id.
     Found(PromptId),
@@ -1639,7 +1932,38 @@ enum Prompt {
 
 /// The prompt id of the response that starts at `start`: the first `promptId`
 /// met following `parentUuid` through the lines of the file.
-fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: bool) -> Prompt {
+fn prompt_of(
+    start: &Start,
+    index: &HashMap<String, Link>,
+    links_unreadable: bool,
+    walks: &mut Walks<Prompt>,
+) -> Prompt {
+    let memo = Walks::<Prompt>::holds_for(start, index);
+    let mut passed: Vec<String> = Vec::new();
+    if let Member::Is(uuid) = &start.uuid {
+        passed.push(uuid.clone());
+    }
+    let reached = walk_to_prompt(
+        start,
+        index,
+        links_unreadable,
+        memo.then_some(&walks.found),
+        &mut passed,
+    );
+    if memo {
+        walks.keep(passed, &reached);
+    }
+    reached
+}
+
+/// The walk of [`prompt_of`]; `passed` takes the lines it goes on to.
+fn walk_to_prompt(
+    start: &Start,
+    index: &HashMap<String, Link>,
+    links_unreadable: bool,
+    known: Option<&HashMap<String, Prompt>>,
+    passed: &mut Vec<String>,
+) -> Prompt {
     let mut visited: HashSet<&str> = HashSet::new();
     if let Member::Is(uuid) = &start.uuid {
         visited.insert(uuid.as_str());
@@ -1682,6 +2006,10 @@ fn prompt_of(start: &Start, index: &HashMap<String, Link>, links_unreadable: boo
                 Prompt::NotReached
             };
         };
+        if let Some(reached) = known.and_then(|known| known.get(parent.as_str())) {
+            return reached.clone();
+        }
+        passed.push(parent.clone());
         link = next;
     }
 }
@@ -1996,18 +2324,21 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_type_that_is_not_text_makes_the_line_unreadable_and_names_it() {
+    fn an_agent_type_that_is_not_text_gives_no_name_and_keeps_the_call() {
         let mut placement = subagent_placement("agent-type-wrong", r#"{"agentType":7}"#);
         match read_line(agent_line(true).as_bytes(), &mut placement) {
             Read::Line {
-                kind: Kind::Unreadable(reason),
+                kind: Kind::Call(call),
                 ..
-            } => assert!(reason.contains("`agentType`"), "{reason}"),
-            _ => panic!("the line should be unreadable"),
+            } => {
+                assert_eq!(agent_name_of(&call), None);
+                assert!(call.unused_agent_type);
+            }
+            _ => panic!("the line should be a call"),
         }
     }
 
-    // ---- the records beside the facts (ADR-109) ----
+    // ---- the records beside the facts (ADR-149) ----
 
     use serde_json::{Value, json};
 
@@ -2514,19 +2845,11 @@ mod tests {
 
     #[test]
     fn a_member_the_records_need_that_is_not_an_id_makes_the_line_unreadable() {
-        let cases = [
-            (
-                "tool-use-id",
-                json!([{ "type": "tool_use", "id": 7, "name": "Agent", "input": {} }]),
-                "`message.content.id`",
-            ),
-            (
-                "addressee",
-                json!([{ "type": "tool_use", "id": "t1", "name": "SendMessage",
-                         "input": { "to": 7, "message": SECRET } }]),
-                "`message.content.input.to`",
-            ),
-        ];
+        let cases = [(
+            "tool-use-id",
+            json!([{ "type": "tool_use", "id": 7, "name": "Agent", "input": {} }]),
+            "`message.content.id`",
+        )];
         for (name, content, member) in cases {
             let lines = vec![
                 line("user", "l1", None, json!({ "promptId": "p1" })),
@@ -2546,6 +2869,16 @@ mod tests {
             assert!(reasons[0].contains(member), "{name}: {reasons:?}");
             assert!(!reasons[0].contains(SECRET), "{name}");
         }
+        // An addressee that is not an id costs the addressee, not the call.
+        let content = json!([{ "type": "tool_use", "id": "t1", "name": "SendMessage",
+                               "input": { "to": 7, "message": SECRET } }]);
+        let lines = vec![
+            line("user", "l1", None, json!({ "promptId": "p1" })),
+            response("a1", Some("l1"), "r1", None, content),
+        ];
+        let found = read_lines("addressee", None, &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!((found.facts.len(), found.unused.addressees), (1, 1));
         // The tool call of a meta file that is not an id: no start, and every
         // line of the record unreadable, naming it.
         let lines = vec![

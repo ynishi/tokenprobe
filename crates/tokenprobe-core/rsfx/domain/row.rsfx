@@ -12,27 +12,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::book::Book;
-use crate::domain::call::{Call, Run};
+use crate::domain::call::Call;
 use crate::domain::chart::AccountAt;
-use crate::domain::label::{Evidence, Settled, Strength, Subject};
+use crate::domain::label::{Evidence, Label, Settled, Strength, Subject};
 use crate::domain::received::Whole;
 use crate::domain::route::Served;
-use crate::domain::rules::{Field, Said};
+use crate::domain::rules::{Field, Said, When};
 use crate::domain::tag::Tag;
 use crate::domain::words::{
-    AccountId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId, ToolName,
-    Writer,
+    AccountId, AgentId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
+    ToolName, Writer,
 };
 
 /// What gave a label of a row.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
-    /// A label put on this subject, and what it rests on.
+    /// A label put on this subject, and what it rests on. Its strength is that of the label on
+    /// this row: no surer than the way it came by.
     Label(LabelId, Subject, Evidence),
-    /// A row of the rules: their version, who put them in place, and when.
-    Rule(RuleName, RulesId, Writer, Moment),
-    /// The account of the row, which had the tag in the version it was given under.
-    Account(AccountId),
+    /// A row of the rules: their version, who put them in place, when, and what it asked.
+    Rule(RuleName, RulesId, Writer, Moment, When),
+    /// The account of the row, which had the tag: as it was given, and how sure that is.
+    Account(AccountAt, Strength),
 }
 
 /// Why a row has no account.
@@ -44,6 +45,8 @@ pub enum Why {
     NotObserved(RuleName, Field),
     /// It was given an account of this chart, for which the chart in use has none.
     OtherChart(ChartId),
+    /// The account of this rule, which the user put in place, is given no more.
+    Retired(RuleName),
     /// It is a tool call, and the call that asked for it is not known.
     NoCall,
 }
@@ -160,19 +163,21 @@ impl Unsorted {
 /// The labels of what stands on `own` and, farther off, on what the call stands on.
 fn marks(own: Vec<Subject>, of: Option<(&Call, &Served)>, book: &Book, labels: &Settled) -> Marks {
     let mut subjects = own;
-    subjects.extend(of.into_iter().flat_map(|(call, served)| self::subjects(call, served)));
+    if let Some((call, served)) = of {
+        subjects.extend(self::subjects(call, served, book.routes().lineage(call)));
+    }
     let placed = placed(of, &subjects, book, labels);
     let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
     for subject in &subjects {
         for (tag, label) in labels.tags(subject) {
-            let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
+            let (source, _) = from_label(label, subject, of);
             tags.entry(tag.clone()).or_default().insert(source);
         }
     }
-    if let Placed::Given { named, account, .. } = &placed {
+    if let Placed::Given { named, strength, .. } = &placed {
         let own = book.charts().as_given(named).map(|account| account.tags());
         for tag in own.into_iter().flatten() {
-            tags.entry(tag.clone()).or_default().insert(Source::Account(*account));
+            tags.entry(tag.clone()).or_default().insert(Source::Account(*named, *strength));
         }
     }
     let gathered = book.groups().filter(|group| group.tags.iter().any(|tag| tags.contains_key(tag)));
@@ -180,21 +185,29 @@ fn marks(own: Vec<Subject>, of: Option<(&Call, &Served)>, book: &Book, labels: &
     Marks { placed, tags, groups }
 }
 
-/// What a label of the call can be put on, the nearest first.
-fn subjects(call: &Call, served: &Served) -> Vec<Subject> {
-    let through = match (served, &call.run) {
-        (Served::Prompt { through, .. }, _) => through.clone(),
-        (Served::Stopped { .. }, Run::Agent { id, .. }) => vec![id.clone()],
-        (Served::Stopped { .. }, Run::Main) => Vec::new(),
-    };
+/// What a label of the call can be put on, the nearest first. `line` is the subagent that made it
+/// and those that started that one.
+fn subjects(call: &Call, served: &Served, line: Vec<AgentId>) -> Vec<Subject> {
     let mut subjects = vec![Subject::Call(call.id.clone())];
-    subjects.extend(through.into_iter().map(Subject::Agent));
+    subjects.extend(line.into_iter().map(Subject::Agent));
     if let Served::Prompt { continued, .. } = served {
         subjects.extend(continued.iter().cloned().map(Subject::Prompt));
     }
     subjects.extend(served.prompt().cloned().map(Subject::Prompt));
     subjects.push(Subject::Session(call.session.clone()));
     subjects
+}
+
+/// The label as the source of a row, and how sure it is there: no surer than the way it came by.
+fn from_label(label: &Label, on: &Subject, of: Option<(&Call, &Served)>) -> (Source, Strength) {
+    let way = match (on, of) {
+        (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
+        _ => Strength::Record,
+    };
+    let mut evidence = label.evidence.clone();
+    evidence.strength = evidence.strength.max(way);
+    let strength = evidence.strength;
+    (Source::Label(label.id, on.clone(), evidence), strength)
 }
 
 fn placed(
@@ -210,13 +223,7 @@ fn placed(
             let Some(account) = book.charts().read(named.chart, named.account) else {
                 return Placed::Unlabelled(Why::OtherChart(named.chart));
             };
-            let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
-            // A label is no surer than the way it came by.
-            let way = match (subject, of) {
-                (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
-                _ => Strength::Record,
-            };
-            let strength = label.evidence.strength.max(way);
+            let (source, strength) = from_label(label, subject, of);
             return Placed::Given { named, account, source, strength };
         }
     }
@@ -230,7 +237,12 @@ fn placed(
             let (Some(account), Some(named)) = (account, named) else {
                 return Placed::Unlabelled(Why::OtherChart(rules.chart));
             };
-            let source = Source::Rule(rule.name.clone(), rules.id, rules.by.clone(), rules.at);
+            // A provided rule with such an account is passed over before this.
+            if book.charts().used().accounts().active(account).is_err() {
+                return Placed::Unlabelled(Why::Retired(rule.name.clone()));
+            }
+            let (by, when) = (rules.by.clone(), rule.when.clone());
+            let source = Source::Rule(rule.name.clone(), rules.id, by, rules.at, when);
             Placed::Given { named, account, source, strength: Strength::Estimate }
         }
         Said::NotObserved(rule, field) => {

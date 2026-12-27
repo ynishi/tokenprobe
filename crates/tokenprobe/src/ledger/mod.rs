@@ -6,15 +6,21 @@
 //! {"v":…,"#ntries":[..]}\n     a damaged line: passed over, said, and left where it is
 //! {"v":<another>,..}\n         of a form not known: nothing is read
 //! ```
+//!
+//! One process writes at a time, under a lock of the file; a write that does not get it within
+//! [`LOCK_WAIT`] fails. On unix the file and the directories made for it are the owner's alone;
+//! what was there keeps its permissions.
 
 mod chart_dto;
 mod dto;
 mod link_dto;
 
-use std::fs::{File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tokenprobe_core::app::{LedgerFailed, LedgerRead, LedgerWrite, Lines, Position, Written};
 use tokenprobe_core::domain::book::Entry;
@@ -24,6 +30,11 @@ use dto::{BatchDto, FormDto, NotAnEntry};
 
 /// The version of the form of a line.
 const VERSION: u32 = 1;
+
+/// The longest a write waits for another process to let go of the ledger.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// How long a write waits before it asks for the lock again.
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// Why the ledger cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +52,9 @@ pub enum FileError {
         /// Why it was refused.
         source: io::Error,
     },
+    /// Another process kept the lock for longer than a write waits.
+    #[error("the ledger {0} is locked by another process; run it again")]
+    Locked(PathBuf),
     /// Another version of this program wrote a line.
     #[error(
         "line {line} of the ledger {path} is of version {version} of the form, which this \
@@ -122,12 +136,38 @@ impl LedgerFile {
     /// The ledger at this path, empty when it is not there.
     pub fn made(path: &Path) -> Result<LedgerFile, FileError> {
         let ledger = LedgerFile::at(path);
-        if let Some(above) = path.parent() {
-            std::fs::create_dir_all(above).map_err(ledger.io("making the directory of"))?;
+        let mut directory = DirBuilder::new();
+        directory.recursive(true);
+        let mut file = OpenOptions::new();
+        file.append(true).create(true);
+        // Both take effect on what is made here alone.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            directory.mode(0o700);
+            file.mode(0o600);
         }
-        let opened = OpenOptions::new().append(true).create(true).open(path);
-        opened.map_err(ledger.io("making"))?;
+        if let Some(above) = path.parent() {
+            let made = directory.create(above);
+            made.map_err(ledger.io("making the directory of"))?;
+        }
+        file.open(path).map_err(ledger.io("making"))?;
         Ok(ledger)
+    }
+
+    /// Locks the file for one write, and gives up after [`LOCK_WAIT`].
+    fn lock(&self, file: &File) -> Result<(), FileError> {
+        let since = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) if since.elapsed() < LOCK_WAIT => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(FileError::Locked(self.path.clone())),
+                Err(TryLockError::Error(error)) => return Err(self.io("locking")(error)),
+            }
+        }
     }
 
     fn io(&self, doing: &'static str) -> impl FnOnce(io::Error) -> FileError {
@@ -215,7 +255,7 @@ impl LedgerFile {
         let opened = OpenOptions::new().read(true).write(true).open(&self.path);
         let mut file = opened.map_err(self.io("opening"))?;
         // Held until the file is closed at the end of this function.
-        file.lock().map_err(self.io("locking"))?;
+        self.lock(&file)?;
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let rest = seen.rest(&mut file).map_err(self.io("reading"))?;
         // A piece with no line break is a write that was cut off, which this one takes the place of.

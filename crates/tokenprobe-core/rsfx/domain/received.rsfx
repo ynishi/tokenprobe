@@ -10,16 +10,25 @@
 //! What always holds:
 //!
 //! - The two paths are never added together: a call has one value of each kind, or none.
-//! - Nothing is chosen among records of one path that differ in their tokens: they are absent.
+//! - Nothing is chosen among records of one path that differ in their tokens or in their prompt:
+//!   they are absent.
+//! - The lifetimes of the cache writes are compared among what says them. What does not say them
+//!   takes them from what has the same cache writes, when all of that says one thing.
+//! - The prompt is taken from another path only when it is of the same session and the same run:
+//!   the prompt on a record of a subagent is not the one of a call of the session itself.
+//! - A copy a subagent holds of a response of the run that started it gives way to a record that
+//!   is none.
 //! - Where what was received differs, the call says the field and what each path said. The time is
-//!   not compared: the paths tell two moments of one call.
+//!   not compared: the paths tell two moments of one call. The purpose, the reported cost and the
+//!   type of the subagent are not listed either: the value of the record the others are taken from
+//!   stands, and another fills it where it has none.
 //! - A response written in the records of several sessions is one call, and the other sessions are
 //!   named; that is no difference.
 
 use std::collections::BTreeSet;
 
-use crate::domain::call::{Call, Run, Tokens};
-use crate::domain::words::{AgentId, Digest, Model, Moment, Reason, SessionId};
+use crate::domain::call::{CacheWriteSplit, Call, Run, Tokens};
+use crate::domain::words::{AgentId, Digest, Model, Moment, PromptId, Reason, SessionId};
 
 /// Where a call was received from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,6 +87,8 @@ pub enum Difference {
     Session(Vec<(Path, SessionId)>),
     /// The run; none is the session itself.
     Run(Vec<(Path, Option<AgentId>)>),
+    /// The prompt, of records of one session and one run.
+    Prompt(Vec<(Path, PromptId)>),
 }
 
 /// A call as everything received of it makes it.
@@ -118,7 +129,7 @@ pub struct Held {
 impl Held {
     /// What was received first.
     pub fn new(first: Received) -> Held {
-        let whole = put_together(&first, &[]);
+        let whole = put_together(&first, &[], |_| false);
         Held { said: vec![first], whole }
     }
 
@@ -136,10 +147,20 @@ impl Held {
     /// Takes one more in.
     pub fn take(&mut self, received: Received) {
         self.said.push(received);
-        let first_event = self.said.iter().position(|said| said.path == Path::Event);
-        let base = first_event.unwrap_or(0);
-        if let Some(chosen) = self.said.get(base) {
-            self.whole = put_together(chosen, &self.said);
+        self.settle(|_| false);
+    }
+
+    /// Puts the call together again, `copy` saying which of what was received is a copy a
+    /// subagent holds. When something else was received, a copy says neither the run nor the
+    /// prompt, but its tokens, its model and its path count as those of any record. The values
+    /// are taken from an event before a record, and from the session itself before a subagent.
+    pub fn settle(&mut self, copy: impl Fn(&Received) -> bool) {
+        let alone = self.said.iter().all(&copy);
+        let gives_way = |one: &Received| !alone && copy(one);
+        let of = self.said.iter().filter(|one| !gives_way(one));
+        let base = of.min_by_key(|one| (one.path, agent(&one.call).cloned()));
+        if let Some(chosen) = base {
+            self.whole = put_together(chosen, &self.said, gives_way);
         }
     }
 
@@ -156,9 +177,8 @@ fn agent(call: &Call) -> Option<&AgentId> {
     }
 }
 
-/// The values of the first, and what the first does not carry of the second.
+/// The values of the first, and what the first does not carry of the second; the prompt apart.
 fn filled(mut call: Call, from: &Call) -> Call {
-    call.prompt = call.prompt.or_else(|| from.prompt.clone());
     call.model = call.model.or_else(|| from.model.clone());
     call.purpose = call.purpose.or_else(|| from.purpose.clone());
     call.at = call.at.or(from.at);
@@ -192,14 +212,56 @@ fn differing<T: PartialEq>(said: Vec<(Path, T)>) -> Option<Vec<(Path, T)>> {
     each.iter().any(|(_, value)| *value != first.1).then_some(each)
 }
 
-/// The tokens to compare: a path that does not say the lifetimes of the cache writes does not
-/// differ from one that does.
-fn comparable(tokens: Tokens, all: &[&Received]) -> Tokens {
-    let split = all.iter().all(|said| said.tokens.cache_write_split.is_some());
-    Tokens { cache_write_split: tokens.cache_write_split.filter(|_| split), ..tokens }
+/// Whether two tell of different tokens. One that does not say the lifetimes of the cache writes
+/// does not differ in them from one that does.
+fn clash(one: Tokens, other: Tokens) -> bool {
+    let bare = |tokens: Tokens| Tokens { cache_write_split: None, ..tokens };
+    let splits = (one.cache_write_split, other.cache_write_split);
+    bare(one) != bare(other) || matches!(splits, (Some(a), Some(b)) if a != b)
 }
 
-fn put_together(chosen: &Received, said: &[Received]) -> Whole {
+/// What each said of the tokens, when any two clash.
+fn differing_tokens(of: &[&Received]) -> Option<Vec<(Path, Tokens)>> {
+    let mut each: Vec<(Path, Tokens)> = Vec::new();
+    for one in of {
+        let said = (one.path, one.tokens);
+        if !each.contains(&said) {
+            each.push(said);
+        }
+    }
+    let differ = each.iter().any(|(_, one)| each.iter().any(|(_, other)| clash(*one, *other)));
+    differ.then_some(each)
+}
+
+/// The tokens, with the lifetimes of the cache writes of the others when they do not say them: of
+/// those with the same cache writes, when all that say them say one thing.
+fn with_split(tokens: Tokens, told: &[&Received]) -> Tokens {
+    if tokens.cache_write_split.is_some() {
+        return tokens;
+    }
+    let same = told.iter().filter(|one| one.tokens.cache_write == tokens.cache_write);
+    let splits: Vec<CacheWriteSplit> = same.filter_map(|one| one.tokens.cache_write_split).collect();
+    let first = splits.first().copied();
+    let one = first.filter(|first| splits.iter().all(|split| split == first));
+    Tokens { cache_write_split: one, ..tokens }
+}
+
+/// The prompt the records of one run of the session say: of those of the path, else of the other;
+/// none when they say two.
+fn prompt_of(said: &[(Path, PromptId)], path: Path) -> Option<PromptId> {
+    let own: Vec<&PromptId> = said.iter().filter(|(of, _)| *of == path).map(|(_, id)| id).collect();
+    let of = if own.is_empty() { said.iter().map(|(_, id)| id).collect() } else { own };
+    let first = of.first().copied()?;
+    of.iter().all(|id| *id == first).then(|| first.clone())
+}
+
+/// The call as `chosen` and the others make it. One that `gives_way` says neither the run nor the
+/// prompt: it is a copy a subagent holds.
+fn put_together(
+    chosen: &Received,
+    said: &[Received],
+    gives_way: impl Fn(&Received) -> bool,
+) -> Whole {
     let session = &chosen.call.session;
     let mut told: Vec<&Received> = vec![chosen];
     let mut copied_in = BTreeSet::new();
@@ -215,7 +277,13 @@ fn put_together(chosen: &Received, said: &[Received]) -> Whole {
         }
     }
     let call = told.iter().filter(|one| one.call.session == *session);
-    let call = call.fold(chosen.call.clone(), |call, one| filled(call, &one.call));
+    let mut call = call.fold(chosen.call.clone(), |call, one| filled(call, &one.call));
+    let of_run = told.iter().filter(|one| {
+        one.call.session == *session && agent(&one.call) == agent(&chosen.call) && !gives_way(one)
+    });
+    let prompts: Vec<(Path, PromptId)> =
+        of_run.filter_map(|one| Some((one.path, one.call.prompt.clone()?))).collect();
+    call.prompt = prompt_of(&prompts, chosen.path);
 
     let of_path = |path| told.iter().any(|one| one.path == path);
     let paths = match (of_path(Path::Event), of_path(Path::Record)) {
@@ -223,24 +291,24 @@ fn put_together(chosen: &Received, said: &[Received]) -> Whole {
         (false, _) => Paths::RecordsAlone,
         (true, true) => Paths::Both,
     };
-    let tokens = |of: Vec<&Received>| -> Vec<(Path, Tokens)> {
-        of.iter().map(|one| (one.path, comparable(one.tokens, &of))).collect()
-    };
-    let same_path = told.iter().copied().filter(|one| one.path == chosen.path).collect();
-    let undecided = differing(tokens(same_path)).is_some();
+    let same_path: Vec<&Received> =
+        told.iter().copied().filter(|one| one.path == chosen.path).collect();
+    let undecided = differing_tokens(&same_path).is_some();
 
     let models = told.iter().filter_map(|one| Some((one.path, one.call.model.clone()?)));
     let sessions = told.iter().map(|one| (one.path, one.call.session.clone()));
-    let runs = told.iter().map(|one| (one.path, agent(&one.call).cloned()));
+    let own = told.iter().filter(|one| !gives_way(one));
+    let runs = own.map(|one| (one.path, agent(&one.call).cloned()));
     let differences = [
-        differing(tokens(told.clone())).map(Difference::Tokens),
+        differing_tokens(&told).map(Difference::Tokens),
         differing(models.collect()).map(Difference::Model),
         differing(sessions.collect()).map(Difference::Session),
         differing(runs.collect()).map(Difference::Run),
+        differing(prompts).map(Difference::Prompt),
     ];
     Whole {
         call,
-        tokens: (!undecided).then_some(chosen.tokens),
+        tokens: (!undecided).then(|| with_split(chosen.tokens, &told)),
         paths,
         differences: differences.into_iter().flatten().collect(),
         copied_in,
@@ -316,6 +384,102 @@ mod tests {
         let made = whole(vec![here, received(Path::Record, "b", 1), received(Path::Event, "z", 1)]);
         assert!(matches!(made.differences.as_slice(), [Difference::Session(said)] if said.len() == 2));
         assert_eq!(made.copied_in, sessions(&["b"]));
+    }
+
+    fn in_prompt(path: Path, id: &str) -> Received {
+        let mut one = received(path, "s", 1);
+        one.call.prompt = Some(PromptId::new(id).unwrap());
+        one
+    }
+
+    fn in_agent(mut one: Received) -> Received {
+        one.call.run = Run::Agent { id: AgentId::new("a").unwrap(), name: None };
+        one
+    }
+
+    /// ADR-152: a copy is a record that tells of the call, and what it says otherwise is shown.
+    #[test]
+    fn a_copy_a_subagent_holds_counts_in_the_paths_and_the_tokens_and_not_in_the_run() {
+        let settled = |said: Vec<Received>| {
+            let mut said = said.into_iter();
+            let mut held = Held::new(said.next().unwrap());
+            said.for_each(|one| held.take(one));
+            held.settle(|one| agent(&one.call).is_some());
+            held.whole().clone()
+        };
+        let copy = |input: u64| in_agent(received(Path::Record, "s", input));
+        for path in [Path::Record, Path::Event] {
+            let own = received(path, "s", 9);
+            for said in [vec![own.clone(), copy(2)], vec![copy(2), own.clone()]] {
+                let made = settled(said);
+                assert_eq!(made.call.run, Run::Main);
+                assert!(matches!(made.differences.as_slice(), [Difference::Tokens(_)]));
+                // Two records are not chosen between; an event comes before a record.
+                assert_eq!(made.tokens.is_none(), path == Path::Record);
+            }
+        }
+        let made = settled(vec![received(Path::Event, "s", 1), copy(1)]);
+        assert_eq!((made.paths, made.differences), (Paths::Both, Vec::new()));
+        // Nothing else was received: the copy is all there is.
+        assert_eq!(settled(vec![copy(1)]).call.run, copy(1).call.run);
+    }
+
+    fn says_prompts(made: &Whole) -> bool {
+        made.differences.iter().any(|difference| matches!(difference, Difference::Prompt(_)))
+    }
+
+    /// ADR-149: two records of one thing that differ are not chosen between.
+    #[test]
+    fn records_that_differ_in_the_prompt_leave_none() {
+        let records = [in_prompt(Path::Record, "p1"), in_prompt(Path::Record, "p2")];
+        for said in [records.to_vec(), records.iter().rev().cloned().collect()] {
+            let made = whole(said);
+            assert_eq!(made.call.prompt, None);
+            assert!(says_prompts(&made));
+        }
+        let made = whole(vec![in_prompt(Path::Event, "p1"), in_prompt(Path::Record, "p2")]);
+        assert_eq!(made.call.prompt, Some(PromptId::new("p1").unwrap()));
+        assert!(says_prompts(&made));
+    }
+
+    #[test]
+    fn the_prompt_of_a_record_of_another_run_is_not_taken() {
+        let record = in_agent(in_prompt(Path::Record, "p"));
+        let made = whole(vec![received(Path::Event, "s", 1), record]);
+        assert_eq!(made.call.prompt, None);
+        assert!(matches!(made.differences.as_slice(), [Difference::Run(_)]), "{:?}", made.differences);
+    }
+
+    fn split(path: Path, split: Option<(u64, u64)>) -> Received {
+        let mut one = received(path, "s", 1);
+        one.tokens.cache_write = 4;
+        let split = split.map(|(five_minutes, one_hour)| CacheWriteSplit { five_minutes, one_hour });
+        one.tokens.cache_write_split = split;
+        one
+    }
+
+    /// ADR-152: records that differ in the split of the cache writes leave the tokens absent.
+    #[test]
+    fn splits_that_differ_are_not_chosen_between_whatever_else_says_none() {
+        let records = [split(Path::Record, Some((4, 0))), split(Path::Record, Some((0, 4))), split(Path::Record, None)];
+        for at in 0..records.len() {
+            let mut said = records.to_vec();
+            said.rotate_left(at);
+            let made = whole(said);
+            assert_eq!(made.tokens, None, "{at}");
+            assert!(matches!(made.differences.as_slice(), [Difference::Tokens(_)]));
+        }
+    }
+
+    #[test]
+    fn a_split_one_says_fills_what_does_not_say_it_in_either_order() {
+        let (bare, full) = (split(Path::Record, None), split(Path::Record, Some((4, 0))));
+        for said in [vec![bare.clone(), full.clone()], vec![full.clone(), bare.clone()]] {
+            let made = whole(said);
+            assert_eq!((made.tokens, made.differences), (Some(full.tokens), Vec::new()));
+        }
+        let made = whole(vec![split(Path::Event, None), full.clone()]);
+        assert_eq!(made.tokens, Some(full.tokens));
     }
 
     #[test]

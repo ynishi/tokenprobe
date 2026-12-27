@@ -62,9 +62,10 @@ pub fn chart() -> Chart {
     };
     let changes = ACCOUNTS.into_iter().map(add).collect();
     let version = Version { id: FIRST, after: None, by: Writer::known("tokenprobe"), at: WRITTEN, changes };
-    let empty = Chart::new(CHART, ChartName::known("conventional"), Owner::Provided, None);
+    let mut chart = Chart::new(CHART, ChartName::known("conventional"), Owner::Provided, None);
     // It is taken whole, as a test says.
-    empty.with(version).unwrap_or(empty)
+    let _taken = chart.add(version);
+    chart
 }
 
 /// The version of the rules.
@@ -88,12 +89,12 @@ const AGENTS: [(&str, AccountId); 2] = [
 pub fn rules() -> Rules {
     let around = PURPOSES.into_iter().map(|(name, purpose, account)| Rule {
         name: RuleName::known(name),
-        when: When { purpose: Some(Purpose::known(purpose)), ..When::default() },
+        when: When::of_purpose(Purpose::known(purpose)),
         account,
     });
     let agents = AGENTS.into_iter().map(|(agent, account)| Rule {
         name: RuleName::known(agent),
-        when: When { agent: Some(AgentName::known(agent)), ..When::default() },
+        when: When::of_agent(AgentName::known(agent)),
         account,
     });
     let rules = around.chain(agents).collect();

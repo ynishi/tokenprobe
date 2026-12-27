@@ -8,10 +8,15 @@
 //! ```text
 //! a line in ─> initialize | ping | tools/list | tools/call ─> a line out
 //!              a notification, a response ─> nothing
+//!              bytes that are not UTF-8 ─> a parse error; the next line is read
 //! ```
 //!
-//! What the tool could not do is its result, marked as an error, with what to do about it. An
-//! error of the protocol is only for a message it cannot take.
+//! Before a ledger is there, the accounts are those of the provided chart, and the first call
+//! of `label` makes the ledger, empty when the label is refused.
+//!
+//! What the tool could not do is its result, marked as an error, with what to do about it; so is
+//! an argument it cannot take, named. An error of the protocol is only for a message it cannot
+//! take.
 
 use std::error::Error;
 use std::io::{self, BufRead, Write};
@@ -19,15 +24,17 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokenprobe_core::app;
+use tokenprobe_core::app::{self, Unseen};
+use tokenprobe_core::domain::chart::Chart;
 use tokenprobe_core::domain::label::{Strength, Subject};
-use tokenprobe_core::domain::words::{AgentId, ToolCallId, Writer};
+use tokenprobe_core::domain::provided;
+use tokenprobe_core::domain::words::{AccountName, AgentId, ToolCallId, Writer};
 
 use crate::labelling::{self, Asked};
 use crate::ledger::LedgerFile;
 
 /// The versions of the protocol that are spoken, the latest first.
-const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// The name of the tool.
 const LABEL: &str = "label";
 /// The member of `_meta` Claude Code puts the id of the tool call in.
@@ -52,19 +59,24 @@ struct Arguments {
 
 /// Answers each message until the input ends. The ledger is opened for each, so one that is made
 /// after the server started is found.
-pub fn serve(ledger: &Path, input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+pub fn serve(ledger: &Path, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
     let mut writer = UNNAMED.to_string();
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
         }
-        if let Some(answer) = answer(&line, ledger, &mut writer) {
+        let answered = match std::str::from_utf8(&line) {
+            Ok(line) if line.trim().is_empty() => None,
+            Ok(line) => answer(line, ledger, &mut writer),
+            Err(_) => Some(failed(&Value::Null, PARSE_ERROR, "the line is not UTF-8")),
+        };
+        if let Some(answer) = answered {
             writeln!(out, "{answer}")?;
             out.flush()?;
         }
     }
-    Ok(())
 }
 
 fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
@@ -101,12 +113,9 @@ fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
                 return Some(failed(id, INVALID_PARAMS, "the server has no such tool"));
             }
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            let arguments = match serde_json::from_value(arguments) {
-                Ok(arguments) => arguments,
-                Err(error) => return Some(failed(id, INVALID_PARAMS, &error.to_string())),
-            };
             let tool_call = params["_meta"][TOOL_CALL].as_str();
-            let (text, is_error) = match label(ledger, arguments, tool_call, writer) {
+            let done = parsed(arguments).and_then(|asked| label(ledger, asked, tool_call, writer));
+            let (text, is_error) = match done {
                 Ok(text) => (text, false),
                 Err(error) => (error.to_string(), true),
             };
@@ -127,14 +136,15 @@ fn failed(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// The tool, with the accounts of the ledger in its description, so that an agent picks one
+/// The tool, with the accounts to choose from in its description, so that an agent picks one
 /// without asking first.
 fn tool(ledger: &Path) -> Value {
-    let accounts = accounts(ledger).unwrap_or_default();
-    let accounts = if accounts.is_empty() {
-        "The chart in use has no account yet; give tags alone.".to_string()
-    } else {
-        format!("Accounts: {}.", accounts.join(", "))
+    let accounts = match accounts(ledger) {
+        Err(error) => format!("The accounts cannot be read: {error}."),
+        Ok(accounts) if accounts.is_empty() => {
+            "The chart in use has no account yet; give tags alone.".to_string()
+        }
+        Ok(accounts) => format!("Accounts: {}.", accounts.join(", ")),
     };
     json!({
         "name": LABEL,
@@ -170,14 +180,33 @@ fn tool(ledger: &Path) -> Value {
     })
 }
 
+/// The accounts of the chart in use: the provided one while there is no ledger.
 fn accounts(ledger: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    if !ledger.try_exists()? {
+        return Ok(said(&provided::chart()));
+    }
     let (book, _) = app::book(&LedgerFile::existing(ledger)?)?;
-    let accounts = labelling::active(book.charts().used());
-    let said = accounts.map(|account| match account.description() {
+    Ok(said(book.charts().used()))
+}
+
+fn said(chart: &Chart) -> Vec<String> {
+    let said = labelling::active(chart).map(|account| match account.description() {
         Some(what) => format!("{} ({what})", account.name()),
         None => account.name().to_string(),
     });
-    Ok(said.collect())
+    said.collect()
+}
+
+/// The arguments, or which one of them cannot be taken.
+fn parsed(arguments: Value) -> Result<Arguments, Box<dyn Error>> {
+    if let Value::Object(members) = &arguments {
+        for (name, value) in members {
+            let alone = Value::Object([(name.clone(), value.clone())].into_iter().collect());
+            serde_json::from_value::<Arguments>(alone)
+                .map_err(|error| format!("{name}: {error}"))?;
+        }
+    }
+    serde_json::from_value(arguments).map_err(|error| format!("arguments: {error}").into())
 }
 
 fn label(
@@ -187,8 +216,12 @@ fn label(
     writer: &str,
 ) -> Result<String, Box<dyn Error>> {
     let subject = match (&arguments.agent, tool_call) {
-        (Some(agent), _) => Subject::Agent(AgentId::new(agent)?),
-        (None, Some(tool_call)) => Subject::MadeWith(ToolCallId::new(tool_call)?),
+        (Some(agent), _) => {
+            Subject::Agent(AgentId::new(agent).map_err(|error| format!("agent: {error}"))?)
+        }
+        (None, Some(tool_call)) => Subject::MadeWith(
+            ToolCallId::new(tool_call).map_err(|error| format!("{TOOL_CALL}: {error}"))?,
+        ),
         (None, None) => {
             return Err(
                 "the client sent no id of this tool call, so what it was made in cannot \
@@ -197,6 +230,15 @@ fn label(
             );
         }
     };
+    if let Some(account) = &arguments.account {
+        AccountName::kept(account).map_err(|error| format!("account: {error}"))?;
+    }
+    let tags = labelling::tags(&arguments.tags).map_err(|error| format!("tags: {error}"))?;
+    let no_tags =
+        labelling::tags(&arguments.no_tags).map_err(|error| format!("no_tags: {error}"))?;
+    if let Some(tag) = tags.intersection(&no_tags).next() {
+        return Err(format!("tags and no_tags both name {tag}; give it in one of them").into());
+    }
     let asked = Asked {
         account: arguments.account,
         no_account: false,
@@ -204,8 +246,16 @@ fn label(
         no_tags: arguments.no_tags,
     };
     let by = Writer::new(writer).or_else(|_| Writer::new(UNNAMED))?;
-    let ledger = LedgerFile::existing(ledger)?;
-    let given = labelling::give(&ledger, &[subject], &asked, &by, Strength::Record)?;
+    let ledger = LedgerFile::made(ledger)?;
+    // A subagent is labelled while it works, before a call of it is held.
+    let given = labelling::give(
+        &ledger,
+        &[subject],
+        &asked,
+        &by,
+        Strength::Record,
+        Unseen::Waits,
+    )?;
     Ok(format!(
         "labels: {} new, {} held already",
         given.new, given.already

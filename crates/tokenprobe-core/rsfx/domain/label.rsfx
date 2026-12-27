@@ -172,10 +172,17 @@ impl Settled {
         self.last.entry(on).or_default().insert(label.says.place(), label);
     }
 
-    /// Whether the subject has what the label would say already.
-    pub fn says(&self, on: &Subject, says: &Says) -> bool {
+    /// Whether the label would add nothing to what the subject has: it says the same, the same
+    /// one gave it, and it is no surer. What another says, or what is said surer, is kept. There
+    /// is nothing to take back twice, whoever asks.
+    pub fn says(&self, on: &Subject, says: &Says, evidence: &Evidence) -> bool {
         match self.last.get(on).and_then(|places| places.get(&says.place())) {
-            Some(last) => last.says == *says,
+            Some(last) if says.takes_back() => last.says == *says,
+            Some(last) => {
+                last.says == *says
+                    && last.evidence.by == evidence.by
+                    && evidence.strength >= last.evidence.strength
+            }
             // What a tool call was made in is not known yet, nor what was given to it.
             None => says.takes_back() && !matches!(on, Subject::MadeWith(_)),
         }
@@ -201,9 +208,14 @@ impl Settled {
             .collect()
     }
 
-    /// How many labels wait for the record of the tool call they were given with.
-    pub fn waiting(&self) -> usize {
-        let waits = self.last.iter().filter(|(on, _)| matches!(on, Subject::MadeWith(_)));
+    /// How many labels wait for a record: that of the tool call they were given with, or a call
+    /// of the subagent they are on, `seen` saying of which one is held.
+    pub fn waiting(&self, seen: impl Fn(&AgentId) -> bool) -> usize {
+        let waits = self.last.iter().filter(|(on, _)| match on {
+            Subject::MadeWith(_) => true,
+            Subject::Agent(agent) => !seen(agent),
+            _ => false,
+        });
         waits.map(|(_, places)| places.len()).sum()
     }
 }

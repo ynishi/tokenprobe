@@ -1,6 +1,6 @@
 //! The provider's log export as an [`EventBatch`]: one request body of the OTLP
-//! JSON encoding in, the facts of its call events out (ADR-4, ADR-5, ADR-7,
-//! ADR-21, ADR-40, ADR-41, ADR-42, REQ-1, REQ-3, REQ-6, REQ-8, REQ-35, REQ-37).
+//! JSON encoding in, the facts of its call events out (ADR-4, ADR-5, ADR-21,
+//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-44, REQ-8, REQ-35, REQ-37).
 //! The attributes it reads and the ones it keeps are listed once, in
 //! [`super`].
 //!
@@ -37,14 +37,18 @@
 //!
 //! Where a figure comes from:
 //!
-//! - The cost (REQ-6, ADR-7) is `cost_usd_micros` divided by one million, built
+//! - The cost (REQ-44) is `cost_usd_micros` divided by one million, built
 //!   as decimal text (the integer part, a point, six digits) and parsed by the
 //!   domain's decimal, so no float is on the way. Without it, `cost_usd` is read
 //!   as the text of its JSON number, whether the provider wrote it as a
-//!   `doubleValue` or, for a whole number, as an `intValue`; a text the domain
-//!   refuses (an exponent, a sign) makes the record unreadable. With both,
+//!   `doubleValue` or, for a whole number, as an `intValue`; a number with an
+//!   exponent is written out as the plain decimal it is. With both,
 //!   `cost_usd_micros` is used and `cost_usd` is not read. With neither the cost
-//!   is absent, which is not zero (REQ-4).
+//!   is absent, which is not zero (REQ-4). A cost that is there and cannot be
+//!   used (another encoding, a sign, not a number, longer than a word may be
+//!   once written out) is absent too, and counted: the call is read.
+//! - An `agent.name` that is not text gives the fact no name, and is counted as
+//!   a value that could not be used.
 //! - The run (ADR-21) is told by `agent_id` and `parent_agent_id`: neither is the
 //!   main run, a parent with no agent is unreadable.
 //! - The time is the record's `timeUnixNano`, to the nanosecond. A time of 0 means
@@ -83,7 +87,8 @@
 //!   `Key`, so a key that is not scanned cannot be asked for.
 //! - A record's raw bytes are held only while it is read; the batch keeps the
 //!   digest and the size of an unreadable one and never its bytes.
-//! - A value that is there and is not valid is never dropped quietly: a kept
+//! - A value that is there and is not valid is never dropped quietly: the cost
+//!   and `agent.name` are counted as values that could not be used; a kept
 //!   attribute of another encoding than the one stated (the price of not
 //!   guessing: the whole call is unreadable), an id the domain refuses, a count
 //!   that is not a whole number of zero or more, a time that is not digits or
@@ -121,7 +126,7 @@ use crate::reader::domain::observation::{Fact, ObservationKey, RunRef};
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::object::Obj;
-use crate::reader::ports::{EventBatch, IgnoredEvents, UnreadableInput};
+use crate::reader::ports::{EventBatch, IgnoredEvents, UnreadableInput, Unused};
 
 /// The kind of record that is one call.
 const CALL_EVENT: &str = "api_request";
@@ -555,7 +560,52 @@ fn usd_from_micros(micros: u64) -> Result<Decimal, DecimalError> {
     Decimal::from_str(&format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000))
 }
 
-/// The cost the record reports: `cost_usd_micros`, else `cost_usd`, else none.
+/// The most characters a cost has written out, and the furthest from zero its
+/// exponent can be.
+const MOST_COST_TEXT: usize = 256;
+
+/// A number written with an exponent as the plain decimal it is, one without as
+/// it is; none when it cannot be written out within [`MOST_COST_TEXT`].
+fn plain_decimal(text: &str) -> Option<String> {
+    let plain = match text.split_once(['e', 'E']) {
+        None => text.to_owned(),
+        Some((mantissa, exponent)) => {
+            let exponent: i64 = exponent.parse().ok()?;
+            let shift = usize::try_from(exponent.unsigned_abs()).ok()?;
+            let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+            let mut all = integer.bytes().chain(fraction.bytes());
+            if integer.is_empty()
+                || shift > MOST_COST_TEXT
+                || !all.all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            let digits = format!("{integer}{fraction}");
+            let point = if exponent < 0 {
+                integer.len().checked_sub(shift)
+            } else {
+                Some(integer.len().saturating_add(shift))
+            };
+            match point {
+                None | Some(0) => {
+                    let zeros = "0".repeat(shift.saturating_sub(integer.len()));
+                    format!("0.{zeros}{digits}")
+                }
+                Some(point) => match digits.split_at_checked(point) {
+                    Some((before, after)) if !after.is_empty() => format!("{before}.{after}"),
+                    _ => {
+                        let zeros = "0".repeat(point.saturating_sub(digits.len()));
+                        format!("{digits}{zeros}")
+                    }
+                },
+            }
+        }
+    };
+    (plain.len() <= MOST_COST_TEXT).then_some(plain)
+}
+
+/// The cost the record reports: `cost_usd_micros`, else `cost_usd`, else none;
+/// or why the one that is there cannot be used.
 fn cost_of(scanned: &Scanned<Key>) -> Result<Measured<Decimal>, String> {
     if let Some(micros) = scanned.count(Key::CostUsdMicros)? {
         let amount = usd_from_micros(micros).map_err(|error| {
@@ -573,16 +623,19 @@ fn cost_of(scanned: &Scanned<Key>) -> Result<Measured<Decimal>, String> {
     let text = value
         .number_text()
         .ok_or_else(|| format!("`{name}` is not a number"))?;
-    let amount = Decimal::from_str(&text)
-        .map_err(|_| format!("`{name}` is not a plain decimal the ledger accepts"))?;
+    let amount = plain_decimal(&text)
+        .and_then(|plain| Decimal::from_str(&plain).ok())
+        .ok_or_else(|| format!("`{name}` is not a decimal the ledger accepts"))?;
     Ok(Measured::Present(amount))
 }
 
-/// The attributes a fact keeps, from the record and from the resource's version.
+/// The attributes a fact keeps, from the record and from the resource's
+/// version, and how many names of a subagent could not be used.
 fn attributes_of(
     scanned: &Scanned<Key>,
     version: &Result<Option<String>, String>,
-) -> Result<Attributes, String> {
+) -> Result<(Attributes, u64), String> {
+    let mut unused_names = 0;
     let mut pairs: Vec<(AttributeName, AttributeValue)> = Vec::new();
     match version {
         Ok(Some(text)) => pairs.push((
@@ -593,8 +646,11 @@ fn attributes_of(
         Err(reason) => return Err(reason.clone()),
     }
     for (source, name) in TEXT_ATTRIBUTES {
-        if let Some(text) = scanned.text(*source)? {
-            pairs.push((attribute_name(name)?, AttributeValue::Text(text)));
+        match scanned.text(*source) {
+            Ok(Some(text)) => pairs.push((attribute_name(name)?, AttributeValue::Text(text))),
+            Ok(None) => {}
+            Err(_) if *source == Key::AgentName => unused_names = 1,
+            Err(reason) => return Err(reason),
         }
     }
     for (source, name) in INTEGER_ATTRIBUTES {
@@ -608,7 +664,9 @@ fn attributes_of(
             pairs.push((attribute_name(name)?, AttributeValue::Integer(number)));
         }
     }
-    Attributes::new(pairs).map_err(|error| format!("the attributes are refused: {error}"))
+    let attributes =
+        Attributes::new(pairs).map_err(|error| format!("the attributes are refused: {error}"))?;
+    Ok((attributes, unused_names))
 }
 
 // ---- one record ---------------------------------------------------------
@@ -619,8 +677,8 @@ enum Kind {
     Other,
     /// A record of the call event without what identifies the call.
     WithoutCallKey,
-    /// A call.
-    Call(Box<Fact>),
+    /// A call, and the values of it that could not be used.
+    Call(Box<Fact>, Unused),
     /// A record that cannot be read, and why.
     Unreadable(String),
 }
@@ -669,18 +727,19 @@ fn read_record(record: &str, version: &Result<Option<String>, String>) -> Kind {
         );
     }
     match call_of(&scanned, record.time_unix_nano.as_deref(), version) {
-        Ok(Some(fact)) => Kind::Call(Box::new(fact)),
+        Ok(Some((fact, unused))) => Kind::Call(Box::new(fact), unused),
         Ok(None) => Kind::WithoutCallKey,
         Err(reason) => Kind::Unreadable(reason),
     }
 }
 
-/// The fact of a call record, or none when the record has no request id.
+/// The fact of a call record and the values it left out, or none when the record
+/// has no request id.
 fn call_of(
     scanned: &Scanned<Key>,
     time: Option<&RawValue>,
     version: &Result<Option<String>, String>,
-) -> Result<Option<Fact>, String> {
+) -> Result<Option<(Fact, Unused)>, String> {
     let Some(request) = scanned.text(Key::RequestId)? else {
         return Ok(None);
     };
@@ -723,9 +782,14 @@ fn call_of(
             ));
         }
     };
-    let reported_cost = cost_of(scanned)?;
-    let attributes = attributes_of(scanned, version)?;
-    Ok(Some(Fact::new(
+    let mut unused = Unused::default();
+    let reported_cost = cost_of(scanned).unwrap_or_else(|_| {
+        unused.costs = 1;
+        Measured::Absent(AbsentReason::NotCarried)
+    });
+    let (attributes, agent_names) = attributes_of(scanned, version)?;
+    unused.agent_names = agent_names;
+    let fact = Fact::new(
         key,
         session,
         run,
@@ -736,7 +800,8 @@ fn call_of(
         split,
         reported_cost,
         attributes,
-    )))
+    );
+    Ok(Some((fact, unused)))
 }
 
 // ---- the resource -------------------------------------------------------
@@ -799,12 +864,16 @@ struct Found {
     unreadable: Vec<UnreadableInput>,
     other_events: u64,
     without_call_key: u64,
+    unused: Unused,
 }
 
 impl Found {
     fn add(&mut self, record: &RawValue, version: &Result<Option<String>, String>) {
         match read_record(record.get(), version) {
-            Kind::Call(fact) => self.facts.push(*fact),
+            Kind::Call(fact, unused) => {
+                self.facts.push(*fact);
+                self.unused.add(unused);
+            }
             Kind::Other => {
                 // One step per record: the count cannot reach `u64::MAX`.
                 self.other_events = self.other_events.saturating_add(1);
@@ -862,6 +931,7 @@ pub fn decode(body: &[u8]) -> EventBatch {
         found.unreadable,
         IgnoredEvents::new(found.other_events, found.without_call_key),
     )
+    .with_unused(found.unused)
 }
 
 #[cfg(test)]
@@ -909,6 +979,49 @@ mod tests {
         let count = names.len();
         names.dedup();
         assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn a_number_with_an_exponent_is_written_out() {
+        for (text, plain) in [
+            ("1.5e-7", "0.00000015"),
+            ("5E-1", "0.5"),
+            ("15e-1", "1.5"),
+            ("1.25e1", "12.5"),
+            ("1e+2", "100"),
+            ("0.25", "0.25"),
+        ] {
+            assert_eq!(plain_decimal(text).as_deref(), Some(plain), "{text}");
+        }
+        for text in ["-1e2", "1e", "1e999999", "e5"] {
+            assert_eq!(plain_decimal(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_cost_and_a_name_that_cannot_be_used_are_counted_and_the_call_is_read() {
+        let attribute = |key: &str, value: &str| format!(r#"{{"key":"{key}","value":{value}}}"#);
+        let text =
+            |key: &str, value: &str| attribute(key, &format!(r#"{{"stringValue":"{value}"}}"#));
+        let mut attributes = vec![
+            text("event.name", CALL_EVENT),
+            text("request_id", "r"),
+            text("session.id", "s"),
+            text("model", "m"),
+            attribute("cost_usd", r#"{"doubleValue":-1}"#),
+            attribute("agent.name", r#"{"intValue":7}"#),
+        ];
+        for key in ["input", "output", "cache_read", "cache_creation"] {
+            attributes.push(attribute(&format!("{key}_tokens"), r#"{"intValue":1}"#));
+        }
+        let body = format!(
+            r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"attributes":[{}]}}]}}]}}]}}"#,
+            attributes.join(",")
+        );
+        let batch = decode(body.as_bytes());
+        assert!(batch.unreadable().is_empty(), "{:?}", batch.unreadable());
+        assert_eq!(batch.facts().len(), 1);
+        assert_eq!((batch.unused().costs, batch.unused().agent_names), (1, 1));
     }
 
     #[test]

@@ -397,15 +397,18 @@ fn the_last_label_holds_whichever_way_it_was_given() {
     assert_eq!(account(), "docs");
     assert_eq!(by_hand("fix"), "labels: 1 new, 0 held already\n");
     assert_eq!(account(), "fix");
-    let again = shelf.mcp(&[call(
-        1,
-        Some("toolu_label_main"),
-        json!({ "account": "fix" }),
-    )]);
-    assert_eq!(
-        again[0]["result"]["content"][0]["text"],
-        "labels: 0 new, 1 held already"
-    );
+    // The same word by another writer is kept: it says who else said it (ADR-148). The same
+    // again from that writer is not.
+    let by_agent = || {
+        let answers = shelf.mcp(&[call(
+            1,
+            Some("toolu_label_main"),
+            json!({ "account": "fix" }),
+        )]);
+        answers[0]["result"]["content"][0]["text"].clone()
+    };
+    assert_eq!(by_agent(), "labels: 1 new, 0 held already");
+    assert_eq!(by_agent(), "labels: 0 new, 1 held already");
 }
 
 #[test]
@@ -445,7 +448,9 @@ fn a_tool_call_that_cannot_be_kept_says_what_to_do_and_keeps_nothing() {
         text(0)
     );
     assert!(text(1).contains("no id of this tool call"), "{}", text(1));
-    assert_eq!(answers[2]["error"]["code"], -32602);
+    // The agent sees what is wrong with what it gave as the result of the tool.
+    assert_eq!(answers[2]["result"]["isError"], true);
+    assert!(text(2).contains("acount"), "{}", text(2));
     assert_eq!(answers[3]["error"]["code"], -32601);
     assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
 }
@@ -614,4 +619,82 @@ fn a_tool_call_has_a_row_and_a_label_of_its_own_and_else_those_of_its_call() {
         );
     }
     assert!(shelf.tagged("#b").is_empty());
+}
+
+#[test]
+fn a_label_is_held_already_only_from_the_same_writer_and_no_surer() {
+    let shelf = Shelf::of("held_already", &records(AGENT));
+    let give = |by: &str, record: bool| {
+        let mut args = vec!["label", "--by", by, "--prompt", FIRST, "--tag", "#x"];
+        args.extend(record.then_some("--record"));
+        shelf.ok(&args)
+    };
+    let (kept, held) = (
+        "labels: 1 new, 0 held already\n",
+        "labels: 0 new, 1 held already\n",
+    );
+    assert_eq!(give("me", false), kept);
+    assert_eq!(give("me", false), held);
+    assert_eq!(give("you", false), kept);
+    assert_eq!(give("you", true), kept);
+    assert_eq!(give("you", false), held);
+}
+
+#[test]
+fn a_provided_row_in_the_rules_of_a_user_is_asked_as_a_provided_one() {
+    for copied in [false, true] {
+        let shelf = Shelf::of(&format!("listed_rules_{copied}"), &records(AGENT));
+        if copied {
+            shelf.ok(&["chart", "copy", "mine"]);
+        }
+        let mut rules: Vec<Value> = serde_json::from_str(&shelf.ok(&["rules", "list"])).unwrap();
+        rules.push(json!({"name": "own", "agent": "nobody", "account": "fix"}));
+        let file = shelf.ledger.with_file_name("rules.json");
+        std::fs::write(&file, json!(rules).to_string()).unwrap();
+        shelf.ok(&["rules", "set", file.to_str().unwrap()]);
+        // No record says what these calls were for.
+        assert_eq!(
+            shelf.row("req_opening")["account"]["unlabelled"],
+            "not_covered"
+        );
+        let explore = &shelf.row("req_nested")["account"];
+        assert_eq!(explore["path"], json!(["work", "research"]));
+        assert_eq!(explore["from"]["when"], json!({"agent": "Explore"}));
+    }
+}
+
+#[test]
+fn a_rule_that_asks_for_the_type_custom_is_refused() {
+    let shelf = Shelf::of("custom_type", &records(AGENT));
+    let file = shelf.ledger.with_file_name("rules.json");
+    let rules = json!([{"name": "own", "agent": "custom", "account": "fix"}]);
+    std::fs::write(&file, rules.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+        .arg("--ledger")
+        .arg(&shelf.ledger)
+        .args(["rules", "set", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("custom"));
+}
+
+#[test]
+fn an_agent_labels_a_subagent_before_it_is_imported_and_a_hand_cannot() {
+    const UNSEEN: &str = "a9000000000000003";
+    let shelf = Shelf::of("unseen_agent", &records(AGENT));
+    let answers = shelf.mcp(&[call(
+        1,
+        Some("toolu_unknown"),
+        json!({ "tags": ["#x"], "agent": UNSEEN }),
+    )]);
+    assert_eq!(answers[0]["result"]["isError"], false, "{}", answers[0]);
+    assert_eq!(shelf.waiting(), 1);
+    let out = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+        .arg("--ledger")
+        .arg(&shelf.ledger)
+        .args(["label", "--by", "me", "--agent", UNSEEN, "--tag", "#y"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }

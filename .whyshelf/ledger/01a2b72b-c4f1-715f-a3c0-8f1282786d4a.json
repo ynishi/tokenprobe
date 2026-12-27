@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798369428504,
+  "id": "01a2b72b-c4f1-715f-a3c0-8f1282786d4a",
+  "kind": "decision",
+  "reason": "Issue #182. The maintainer decided on 2026-12-27 to retire the decisions and questions on the hook and the commands that are gone in 0.2.0; what still holds of them is in ADR-149 and ADR-158",
+  "seen": {
+    "hash": "sha256:96d6c51e194b97ddbeb4091eee8761b4eb210028339a42ef626ca13c557579ef",
+    "state": "at"
+  },
+  "subject": "01a28fda-fd48-7440-acf9-6626a06c3bfb",
+  "v": 1,
+  "verb": "retire"
+}

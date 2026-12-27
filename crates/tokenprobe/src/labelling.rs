@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 
-use tokenprobe_core::app::{self, Labelled};
+use tokenprobe_core::app::{self, Giving, Labelled, Unseen};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
 use tokenprobe_core::domain::label::{Says, Strength, Subject};
 use tokenprobe_core::domain::tag::Tag;
@@ -33,6 +33,7 @@ pub fn give(
     asked: &Asked,
     by: &Writer,
     strength: Strength,
+    unseen: Unseen,
 ) -> Result<Labelled, Box<dyn Error>> {
     let mut says = Vec::new();
     if let Some(name) = &asked.account {
@@ -52,12 +53,15 @@ pub fn give(
         .flat_map(|subject| says.iter().map(|says| (subject.clone(), says.clone())))
         .collect();
     let clock = StartedAt::read().ok_or("the clock of this machine cannot be read")?;
+    let giving = Giving {
+        by: by.clone(),
+        strength,
+        unseen,
+    };
     let given = tried(|| {
-        let (batch, by) = (batch.clone(), by.clone());
         app::label(
-            batch,
-            by,
-            strength,
+            batch.clone(),
+            giving.clone(),
             &clock,
             &mut NewIds,
             ledger,

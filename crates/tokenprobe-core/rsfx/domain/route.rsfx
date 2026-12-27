@@ -10,6 +10,10 @@
 //!   otherwise   ─> stopped, and why
 //! ```
 //!
+//! Which subagents a call is of is told apart from that way: its lineage is the subagent that made
+//! it and those that started that one, by the links of the starts alone. A way that stops takes
+//! nothing from it. A copy of a response is no call of the subagent that holds the copy.
+//!
 //! A prompt that a notice of a finished tool call began continues the prompt that tool call was
 //! made in, and the way goes on from there. The id is read out of the text of the notice, a form
 //! nothing guarantees, so a way that uses one is an estimate.
@@ -146,7 +150,8 @@ pub enum Served {
     Prompt {
         /// The prompt.
         id: PromptId,
-        /// The subagents on the way up to it, the one that made the call first.
+        /// The subagents on the way up to it, the one that made the call first. One that holds
+        /// a copy of the response is not on the way.
         through: Vec<AgentId>,
         /// The prompts begun by a notice that were come by, the nearest first: each continues the
         /// next, and the last this one.
@@ -223,7 +228,9 @@ pub struct Routes {
     in_main: Told<Tool, (Option<PromptId>, Option<AgentId>)>,
     in_agent: Told<(Tool, AgentId), Answers>,
     calls: Told<(Agent, CallId), Answers>,
-    asked: Told<ToolCallId, (CallId, Option<ToolName>)>,
+    asked: Told<ToolCallId, CallId>,
+    /// The names of the tools, kept apart: records that differ in a name leave the call known.
+    tools: Told<ToolCallId, ToolName>,
     continues: Told<(SessionId, PromptId), ToolCallId>,
     /// The tool calls a record says sent a message to the subagent.
     messages: BTreeMap<Agent, BTreeSet<ToolCallId>>,
@@ -238,6 +245,7 @@ impl Default for Routes {
             in_agent: Told::new(),
             calls: Told::new(),
             asked: Told::new(),
+            tools: Told::new(),
             continues: Told::new(),
             messages: BTreeMap::new(),
         }
@@ -276,7 +284,12 @@ impl Routes {
             Link::Continues { session, prompt, tool_call } => {
                 self.continues.add((session, prompt), tool_call);
             }
-            Link::Asked { tool_call, call, tool } => self.asked.add(tool_call, (call, tool)),
+            Link::Asked { tool_call, call, tool } => {
+                if let Some(tool) = tool {
+                    self.tools.add(tool_call.clone(), tool);
+                }
+                self.asked.add(tool_call, call);
+            }
             Link::Answered { session, agent, call, answers } => {
                 self.calls.add(((session, agent), call), answers);
             }
@@ -285,13 +298,12 @@ impl Routes {
 
     /// The call that asked for the tool call, when one is known and no record differs.
     pub fn asked_by(&self, tool_call: &ToolCallId) -> Option<&CallId> {
-        self.asker(tool_call).map(|(call, _)| call)
+        self.asked.one(tool_call, Stop::ToolCallNotSeen).ok()
     }
 
-    /// The call that asked for the tool call, and the tool; none when no record says it, or two
-    /// records differ.
-    pub fn asker(&self, tool_call: &ToolCallId) -> Option<&(CallId, Option<ToolName>)> {
-        self.asked.one(tool_call, Stop::ToolCallNotSeen).ok()
+    /// The tool of the tool call; none when no record names it, or two name two.
+    pub fn tool_of(&self, tool_call: &ToolCallId) -> Option<&ToolName> {
+        self.tools.one(tool_call, Stop::ToolCallNotSeen).ok()
     }
 
     /// Every tool call a call asked for.
@@ -304,17 +316,70 @@ impl Routes {
         self.asked.0.contains_key(tool_call)
     }
 
+    /// Whether the records say that what the subagent holds of the call is a copy of a response
+    /// of the run that started it.
+    pub fn copied(&self, session: &SessionId, agent: &AgentId, call: &CallId) -> bool {
+        let key = ((session.clone(), agent.clone()), call.clone());
+        matches!(self.calls.one(&key, Stop::AnswerNotSeen), Ok(Answers::Copied))
+    }
+
+    /// The run the call was made in: that of its record, or, when that holds a copy, the run that
+    /// started the subagent. None when that run cannot be told.
+    pub fn run_of(&self, call: &Call) -> Option<Place> {
+        let mut place = match &call.run {
+            Run::Main => Place::Main,
+            Run::Agent { id, .. } => Place::Agent(id.clone()),
+        };
+        let mut seen = BTreeSet::new();
+        while let Place::Agent(agent) = &place {
+            if !self.copied(&call.session, agent, &call.id) {
+                break;
+            }
+            if !seen.insert(agent.clone()) {
+                return None;
+            }
+            let of_agent = (call.session.clone(), agent.clone());
+            let started = self.starts.one(&of_agent, Stop::StartNotSeen).ok()?;
+            let parent = started.as_ref().map(|(_, parent)| parent.clone())?;
+            place = parent;
+        }
+        Some(place)
+    }
+
+    /// The subagent that made the call, then those that started that one, the nearest first. Only
+    /// the links of the starts are followed: it stops at the session, at a start that was not
+    /// seen or that two records differ on, and where the subagents lead back to one another.
+    pub fn lineage(&self, call: &Call) -> Vec<AgentId> {
+        let mut place = self.run_of(call).unwrap_or(Place::Main);
+        let mut seen = BTreeSet::new();
+        let mut line = Vec::new();
+        while let Place::Agent(agent) = place {
+            if !seen.insert(agent.clone()) {
+                break;
+            }
+            line.push(agent.clone());
+            let of_agent = (call.session.clone(), agent);
+            match self.starts.one(&of_agent, Stop::StartNotSeen) {
+                Ok(Some((_, parent))) => place = parent.clone(),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        line
+    }
+
     /// The prompt the call served. `held` gives the calls of the ledger.
     pub fn served<'a>(&self, call: &Call, held: impl Fn(&CallId) -> Option<&'a Call>) -> Served {
         let mut through = Vec::new();
-        let mut id = match self.follow(call, &mut through) {
+        let mut at = None;
+        let mut id = match self.follow(call, &mut through, &mut at) {
             Ok(id) => id,
-            Err(why) => return Served::Stopped { why, at: through.pop() },
+            Err(why) => return Served::Stopped { why, at },
         };
         let mut continued = Vec::new();
+        let mut come_by = BTreeSet::from([id.clone()]);
         while let Some(before) = self.continued_from(&call.session, &id, &held) {
             // Each step adds a prompt, so the way ends.
-            if before == id || continued.contains(&before) {
+            if !come_by.insert(before.clone()) {
                 break;
             }
             continued.push(std::mem::replace(&mut id, before));
@@ -332,11 +397,18 @@ impl Routes {
     ) -> Option<PromptId> {
         let begun = (session.clone(), prompt.clone());
         let tool_call = self.continues.one(&begun, Stop::ToolCallNotSeen).ok()?;
-        self.follow(held(self.asked_by(tool_call)?)?, &mut Vec::new()).ok()
+        self.follow(held(self.asked_by(tool_call)?)?, &mut Vec::new(), &mut None).ok()
     }
 
-    /// Goes up from run to run; `through` is the subagents come by.
-    fn follow(&self, call: &Call, through: &mut Vec<AgentId>) -> Result<PromptId, Stop> {
+    /// Goes up from run to run; `through` takes the subagents on the way, and `at` the last one
+    /// come to.
+    fn follow(
+        &self,
+        call: &Call,
+        through: &mut Vec<AgentId>,
+        at: &mut Option<AgentId>,
+    ) -> Result<PromptId, Stop> {
+        let mut seen = BTreeSet::new();
         let session = &call.session;
         let mut item = Item::Call;
         let mut place = match &call.run {
@@ -348,10 +420,9 @@ impl Routes {
                 Place::Main => return self.prompt_in_main(call, item),
                 Place::Agent(agent) => agent,
             };
-            let come_by = through.contains(&agent);
-            through.push(agent.clone());
-            // Each step up adds a subagent, so the way ends.
-            if come_by {
+            *at = Some(agent.clone());
+            // Each step up comes to another subagent, so the way ends.
+            if !seen.insert(agent.clone()) {
                 return Err(Stop::Loops);
             }
             let of_agent = (session.clone(), agent.clone());
@@ -365,6 +436,9 @@ impl Routes {
                     self.in_agent.one(&key, Stop::ToolCallNotSeen)?
                 }
             };
+            if *answers != Answers::Copied {
+                through.push(agent.clone());
+            }
             let start = || {
                 let started = self.starts.one(&of_agent, Stop::StartNotSeen)?;
                 started.clone().ok_or(Stop::StartNotSeen)
@@ -579,10 +653,74 @@ mod tests {
         assert_eq!(served(&round, &calls[0]).prompt(), Some(&prompt("p2")));
     }
 
+    /// ADR-149: a copied response is followed as a call of the run that started the subagent, so
+    /// the subagent that holds the copy is not on the way, and not one the call is of.
     #[test]
     fn a_copy_is_a_call_of_the_run_that_started_the_subagent() {
         let links = [answered("a", Answers::Copied), started("a", "t1", Place::Main)];
-        let through = vec![agent("a")];
-        assert_eq!(served("a", &links), at("late", through));
+        assert_eq!(served("a", &links), at("late", Vec::new()));
+        let mut routes = Routes::default();
+        links.iter().cloned().for_each(|link| routes.take(link));
+        assert_eq!(routes.lineage(&call("a")), Vec::new());
+    }
+
+    fn lineage(of: &str, links: &[Link]) -> Vec<AgentId> {
+        let mut routes = Routes::default();
+        links.iter().cloned().for_each(|link| routes.take(link));
+        routes.lineage(&call(of))
+    }
+
+    /// REQ-59: the subagent that made the call, then those that started that one, also when the
+    /// way to a prompt stops or takes another turn.
+    #[test]
+    fn the_lineage_is_told_by_the_starts_alone() {
+        let both = vec![agent("b"), agent("a")];
+        let mut links = nested();
+        assert_eq!(lineage("b", &links), both);
+        // The way of `a` stops.
+        links[2] = Link::UsedInAgent {
+            session: session(),
+            tool_call: tool("t2"),
+            agent: agent("a"),
+            answers: Answers::OtherAgent(agent("z")),
+        };
+        assert_eq!(served("b", &links), stopped(Stop::FromOtherAgent, "a"));
+        assert_eq!(lineage("b", &links), both);
+        // `b` answers a later instruction of the session: the way does not go up through `a`.
+        links[4] = answered("b", Answers::Later(Some(prompt("late"))));
+        links.push(in_main("t3", "late", Some("b")));
+        assert_eq!(served("b", &links), at("late", vec![agent("b")]));
+        assert_eq!(lineage("b", &links), both);
+        // Two records differ on what started `a`: it ends at `a`.
+        links.push(started("a", "t9", Place::Main));
+        assert_eq!(lineage("b", &links), both);
+    }
+
+    #[test]
+    fn a_lineage_that_leads_back_ends() {
+        let links = [
+            started("a", "t1", Place::Agent(agent("b"))),
+            started("b", "t2", Place::Agent(agent("a"))),
+        ];
+        assert_eq!(lineage("a", &links), vec![agent("a"), agent("b")]);
+    }
+
+    /// ADR-156: the call is not known when two records name different calls, not different tools.
+    #[test]
+    fn records_that_differ_in_the_tool_alone_leave_the_call_known() {
+        let asked = |call: &str, name: Option<&str>| Link::Asked {
+            tool_call: tool("t1"),
+            call: CallId::new(call).unwrap(),
+            tool: name.map(|name| ToolName::new(name).unwrap()),
+        };
+        let mut routes = Routes::default();
+        routes.take(asked("c1", Some("Bash")));
+        routes.take(asked("c1", None));
+        let c1 = CallId::new("c1").unwrap();
+        assert_eq!((routes.asked_by(&tool("t1")), routes.tool_of(&tool("t1")).is_some()), (Some(&c1), true));
+        routes.take(asked("c1", Some("Read")));
+        assert_eq!((routes.asked_by(&tool("t1")), routes.tool_of(&tool("t1"))), (Some(&c1), None));
+        routes.take(asked("c2", None));
+        assert_eq!(routes.asked_by(&tool("t1")), None);
     }
 }

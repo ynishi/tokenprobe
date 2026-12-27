@@ -225,20 +225,22 @@ impl Chart {
         Some(AccountAt { chart: self.id, version: self.last()?, account })
     }
 
-    /// The chart with one version more. A version is kept whole or refused whole.
-    pub fn with(&self, version: Version) -> Result<Chart, ChartRefused> {
+    /// Adds one version. A version is kept whole or refused whole. The versions held are not
+    /// copied, so that a chart of many is read in no more than a copy of its accounts for each.
+    pub fn add(&mut self, version: Version) -> Result<(), ChartRefused> {
         if version.after != self.last() {
             return Err(ChartRefused::NotLast(self.name.clone()));
         }
         if self.under(version.id).is_some() {
             return Err(ChartRefused::VersionHeld(self.name.clone()));
         }
-        let mut next = self.clone();
+        let mut now = self.now.clone();
         for change in &version.changes {
-            next.now = next.now.changed(change)?;
+            now.apply(change)?;
         }
-        next.versions.push((version, next.now.clone()));
-        Ok(next)
+        self.versions.push((version, now.clone()));
+        self.now = now;
+        Ok(())
     }
 
     /// The chart with all of its versions.
@@ -313,8 +315,10 @@ impl Charts {
                 self.others.insert(chart, next);
             }
             ChartEntry::Versioned { chart, version } => {
-                let next = self.own(chart)?.with(version)?;
-                self.others.insert(chart, next);
+                self.own(chart)?;
+                if let Some(held) = self.others.get_mut(&chart) {
+                    held.add(version)?;
+                }
             }
             ChartEntry::Taken(whole) => {
                 if let Some(held) = self.get(whole.id) {
@@ -330,7 +334,7 @@ impl Charts {
                 }
                 let mut chart = Chart::new(whole.id, whole.name, Owner::Elsewhere, whole.copied_from);
                 for version in whole.versions {
-                    chart = chart.with(version)?;
+                    chart.add(version)?;
                 }
                 self.others.insert(chart.id, chart);
             }
@@ -364,7 +368,11 @@ impl Charts {
     /// into, and its copy when the chart in use is a copy of `chart`, or a copy of a copy. None
     /// when the chart in use has none for it.
     pub fn read(&self, chart: ChartId, account: AccountId) -> Option<AccountId> {
-        let used = self.used();
+        self.read_in(self.used(), chart, account)
+    }
+
+    /// The same, of `used` in place of the chart in use.
+    pub fn read_in(&self, used: &Chart, chart: ChartId, account: AccountId) -> Option<AccountId> {
         // From the chart in use up to `chart`: each copy with what it was copied from.
         let mut way = Vec::new();
         let mut at = used;

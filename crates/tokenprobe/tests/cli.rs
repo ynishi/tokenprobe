@@ -272,10 +272,15 @@ fn a_rule_gives_the_account_and_says_what_it_could_not_see() {
     shelf.ok(&["rules", "set", file.to_str().unwrap()]);
     assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
 
-    rules(
-        r#"[{"name":"t","purpose":"title","account":"title"},{"name":"u","account":"rest"}]"#
-            .into(),
-    );
+    // A rule that asks nothing would hold of every call.
+    rules(r#"[{"name":"u","account":"rest"}]"#.into());
+    let refused = shelf.refused(&["rules", "set", file.to_str().unwrap()]);
+    assert!(refused.contains("the rule u"), "{refused}");
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+
+    rules(format!(
+        r#"[{{"name":"t","purpose":"title","account":"title"}},{{"name":"u","model":"{model}","account":"rest"}}]"#
+    ));
     shelf.ok(&["rules", "set", file.to_str().unwrap()]);
     for row in shelf.rows() {
         assert_eq!(row["account"]["unlabelled"], "not_observed");
@@ -381,6 +386,177 @@ fn a_line_of_a_form_not_known_stops_every_command() {
         std::fs::read(&shelf.ledger).unwrap(),
         [whole.as_slice(), newer].concat()
     );
+}
+
+/// An empty ledger and a directory of records of this test.
+fn records_of(test: &str) -> (Shelf, PathBuf) {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&base);
+    let records = base.join("records");
+    std::fs::create_dir_all(&records).unwrap();
+    let ledger = base.join("ledger.jsonl");
+    (Shelf { ledger }, records)
+}
+
+/// A line of a response of the session `s1` with these blocks.
+fn response(request: &str, agent: Option<&str>, content: &str) -> String {
+    let agent = agent.map_or_else(String::new, |id| format!(r#""agentId":"{id}","#));
+    format!(
+        r#"{{"type":"assistant","uuid":"u-{request}","parentUuid":null,"sessionId":"s1",{agent}"requestId":"{request}","timestamp":"2026-12-02T00:00:00Z","message":{{"id":"m-{request}","model":"x","content":[{content}],"usage":{{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+    )
+}
+
+fn import(shelf: &Shelf, records: &Path) -> String {
+    shelf.ok(&["import", records.to_str().unwrap()])
+}
+
+fn tool_calls(shelf: &Shelf) -> Vec<String> {
+    let rows = shelf.ok(&["rows"]);
+    let rows = rows
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    rows.filter(|row| row["row"] == "tool_call")
+        .map(|row| text(&row["tool_call"]).to_string())
+        .collect()
+}
+
+#[test]
+fn an_import_says_how_many_lines_were_no_call() {
+    let (shelf, records) = records_of("no_call");
+    let without_id = response("r2", None, "").replace(r#""requestId":"r2","#, "");
+    let failed = response("r3", None, "")
+        .replace(
+            r#""type":"assistant","#,
+            r#""type":"assistant","isApiErrorMessage":true,"#,
+        )
+        .replace(
+            r#""input_tokens":1,"output_tokens":2"#,
+            r#""input_tokens":0,"output_tokens":0"#,
+        );
+    let lines = [response("r1", None, ""), without_id, failed].join("\n") + "\n";
+    std::fs::write(records.join("s1.jsonl"), lines).unwrap();
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("response lines without an id or a usage, no call: 1\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("lines that answer a failed request, no call: 1\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("files gone before they were read: 0\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_block_of_a_form_not_known_costs_no_other_tool_call() {
+    let (shelf, records) = records_of("unknown_block");
+    let content = r#"{"type":7},"text",{"type":"tool_use","id":"t1","name":"Read"}"#;
+    let line = response("r1", None, content).replace(
+        r#""sessionId":"s1","#,
+        r#""sessionId":"s1","origin":"unknown","#,
+    );
+    // A content that is neither blocks nor a text.
+    let other = response("r2", None, "").replace(r#""content":[]"#, r#""content":7"#);
+    assert!(other.contains(r#""content":7"#), "{other}");
+    std::fs::write(records.join("s1.jsonl"), format!("{line}\n{other}\n")).unwrap();
+    let said = import(&shelf, &records);
+    assert!(said.contains("their form not known: 3\n"), "{said}");
+    assert_eq!(tool_calls(&shelf), ["t1"]);
+}
+
+#[test]
+fn tool_calls_are_read_from_the_same_lines_as_the_calls() {
+    let (shelf, records) = records_of("same_lines");
+    let used = |id: &str| format!(r#"{{"type":"tool_use","id":"{id}","name":"Read"}}"#);
+    // A whole line, and a last one still being written.
+    let lines = format!(
+        "{}\n{}",
+        response("r1", None, &used("t1")),
+        response("r2", None, &used("t2"))
+    );
+    std::fs::write(records.join("s1.jsonl"), lines).unwrap();
+    let left = response("r3", None, &used("t3")) + "\n";
+    std::fs::write(records.join("._s1.jsonl"), left).unwrap();
+    import(&shelf, &records);
+    assert_eq!(shelf.rows().len(), 1);
+    assert_eq!(tool_calls(&shelf), ["t1"]);
+}
+
+#[test]
+fn a_name_or_an_addressee_that_cannot_be_used_keeps_the_call() {
+    let (shelf, records) = records_of("unused_values");
+    let message = r#"{"type":"tool_use","id":"t1","name":"SendMessage","input":{"to":7}}"#;
+    let line = response("r1", None, message) + "\n";
+    std::fs::write(records.join("s1.jsonl"), line).unwrap();
+    let subagents = records.join("s1").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(subagents.join("agent-a1.meta.json"), r#"{"agentType":7}"#).unwrap();
+    let line = response("r2", Some("a1"), "") + "\n";
+    std::fs::write(subagents.join("agent-a1.jsonl"), line).unwrap();
+    // A name that is text and no word of the core.
+    std::fs::write(
+        subagents.join("agent-a2.meta.json"),
+        r#"{"agentType":"a\nb"}"#,
+    )
+    .unwrap();
+    let line = response("r3", Some("a2"), "") + "\n";
+    std::fs::write(subagents.join("agent-a2.jsonl"), line).unwrap();
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("subagent names that could not be used: 2\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("message addressees that could not be used: 1\n"),
+        "{said}"
+    );
+    assert_eq!(output_of(&shelf.rows()), 6);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_the_rest_is_imported() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (shelf, records) = records_of("unopened");
+    std::fs::write(records.join("a.jsonl"), response("r1", None, "") + "\n").unwrap();
+    let closed = records.join("b.jsonl");
+    std::fs::write(&closed, response("r2", None, "") + "\n").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A user that reads every file, as root does, cannot make one.
+    if std::fs::read(&closed).is_ok() {
+        return;
+    }
+    let out = shelf.run(&["import", records.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.contains("files and directories not read: 1\n"),
+        "{said}"
+    );
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(why.contains("b.jsonl was not read: "), "{why}");
+    assert_eq!(shelf.rows().len(), 1);
+    // The path given itself stops the import, and says why.
+    let why = shelf.refused(&["import", closed.to_str().unwrap()]);
+    assert!(why.contains("b.jsonl): "), "{why}");
+}
+
+#[test]
+fn a_tag_is_not_given_and_taken_back_at_once() {
+    let shelf = Shelf::of("both", "two_prompts");
+    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let call = text(&shelf.rows()[0]["call"]).to_string();
+    let said = shelf.refused(&[
+        "label", "--by", "me", "--call", &call, "--tag", "a", "--no-tag", "a",
+    ]);
+    assert!(said.contains("nothing was kept"), "{said}");
+    let said = shelf.refused(&["label", "--by", "me", "--call", "", "--tag", "a"]);
+    assert!(said.contains("--call: it is empty"), "{said}");
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
 }
 
 /// The row of this call.

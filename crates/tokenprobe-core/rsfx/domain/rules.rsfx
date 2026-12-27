@@ -5,16 +5,26 @@ use crate::domain::words::{
     AccountId, AgentName, ChartId, Model, Moment, Purpose, RuleName, RulesId, Writer,
 };
 
-/// What a rule asks of a call; what is absent is not asked.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a rule asks of a call; what is absent is not asked. It asks one thing at least: one that
+/// asked nothing would hold for every call.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct When {
-    /// The model.
-    pub model: Option<Model>,
-    /// The type of the subagent that made it.
-    pub agent: Option<AgentName>,
-    /// What the provider says it was for.
-    pub purpose: Option<Purpose>,
+    model: Option<Model>,
+    agent: Option<AgentName>,
+    purpose: Option<Purpose>,
 }
+
+/// A rule asks nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NothingAsked;
+
+impl std::fmt::Display for NothingAsked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a rule asks for a model, a type of subagent or a purpose, one at least")
+    }
+}
+
+impl std::error::Error for NothingAsked {}
 
 /// One row of the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +90,43 @@ fn holds<T: PartialEq>(asked: &Option<T>, seen: Option<&T>, field: Field) -> Hol
 }
 
 impl When {
+    /// These, when any is asked.
+    pub fn new(
+        model: Option<Model>,
+        agent: Option<AgentName>,
+        purpose: Option<Purpose>,
+    ) -> Result<When, NothingAsked> {
+        if model.is_none() && agent.is_none() && purpose.is_none() {
+            return Err(NothingAsked);
+        }
+        Ok(When { model, agent, purpose })
+    }
+
+    /// The calls of a subagent of this type.
+    pub fn of_agent(agent: AgentName) -> When {
+        When { model: None, agent: Some(agent), purpose: None }
+    }
+
+    /// The calls the provider says were for this.
+    pub fn of_purpose(purpose: Purpose) -> When {
+        When { model: None, agent: None, purpose: Some(purpose) }
+    }
+
+    /// The model asked for.
+    pub fn model(&self) -> Option<&Model> {
+        self.model.as_ref()
+    }
+
+    /// The type of the subagent asked for.
+    pub fn agent(&self) -> Option<&AgentName> {
+        self.agent.as_ref()
+    }
+
+    /// The purpose asked for.
+    pub fn purpose(&self) -> Option<&Purpose> {
+        self.purpose.as_ref()
+    }
+
     fn holds(&self, call: &Call) -> Holds {
         let agent = match (&self.agent, &call.run) {
             // The session itself is no subagent: that was observed.
@@ -116,5 +163,18 @@ impl Rules {
             }
         }
         Said::Nothing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR-122: a condition names at least one of what it can ask.
+    #[test]
+    fn a_rule_that_asks_nothing_cannot_be_made() {
+        assert_eq!(When::new(None, None, None), Err(NothingAsked));
+        let model = Model::new("m").unwrap();
+        assert_eq!(When::new(Some(model.clone()), None, None).unwrap().model(), Some(&model));
     }
 }

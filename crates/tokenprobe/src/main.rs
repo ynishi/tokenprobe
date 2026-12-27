@@ -66,6 +66,10 @@
 //! # Limitations
 //!
 //! - Claude Code is the only agent read.
+//! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
+//!   provides too.
+//! - The events sent while `listen` is not running do not come again: what only they say of a
+//!   call is not recovered.
 //! - The cost and the purpose of a call come with the events only; the row of a call `listen` did
 //!   not see has `null` for both.
 //! - A label an agent gives reaches the rows once the record of its session is imported.
@@ -99,12 +103,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
-use tokenprobe_core::app::{self, Clock, Open};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use tokenprobe_core::app::{self, Clock, Open, Unseen};
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::words::{
-    AgentId, CallId, GroupName, PromptId, SessionId, ToolCallId, Writer,
+    AgentId, CallId, GroupName, NotAWord, PromptId, SessionId, ToolCallId, Writer,
 };
 
 use charts::ChartArgs;
@@ -118,6 +122,7 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 #[derive(Parser)]
 #[command(
     name = "tokenprobe",
+    version,
     about = "Label every call with one account and any tags, and write the rows"
 )]
 struct Cli {
@@ -132,7 +137,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Keep the calls of the session records below a path. Doing it again adds nothing.
-    Import { path: PathBuf },
+    Import {
+        /// A session record (`.jsonl`), or a directory: every record below it is read.
+        path: PathBuf,
+    },
     /// Receive the events Claude Code sends while it works, until it is stopped. They say what a
     /// call was for and what it cost, which the session records do not.
     Listen {
@@ -188,23 +196,28 @@ struct LabelArgs {
     /// Who gives the label.
     #[arg(long, value_name = "WRITER")]
     by: String,
+    /// A call, by its id. It can be given several times.
     #[arg(long = "call", value_name = "ID")]
     calls: Vec<String>,
     /// A tool call alone: neither the call that asked for it nor a subagent it started.
     #[arg(long = "tool-call", value_name = "ID")]
     tool_calls: Vec<String>,
+    /// The calls of a prompt, by its id. It can be given several times.
     #[arg(long = "prompt", value_name = "ID")]
     prompts: Vec<String>,
+    /// The calls of a session, by its id. It can be given several times.
     #[arg(long = "session", value_name = "ID")]
     sessions: Vec<String>,
     /// A subagent: its calls, and those of the subagents it started.
     #[arg(long = "agent", value_name = "ID")]
     agents: Vec<String>,
+    /// The account to give, by its name in the chart in use.
     #[arg(long, value_name = "ACCOUNT", conflicts_with = "no_account")]
     account: Option<String>,
     /// Take back the account given to it.
     #[arg(long)]
     no_account: bool,
+    /// A tag to give. It can be given several times.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
     /// Take back a tag given to it.
@@ -216,14 +229,31 @@ struct LabelArgs {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let matches = Cli::command().get_matches();
+    let output_only = is_for_its_output(&matches);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
-        // The reader of the rows has what it wanted (`| head`).
-        Err(error) if error.downcast_ref::<io::Error>().is_some_and(is_closed) => ExitCode::SUCCESS,
+        // The reader of the output has what it wanted (`| head`).
+        Err(error) if output_only && error.downcast_ref::<io::Error>().is_some_and(is_closed) => {
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("tokenprobe: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether the command does nothing but write out: `rows`, `spans`, `report` and the listings.
+fn is_for_its_output(matches: &ArgMatches) -> bool {
+    match matches.subcommand() {
+        Some(("rows" | "spans" | "report", _)) => true,
+        Some(("group" | "rules", action)) => action.subcommand_name() == Some("list"),
+        Some(("chart", action)) => {
+            matches!(action.subcommand_name(), Some("all" | "list" | "export"))
+        }
+        _ => false,
     }
 }
 
@@ -254,6 +284,12 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         found,
         links,
         unfinished,
+        without_id,
+        error_responses,
+        gone,
+        blocks_passed_over,
+        unused,
+        unopened,
     } = transcripts::read(path, at.now())?;
     let ledger = LedgerFile::made(ledger)?;
     let (imported, _) = system::tried(|| {
@@ -286,6 +322,39 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     for input in &found.unread {
         writeln!(out, "  {}", input.why)?;
     }
+    for (what, count) in [
+        (
+            "response lines without an id or a usage, no call",
+            without_id,
+        ),
+        (
+            "lines that answer a failed request, no call",
+            error_responses,
+        ),
+        ("files gone before they were read", gone),
+        (
+            "blocks of responses passed over, their form not known",
+            blocks_passed_over,
+        ),
+        ("subagent names that could not be used", unused.agent_names),
+        (
+            "message addressees that could not be used",
+            unused.addressees,
+        ),
+    ] {
+        writeln!(out, "{what}: {count}")?;
+    }
+    writeln!(out, "files and directories not read: {}", unopened.len())?;
+    for failed in &unopened {
+        eprintln!(
+            "tokenprobe: {} was not read: {}",
+            failed.path.display(),
+            failed.reason
+        );
+    }
+    if !unopened.is_empty() {
+        return Err("some files or directories were not read; the rest was imported".into());
+    }
     Ok(())
 }
 
@@ -308,8 +377,8 @@ fn group(ledger: &LedgerFile, action: GroupAction) -> Outcome<()> {
         }
         GroupAction::Set { name, tags: texts } => {
             let group = Group {
-                name: GroupName::new(&name)?,
-                tags: tags(&texts)?,
+                name: named("the name of the group", GroupName::new(&name))?,
+                tags: tags(&texts).map_err(|why| format!("a tag of the group: {why}"))?,
             };
             let kept = system::tried(|| app::group(group.clone(), ledger, &mut ledger.clone()));
             Ok(kept?)
@@ -317,22 +386,44 @@ fn group(ledger: &LedgerFile, action: GroupAction) -> Outcome<()> {
     }
 }
 
+/// The word an argument gives, or why it gives none, with the name of the argument.
+fn named<T>(argument: &str, word: Result<T, NotAWord>) -> Outcome<T> {
+    word.map_err(|why| format!("{argument}: {why}").into())
+}
+
+/// Refuses to give a tag and take it back at once.
+fn not_both(given: &[String], taken: &[String]) -> Outcome<()> {
+    let given = tags(given).map_err(|why| format!("--tag: {why}"))?;
+    let taken = tags(taken).map_err(|why| format!("--no-tag: {why}"))?;
+    match given.intersection(&taken).next() {
+        None => Ok(()),
+        Some(tag) => Err(format!(
+            "the tag {tag} is both given with --tag and taken back with --no-tag; nothing was kept"
+        )
+        .into()),
+    }
+}
+
 fn label(ledger: &LedgerFile, args: &LabelArgs) -> Outcome<()> {
+    not_both(&args.tags, &args.no_tags)?;
     let mut subjects = Vec::new();
     for id in &args.calls {
-        subjects.push(Subject::Call(CallId::new(id)?));
+        subjects.push(Subject::Call(named("--call", CallId::new(id))?));
     }
     for id in &args.tool_calls {
-        subjects.push(Subject::ToolCall(ToolCallId::new(id)?));
+        subjects.push(Subject::ToolCall(named(
+            "--tool-call",
+            ToolCallId::new(id),
+        )?));
     }
     for id in &args.agents {
-        subjects.push(Subject::Agent(AgentId::new(id)?));
+        subjects.push(Subject::Agent(named("--agent", AgentId::new(id))?));
     }
     for id in &args.prompts {
-        subjects.push(Subject::Prompt(PromptId::new(id)?));
+        subjects.push(Subject::Prompt(named("--prompt", PromptId::new(id))?));
     }
     for id in &args.sessions {
-        subjects.push(Subject::Session(SessionId::new(id)?));
+        subjects.push(Subject::Session(named("--session", SessionId::new(id))?));
     }
     let asked = Asked {
         account: args.account.clone(),
@@ -345,8 +436,8 @@ fn label(ledger: &LedgerFile, args: &LabelArgs) -> Outcome<()> {
     } else {
         Strength::Estimate
     };
-    let by = Writer::new(&args.by)?;
-    let given = labelling::give(ledger, &subjects, &asked, &by, strength)?;
+    let by = named("--by", Writer::new(&args.by))?;
+    let given = labelling::give(ledger, &subjects, &asked, &by, strength, Unseen::Refused)?;
     writeln!(
         io::stdout(),
         "labels: {} new, {} held already",

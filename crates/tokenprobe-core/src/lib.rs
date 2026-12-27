@@ -33,13 +33,13 @@ pub mod domain {
 
         use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
 
-        use crate::domain::route::{Link, Routes, Served};
+        use crate::domain::route::{Link, Place, Routes, Served};
 
         use crate::domain::row::Unsorted;
 
         use crate::domain::provided;
 
-        use crate::domain::received::{Came, Held, Received, Unread};
+        use crate::domain::received::{Came, Held, Path, Received, Unread};
 
         use crate::domain::rules::{Rule, Rules, Said};
 
@@ -130,6 +130,8 @@ pub mod domain {
             charts: Charts,
             /// The provided ones, until others are put in place.
             rules: Rules,
+            /// The provided rules, to tell which rows of those in place are of them.
+            shipped: Rules,
             groups: BTreeMap<GroupName, Group>,
             labels: Labels,
         }
@@ -146,6 +148,7 @@ pub mod domain {
                     routes: Routes::default(),
                     charts: Charts::default(),
                     rules: provided::rules(),
+                    shipped: provided::rules(),
                     groups: BTreeMap::new(),
                     labels: Labels::default(),
                 }
@@ -179,6 +182,7 @@ pub mod domain {
                                 self.agents.insert(id.clone());
                             }
                         }
+                        let id = received.call.id.clone();
                         match (
                             self.receives(&received),
                             self.calls.get_mut(&received.call.id),
@@ -190,11 +194,21 @@ pub mod domain {
                                     .insert(received.call.id.clone(), Held::new(received));
                             }
                         }
+                        self.settle(&id);
                     }
                     Entry::Unread(unread) => {
                         self.unread.entry(unread.digest.clone()).or_insert(unread);
                     }
-                    Entry::Link(link) => self.routes.take(link),
+                    Entry::Link(link) => {
+                        let answered = match &link {
+                            Link::Answered { call, .. } => Some(call.clone()),
+                            _ => None,
+                        };
+                        self.routes.take(link);
+                        if let Some(call) = answered {
+                            self.settle(&call);
+                        }
+                    }
                     Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
                     Entry::Rules(rules) => {
                         let used = self.charts.used();
@@ -225,6 +239,19 @@ pub mod domain {
                 Ok(())
             }
 
+            fn settle(&mut self, id: &CallId) {
+                let routes = &self.routes;
+                if let Some(held) = self.calls.get_mut(id) {
+                    held.settle(|one| match &one.call.run {
+                        Run::Agent { id: agent, .. } => {
+                            one.path == Path::Record
+                                && routes.copied(&one.call.session, agent, &one.call.id)
+                        }
+                        Run::Main => false,
+                    });
+                }
+            }
+
             pub fn receives(&self, received: &Received) -> Came {
                 self.calls
                     .get(&received.call.id)
@@ -249,10 +276,20 @@ pub mod domain {
                     Subject::ToolCall(id) => self.routes.has_tool_call(id),
                     Subject::Prompt(id) => self.prompts.contains(id),
                     Subject::Session(id) => self.sessions.contains(id),
-                    Subject::Agent(id) => self.agents.contains(id),
+                    // An agent is labelled by the one who started it, maybe before it is imported. Whether
+                    // that is taken is for the one who gives the label: see `app::Unseen`.
+                    Subject::Agent(_) => true,
                     // An agent labels while it works, before its record is imported.
                     Subject::MadeWith(_) => true,
                 }
+            }
+
+            pub fn has_agent(&self, id: &AgentId) -> bool {
+                self.agents.contains(id)
+            }
+
+            pub fn waiting(&self, labels: &Settled) -> usize {
+                labels.waiting(|agent| self.has_agent(agent))
             }
 
             pub fn call(&self, id: &CallId) -> Option<&Call> {
@@ -278,9 +315,12 @@ pub mod domain {
             }
 
             fn unsorted_tool_call(&self, id: &ToolCallId) -> Unsorted {
-                let asker = self.routes.asker(id);
-                let call = asker.and_then(|(call, _)| self.call(call)).cloned();
-                Unsorted::tool_call(id.clone(), asker.and_then(|(_, tool)| tool.clone()), call)
+                let call = self
+                    .routes
+                    .asked_by(id)
+                    .and_then(|call| self.call(call))
+                    .cloned();
+                Unsorted::tool_call(id.clone(), self.routes.tool_of(id).cloned(), call)
             }
 
             pub fn routes(&self) -> &Routes {
@@ -295,20 +335,36 @@ pub mod domain {
                 &self.rules
             }
 
-            pub fn enforces(&self, rule: &Rule) -> bool {
+            fn is_provided(&self, rule: &Rule) -> bool {
+                let Some(of) = self.charts.get(self.rules.chart) else {
+                    return false;
+                };
+                let read = |chart, account| self.charts.read_in(of, chart, account);
+                self.shipped.rules.iter().any(|given| {
+                    given.name == rule.name
+                        && given.when == rule.when
+                        && read(self.shipped.chart, given.account)
+                            .is_some_and(|account| read(of.id(), rule.account) == Some(account))
+                })
+            }
+
+            fn asked(&self, rule: &Rule, call: Option<&Call>) -> bool {
+                if !self.is_provided(rule) {
+                    return true;
+                }
                 let used = self.charts.used();
                 let account = self.charts.read(self.rules.chart, rule.account);
-                self.rules.id != provided::RULES
-                    || account.is_some_and(|account| used.accounts().active(account).is_ok())
+                account.is_some_and(|account| used.accounts().active(account).is_ok())
+                    && call
+                        .is_none_or(|call| rule.when.purpose().is_none() || call.purpose.is_some())
+            }
+
+            pub fn enforces(&self, rule: &Rule) -> bool {
+                self.asked(rule, None)
             }
 
             pub fn ruled(&self, call: &Call) -> Said<'_> {
-                // The provided rules ask for purposes of calls that no session record holds, so a call
-                // whose purpose nothing says is not one of them, and not one that was not observed.
-                let by_event = |rule: &Rule| rule.when.purpose.is_none() || call.purpose.is_some();
-                let own = self.rules.id != provided::RULES;
-                self.rules
-                    .of(call, |rule| self.enforces(rule) && (own || by_event(rule)))
+                self.rules.of(call, |rule| self.asked(rule, Some(call)))
             }
 
             pub fn groups(&self) -> impl Iterator<Item = &Group> {
@@ -334,10 +390,299 @@ pub mod domain {
 
             fn made_in(&self, tool_call: &ToolCallId) -> Option<Subject> {
                 let call = self.call(self.routes.asked_by(tool_call)?)?;
-                match &call.run {
-                    Run::Main => call.prompt.clone().map(Subject::Prompt),
-                    Run::Agent { id, .. } => Some(Subject::Agent(id.clone())),
+                match self.routes.run_of(call)? {
+                    Place::Main => call.prompt.clone().map(Subject::Prompt),
+                    Place::Agent(id) => Some(Subject::Agent(id)),
                 }
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            use crate::domain::call::Tokens;
+
+            use crate::domain::chart::{AccountAt, Version};
+
+            use crate::domain::label::{Evidence, Strength};
+
+            use crate::domain::route::Answers;
+
+            use crate::domain::row::{CallRow, Placed, Row, Source, Why, rows};
+
+            use crate::domain::rules::When;
+
+            use crate::domain::tag::Tag;
+
+            use crate::domain::tree::Change;
+
+            use crate::domain::words::{
+                AccountId, AccountName, ChartId, ChartName, LabelId, Model, Moment, RulesId,
+                VersionId, Writer,
+            };
+
+            fn session() -> SessionId {
+                SessionId::new("s").unwrap()
+            }
+
+            fn agent(id: &str) -> AgentId {
+                AgentId::new(id).unwrap()
+            }
+
+            fn prompt(id: &str) -> PromptId {
+                PromptId::new(id).unwrap()
+            }
+
+            fn id(text: &str) -> CallId {
+                CallId::new(text).unwrap()
+            }
+
+            fn call(of: &str, run: Option<&str>, at: &str) -> Entry {
+                let run = run.map_or(Run::Main, |run| Run::Agent {
+                    id: agent(run),
+                    name: None,
+                });
+                let call = Call {
+                    id: id(of),
+                    session: session(),
+                    run,
+                    prompt: Some(prompt(at)),
+                    model: Some(Model::new("m").unwrap()),
+                    purpose: None,
+                    at: None,
+                    cost: None,
+                };
+                let tokens = Tokens {
+                    input: 1,
+                    output: 1,
+                    cache_read: 0,
+                    cache_write: 0,
+                    cache_write_split: None,
+                };
+                Entry::Call(Received {
+                    path: Path::Record,
+                    call,
+                    tokens,
+                })
+            }
+
+            fn book(entries: Vec<Entry>) -> Book {
+                let mut book = Book::default();
+                entries
+                    .into_iter()
+                    .for_each(|entry| book.take(entry).unwrap());
+                book
+            }
+
+            fn label(book: &mut Book, number: u128, subject: Subject, says: Says) {
+                let by = Writer::new("me").unwrap();
+                let evidence = Evidence {
+                    by,
+                    at: Moment(0),
+                    strength: Strength::Record,
+                };
+                let label = book
+                    .labels()
+                    .following(LabelId(number), subject, says, evidence);
+                book.take(Entry::Label(label)).unwrap();
+            }
+
+            fn row(book: &Book, of: &str) -> CallRow {
+                let rows = rows(book.unsorted(), book, &book.settled());
+                rows.into_iter()
+                    .find_map(|row| match row {
+                        Row::Call(row) if row.whole.call.id == id(of) => Some(row),
+                        _ => None,
+                    })
+                    .unwrap()
+            }
+
+            fn asked(tool: &str, call: &str) -> Entry {
+                let tool_call = ToolCallId::new(tool).unwrap();
+                Entry::Link(Link::Asked {
+                    tool_call,
+                    call: id(call),
+                    tool: None,
+                })
+            }
+
+            fn version(number: u128, after: Option<u128>, changes: Vec<Change>) -> Entry {
+                let (by, at) = (Writer::new("me").unwrap(), Moment(0));
+                let version = Version {
+                    id: VersionId(number),
+                    after: after.map(VersionId),
+                    by,
+                    at,
+                    changes,
+                };
+                Entry::Chart(ChartEntry::Versioned {
+                    chart: ChartId(1),
+                    version,
+                })
+            }
+
+            /// A chart of this ledger, in use, with two accounts, the first of which has the tag `#one`.
+            fn own_chart() -> Vec<Entry> {
+                let add = |number, name: &str, tag: &str| Change::Add {
+                    account: AccountId(number),
+                    name: AccountName::new(name).unwrap(),
+                    parent: None,
+                    tags: Tag::new(tag).into_iter().collect(),
+                    description: None,
+                    origin: None,
+                };
+                let name = ChartName::new("own").unwrap();
+                vec![
+                    Entry::Chart(ChartEntry::Opened {
+                        id: ChartId(1),
+                        name,
+                        copied_from: None,
+                    }),
+                    version(10, None, vec![add(11, "x", "one"), add(12, "y", "two")]),
+                    Entry::Chart(ChartEntry::Used(ChartId(1))),
+                ]
+            }
+
+            /// ADR-149: a copied response is followed as a call of the run that started the subagent, and
+            /// the order in which records are imported changes nothing.
+            #[test]
+            fn a_copy_a_subagent_holds_is_the_call_of_the_run_that_started_it_in_either_order() {
+                let original = call("c", None, "p");
+                let copy = call("c", Some("a"), "late");
+                let links = [
+                    Entry::Link(Link::Started {
+                        session: session(),
+                        agent: agent("a"),
+                        by: Some((ToolCallId::new("t1").unwrap(), Place::Main)),
+                    }),
+                    Entry::Link(Link::Answered {
+                        session: session(),
+                        agent: agent("a"),
+                        call: id("c"),
+                        answers: Answers::Copied,
+                    }),
+                    asked("t2", "c"),
+                ];
+                let tag = Tag::new("sub").unwrap();
+                for calls in [[original.clone(), copy.clone()], [copy.clone(), original]] {
+                    let mut made = book([calls.to_vec(), links.to_vec()].concat());
+                    label(
+                        &mut made,
+                        1,
+                        Subject::Agent(agent("a")),
+                        Says::Tag(tag.clone()),
+                    );
+                    let row = row(&made, "c");
+                    assert_eq!(row.whole.call.run, Run::Main);
+                    assert_eq!(row.served.prompt(), Some(&prompt("p")));
+                    assert!(row.marks.tags.is_empty());
+                    let tool = Subject::MadeWith(ToolCallId::new("t2").unwrap());
+                    assert_eq!(made.found(&tool), Subject::Prompt(prompt("p")));
+                }
+                // The record of the subagent alone: the label of the subagent does not reach it still.
+                let mut alone = book([vec![copy], links.to_vec()].concat());
+                label(&mut alone, 1, Subject::Agent(agent("a")), Says::Tag(tag));
+                assert!(row(&alone, "c").marks.tags.is_empty());
+            }
+
+            /// REQ-46: the strength is written beside the label, of a tag as of an account.
+            #[test]
+            fn a_tag_that_came_by_a_continued_prompt_is_an_estimate() {
+                let tool_call = ToolCallId::new("t1").unwrap();
+                let notice = Link::Continues {
+                    session: session(),
+                    prompt: prompt("p2"),
+                    tool_call,
+                };
+                let mut made = book(vec![
+                    call("c1", None, "p1"),
+                    call("c2", None, "p2"),
+                    asked("t1", "c1"),
+                    Entry::Link(notice),
+                ]);
+                let tag = Tag::new("t").unwrap();
+                label(
+                    &mut made,
+                    1,
+                    Subject::Prompt(prompt("p1")),
+                    Says::Tag(tag.clone()),
+                );
+                let strength = |of| match row(&made, of).marks.tags[&tag].first() {
+                    Some(Source::Label(_, _, evidence)) => evidence.strength,
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(
+                    (strength("c1"), strength("c2")),
+                    (Strength::Record, Strength::Estimate)
+                );
+            }
+
+            /// ADR-155: a rule the user put in place is not passed over; the row says that the chart has
+            /// no account for it.
+            #[test]
+            fn a_rule_whose_account_was_retired_gives_none() {
+                let name = RuleName::new("r").unwrap();
+                let when = When::new(Some(Model::new("m").unwrap()), None, None).unwrap();
+                let rules = vec![Rule {
+                    name: name.clone(),
+                    when,
+                    account: AccountId(11),
+                }];
+                let by = Writer::new("me").unwrap();
+                let rules = Rules {
+                    id: RulesId(5),
+                    by,
+                    at: Moment(0),
+                    chart: ChartId(1),
+                    rules,
+                };
+                let more = vec![
+                    Entry::Rules(rules),
+                    version(13, Some(10), vec![Change::Retire(AccountId(11))]),
+                    call("c", None, "p"),
+                ];
+                let made = book([own_chart(), more].concat());
+                assert_eq!(
+                    row(&made, "c").marks.placed,
+                    Placed::Unlabelled(Why::Retired(name))
+                );
+            }
+
+            #[test]
+            fn a_tag_of_a_merged_account_names_the_account_that_was_given() {
+                let named = AccountAt {
+                    chart: ChartId(1),
+                    version: VersionId(10),
+                    account: AccountId(11),
+                };
+                let mut made = book([own_chart(), vec![call("c", None, "p")]].concat());
+                label(&mut made, 1, Subject::Call(id("c")), Says::Account(named));
+                let merge = Change::Merge {
+                    from: AccountId(11),
+                    into: AccountId(12),
+                };
+                made.take(version(13, Some(10), vec![merge])).unwrap();
+                let tags = row(&made, "c").marks.tags;
+                let from = tags[&Tag::new("one").unwrap()].first();
+                assert_eq!(from, Some(&Source::Account(named, Strength::Record)));
+            }
+
+            /// ADR-153: a label given before the import is kept and counted as waiting.
+            #[test]
+            fn a_label_of_a_subagent_not_seen_yet_waits() {
+                let mut made = Book::default();
+                let tag = Tag::new("t").unwrap();
+                label(
+                    &mut made,
+                    1,
+                    Subject::Agent(agent("a")),
+                    Says::Tag(tag.clone()),
+                );
+                assert_eq!(made.waiting(&made.settled()), 1);
+                made.take(call("c", Some("a"), "p")).unwrap();
+                assert_eq!(made.waiting(&made.settled()), 0);
+                assert!(row(&made, "c").marks.tags.contains_key(&tag));
             }
         }
     }
@@ -664,19 +1009,20 @@ pub mod domain {
                 })
             }
 
-            pub fn with(&self, version: Version) -> Result<Chart, ChartRefused> {
+            pub fn add(&mut self, version: Version) -> Result<(), ChartRefused> {
                 if version.after != self.last() {
                     return Err(ChartRefused::NotLast(self.name.clone()));
                 }
                 if self.under(version.id).is_some() {
                     return Err(ChartRefused::VersionHeld(self.name.clone()));
                 }
-                let mut next = self.clone();
+                let mut now = self.now.clone();
                 for change in &version.changes {
-                    next.now = next.now.changed(change)?;
+                    now.apply(change)?;
                 }
-                next.versions.push((version, next.now.clone()));
-                Ok(next)
+                self.versions.push((version, now.clone()));
+                self.now = now;
+                Ok(())
             }
 
             pub fn whole(&self) -> Whole {
@@ -774,8 +1120,10 @@ pub mod domain {
                         self.others.insert(chart, next);
                     }
                     ChartEntry::Versioned { chart, version } => {
-                        let next = self.own(chart)?.with(version)?;
-                        self.others.insert(chart, next);
+                        self.own(chart)?;
+                        if let Some(held) = self.others.get_mut(&chart) {
+                            held.add(version)?;
+                        }
                     }
                     ChartEntry::Taken(whole) => {
                         if let Some(held) = self.get(whole.id) {
@@ -794,7 +1142,7 @@ pub mod domain {
                         let mut chart =
                             Chart::new(whole.id, whole.name, Owner::Elsewhere, whole.copied_from);
                         for version in whole.versions {
-                            chart = chart.with(version)?;
+                            chart.add(version)?;
                         }
                         self.others.insert(chart.id, chart);
                     }
@@ -823,7 +1171,15 @@ pub mod domain {
             }
 
             pub fn read(&self, chart: ChartId, account: AccountId) -> Option<AccountId> {
-                let used = self.used();
+                self.read_in(self.used(), chart, account)
+            }
+
+            pub fn read_in(
+                &self,
+                used: &Chart,
+                chart: ChartId,
+                account: AccountId,
+            ) -> Option<AccountId> {
                 // From the chart in use up to `chart`: each copy with what it was copied from.
                 let mut way = Vec::new();
                 let mut at = used;
@@ -1202,13 +1558,18 @@ pub mod domain {
                     .insert(label.says.place(), label);
             }
 
-            pub fn says(&self, on: &Subject, says: &Says) -> bool {
+            pub fn says(&self, on: &Subject, says: &Says, evidence: &Evidence) -> bool {
                 match self
                     .last
                     .get(on)
                     .and_then(|places| places.get(&says.place()))
                 {
-                    Some(last) => last.says == *says,
+                    Some(last) if says.takes_back() => last.says == *says,
+                    Some(last) => {
+                        last.says == *says
+                            && last.evidence.by == evidence.by
+                            && evidence.strength >= last.evidence.strength
+                    }
                     // What a tool call was made in is not known yet, nor what was given to it.
                     None => says.takes_back() && !matches!(on, Subject::MadeWith(_)),
                 }
@@ -1236,11 +1597,12 @@ pub mod domain {
                     .collect()
             }
 
-            pub fn waiting(&self) -> usize {
-                let waits = self
-                    .last
-                    .iter()
-                    .filter(|(on, _)| matches!(on, Subject::MadeWith(_)));
+            pub fn waiting(&self, seen: impl Fn(&AgentId) -> bool) -> usize {
+                let waits = self.last.iter().filter(|(on, _)| match on {
+                    Subject::MadeWith(_) => true,
+                    Subject::Agent(agent) => !seen(agent),
+                    _ => false,
+                });
                 waits.map(|(_, places)| places.len()).sum()
             }
         }
@@ -1390,14 +1752,15 @@ pub mod domain {
                 at: WRITTEN,
                 changes,
             };
-            let empty = Chart::new(
+            let mut chart = Chart::new(
                 CHART,
                 ChartName::known("conventional"),
                 Owner::Provided,
                 None,
             );
             // It is taken whole, as a test says.
-            empty.with(version).unwrap_or(empty)
+            let _taken = chart.add(version);
+            chart
         }
 
         /// The version of the rules.
@@ -1433,18 +1796,12 @@ pub mod domain {
         pub fn rules() -> Rules {
             let around = PURPOSES.into_iter().map(|(name, purpose, account)| Rule {
                 name: RuleName::known(name),
-                when: When {
-                    purpose: Some(Purpose::known(purpose)),
-                    ..When::default()
-                },
+                when: When::of_purpose(Purpose::known(purpose)),
                 account,
             });
             let agents = AGENTS.into_iter().map(|(agent, account)| Rule {
                 name: RuleName::known(agent),
-                when: When {
-                    agent: Some(AgentName::known(agent)),
-                    ..When::default()
-                },
+                when: When::of_agent(AgentName::known(agent)),
                 account,
             });
             let rules = around.chain(agents).collect();
@@ -1515,17 +1872,26 @@ pub mod domain {
         //! What always holds:
         //!
         //! - The two paths are never added together: a call has one value of each kind, or none.
-        //! - Nothing is chosen among records of one path that differ in their tokens: they are absent.
+        //! - Nothing is chosen among records of one path that differ in their tokens or in their prompt:
+        //!   they are absent.
+        //! - The lifetimes of the cache writes are compared among what says them. What does not say them
+        //!   takes them from what has the same cache writes, when all of that says one thing.
+        //! - The prompt is taken from another path only when it is of the same session and the same run:
+        //!   the prompt on a record of a subagent is not the one of a call of the session itself.
+        //! - A copy a subagent holds of a response of the run that started it gives way to a record that
+        //!   is none.
         //! - Where what was received differs, the call says the field and what each path said. The time is
-        //!   not compared: the paths tell two moments of one call.
+        //!   not compared: the paths tell two moments of one call. The purpose, the reported cost and the
+        //!   type of the subagent are not listed either: the value of the record the others are taken from
+        //!   stands, and another fills it where it has none.
         //! - A response written in the records of several sessions is one call, and the other sessions are
         //!   named; that is no difference.
 
         use std::collections::BTreeSet;
 
-        use crate::domain::call::{Call, Run, Tokens};
+        use crate::domain::call::{CacheWriteSplit, Call, Run, Tokens};
 
-        use crate::domain::words::{AgentId, Digest, Model, Moment, Reason, SessionId};
+        use crate::domain::words::{AgentId, Digest, Model, Moment, PromptId, Reason, SessionId};
 
         /// Where a call was received from.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1584,6 +1950,8 @@ pub mod domain {
             Session(Vec<(Path, SessionId)>),
             /// The run; none is the session itself.
             Run(Vec<(Path, Option<AgentId>)>),
+            /// The prompt, of records of one session and one run.
+            Prompt(Vec<(Path, PromptId)>),
         }
 
         /// A call as everything received of it makes it.
@@ -1623,7 +1991,7 @@ pub mod domain {
 
         impl Held {
             pub fn new(first: Received) -> Held {
-                let whole = put_together(&first, &[]);
+                let whole = put_together(&first, &[], |_| false);
                 Held {
                     said: vec![first],
                     whole,
@@ -1642,10 +2010,16 @@ pub mod domain {
 
             pub fn take(&mut self, received: Received) {
                 self.said.push(received);
-                let first_event = self.said.iter().position(|said| said.path == Path::Event);
-                let base = first_event.unwrap_or(0);
-                if let Some(chosen) = self.said.get(base) {
-                    self.whole = put_together(chosen, &self.said);
+                self.settle(|_| false);
+            }
+
+            pub fn settle(&mut self, copy: impl Fn(&Received) -> bool) {
+                let alone = self.said.iter().all(&copy);
+                let gives_way = |one: &Received| !alone && copy(one);
+                let of = self.said.iter().filter(|one| !gives_way(one));
+                let base = of.min_by_key(|one| (one.path, agent(&one.call).cloned()));
+                if let Some(chosen) = base {
+                    self.whole = put_together(chosen, &self.said, gives_way);
                 }
             }
 
@@ -1661,9 +2035,8 @@ pub mod domain {
             }
         }
 
-        /// The values of the first, and what the first does not carry of the second.
+        /// The values of the first, and what the first does not carry of the second; the prompt apart.
         fn filled(mut call: Call, from: &Call) -> Call {
-            call.prompt = call.prompt.or_else(|| from.prompt.clone());
             call.model = call.model.or_else(|| from.model.clone());
             call.purpose = call.purpose.or_else(|| from.purpose.clone());
             call.at = call.at.or(from.at);
@@ -1705,19 +2078,76 @@ pub mod domain {
                 .then_some(each)
         }
 
-        /// The tokens to compare: a path that does not say the lifetimes of the cache writes does not
-        /// differ from one that does.
-        fn comparable(tokens: Tokens, all: &[&Received]) -> Tokens {
-            let split = all
+        /// Whether two tell of different tokens. One that does not say the lifetimes of the cache writes
+        /// does not differ in them from one that does.
+        fn clash(one: Tokens, other: Tokens) -> bool {
+            let bare = |tokens: Tokens| Tokens {
+                cache_write_split: None,
+                ..tokens
+            };
+            let splits = (one.cache_write_split, other.cache_write_split);
+            bare(one) != bare(other) || matches!(splits, (Some(a), Some(b)) if a != b)
+        }
+
+        /// What each said of the tokens, when any two clash.
+        fn differing_tokens(of: &[&Received]) -> Option<Vec<(Path, Tokens)>> {
+            let mut each: Vec<(Path, Tokens)> = Vec::new();
+            for one in of {
+                let said = (one.path, one.tokens);
+                if !each.contains(&said) {
+                    each.push(said);
+                }
+            }
+            let differ = each
                 .iter()
-                .all(|said| said.tokens.cache_write_split.is_some());
+                .any(|(_, one)| each.iter().any(|(_, other)| clash(*one, *other)));
+            differ.then_some(each)
+        }
+
+        /// The tokens, with the lifetimes of the cache writes of the others when they do not say them: of
+        /// those with the same cache writes, when all that say them say one thing.
+        fn with_split(tokens: Tokens, told: &[&Received]) -> Tokens {
+            if tokens.cache_write_split.is_some() {
+                return tokens;
+            }
+            let same = told
+                .iter()
+                .filter(|one| one.tokens.cache_write == tokens.cache_write);
+            let splits: Vec<CacheWriteSplit> = same
+                .filter_map(|one| one.tokens.cache_write_split)
+                .collect();
+            let first = splits.first().copied();
+            let one = first.filter(|first| splits.iter().all(|split| split == first));
             Tokens {
-                cache_write_split: tokens.cache_write_split.filter(|_| split),
+                cache_write_split: one,
                 ..tokens
             }
         }
 
-        fn put_together(chosen: &Received, said: &[Received]) -> Whole {
+        /// The prompt the records of one run of the session say: of those of the path, else of the other;
+        /// none when they say two.
+        fn prompt_of(said: &[(Path, PromptId)], path: Path) -> Option<PromptId> {
+            let own: Vec<&PromptId> = said
+                .iter()
+                .filter(|(of, _)| *of == path)
+                .map(|(_, id)| id)
+                .collect();
+            let of = if own.is_empty() {
+                said.iter().map(|(_, id)| id).collect()
+            } else {
+                own
+            };
+            let first = of.first().copied()?;
+            of.iter().all(|id| *id == first).then(|| first.clone())
+        }
+
+        /// The call as `chosen` and the others make it. One that `gives_way` says neither the run nor the
+        /// prompt: it is a copy a subagent holds.
+        fn put_together(
+            chosen: &Received,
+            said: &[Received],
+            gives_way: impl Fn(&Received) -> bool,
+        ) -> Whole {
             let session = &chosen.call.session;
             let mut told: Vec<&Received> = vec![chosen];
             let mut copied_in = BTreeSet::new();
@@ -1742,7 +2172,16 @@ pub mod domain {
                 }
             }
             let call = told.iter().filter(|one| one.call.session == *session);
-            let call = call.fold(chosen.call.clone(), |call, one| filled(call, &one.call));
+            let mut call = call.fold(chosen.call.clone(), |call, one| filled(call, &one.call));
+            let of_run = told.iter().filter(|one| {
+                one.call.session == *session
+                    && agent(&one.call) == agent(&chosen.call)
+                    && !gives_way(one)
+            });
+            let prompts: Vec<(Path, PromptId)> = of_run
+                .filter_map(|one| Some((one.path, one.call.prompt.clone()?)))
+                .collect();
+            call.prompt = prompt_of(&prompts, chosen.path);
 
             let of_path = |path| told.iter().any(|one| one.path == path);
             let paths = match (of_path(Path::Event), of_path(Path::Record)) {
@@ -1750,32 +2189,29 @@ pub mod domain {
                 (false, _) => Paths::RecordsAlone,
                 (true, true) => Paths::Both,
             };
-            let tokens = |of: Vec<&Received>| -> Vec<(Path, Tokens)> {
-                of.iter()
-                    .map(|one| (one.path, comparable(one.tokens, &of)))
-                    .collect()
-            };
-            let same_path = told
+            let same_path: Vec<&Received> = told
                 .iter()
                 .copied()
                 .filter(|one| one.path == chosen.path)
                 .collect();
-            let undecided = differing(tokens(same_path)).is_some();
+            let undecided = differing_tokens(&same_path).is_some();
 
             let models = told
                 .iter()
                 .filter_map(|one| Some((one.path, one.call.model.clone()?)));
             let sessions = told.iter().map(|one| (one.path, one.call.session.clone()));
-            let runs = told.iter().map(|one| (one.path, agent(&one.call).cloned()));
+            let own = told.iter().filter(|one| !gives_way(one));
+            let runs = own.map(|one| (one.path, agent(&one.call).cloned()));
             let differences = [
-                differing(tokens(told.clone())).map(Difference::Tokens),
+                differing_tokens(&told).map(Difference::Tokens),
                 differing(models.collect()).map(Difference::Model),
                 differing(sessions.collect()).map(Difference::Session),
                 differing(runs.collect()).map(Difference::Run),
+                differing(prompts).map(Difference::Prompt),
             ];
             Whole {
                 call,
-                tokens: (!undecided).then_some(chosen.tokens),
+                tokens: (!undecided).then(|| with_split(chosen.tokens, &told)),
                 paths,
                 differences: differences.into_iter().flatten().collect(),
                 copied_in,
@@ -1890,6 +2326,133 @@ pub mod domain {
                 assert_eq!(made.copied_in, sessions(&["b"]));
             }
 
+            fn in_prompt(path: Path, id: &str) -> Received {
+                let mut one = received(path, "s", 1);
+                one.call.prompt = Some(PromptId::new(id).unwrap());
+                one
+            }
+
+            fn in_agent(mut one: Received) -> Received {
+                one.call.run = Run::Agent {
+                    id: AgentId::new("a").unwrap(),
+                    name: None,
+                };
+                one
+            }
+
+            /// ADR-152: a copy is a record that tells of the call, and what it says otherwise is shown.
+            #[test]
+            fn a_copy_a_subagent_holds_counts_in_the_paths_and_the_tokens_and_not_in_the_run() {
+                let settled = |said: Vec<Received>| {
+                    let mut said = said.into_iter();
+                    let mut held = Held::new(said.next().unwrap());
+                    said.for_each(|one| held.take(one));
+                    held.settle(|one| agent(&one.call).is_some());
+                    held.whole().clone()
+                };
+                let copy = |input: u64| in_agent(received(Path::Record, "s", input));
+                for path in [Path::Record, Path::Event] {
+                    let own = received(path, "s", 9);
+                    for said in [vec![own.clone(), copy(2)], vec![copy(2), own.clone()]] {
+                        let made = settled(said);
+                        assert_eq!(made.call.run, Run::Main);
+                        assert!(matches!(
+                            made.differences.as_slice(),
+                            [Difference::Tokens(_)]
+                        ));
+                        // Two records are not chosen between; an event comes before a record.
+                        assert_eq!(made.tokens.is_none(), path == Path::Record);
+                    }
+                }
+                let made = settled(vec![received(Path::Event, "s", 1), copy(1)]);
+                assert_eq!((made.paths, made.differences), (Paths::Both, Vec::new()));
+                // Nothing else was received: the copy is all there is.
+                assert_eq!(settled(vec![copy(1)]).call.run, copy(1).call.run);
+            }
+
+            fn says_prompts(made: &Whole) -> bool {
+                made.differences
+                    .iter()
+                    .any(|difference| matches!(difference, Difference::Prompt(_)))
+            }
+
+            /// ADR-149: two records of one thing that differ are not chosen between.
+            #[test]
+            fn records_that_differ_in_the_prompt_leave_none() {
+                let records = [in_prompt(Path::Record, "p1"), in_prompt(Path::Record, "p2")];
+                for said in [records.to_vec(), records.iter().rev().cloned().collect()] {
+                    let made = whole(said);
+                    assert_eq!(made.call.prompt, None);
+                    assert!(says_prompts(&made));
+                }
+                let made = whole(vec![
+                    in_prompt(Path::Event, "p1"),
+                    in_prompt(Path::Record, "p2"),
+                ]);
+                assert_eq!(made.call.prompt, Some(PromptId::new("p1").unwrap()));
+                assert!(says_prompts(&made));
+            }
+
+            #[test]
+            fn the_prompt_of_a_record_of_another_run_is_not_taken() {
+                let record = in_agent(in_prompt(Path::Record, "p"));
+                let made = whole(vec![received(Path::Event, "s", 1), record]);
+                assert_eq!(made.call.prompt, None);
+                assert!(
+                    matches!(made.differences.as_slice(), [Difference::Run(_)]),
+                    "{:?}",
+                    made.differences
+                );
+            }
+
+            fn split(path: Path, split: Option<(u64, u64)>) -> Received {
+                let mut one = received(path, "s", 1);
+                one.tokens.cache_write = 4;
+                let split = split.map(|(five_minutes, one_hour)| CacheWriteSplit {
+                    five_minutes,
+                    one_hour,
+                });
+                one.tokens.cache_write_split = split;
+                one
+            }
+
+            /// ADR-152: records that differ in the split of the cache writes leave the tokens absent.
+            #[test]
+            fn splits_that_differ_are_not_chosen_between_whatever_else_says_none() {
+                let records = [
+                    split(Path::Record, Some((4, 0))),
+                    split(Path::Record, Some((0, 4))),
+                    split(Path::Record, None),
+                ];
+                for at in 0..records.len() {
+                    let mut said = records.to_vec();
+                    said.rotate_left(at);
+                    let made = whole(said);
+                    assert_eq!(made.tokens, None, "{at}");
+                    assert!(matches!(
+                        made.differences.as_slice(),
+                        [Difference::Tokens(_)]
+                    ));
+                }
+            }
+
+            #[test]
+            fn a_split_one_says_fills_what_does_not_say_it_in_either_order() {
+                let (bare, full) = (split(Path::Record, None), split(Path::Record, Some((4, 0))));
+                for said in [
+                    vec![bare.clone(), full.clone()],
+                    vec![full.clone(), bare.clone()],
+                ] {
+                    let made = whole(said);
+                    assert_eq!(
+                        (made.tokens, made.differences),
+                        (Some(full.tokens), Vec::new())
+                    );
+                }
+                let made = whole(vec![split(Path::Event, None), full.clone()]);
+                assert_eq!(made.tokens, Some(full.tokens));
+            }
+
             #[test]
             fn the_name_of_a_subagent_is_taken_from_the_record() {
                 let run = |name: Option<&str>| Run::Agent {
@@ -1922,6 +2485,10 @@ pub mod domain {
         //!   Copied      ─> the same call, as one of the run that started a
         //!   otherwise   ─> stopped, and why
         //! ```
+        //!
+        //! Which subagents a call is of is told apart from that way: its lineage is the subagent that made
+        //! it and those that started that one, by the links of the starts alone. A way that stops takes
+        //! nothing from it. A copy of a response is no call of the subagent that holds the copy.
         //!
         //! A prompt that a notice of a finished tool call began continues the prompt that tool call was
         //! made in, and the way goes on from there. The id is read out of the text of the notice, a form
@@ -2061,7 +2628,8 @@ pub mod domain {
             Prompt {
                 /// The prompt.
                 id: PromptId,
-                /// The subagents on the way up to it, the one that made the call first.
+                /// The subagents on the way up to it, the one that made the call first. One that holds
+                /// a copy of the response is not on the way.
                 through: Vec<AgentId>,
                 /// The prompts begun by a notice that were come by, the nearest first: each continues the
                 /// next, and the last this one.
@@ -2136,7 +2704,9 @@ pub mod domain {
             in_main: Told<Tool, (Option<PromptId>, Option<AgentId>)>,
             in_agent: Told<(Tool, AgentId), Answers>,
             calls: Told<(Agent, CallId), Answers>,
-            asked: Told<ToolCallId, (CallId, Option<ToolName>)>,
+            asked: Told<ToolCallId, CallId>,
+            /// The names of the tools, kept apart: records that differ in a name leave the call known.
+            tools: Told<ToolCallId, ToolName>,
             continues: Told<(SessionId, PromptId), ToolCallId>,
             /// The tool calls a record says sent a message to the subagent.
             messages: BTreeMap<Agent, BTreeSet<ToolCallId>>,
@@ -2151,6 +2721,7 @@ pub mod domain {
                     in_agent: Told::new(),
                     calls: Told::new(),
                     asked: Told::new(),
+                    tools: Told::new(),
                     continues: Told::new(),
                     messages: BTreeMap::new(),
                 }
@@ -2208,7 +2779,12 @@ pub mod domain {
                         tool_call,
                         call,
                         tool,
-                    } => self.asked.add(tool_call, (call, tool)),
+                    } => {
+                        if let Some(tool) = tool {
+                            self.tools.add(tool_call.clone(), tool);
+                        }
+                        self.asked.add(tool_call, call);
+                    }
                     Link::Answered {
                         session,
                         agent,
@@ -2221,11 +2797,11 @@ pub mod domain {
             }
 
             pub fn asked_by(&self, tool_call: &ToolCallId) -> Option<&CallId> {
-                self.asker(tool_call).map(|(call, _)| call)
+                self.asked.one(tool_call, Stop::ToolCallNotSeen).ok()
             }
 
-            pub fn asker(&self, tool_call: &ToolCallId) -> Option<&(CallId, Option<ToolName>)> {
-                self.asked.one(tool_call, Stop::ToolCallNotSeen).ok()
+            pub fn tool_of(&self, tool_call: &ToolCallId) -> Option<&ToolName> {
+                self.tools.one(tool_call, Stop::ToolCallNotSeen).ok()
             }
 
             pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallId> {
@@ -2236,25 +2812,69 @@ pub mod domain {
                 self.asked.0.contains_key(tool_call)
             }
 
+            pub fn copied(&self, session: &SessionId, agent: &AgentId, call: &CallId) -> bool {
+                let key = ((session.clone(), agent.clone()), call.clone());
+                matches!(
+                    self.calls.one(&key, Stop::AnswerNotSeen),
+                    Ok(Answers::Copied)
+                )
+            }
+
+            pub fn run_of(&self, call: &Call) -> Option<Place> {
+                let mut place = match &call.run {
+                    Run::Main => Place::Main,
+                    Run::Agent { id, .. } => Place::Agent(id.clone()),
+                };
+                let mut seen = BTreeSet::new();
+                while let Place::Agent(agent) = &place {
+                    if !self.copied(&call.session, agent, &call.id) {
+                        break;
+                    }
+                    if !seen.insert(agent.clone()) {
+                        return None;
+                    }
+                    let of_agent = (call.session.clone(), agent.clone());
+                    let started = self.starts.one(&of_agent, Stop::StartNotSeen).ok()?;
+                    let parent = started.as_ref().map(|(_, parent)| parent.clone())?;
+                    place = parent;
+                }
+                Some(place)
+            }
+
+            pub fn lineage(&self, call: &Call) -> Vec<AgentId> {
+                let mut place = self.run_of(call).unwrap_or(Place::Main);
+                let mut seen = BTreeSet::new();
+                let mut line = Vec::new();
+                while let Place::Agent(agent) = place {
+                    if !seen.insert(agent.clone()) {
+                        break;
+                    }
+                    line.push(agent.clone());
+                    let of_agent = (call.session.clone(), agent);
+                    match self.starts.one(&of_agent, Stop::StartNotSeen) {
+                        Ok(Some((_, parent))) => place = parent.clone(),
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                line
+            }
+
             pub fn served<'a>(
                 &self,
                 call: &Call,
                 held: impl Fn(&CallId) -> Option<&'a Call>,
             ) -> Served {
                 let mut through = Vec::new();
-                let mut id = match self.follow(call, &mut through) {
+                let mut at = None;
+                let mut id = match self.follow(call, &mut through, &mut at) {
                     Ok(id) => id,
-                    Err(why) => {
-                        return Served::Stopped {
-                            why,
-                            at: through.pop(),
-                        };
-                    }
+                    Err(why) => return Served::Stopped { why, at },
                 };
                 let mut continued = Vec::new();
+                let mut come_by = BTreeSet::from([id.clone()]);
                 while let Some(before) = self.continued_from(&call.session, &id, &held) {
                     // Each step adds a prompt, so the way ends.
-                    if before == id || continued.contains(&before) {
+                    if !come_by.insert(before.clone()) {
                         break;
                     }
                     continued.push(std::mem::replace(&mut id, before));
@@ -2274,11 +2894,17 @@ pub mod domain {
             ) -> Option<PromptId> {
                 let begun = (session.clone(), prompt.clone());
                 let tool_call = self.continues.one(&begun, Stop::ToolCallNotSeen).ok()?;
-                self.follow(held(self.asked_by(tool_call)?)?, &mut Vec::new())
+                self.follow(held(self.asked_by(tool_call)?)?, &mut Vec::new(), &mut None)
                     .ok()
             }
 
-            fn follow(&self, call: &Call, through: &mut Vec<AgentId>) -> Result<PromptId, Stop> {
+            fn follow(
+                &self,
+                call: &Call,
+                through: &mut Vec<AgentId>,
+                at: &mut Option<AgentId>,
+            ) -> Result<PromptId, Stop> {
+                let mut seen = BTreeSet::new();
                 let session = &call.session;
                 let mut item = Item::Call;
                 let mut place = match &call.run {
@@ -2290,10 +2916,9 @@ pub mod domain {
                         Place::Main => return self.prompt_in_main(call, item),
                         Place::Agent(agent) => agent,
                     };
-                    let come_by = through.contains(&agent);
-                    through.push(agent.clone());
-                    // Each step up adds a subagent, so the way ends.
-                    if come_by {
+                    *at = Some(agent.clone());
+                    // Each step up comes to another subagent, so the way ends.
+                    if !seen.insert(agent.clone()) {
                         return Err(Stop::Loops);
                     }
                     let of_agent = (session.clone(), agent.clone());
@@ -2307,6 +2932,9 @@ pub mod domain {
                             self.in_agent.one(&key, Stop::ToolCallNotSeen)?
                         }
                     };
+                    if *answers != Answers::Copied {
+                        through.push(agent.clone());
+                    }
                     let start = || {
                         let started = self.starts.one(&of_agent, Stop::StartNotSeen)?;
                         started.clone().ok_or(Stop::StartNotSeen)
@@ -2573,14 +3201,87 @@ pub mod domain {
                 assert_eq!(served(&round, &calls[0]).prompt(), Some(&prompt("p2")));
             }
 
+            /// ADR-149: a copied response is followed as a call of the run that started the subagent, so
+            /// the subagent that holds the copy is not on the way, and not one the call is of.
             #[test]
             fn a_copy_is_a_call_of_the_run_that_started_the_subagent() {
                 let links = [
                     answered("a", Answers::Copied),
                     started("a", "t1", Place::Main),
                 ];
-                let through = vec![agent("a")];
-                assert_eq!(served("a", &links), at("late", through));
+                assert_eq!(served("a", &links), at("late", Vec::new()));
+                let mut routes = Routes::default();
+                links.iter().cloned().for_each(|link| routes.take(link));
+                assert_eq!(routes.lineage(&call("a")), Vec::new());
+            }
+
+            fn lineage(of: &str, links: &[Link]) -> Vec<AgentId> {
+                let mut routes = Routes::default();
+                links.iter().cloned().for_each(|link| routes.take(link));
+                routes.lineage(&call(of))
+            }
+
+            /// REQ-59: the subagent that made the call, then those that started that one, also when the
+            /// way to a prompt stops or takes another turn.
+            #[test]
+            fn the_lineage_is_told_by_the_starts_alone() {
+                let both = vec![agent("b"), agent("a")];
+                let mut links = nested();
+                assert_eq!(lineage("b", &links), both);
+                // The way of `a` stops.
+                links[2] = Link::UsedInAgent {
+                    session: session(),
+                    tool_call: tool("t2"),
+                    agent: agent("a"),
+                    answers: Answers::OtherAgent(agent("z")),
+                };
+                assert_eq!(served("b", &links), stopped(Stop::FromOtherAgent, "a"));
+                assert_eq!(lineage("b", &links), both);
+                // `b` answers a later instruction of the session: the way does not go up through `a`.
+                links[4] = answered("b", Answers::Later(Some(prompt("late"))));
+                links.push(in_main("t3", "late", Some("b")));
+                assert_eq!(served("b", &links), at("late", vec![agent("b")]));
+                assert_eq!(lineage("b", &links), both);
+                // Two records differ on what started `a`: it ends at `a`.
+                links.push(started("a", "t9", Place::Main));
+                assert_eq!(lineage("b", &links), both);
+            }
+
+            #[test]
+            fn a_lineage_that_leads_back_ends() {
+                let links = [
+                    started("a", "t1", Place::Agent(agent("b"))),
+                    started("b", "t2", Place::Agent(agent("a"))),
+                ];
+                assert_eq!(lineage("a", &links), vec![agent("a"), agent("b")]);
+            }
+
+            /// ADR-156: the call is not known when two records name different calls, not different tools.
+            #[test]
+            fn records_that_differ_in_the_tool_alone_leave_the_call_known() {
+                let asked = |call: &str, name: Option<&str>| Link::Asked {
+                    tool_call: tool("t1"),
+                    call: CallId::new(call).unwrap(),
+                    tool: name.map(|name| ToolName::new(name).unwrap()),
+                };
+                let mut routes = Routes::default();
+                routes.take(asked("c1", Some("Bash")));
+                routes.take(asked("c1", None));
+                let c1 = CallId::new("c1").unwrap();
+                assert_eq!(
+                    (
+                        routes.asked_by(&tool("t1")),
+                        routes.tool_of(&tool("t1")).is_some()
+                    ),
+                    (Some(&c1), true)
+                );
+                routes.take(asked("c1", Some("Read")));
+                assert_eq!(
+                    (routes.asked_by(&tool("t1")), routes.tool_of(&tool("t1"))),
+                    (Some(&c1), None)
+                );
+                routes.take(asked("c2", None));
+                assert_eq!(routes.asked_by(&tool("t1")), None);
             }
         }
     }
@@ -2601,34 +3302,35 @@ pub mod domain {
 
         use crate::domain::book::Book;
 
-        use crate::domain::call::{Call, Run};
+        use crate::domain::call::Call;
 
         use crate::domain::chart::AccountAt;
 
-        use crate::domain::label::{Evidence, Settled, Strength, Subject};
+        use crate::domain::label::{Evidence, Label, Settled, Strength, Subject};
 
         use crate::domain::received::Whole;
 
         use crate::domain::route::Served;
 
-        use crate::domain::rules::{Field, Said};
+        use crate::domain::rules::{Field, Said, When};
 
         use crate::domain::tag::Tag;
 
         use crate::domain::words::{
-            AccountId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
+            AccountId, AgentId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
             ToolName, Writer,
         };
 
         /// What gave a label of a row.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Source {
-            /// A label put on this subject, and what it rests on.
+            /// A label put on this subject, and what it rests on. Its strength is that of the label on
+            /// this row: no surer than the way it came by.
             Label(LabelId, Subject, Evidence),
-            /// A row of the rules: their version, who put them in place, and when.
-            Rule(RuleName, RulesId, Writer, Moment),
-            /// The account of the row, which had the tag in the version it was given under.
-            Account(AccountId),
+            /// A row of the rules: their version, who put them in place, when, and what it asked.
+            Rule(RuleName, RulesId, Writer, Moment, When),
+            /// The account of the row, which had the tag: as it was given, and how sure that is.
+            Account(AccountAt, Strength),
         }
 
         /// Why a row has no account.
@@ -2640,6 +3342,8 @@ pub mod domain {
             NotObserved(RuleName, Field),
             /// It was given an account of this chart, for which the chart in use has none.
             OtherChart(ChartId),
+            /// The account of this rule, which the user put in place, is given no more.
+            Retired(RuleName),
             /// It is a tool call, and the call that asked for it is not known.
             NoCall,
         }
@@ -2775,24 +3479,26 @@ pub mod domain {
             labels: &Settled,
         ) -> Marks {
             let mut subjects = own;
-            subjects.extend(
-                of.into_iter()
-                    .flat_map(|(call, served)| self::subjects(call, served)),
-            );
+            if let Some((call, served)) = of {
+                subjects.extend(self::subjects(call, served, book.routes().lineage(call)));
+            }
             let placed = placed(of, &subjects, book, labels);
             let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
             for subject in &subjects {
                 for (tag, label) in labels.tags(subject) {
-                    let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
+                    let (source, _) = from_label(label, subject, of);
                     tags.entry(tag.clone()).or_default().insert(source);
                 }
             }
-            if let Placed::Given { named, account, .. } = &placed {
+            if let Placed::Given {
+                named, strength, ..
+            } = &placed
+            {
                 let own = book.charts().as_given(named).map(|account| account.tags());
                 for tag in own.into_iter().flatten() {
                     tags.entry(tag.clone())
                         .or_default()
-                        .insert(Source::Account(*account));
+                        .insert(Source::Account(*named, *strength));
                 }
             }
             let gathered = book
@@ -2806,21 +3512,33 @@ pub mod domain {
             }
         }
 
-        /// What a label of the call can be put on, the nearest first.
-        fn subjects(call: &Call, served: &Served) -> Vec<Subject> {
-            let through = match (served, &call.run) {
-                (Served::Prompt { through, .. }, _) => through.clone(),
-                (Served::Stopped { .. }, Run::Agent { id, .. }) => vec![id.clone()],
-                (Served::Stopped { .. }, Run::Main) => Vec::new(),
-            };
+        /// What a label of the call can be put on, the nearest first. `line` is the subagent that made it
+        /// and those that started that one.
+        fn subjects(call: &Call, served: &Served, line: Vec<AgentId>) -> Vec<Subject> {
             let mut subjects = vec![Subject::Call(call.id.clone())];
-            subjects.extend(through.into_iter().map(Subject::Agent));
+            subjects.extend(line.into_iter().map(Subject::Agent));
             if let Served::Prompt { continued, .. } = served {
                 subjects.extend(continued.iter().cloned().map(Subject::Prompt));
             }
             subjects.extend(served.prompt().cloned().map(Subject::Prompt));
             subjects.push(Subject::Session(call.session.clone()));
             subjects
+        }
+
+        /// The label as the source of a row, and how sure it is there: no surer than the way it came by.
+        fn from_label(
+            label: &Label,
+            on: &Subject,
+            of: Option<(&Call, &Served)>,
+        ) -> (Source, Strength) {
+            let way = match (on, of) {
+                (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
+                _ => Strength::Record,
+            };
+            let mut evidence = label.evidence.clone();
+            evidence.strength = evidence.strength.max(way);
+            let strength = evidence.strength;
+            (Source::Label(label.id, on.clone(), evidence), strength)
         }
 
         fn placed(
@@ -2836,13 +3554,7 @@ pub mod domain {
                     let Some(account) = book.charts().read(named.chart, named.account) else {
                         return Placed::Unlabelled(Why::OtherChart(named.chart));
                     };
-                    let source = Source::Label(label.id, subject.clone(), label.evidence.clone());
-                    // A label is no surer than the way it came by.
-                    let way = match (subject, of) {
-                        (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
-                        _ => Strength::Record,
-                    };
-                    let strength = label.evidence.strength.max(way);
+                    let (source, strength) = from_label(label, subject, of);
                     return Placed::Given {
                         named,
                         account,
@@ -2863,8 +3575,12 @@ pub mod domain {
                     let (Some(account), Some(named)) = (account, named) else {
                         return Placed::Unlabelled(Why::OtherChart(rules.chart));
                     };
-                    let source =
-                        Source::Rule(rule.name.clone(), rules.id, rules.by.clone(), rules.at);
+                    // A provided rule with such an account is passed over before this.
+                    if book.charts().used().accounts().active(account).is_err() {
+                        return Placed::Unlabelled(Why::Retired(rule.name.clone()));
+                    }
+                    let (by, when) = (rules.by.clone(), rule.when.clone());
+                    let source = Source::Rule(rule.name.clone(), rules.id, by, rules.at, when);
                     Placed::Given {
                         named,
                         account,
@@ -2896,16 +3612,28 @@ pub mod domain {
             AccountId, AgentName, ChartId, Model, Moment, Purpose, RuleName, RulesId, Writer,
         };
 
-        /// What a rule asks of a call; what is absent is not asked.
-        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        /// What a rule asks of a call; what is absent is not asked. It asks one thing at least: one that
+        /// asked nothing would hold for every call.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub struct When {
-            /// The model.
-            pub model: Option<Model>,
-            /// The type of the subagent that made it.
-            pub agent: Option<AgentName>,
-            /// What the provider says it was for.
-            pub purpose: Option<Purpose>,
+            model: Option<Model>,
+            agent: Option<AgentName>,
+            purpose: Option<Purpose>,
         }
+
+        /// A rule asks nothing.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct NothingAsked;
+
+        impl std::fmt::Display for NothingAsked {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a rule asks for a model, a type of subagent or a purpose, one at least",
+                )
+            }
+        }
+
+        impl std::error::Error for NothingAsked {}
 
         /// One row of the rules.
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2971,6 +3699,49 @@ pub mod domain {
         }
 
         impl When {
+            pub fn new(
+                model: Option<Model>,
+                agent: Option<AgentName>,
+                purpose: Option<Purpose>,
+            ) -> Result<When, NothingAsked> {
+                if model.is_none() && agent.is_none() && purpose.is_none() {
+                    return Err(NothingAsked);
+                }
+                Ok(When {
+                    model,
+                    agent,
+                    purpose,
+                })
+            }
+
+            pub fn of_agent(agent: AgentName) -> When {
+                When {
+                    model: None,
+                    agent: Some(agent),
+                    purpose: None,
+                }
+            }
+
+            pub fn of_purpose(purpose: Purpose) -> When {
+                When {
+                    model: None,
+                    agent: None,
+                    purpose: Some(purpose),
+                }
+            }
+
+            pub fn model(&self) -> Option<&Model> {
+                self.model.as_ref()
+            }
+
+            pub fn agent(&self) -> Option<&AgentName> {
+                self.agent.as_ref()
+            }
+
+            pub fn purpose(&self) -> Option<&Purpose> {
+                self.purpose.as_ref()
+            }
+
             fn holds(&self, call: &Call) -> Holds {
                 let agent = match (&self.agent, &call.run) {
                     // The session itself is no subagent: that was observed.
@@ -3005,6 +3776,22 @@ pub mod domain {
                     }
                 }
                 Said::Nothing
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// ADR-122: a condition names at least one of what it can ask.
+            #[test]
+            fn a_rule_that_asks_nothing_cannot_be_made() {
+                assert_eq!(When::new(None, None, None), Err(NothingAsked));
+                let model = Model::new("m").unwrap();
+                assert_eq!(
+                    When::new(Some(model.clone()), None, None).unwrap().model(),
+                    Some(&model)
+                );
             }
         }
     }
@@ -3402,7 +4189,7 @@ pub mod domain {
                 Ok(next)
             }
 
-            fn apply(&mut self, change: &Change) -> Result<(), TreeRefused> {
+            pub(crate) fn apply(&mut self, change: &Change) -> Result<(), TreeRefused> {
                 match change {
                     Change::Add {
                         account,
@@ -3739,6 +4526,8 @@ pub mod domain {
             TooLong,
             /// It holds a control character.
             Control,
+            /// It is a name, and has space before or after it.
+            Padded,
         }
 
         impl fmt::Display for NotAWord {
@@ -3747,6 +4536,7 @@ pub mod domain {
                     NotAWord::Empty => "it is empty",
                     NotAWord::TooLong => "it is longer than 256 bytes",
                     NotAWord::Control => "it holds a control character",
+                    NotAWord::Padded => "it has space before or after it",
                 })
             }
         }
@@ -3766,8 +4556,17 @@ pub mod domain {
             Ok(text.to_string())
         }
 
+        /// A name a person gives: two that differ only in the space around them would be taken for one.
+        fn named(text: &str) -> Result<String, NotAWord> {
+            let word = checked(text)?;
+            if word.trim() != word {
+                return Err(NotAWord::Padded);
+            }
+            Ok(word)
+        }
+
         macro_rules! word {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, $check:ident) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(String);
@@ -3775,6 +4574,12 @@ pub mod domain {
         impl $name {
             /// The text as this kind of word, or why it is none.
             pub fn new(text: &str) -> Result<Self, NotAWord> {
+                $check(text).map(Self)
+            }
+
+            /// A word as the ledger, or a file of a chart, holds it: a name kept before space
+            /// around it was refused is read as it was given.
+            pub fn kept(text: &str) -> Result<Self, NotAWord> {
                 checked(text).map(Self)
             }
 
@@ -3800,92 +4605,92 @@ pub mod domain {
 
         word!(
             /// The id the provider gives a call.
-            CallId
+            CallId, checked
         );
 
         word!(
             /// The id of a session.
-            SessionId
+            SessionId, checked
         );
 
         word!(
             /// The id of a prompt.
-            PromptId
+            PromptId, checked
         );
 
         word!(
             /// The id the provider gives a tool call.
-            ToolCallId
+            ToolCallId, checked
         );
 
         word!(
             /// The id of a subagent.
-            AgentId
+            AgentId, checked
         );
 
         word!(
             /// The digest of the bytes of an input.
-            Digest
+            Digest, checked
         );
 
         word!(
             /// Why an input could not be read; it never quotes the input.
-            Reason
+            Reason, checked
         );
 
         word!(
             /// The name of a tool.
-            ToolName
+            ToolName, checked
         );
 
         word!(
             /// The name of a model.
-            Model
+            Model, checked
         );
 
         word!(
             /// The type a subagent was started as.
-            AgentName
+            AgentName, checked
         );
 
         word!(
             /// What the provider says a call was for.
-            Purpose
+            Purpose, checked
         );
 
         word!(
             /// The cost the provider reported, in the text it was received in.
-            ReportedCost
+            ReportedCost, checked
         );
 
         word!(
             /// Who gave a label.
-            Writer
+            Writer, checked
         );
 
         word!(
             /// The name of an account, for people; it can change.
-            AccountName
+            AccountName, named
         );
 
         word!(
             /// What belongs to an account, for whoever picks one.
-            Description
+            Description, checked
         );
 
         word!(
             /// The name of a chart, for people to choose it by.
-            ChartName
+            ChartName, named
         );
 
         word!(
             /// The name of a row of the rules.
-            RuleName
+            RuleName, named
         );
 
         word!(
             /// The name of a group.
-            GroupName
+            GroupName, named
         );
 
         /// The id of an account: the same through every rename. Made outside the domain.
@@ -3911,6 +4716,22 @@ pub mod domain {
         /// A moment, in nanoseconds since the Unix epoch.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct Moment(pub i64);
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn a_name_has_no_space_around_it_and_one_kept_before_is_read() {
+                assert_eq!(AccountName::new("fix "), Err(NotAWord::Padded));
+                assert_eq!(GroupName::new(" a"), Err(NotAWord::Padded));
+                assert_eq!(
+                    AccountName::kept("fix ").map(|name| name.to_string()),
+                    Ok("fix ".to_string())
+                );
+                assert!(AccountName::new("two words").is_ok());
+            }
+        }
     }
 }
 
@@ -4301,16 +5122,40 @@ pub mod app {
         pub already: u64,
     }
 
+    /// What becomes of a label on a subagent no call of which is held.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Unseen {
+        /// The batch is refused: the id is likely wrong.
+        Refused,
+        /// It is kept, and waits for the record: an agent labels what it started while it works.
+        Waits,
+    }
+
+    /// How the labels of a batch are given.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Giving {
+        /// Who gives them.
+        pub by: Writer,
+        /// How sure they are.
+        pub strength: Strength,
+        /// What becomes of one on a subagent that was not seen.
+        pub unseen: Unseen,
+    }
+
     /// Gives every label of the batch, or none. The same batch given twice is kept once.
     pub fn label(
         batch: Vec<(Subject, Says)>,
-        by: Writer,
-        strength: Strength,
+        giving: Giving,
         __eff_Clock: &dyn Clock,
         __eff_Ids: &mut dyn Ids,
         __eff_LedgerRead: &dyn LedgerRead,
         __eff_LedgerWrite: &mut dyn LedgerWrite,
     ) -> Result<Labelled, Stopped> {
+        let Giving {
+            by,
+            strength,
+            unseen,
+        } = giving;
         let (mut book, position) = book(&*__eff_LedgerRead)?;
         let mut holding = book.settled();
         let at = __eff_Clock.now();
@@ -4323,9 +5168,15 @@ pub mod app {
                 strength,
             };
             let on = book.found(&subject);
-            if holding.says(&on, &says) {
+            if holding.says(&on, &says, &evidence) {
                 labelled.already += 1;
                 continue;
+            }
+            if let Subject::Agent(agent) = &subject
+                && unseen == Unseen::Refused
+                && !book.has_agent(agent)
+            {
+                return Err(Stopped::Refused(Refused::NoCall(subject.clone())));
             }
             let id = LabelId(__eff_Ids.next());
             let label = book.labels().following(id, subject, says, evidence);
@@ -4345,7 +5196,7 @@ pub mod app {
         pub rows: Vec<Row>,
         /// The book they are read with.
         pub book: Book,
-        /// How many labels wait for the record of the tool call they were given with.
+        /// How many labels wait for a record that is not imported yet.
         pub waiting: usize,
     }
 
@@ -4356,7 +5207,7 @@ pub mod app {
         let rows = rows(book.unsorted(), &book, &labels);
         Ok(Sorted {
             rows,
-            waiting: labels.waiting(),
+            waiting: book.waiting(&labels),
             book,
         })
     }

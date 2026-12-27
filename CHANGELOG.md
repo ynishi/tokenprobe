@@ -31,7 +31,8 @@ labels of such a ledger as a new one, and says what it leaves out.
 - `tokenprobe rules`: which account a call has where no label gives one, by its
   model, its kind of agent and what it was for.
 - `tokenprobe spans`: the calls as spans of the OpenTelemetry GenAI conventions,
-  with their labels.
+  with their labels, who gave each and how sure it is.
+- `--version`.
 
 ### Changed
 
@@ -44,7 +45,11 @@ labels of such a ledger as a new one, and says what it leaves out.
 - A call that `tokenprobe listen` and `tokenprobe import` both saw is one row, and
   the row says so.
 - `tokenprobe setup` writes what to set with no option, and no hook.
-- `tokenprobe report` is the state of the intake, as text.
+- `tokenprobe report` is the state of the intake, as text. `tokenprobe import` and
+  `tokenprobe listen` count what they passed over or refused, by its reason. A file
+  that cannot be read no longer stops the import of the others; the command then
+  ends with a failure.
+- A new ledger can be read by its owner alone, where the platform has such modes.
 
 ### Removed
 
