@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798369429045,
+  "expires": null,
+  "frame": [
+    {
+      "address": "975430262cd4ee5726b31cd693b10dbaeab5eefc",
+      "hash": "sha256:fa2d7d39df0008d874d8c742aa2dcd063121c42e7538bdda0a7eb8227cb6c5fd",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "148"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2b492-ef5a-7119-ad98-065b171ef803"
+    }
+  ],
+  "id": "01a2b72b-c70f-75e7-b14a-ffa503c13d6a",
+  "kind": "decision",
+  "reason": "Issue #182. Approved again on 2026-12-27 with its text unchanged, after documents it rests on were changed and approved",
+  "revision": "6045ef7069fcb904c2f7becc3e360034f462c13c",
+  "seen": "sha256:ffe077598fe43f602d2ee09f14458e95041a25598b3e421abafb56ae82afeb1d",
+  "seen_address": "6ba43db528378933bb24e4b17430a1ecb8775fef",
+  "subject": "01a2b492-f3a1-722c-8d55-b83441e6f2b0",
+  "v": 1,
+  "verb": "approve"
+}

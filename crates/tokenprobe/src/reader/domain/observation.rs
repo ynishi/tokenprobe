@@ -17,7 +17,7 @@
 //! Invariants:
 //!
 //! - Two facts are the same when every field is equal. The time of receipt is not
-//!   a field of a fact, so it never makes two facts differ (REQ-2, ADR-38).
+//!   a field of a fact, so it never makes two facts differ (REQ-2).
 //! - A run's parent is only named when the run itself is named: a parent
 //!   without an agent cannot be built (ADR-21).
 //!
@@ -95,7 +95,7 @@ pub enum RunRefError {
 /// It is a place, not a run: every session has a main run, so `Main` of one
 /// session and `Main` of another are the same place.
 ///
-/// Subagent calls are calls as any other (REQ-3), and this is what lets them be
+/// Subagent calls are calls as any other (REQ-43), and this is what lets them be
 /// told apart within a session. It orders, so it can key a map.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunRef {
@@ -138,7 +138,7 @@ impl RunRef {
 ///
 /// The id a fact is given on receipt, when it was received and which adapter
 /// version read it are not part of it, so receiving the same claim twice
-/// yields the same fact (REQ-2, ADR-38).
+/// yields the same fact (REQ-2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
     key: ObservationKey,
@@ -225,7 +225,7 @@ impl Fact {
         &self.cache_write_split
     }
 
-    /// The cost the provider reported, when the path carries it (REQ-6).
+    /// The cost the provider reported, when the path carries it (REQ-44).
     pub fn reported_cost(&self) -> &Measured<Decimal> {
         &self.reported_cost
     }

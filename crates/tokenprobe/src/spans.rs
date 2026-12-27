@@ -6,6 +6,9 @@
 //! - The input the conventions ask for has the cache in it: input, cache reads and cache writes
 //!   together. The input without cache stands beside it, and each line says how it was made.
 //! - What the conventions have no name for is under `tokenprobe.`: the labels and the cost among it.
+//!   What gave the account is under `tokenprobe.account.from.`. The lists under
+//!   `tokenprobe.tags.from.` go together, one place for each thing that gave a tag: the tag, who
+//!   gave it and how sure it is. The tag of an account is by whoever gave the account.
 //! - A value that is absent is not written, never as zero; why there is none is, where a reader would
 //!   miss it. A call without a time is no span, and the scope of each line counts them.
 //! - The ids are made from the session and the call, so the same ledger gives the same lines.
@@ -19,10 +22,10 @@ use tokenprobe_core::domain::book::Book;
 use tokenprobe_core::domain::call::{Run, Tokens};
 use tokenprobe_core::domain::received::Paths;
 use tokenprobe_core::domain::route::Served;
-use tokenprobe_core::domain::row::{CallRow, Placed, Row};
+use tokenprobe_core::domain::row::{CallRow, Marks, Placed, Row};
 use uuid::Uuid;
 
-use crate::view::{stopped, strength, unlabelled};
+use crate::view::{source, stopped, strength, unlabelled};
 
 /// The version of the conventions that is followed.
 const CONVENTIONS: &str = "0.1.0";
@@ -158,6 +161,7 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
         Placed::Given {
             account,
             strength: how_sure,
+            source: from,
             ..
         } => {
             let id = Uuid::from_u128(account.0).to_string();
@@ -166,6 +170,7 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
             attributes.push(text("tokenprobe.account.id", &id));
             attributes.push(texts("tokenprobe.account.path", path));
             attributes.push(text("tokenprobe.account.strength", strength(*how_sure)));
+            flat("tokenprobe.account.from", &source(from), &mut attributes);
         }
         Placed::Unlabelled(why) => {
             attributes.push(text("tokenprobe.account.absent", unlabelled(why)));
@@ -175,6 +180,7 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
         "tokenprobe.tags",
         row.marks.tags.keys().map(|tag| tag.to_string()),
     ));
+    attributes.extend(tags_from(&row.marks));
     attributes.push(texts(
         "tokenprobe.groups",
         row.marks.groups.iter().map(|name| name.to_string()),
@@ -192,6 +198,42 @@ fn span(row: &CallRow, at: u64, book: &Book) -> Result<Value, TooMany> {
         "endTimeUnixNano": at.to_string(),
         "attributes": attributes,
     }))
+}
+
+/// The strings of a source as attributes, each named by its place in it.
+fn flat(key: &str, value: &Value, attributes: &mut Vec<Value>) {
+    match value {
+        Value::String(value) => attributes.push(text(key, value)),
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                flat(&format!("{key}.{field}"), value, attributes);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What gave each tag: who, and how sure.
+fn tags_from(marks: &Marks) -> [Value; 3] {
+    let of_account = match &marks.placed {
+        Placed::Given { source: from, .. } => source(from)["by"].clone(),
+        Placed::Unlabelled(_) => Value::Null,
+    };
+    let (mut tags, mut writers, mut strengths) = (Vec::new(), Vec::new(), Vec::new());
+    for (tag, from) in &marks.tags {
+        for one in from {
+            let one = source(one);
+            let by = one["by"].as_str().or(of_account.as_str());
+            tags.push(tag.to_string());
+            writers.push(by.unwrap_or_default().to_string());
+            strengths.push(one["strength"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    [
+        texts("tokenprobe.tags.from.tag", tags.into_iter()),
+        texts("tokenprobe.tags.from.by", writers.into_iter()),
+        texts("tokenprobe.tags.from.strength", strengths.into_iter()),
+    ]
 }
 
 fn usage(tokens: &Tokens) -> Option<Vec<Value>> {

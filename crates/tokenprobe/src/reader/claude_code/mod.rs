@@ -1,5 +1,5 @@
 //! The adapter for Claude Code: reads the session records the agent writes and
-//! the events it exports into facts (ADR-4, ADR-19, REQ-3, REQ-37).
+//! the events it exports into facts (ADR-4, ADR-19, REQ-43, REQ-37).
 //!
 //! This is the only place that knows the provider's words. What it hands to
 //! the rest of the program is a [`crate::reader::ports::TranscriptBatch`] or an
@@ -29,16 +29,21 @@
 //! that name only the members used, and every other member is ignored, because
 //! the provider adds members between versions. Nothing about content is read:
 //! no prompt, no tool input or output, no path, no account or organisation id.
+//! The one text looked at is that of a notice of a finished tool call, for the
+//! id of the tool call alone.
 //! A member that is an object is read from a JSON object only, never by
 //! position from an array.
 //!
 //! - Every line: `type`, and `uuid`, `parentUuid` and `promptId` (the chain that
 //!   gives a call its prompt, ADR-44); and, for the instruction a call of a
-//!   subagent's run answers (ADR-109), `isMeta`, `isCompactSummary`,
+//!   subagent's run answers (ADR-149), `isMeta`, `isCompactSummary`,
 //!   `origin.kind`, `origin.from`, and of the blocks of `message.content` their
 //!   `type`, the `id` of a `tool_use` and the `tool_use_id` of a `tool_result`.
-//! - A response's `tool_use` blocks whose `name` is `Agent` or `SendMessage`: `id`, `name`, and of `SendMessage`
-//!   `input.to` only.
+//! - A response's `tool_use` blocks: `id` and `name`, of every tool; of
+//!   `SendMessage` `input.to` besides.
+//! - A line whose `origin.kind` is `task-notification` and that has no
+//!   `agentId`: `sessionId`, `promptId`, and in its text what stands in
+//!   `<tool-use-id>`.
 //! - A line of `type` `assistant`: `timestamp`, `sessionId`, `agentId`,
 //!   `requestId`, `version`, `requestedModel`, `effort`, `isSidechain`,
 //!   `isApiErrorMessage`, `message.id`, `message.model`, `message.stop_reason`
@@ -79,9 +84,10 @@
 //!
 //! An attribute whose member is not there is not kept; a member that is there
 //! with a value of another JSON type is not left out silently: the line is an
-//! unreadable input that names the member, and a meta file whose `agentType` is
-//! not text makes every line of its record one. A record carries no cost per
-//! call, so the fact's reported cost is absent (REQ-4).
+//! unreadable input that names the member. A meta file whose `agentType` is not
+//! text is the exception: its calls are read with no name, and counted as values
+//! that could not be used. A record carries no cost per call, so the fact's
+//! reported cost is absent (REQ-4).
 //!
 //! # What an event reads and keeps
 //!
@@ -117,7 +123,8 @@
 //! record's `query_source`, `effort`, `speed`, `agent.name`, `duration_ms`,
 //! `ttft_ms` and `event.sequence`. An attribute that is not there is not kept; one
 //! that is there in another encoding than the type stated makes the record an
-//! unreadable input that names the key. Nothing that identifies a person, an
+//! unreadable input that names the key; the cost and `agent.name` are left out
+//! and counted instead (see `events`). Nothing that identifies a person, an
 //! account, an organisation, a repository, a host or a client, and nothing about
 //! content, is read or kept. The same names are used by the transcript adapter
 //! for the attributes both paths have, so a reader of a fact need not know which
@@ -134,8 +141,10 @@
 //! Reading fails ([`crate::reader::ports::SourceError`]) only when the files
 //! cannot be read at all:
 //!
-//! - `Io`: the operating system refused a step on the file named in `context`.
-//!   Fix the cause (permissions) and run again. A file that was listed and is
+//! - `Io`: the operating system refused a step on the path given, named in
+//!   `context`. Fix the cause (permissions) and run again. A file or a
+//!   directory below the path that cannot be read is no error: it is named with
+//!   the reason in the batch, and the rest is read. A file that was listed and is
 //!   gone when it is read is not this error: it is skipped and counted apart
 //!   ([`crate::reader::ports::Skipped::files_gone`]), as is a last piece of a file
 //!   with no line break after it ([`crate::reader::ports::Skipped::incomplete_lines`]),

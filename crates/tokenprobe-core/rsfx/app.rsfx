@@ -314,10 +314,31 @@ pub struct Labelled {
     pub already: u64,
 }
 
+/// What becomes of a label on a subagent no call of which is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unseen {
+    /// The batch is refused: the id is likely wrong.
+    Refused,
+    /// It is kept, and waits for the record: an agent labels what it started while it works.
+    Waits,
+}
+
+/// How the labels of a batch are given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Giving {
+    /// Who gives them.
+    pub by: Writer,
+    /// How sure they are.
+    pub strength: Strength,
+    /// What becomes of one on a subagent that was not seen.
+    pub unseen: Unseen,
+}
+
 /// Gives every label of the batch, or none. The same batch given twice is kept once.
-pub fn label(batch: Vec<(Subject, Says)>, by: Writer, strength: Strength) -> Result<Labelled, Stopped>
+pub fn label(batch: Vec<(Subject, Says)>, giving: Giving) -> Result<Labelled, Stopped>
     with Signing
 {
+    let Giving { by, strength, unseen } = giving;
     let (mut book, position) = book()?;
     let mut holding = book.settled();
     let at = Clock::now();
@@ -326,9 +347,15 @@ pub fn label(batch: Vec<(Subject, Says)>, by: Writer, strength: Strength) -> Res
     for (subject, says) in batch {
         let evidence = Evidence { by: by.clone(), at, strength };
         let on = book.found(&subject);
-        if holding.says(&on, &says) {
+        if holding.says(&on, &says, &evidence) {
             labelled.already += 1;
             continue;
+        }
+        if let Subject::Agent(agent) = &subject
+            && unseen == Unseen::Refused
+            && !book.has_agent(agent)
+        {
+            return Err(Stopped::Refused(Refused::NoCall(subject.clone())));
         }
         let id = LabelId(Ids::next());
         let label = book.labels().following(id, subject, says, evidence);
@@ -348,7 +375,7 @@ pub struct Sorted {
     pub rows: Vec<Row>,
     /// The book they are read with.
     pub book: Book,
-    /// How many labels wait for the record of the tool call they were given with.
+    /// How many labels wait for a record that is not imported yet.
     pub waiting: usize,
 }
 
@@ -359,5 +386,5 @@ pub fn sorted() -> Result<Sorted, Stopped>
     let (book, _) = book()?;
     let labels = book.settled();
     let rows = rows(book.unsorted(), &book, &labels);
-    Ok(Sorted { rows, waiting: labels.waiting(), book })
+    Ok(Sorted { rows, waiting: book.waiting(&labels), book })
 }

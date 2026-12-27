@@ -1,9 +1,12 @@
 //! What the readers of Claude Code's events and records say of a call, as values of the core.
+//!
+//! The type of a subagent or a reported cost that is no word of the core is left off its call,
+//! which keeps its tokens, and is counted as a value that could not be used.
 
 use crate::reader::domain::attributes::AttributeValue;
 use crate::reader::domain::measured::Measured;
 use crate::reader::domain::observation::{Fact, RunRef, SourcePath};
-use crate::reader::ports::UnreadableInput;
+use crate::reader::ports::{UnreadableInput, Unused};
 use sha2::{Digest as _, Sha256};
 use tokenprobe_core::domain::call::{CacheWriteSplit, Call, Run, Tokens};
 use tokenprobe_core::domain::received::{Path, Received, Unread};
@@ -43,16 +46,20 @@ fn attribute<'a>(fact: &'a Fact, name: &str) -> Option<&'a str> {
     }
 }
 
-/// The call a reader found.
-fn received(fact: &Fact) -> Result<Received, NotAWord> {
+/// The call a reader found, and the values of it that could not be used.
+fn received(fact: &Fact) -> Result<(Received, Unused), NotAWord> {
+    let mut unused = Unused::default();
     let run = match fact.run() {
         RunRef::Main => Run::Main,
         RunRef::Agent { id, .. } => Run::Agent {
             id: AgentId::new(id.as_str())?,
             name: attribute(fact, AGENT_NAME)
                 .filter(|name| *name != NO_NAME)
-                .map(AgentName::new)
-                .transpose()?,
+                .and_then(|name| {
+                    let word = AgentName::new(name).ok();
+                    unused.agent_names = u64::from(word.is_none());
+                    word
+                }),
         },
     };
     let call = Call {
@@ -64,15 +71,23 @@ fn received(fact: &Fact) -> Result<Received, NotAWord> {
             .transpose()?,
         model: Some(Model::new(fact.model().as_str())?),
         // An empty one says nothing.
-        purpose: attribute(fact, PURPOSE).and_then(|text| Purpose::new(text).ok()),
+        purpose: attribute(fact, PURPOSE)
+            .filter(|text| !text.trim().is_empty())
+            .and_then(|text| {
+                let word = Purpose::new(text).ok();
+                unused.purposes = u64::from(word.is_none());
+                word
+            }),
         at: seen(fact.occurred_at()).map(|at| Moment(at.as_unix_nanos())),
-        cost: seen(fact.reported_cost())
-            .map(|cost| ReportedCost::new(&cost.to_string()))
-            .transpose()?,
+        cost: seen(fact.reported_cost()).and_then(|cost| {
+            let word = ReportedCost::new(&cost.to_string()).ok();
+            unused.costs = u64::from(word.is_none());
+            word
+        }),
     };
     let split = seen(fact.cache_write_split());
     let tokens = fact.tokens();
-    Ok(Received {
+    let received = Received {
         path: match fact.key().path() {
             SourcePath::Event => Path::Event,
             SourcePath::Transcript => Path::Record,
@@ -88,7 +103,8 @@ fn received(fact: &Fact) -> Result<Received, NotAWord> {
                 one_hour: split.one_hour(),
             }),
         },
-    })
+    };
+    Ok((received, unused))
 }
 
 /// What a reader found: the calls, and what it could not read.
@@ -98,6 +114,9 @@ pub struct Found {
     pub calls: Vec<Received>,
     /// The inputs that could not be read.
     pub unread: Vec<Unread>,
+    /// The values left off these calls here. What the reader itself could not use is on its
+    /// batch.
+    pub unused: Unused,
 }
 
 /// The calls a reader read, and what it could not.
@@ -119,7 +138,10 @@ pub fn found(facts: &[Fact], unreadable: &[UnreadableInput], path: Path, at: Mom
     }
     for fact in facts {
         match received(fact) {
-            Ok(call) => found.calls.push(call),
+            Ok((call, unused)) => {
+                found.calls.push(call);
+                found.unused.add(unused);
+            }
             Err(why) => {
                 // Its bytes are gone; the id tells it from others.
                 let id = fact.key().request_id().as_str();
@@ -140,4 +162,49 @@ fn shortened(text: &str) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::domain::attributes::{AttributeName, Attributes};
+    use crate::reader::domain::ids::{self, ModelId, RequestId};
+    use crate::reader::domain::measured::AbsentReason;
+    use crate::reader::domain::observation::{ObservationKey, Parent};
+    use crate::reader::domain::tokens::TokenCounts;
+
+    #[test]
+    fn values_beside_the_tokens_that_are_no_words_are_left_off_and_counted() {
+        let name = AttributeName::try_from(AGENT_NAME).unwrap();
+        let purpose = AttributeName::try_from(PURPOSE).unwrap();
+        let fact = Fact::new(
+            ObservationKey::Event(RequestId::try_from("r").unwrap()),
+            ids::SessionId::try_from("s").unwrap(),
+            RunRef::Agent {
+                id: ids::AgentId::try_from("a").unwrap(),
+                parent: Parent::Main,
+            },
+            Measured::Absent(AbsentReason::NotCarried),
+            ModelId::try_from("m").unwrap(),
+            Measured::Absent(AbsentReason::NotCarried),
+            TokenCounts::new(1, 2, 3, 4),
+            Measured::Absent(AbsentReason::NotCarried),
+            Measured::Present(format!("0.{}1", "0".repeat(300)).parse().unwrap()),
+            Attributes::new(vec![
+                (name, AttributeValue::Text("a\nb".to_owned())),
+                (purpose, AttributeValue::Text("p".repeat(300))),
+            ])
+            .unwrap(),
+        );
+        let found = found(&[fact], &[], Path::Event, Moment(0));
+        assert!(found.unread.is_empty());
+        assert_eq!((found.calls.len(), found.calls[0].tokens.output), (1, 2));
+        assert_eq!(found.calls[0].call.cost, None);
+        assert_eq!(found.calls[0].call.purpose, None);
+        let unused = found.unused;
+        assert_eq!(
+            (unused.agent_names, unused.costs, unused.purposes),
+            (1, 1, 1)
+        );
+    }
 }

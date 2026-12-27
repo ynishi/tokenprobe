@@ -1,0 +1,84 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798369427885,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "cdcdb4cc608f73b3316806ba29924af086d5e265",
+      "hash": "sha256:b30dc8ae58fe78c33261856b2af3eda9868a80de558b639d813ca99bb17fb933",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa45c6915c6"
+    },
+    {
+      "address": "795f445866edbfe941cba1f12d2e1175011e758a",
+      "hash": "sha256:d671bcbb2be93ab075606f33c285a69e45149139a02acb5947fee5e1ae5d24a9",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "53"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0c24eef225"
+    },
+    {
+      "address": "33d43d74e00045fa21fefc5bc8ec1a5e2b8c3afe",
+      "hash": "sha256:d770836121e39e10b6488cd26913c10542675504908126f777ff944f88a8668f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "56"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0fe8bc0a84"
+    }
+  ],
+  "id": "01a2b72b-c286-7620-8e1f-673b6738b53c",
+  "kind": "decision",
+  "reason": "Issue #182. The maintainer decided on 2026-12-27, after the review of 0.2.0: a label by another writer, or a record after an estimate, is kept; a provided rule stays one beside others; the documents are brought in line with the code",
+  "revision": "6045ef7069fcb904c2f7becc3e360034f462c13c",
+  "seen": "sha256:226089ea82cd0eaef1c9af47f01358bb4b5caa7cdf606ff70972f9e92cb860fc",
+  "seen_address": "de452f668fe746025b3a7fe89567d9818f38b1fe",
+  "subject": "01a2b726-e92c-7787-bb67-3446f8fff82f",
+  "v": 1,
+  "verb": "approve"
+}

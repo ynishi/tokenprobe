@@ -1,5 +1,8 @@
 //! What the readers hand over: the facts they read, and what they could not read or passed over.
 
+use std::path::PathBuf;
+
+use crate::reader::domain::ids::{PromptId, RequestId, SessionId, ToolCallId};
 use crate::reader::domain::instruction::CallInstruction;
 use crate::reader::domain::observation::Fact;
 use crate::reader::domain::tie::{RunStart, TranscriptToolUse};
@@ -64,7 +67,7 @@ impl UnreadableInput {
 }
 
 /// What a source skipped, for it is not whole yet or is not there, and counted
-/// apart so that nothing is dropped unseen (ADR-84).
+/// apart so that nothing is dropped unseen (ADR-132).
 ///
 /// None of it is an [`UnreadableInput`]: a later import reads what an
 /// incomplete line will be, and a file that is gone has nothing to read.
@@ -87,6 +90,11 @@ impl Skipped {
     /// file is writing them still, and they are read whole by a later import.
     pub fn incomplete_lines(&self) -> u64 {
         self.incomplete_lines
+    }
+
+    /// Files that were listed and gone when they were read.
+    pub fn files_gone(&self) -> u64 {
+        self.files_gone
     }
 }
 
@@ -122,10 +130,20 @@ impl IgnoredLines {
             repeated,
         }
     }
+
+    /// Response lines with no request id or no usage.
+    pub fn without_call_key(&self) -> u64 {
+        self.without_call_key
+    }
+
+    /// Lines the provider marks as the answer to a request that failed.
+    pub fn error_responses(&self) -> u64 {
+        self.error_responses
+    }
 }
 
 /// The records a [`TranscriptSource`] read beside the facts, which place the
-/// calls of a subagent's run (ADR-109): the starts of runs, the lines of tool
+/// calls of a subagent's run (ADR-149): the starts of runs, the lines of tool
 /// calls, and the instructions the calls of a subagent's run answer.
 ///
 /// They are not facts of calls: they are kept by their own stores, written
@@ -177,11 +195,14 @@ pub struct TranscriptBatch {
     ignored: IgnoredLines,
     skipped: Skipped,
     records: TranscriptRecords,
+    tool_calls: ToolCalls,
+    unused: Unused,
+    unopened: Vec<Unopened>,
 }
 
 impl TranscriptBatch {
     /// A batch of the facts read, the inputs that could not be read and the
-    /// lines that were about no call, with nothing skipped and no records.
+    /// lines that were about no call, with nothing else.
     pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredLines) -> Self {
         Self {
             facts,
@@ -189,7 +210,45 @@ impl TranscriptBatch {
             ignored,
             skipped: Skipped::default(),
             records: TranscriptRecords::default(),
+            tool_calls: ToolCalls::default(),
+            unused: Unused::default(),
+            unopened: Vec::new(),
         }
+    }
+
+    /// The same batch, with what the lines say of tool calls, the values that
+    /// could not be used and what could not be opened.
+    #[must_use]
+    pub fn with_rest(
+        mut self,
+        tool_calls: ToolCalls,
+        unused: Unused,
+        unopened: Vec<Unopened>,
+    ) -> Self {
+        self.tool_calls = tool_calls;
+        self.unused = unused;
+        self.unopened = unopened;
+        self
+    }
+
+    /// What the lines say of tool calls.
+    pub fn tool_calls(&self) -> &ToolCalls {
+        &self.tool_calls
+    }
+
+    /// The values of the calls that could not be used.
+    pub fn unused(&self) -> Unused {
+        self.unused
+    }
+
+    /// The files and directories that could not be read.
+    pub fn unopened(&self) -> &[Unopened] {
+        &self.unopened
+    }
+
+    /// The lines that yielded no fact of their own.
+    pub fn ignored(&self) -> IgnoredLines {
+        self.ignored
     }
 
     /// The same batch, with the records read beside the facts.
@@ -262,16 +321,18 @@ pub struct EventBatch {
     facts: Vec<Fact>,
     unreadable: Vec<UnreadableInput>,
     ignored: IgnoredEvents,
+    unused: Unused,
 }
 
 impl EventBatch {
     /// A batch of the facts read, the inputs that could not be read and the
-    /// records that were about no call.
+    /// records that were about no call, with no value left unused.
     pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredEvents) -> Self {
         Self {
             facts,
             unreadable,
             ignored,
+            unused: Unused::default(),
         }
     }
 
@@ -289,13 +350,95 @@ impl EventBatch {
     pub fn ignored(&self) -> IgnoredEvents {
         self.ignored
     }
+
+    /// The same batch, with the values of its calls that could not be used.
+    #[must_use]
+    pub fn with_unused(mut self, unused: Unused) -> Self {
+        self.unused = unused;
+        self
+    }
+
+    /// The values of the calls that could not be used.
+    pub fn unused(&self) -> Unused {
+        self.unused
+    }
+}
+
+/// Values that were there and could not be used, by kind. What held one was
+/// read all the same, without it: its tokens are kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unused {
+    /// The types of subagents, as their calls name them.
+    pub agent_names: u64,
+    /// The addressees of messages to subagents.
+    pub addressees: u64,
+    /// Reported costs.
+    pub costs: u64,
+    /// What calls were for, as their events state it.
+    pub purposes: u64,
+}
+
+impl Unused {
+    /// Adds the counts of `other`.
+    pub fn add(&mut self, other: Unused) {
+        self.agent_names = self.agent_names.saturating_add(other.agent_names);
+        self.addressees = self.addressees.saturating_add(other.addressees);
+        self.costs = self.costs.saturating_add(other.costs);
+        self.purposes = self.purposes.saturating_add(other.purposes);
+    }
+}
+
+/// A tool call a response asked for: its id, the request id of the response and
+/// the name of the tool, when it gives one that is text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedToolCall {
+    /// The id of the tool call.
+    pub tool_call: ToolCallId,
+    /// The request id of the response that asked for it.
+    pub call: RequestId,
+    /// The name of the tool.
+    pub tool: Option<String>,
+}
+
+/// A line that a notice of a finished tool call wrote: the prompt it began, and
+/// the tool calls its text names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The session of the line.
+    pub session: SessionId,
+    /// The prompt the notice began.
+    pub prompt: PromptId,
+    /// The tool calls it is about.
+    pub tool_calls: Vec<ToolCallId>,
+}
+
+/// What the lines say of tool calls, of every tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCalls {
+    /// The tool calls asked for, in the order of the lines.
+    pub asked: Vec<AskedToolCall>,
+    /// The notices, in the order of the lines.
+    pub notices: Vec<Notice>,
+    /// The blocks of a response's content that are of a form not known, or a
+    /// `tool_use` with no id that can be read. The other blocks of their line
+    /// are read. A content that is no list of blocks and no text counts as one.
+    pub blocks_passed_over: u64,
+}
+
+/// A file or a directory below the path that could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unopened {
+    /// The file or the directory.
+    pub path: PathBuf,
+    /// Why the operating system refused.
+    pub reason: String,
 }
 
 /// Why a source could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
     /// The operating system refused a step.
-    #[error("{context}")]
+    #[error("{context}: {source}")]
     Io {
         /// Which step on which file failed.
         context: String,

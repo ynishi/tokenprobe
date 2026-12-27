@@ -46,8 +46,8 @@ control reach memory, resources, or data it should not — including a panic the
 API does not document — and a dependency with a known vulnerability that
 tokenprobe actually exercises.
 
-Out of scope: anything that assumes the attacker already controls the
-application embedding tokenprobe, and bugs in third-party software — report
+Out of scope: anything that assumes the attacker already controls the account
+or the machine the `tokenprobe` command runs under, and bugs in third-party software — report
 those upstream.
 
 ## Safe harbour

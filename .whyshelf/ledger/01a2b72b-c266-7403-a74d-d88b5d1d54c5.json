@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798369427885,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "0d8661e4b8b3bd4de901a3c96fcc4649a12be890",
+      "hash": "sha256:feb59abcc95a0050c39fe9750202492d2d91d9e02244436629b870255e5538b3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "52"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0bb655544b"
+    },
+    {
+      "address": "33d43d74e00045fa21fefc5bc8ec1a5e2b8c3afe",
+      "hash": "sha256:d770836121e39e10b6488cd26913c10542675504908126f777ff944f88a8668f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "56"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0fe8bc0a84"
+    }
+  ],
+  "id": "01a2b72b-c266-7403-a74d-d88b5d1d54c5",
+  "kind": "decision",
+  "reason": "Issue #182. The maintainer decided on 2026-12-27, after the review of 0.2.0: a label by another writer, or a record after an estimate, is kept; a provided rule stays one beside others; the documents are brought in line with the code",
+  "revision": "6045ef7069fcb904c2f7becc3e360034f462c13c",
+  "seen": "sha256:d34cbef33e4e7fbd6d3ea7ad125c68763be0475b9a9d82e7dc02a62dab5f244f",
+  "seen_address": "7db798076564e4d351b605c5d26c4475047f864b",
+  "subject": "01a28fda-fd48-7440-acf9-6632bdd6d39f",
+  "v": 1,
+  "verb": "approve"
+}

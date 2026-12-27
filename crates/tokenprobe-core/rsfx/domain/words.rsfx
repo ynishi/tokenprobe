@@ -14,6 +14,8 @@ pub enum NotAWord {
     TooLong,
     /// It holds a control character.
     Control,
+    /// It is a name, and has space before or after it.
+    Padded,
 }
 
 impl fmt::Display for NotAWord {
@@ -22,6 +24,7 @@ impl fmt::Display for NotAWord {
             NotAWord::Empty => "it is empty",
             NotAWord::TooLong => "it is longer than 256 bytes",
             NotAWord::Control => "it holds a control character",
+            NotAWord::Padded => "it has space before or after it",
         })
     }
 }
@@ -41,8 +44,17 @@ fn checked(text: &str) -> Result<String, NotAWord> {
     Ok(text.to_string())
 }
 
+/// A name a person gives: two that differ only in the space around them would be taken for one.
+fn named(text: &str) -> Result<String, NotAWord> {
+    let word = checked(text)?;
+    if word.trim() != word {
+        return Err(NotAWord::Padded);
+    }
+    Ok(word)
+}
+
 macro_rules! word {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, $check:ident) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(String);
@@ -50,6 +62,12 @@ macro_rules! word {
         impl $name {
             /// The text as this kind of word, or why it is none.
             pub fn new(text: &str) -> Result<Self, NotAWord> {
+                $check(text).map(Self)
+            }
+
+            /// A word as the ledger, or a file of a chart, holds it: a name kept before space
+            /// around it was refused is read as it was given.
+            pub fn kept(text: &str) -> Result<Self, NotAWord> {
                 checked(text).map(Self)
             }
 
@@ -75,75 +93,75 @@ macro_rules! word {
 
 word!(
     /// The id the provider gives a call.
-    CallId
+    CallId, checked
 );
 word!(
     /// The id of a session.
-    SessionId
+    SessionId, checked
 );
 word!(
     /// The id of a prompt.
-    PromptId
+    PromptId, checked
 );
 word!(
     /// The id the provider gives a tool call.
-    ToolCallId
+    ToolCallId, checked
 );
 word!(
     /// The id of a subagent.
-    AgentId
+    AgentId, checked
 );
 word!(
     /// The digest of the bytes of an input.
-    Digest
+    Digest, checked
 );
 word!(
     /// Why an input could not be read; it never quotes the input.
-    Reason
+    Reason, checked
 );
 word!(
     /// The name of a tool.
-    ToolName
+    ToolName, checked
 );
 word!(
     /// The name of a model.
-    Model
+    Model, checked
 );
 word!(
     /// The type a subagent was started as.
-    AgentName
+    AgentName, checked
 );
 word!(
     /// What the provider says a call was for.
-    Purpose
+    Purpose, checked
 );
 word!(
     /// The cost the provider reported, in the text it was received in.
-    ReportedCost
+    ReportedCost, checked
 );
 word!(
     /// Who gave a label.
-    Writer
+    Writer, checked
 );
 word!(
     /// The name of an account, for people; it can change.
-    AccountName
+    AccountName, named
 );
 word!(
     /// What belongs to an account, for whoever picks one.
-    Description
+    Description, checked
 );
 word!(
     /// The name of a chart, for people to choose it by.
-    ChartName
+    ChartName, named
 );
 word!(
     /// The name of a row of the rules.
-    RuleName
+    RuleName, named
 );
 word!(
     /// The name of a group.
-    GroupName
+    GroupName, named
 );
 
 /// The id of an account: the same through every rename. Made outside the domain.
@@ -169,3 +187,16 @@ pub struct LabelId(pub u128);
 /// A moment, in nanoseconds since the Unix epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Moment(pub i64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_has_no_space_around_it_and_one_kept_before_is_read() {
+        assert_eq!(AccountName::new("fix "), Err(NotAWord::Padded));
+        assert_eq!(GroupName::new(" a"), Err(NotAWord::Padded));
+        assert_eq!(AccountName::kept("fix ").map(|name| name.to_string()), Ok("fix ".to_string()));
+        assert!(AccountName::new("two words").is_ok());
+    }
+}

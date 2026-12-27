@@ -35,6 +35,9 @@ enum Action {
     Set { file: PathBuf },
 }
 
+/// The type the events give every agent a user defined.
+const NO_TYPE: &str = "custom";
+
 /// A rule as the user writes it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,13 +90,21 @@ pub fn run(ledger: &LedgerFile, args: RulesArgs) -> Outcome<()> {
 }
 
 fn rule(written: Written, chart: &Chart) -> Outcome<Rule> {
+    let refused = |why: String| format!("the rule {}: {why}", written.name);
+    if written.agent.as_deref() == Some(NO_TYPE) {
+        let why = format!(
+            "`{NO_TYPE}` is what the events say of every agent of a user's own, not the name of a type"
+        );
+        return Err(refused(why).into());
+    }
+    let when = When::new(
+        written.model.as_deref().map(Model::new).transpose()?,
+        written.agent.as_deref().map(AgentName::new).transpose()?,
+        written.purpose.as_deref().map(Purpose::new).transpose()?,
+    );
     Ok(Rule {
         name: RuleName::new(&written.name)?,
-        when: When {
-            model: written.model.as_deref().map(Model::new).transpose()?,
-            agent: written.agent.as_deref().map(AgentName::new).transpose()?,
-            purpose: written.purpose.as_deref().map(Purpose::new).transpose()?,
-        },
+        when: when.map_err(|error| refused(error.to_string()))?,
         account: named(chart, &written.account)?,
     })
 }
@@ -108,13 +119,9 @@ fn written(rule: &Rule, book: &Book) -> Outcome<Written> {
     })?;
     Ok(Written {
         name: rule.name.to_string(),
-        model: rule.when.model.as_ref().map(|model| model.to_string()),
-        agent: rule.when.agent.as_ref().map(|agent| agent.to_string()),
-        purpose: rule
-            .when
-            .purpose
-            .as_ref()
-            .map(|purpose| purpose.to_string()),
+        model: rule.when.model().map(|model| model.to_string()),
+        agent: rule.when.agent().map(|agent| agent.to_string()),
+        purpose: rule.when.purpose().map(|purpose| purpose.to_string()),
         account: account.name().to_string(),
     })
 }

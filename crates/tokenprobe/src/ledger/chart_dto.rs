@@ -193,7 +193,7 @@ impl TryFrom<WholeDto> for Whole {
         let versions = dto.versions.into_iter().map(Version::try_from);
         Ok(Whole {
             id: ChartId(dto.id.as_u128()),
-            name: ChartName::new(&dto.name)?,
+            name: ChartName::kept(&dto.name)?,
             copied_from: dto.copied_from.map(Into::into),
             versions: versions.collect::<Result<_, _>>()?,
         })
@@ -237,12 +237,12 @@ impl TryFrom<ChartDto> for ChartEntry {
                 copied_from,
             } => ChartEntry::Opened {
                 id: ChartId(id.as_u128()),
-                name: ChartName::new(&name)?,
+                name: ChartName::kept(&name)?,
                 copied_from: copied_from.map(Into::into),
             },
             ChartDto::Renamed { chart, name } => ChartEntry::Renamed {
                 chart: ChartId(chart.as_u128()),
-                name: ChartName::new(&name)?,
+                name: ChartName::kept(&name)?,
             },
             ChartDto::Versioned { chart, version } => ChartEntry::Versioned {
                 chart: ChartId(chart.as_u128()),
@@ -319,7 +319,7 @@ impl TryFrom<ChangeDto> for Change {
                 origin,
             } => Change::Add {
                 account: account(id),
-                name: AccountName::new(&name)?,
+                name: AccountName::kept(&name)?,
                 parent: parent.map(account),
                 tags: tags(&texts)?,
                 description: word(description.as_ref(), Description::new)?,
@@ -334,7 +334,7 @@ impl TryFrom<ChangeDto> for Change {
             },
             ChangeDto::Rename { account: id, name } => Change::Rename {
                 account: account(id),
-                name: AccountName::new(&name)?,
+                name: AccountName::kept(&name)?,
             },
             ChangeDto::Move {
                 account: id,

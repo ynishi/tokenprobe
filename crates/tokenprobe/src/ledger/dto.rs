@@ -9,7 +9,7 @@ use tokenprobe_core::domain::chart::AccountAt;
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Evidence, Label, Says, Strength, Subject};
 use tokenprobe_core::domain::received::{Path, Received, Unread};
-use tokenprobe_core::domain::rules::{Rule, Rules, When};
+use tokenprobe_core::domain::rules::{NothingAsked, Rule, Rules, When};
 use tokenprobe_core::domain::tag::{NotATag, Tag};
 use tokenprobe_core::domain::words::{
     AccountId, AgentId, AgentName, CallId, ChartId, Digest, GroupName, LabelId, Model, Moment,
@@ -36,6 +36,9 @@ pub enum NotAnEntry {
     /// A value is no tag.
     #[error("a tag: {0}")]
     Tag(#[from] NotATag),
+    /// A rule asks nothing.
+    #[error("a rule: {0}")]
+    NothingAsked(#[from] NothingAsked),
 }
 
 /// The version of the form of a line, whatever else the line has.
@@ -270,7 +273,7 @@ impl TryFrom<EntryDto> for Entry {
                 })
             }
             EntryDto::Group { name, tags: texts } => Entry::Group(Group {
-                name: GroupName::new(&name)?,
+                name: GroupName::kept(&name)?,
                 tags: tags(&texts)?,
             }),
             EntryDto::Label(label) => Entry::Label(label.try_into()?),
@@ -369,9 +372,9 @@ impl From<Rule> for RuleDto {
     fn from(rule: Rule) -> RuleDto {
         RuleDto {
             name: rule.name.to_string(),
-            model: rule.when.model.map(|model| model.to_string()),
-            agent: rule.when.agent.map(|agent| agent.to_string()),
-            purpose: rule.when.purpose.map(|purpose| purpose.to_string()),
+            model: rule.when.model().map(|model| model.to_string()),
+            agent: rule.when.agent().map(|agent| agent.to_string()),
+            purpose: rule.when.purpose().map(|purpose| purpose.to_string()),
             account: uuid(rule.account),
         }
     }
@@ -382,12 +385,12 @@ impl TryFrom<RuleDto> for Rule {
 
     fn try_from(dto: RuleDto) -> Result<Rule, NotAnEntry> {
         Ok(Rule {
-            name: RuleName::new(&dto.name)?,
-            when: When {
-                model: word(dto.model.as_ref(), Model::new)?,
-                agent: word(dto.agent.as_ref(), AgentName::new)?,
-                purpose: word(dto.purpose.as_ref(), Purpose::new)?,
-            },
+            name: RuleName::kept(&dto.name)?,
+            when: When::new(
+                word(dto.model.as_ref(), Model::new)?,
+                word(dto.agent.as_ref(), AgentName::new)?,
+                word(dto.purpose.as_ref(), Purpose::new)?,
+            )?,
             account: account(dto.account),
         })
     }

@@ -287,7 +287,8 @@ impl Tree {
         Ok(next)
     }
 
-    fn apply(&mut self, change: &Change) -> Result<(), TreeRefused> {
+    /// Changes the tree itself. A caller that keeps a refused one whole works on a copy.
+    pub(crate) fn apply(&mut self, change: &Change) -> Result<(), TreeRefused> {
         match change {
             Change::Add { account, name, parent, tags, description, origin } => {
                 if self.accounts.contains_key(account) {

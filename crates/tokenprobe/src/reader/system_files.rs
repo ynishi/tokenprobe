@@ -1,6 +1,5 @@
 //! The files a file manager or an archive tool leaves in a directory, which the
-//! walk of a directory of session records does not take for its own
-//! (ADR-85).
+//! walk of a directory of session records does not take for its own.
 //!
 //! ```text
 //! .DS_Store     Finder's note of how a folder is shown

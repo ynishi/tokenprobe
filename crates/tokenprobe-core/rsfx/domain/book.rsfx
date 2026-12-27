@@ -7,10 +7,10 @@ use crate::domain::call::{Call, Run};
 use crate::domain::chart::{ChartEntry, ChartRefused, Charts};
 use crate::domain::group::Group;
 use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
-use crate::domain::route::{Link, Routes, Served};
+use crate::domain::route::{Link, Place, Routes, Served};
 use crate::domain::row::Unsorted;
 use crate::domain::provided;
-use crate::domain::received::{Came, Held, Received, Unread};
+use crate::domain::received::{Came, Held, Path, Received, Unread};
 use crate::domain::rules::{Rule, Rules, Said};
 use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
 
@@ -87,6 +87,8 @@ pub struct Book {
     charts: Charts,
     /// The provided ones, until others are put in place.
     rules: Rules,
+    /// The provided rules, to tell which rows of those in place are of them.
+    shipped: Rules,
     groups: BTreeMap<GroupName, Group>,
     labels: Labels,
 }
@@ -103,6 +105,7 @@ impl Default for Book {
             routes: Routes::default(),
             charts: Charts::default(),
             rules: provided::rules(),
+            shipped: provided::rules(),
             groups: BTreeMap::new(),
             labels: Labels::default(),
         }
@@ -143,6 +146,7 @@ impl Book {
                         self.agents.insert(id.clone());
                     }
                 }
+                let id = received.call.id.clone();
                 match (self.receives(&received), self.calls.get_mut(&received.call.id)) {
                     (Came::Same, _) => {}
                     (_, Some(held)) => held.take(received),
@@ -150,11 +154,21 @@ impl Book {
                         self.calls.insert(received.call.id.clone(), Held::new(received));
                     }
                 }
+                self.settle(&id);
             }
             Entry::Unread(unread) => {
                 self.unread.entry(unread.digest.clone()).or_insert(unread);
             }
-            Entry::Link(link) => self.routes.take(link),
+            Entry::Link(link) => {
+                let answered = match &link {
+                    Link::Answered { call, .. } => Some(call.clone()),
+                    _ => None,
+                };
+                self.routes.take(link);
+                if let Some(call) = answered {
+                    self.settle(&call);
+                }
+            }
             Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
             Entry::Rules(rules) => {
                 let used = self.charts.used();
@@ -183,6 +197,20 @@ impl Book {
         Ok(())
     }
 
+    /// Puts the call together with what the links say by now of which records of it are copies,
+    /// so that the order of the imports changes nothing.
+    fn settle(&mut self, id: &CallId) {
+        let routes = &self.routes;
+        if let Some(held) = self.calls.get_mut(id) {
+            held.settle(|one| match &one.call.run {
+                Run::Agent { id: agent, .. } => {
+                    one.path == Path::Record && routes.copied(&one.call.session, agent, &one.call.id)
+                }
+                Run::Main => false,
+            });
+        }
+    }
+
     /// What receiving this would come to.
     pub fn receives(&self, received: &Received) -> Came {
         self.calls.get(&received.call.id).map_or(Came::New, |held| held.came(received))
@@ -209,10 +237,22 @@ impl Book {
             Subject::ToolCall(id) => self.routes.has_tool_call(id),
             Subject::Prompt(id) => self.prompts.contains(id),
             Subject::Session(id) => self.sessions.contains(id),
-            Subject::Agent(id) => self.agents.contains(id),
+            // An agent is labelled by the one who started it, maybe before it is imported. Whether
+            // that is taken is for the one who gives the label: see `app::Unseen`.
+            Subject::Agent(_) => true,
             // An agent labels while it works, before its record is imported.
             Subject::MadeWith(_) => true,
         }
+    }
+
+    /// Whether a call of this subagent is held.
+    pub fn has_agent(&self, id: &AgentId) -> bool {
+        self.agents.contains(id)
+    }
+
+    /// How many labels reach nothing yet: the record they wait for is not imported.
+    pub fn waiting(&self, labels: &Settled) -> usize {
+        labels.waiting(|agent| self.has_agent(agent))
     }
 
     /// The call of this id, as everything received of it makes it.
@@ -232,9 +272,8 @@ impl Book {
     }
 
     fn unsorted_tool_call(&self, id: &ToolCallId) -> Unsorted {
-        let asker = self.routes.asker(id);
-        let call = asker.and_then(|(call, _)| self.call(call)).cloned();
-        Unsorted::tool_call(id.clone(), asker.and_then(|(_, tool)| tool.clone()), call)
+        let call = self.routes.asked_by(id).and_then(|call| self.call(call)).cloned();
+        Unsorted::tool_call(id.clone(), self.routes.tool_of(id).cloned(), call)
     }
 
     /// What ties the calls of subagents to the prompts they served.
@@ -252,22 +291,42 @@ impl Book {
         &self.rules
     }
 
-    /// Whether the rule is in force. One the user wrote always is. A provided one is not when the
-    /// chart in use has no active account for it: the user took that account out.
-    pub fn enforces(&self, rule: &Rule) -> bool {
+    /// Whether the row is one tokenprobe provides: of the name, the condition and the account of
+    /// one, in whatever rules it stands. The accounts are compared as the chart of those rules
+    /// reads them, so that a copy of the provided chart tells the same.
+    fn is_provided(&self, rule: &Rule) -> bool {
+        let Some(of) = self.charts.get(self.rules.chart) else { return false };
+        let read = |chart, account| self.charts.read_in(of, chart, account);
+        self.shipped.rules.iter().any(|given| {
+            given.name == rule.name
+                && given.when == rule.when
+                && read(self.shipped.chart, given.account)
+                    .is_some_and(|account| read(of.id(), rule.account) == Some(account))
+        })
+    }
+
+    /// Whether the rule is asked, of this call when one is given. A rule the user wrote always is.
+    /// A provided one is not when the chart in use has no active account for it, for the user took
+    /// that account out; nor of a call whose purpose nothing says, when it asks for one: no session
+    /// record holds such a call, so it is not one of them, and not one that was not observed.
+    fn asked(&self, rule: &Rule, call: Option<&Call>) -> bool {
+        if !self.is_provided(rule) {
+            return true;
+        }
         let used = self.charts.used();
         let account = self.charts.read(self.rules.chart, rule.account);
-        self.rules.id != provided::RULES
-            || account.is_some_and(|account| used.accounts().active(account).is_ok())
+        account.is_some_and(|account| used.accounts().active(account).is_ok())
+            && call.is_none_or(|call| rule.when.purpose().is_none() || call.purpose.is_some())
+    }
+
+    /// Whether the rule is in force.
+    pub fn enforces(&self, rule: &Rule) -> bool {
+        self.asked(rule, None)
     }
 
     /// What the rules say of the call.
     pub fn ruled(&self, call: &Call) -> Said<'_> {
-        // The provided rules ask for purposes of calls that no session record holds, so a call
-        // whose purpose nothing says is not one of them, and not one that was not observed.
-        let by_event = |rule: &Rule| rule.when.purpose.is_none() || call.purpose.is_some();
-        let own = self.rules.id != provided::RULES;
-        self.rules.of(call, |rule| self.enforces(rule) && (own || by_event(rule)))
+        self.rules.of(call, |rule| self.asked(rule, Some(call)))
     }
 
     /// The groups, by name.
@@ -298,9 +357,209 @@ impl Book {
     /// What the one who made the tool call was working on.
     fn made_in(&self, tool_call: &ToolCallId) -> Option<Subject> {
         let call = self.call(self.routes.asked_by(tool_call)?)?;
-        match &call.run {
-            Run::Main => call.prompt.clone().map(Subject::Prompt),
-            Run::Agent { id, .. } => Some(Subject::Agent(id.clone())),
+        match self.routes.run_of(call)? {
+            Place::Main => call.prompt.clone().map(Subject::Prompt),
+            Place::Agent(id) => Some(Subject::Agent(id)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::call::Tokens;
+    use crate::domain::chart::{AccountAt, Version};
+    use crate::domain::label::{Evidence, Strength};
+    use crate::domain::route::Answers;
+    use crate::domain::row::{CallRow, Placed, Row, Source, Why, rows};
+    use crate::domain::rules::When;
+    use crate::domain::tag::Tag;
+    use crate::domain::tree::Change;
+    use crate::domain::words::{
+        AccountId, AccountName, ChartId, ChartName, LabelId, Model, Moment, RulesId, VersionId,
+        Writer,
+    };
+
+    fn session() -> SessionId {
+        SessionId::new("s").unwrap()
+    }
+
+    fn agent(id: &str) -> AgentId {
+        AgentId::new(id).unwrap()
+    }
+
+    fn prompt(id: &str) -> PromptId {
+        PromptId::new(id).unwrap()
+    }
+
+    fn id(text: &str) -> CallId {
+        CallId::new(text).unwrap()
+    }
+
+    fn call(of: &str, run: Option<&str>, at: &str) -> Entry {
+        let run = run.map_or(Run::Main, |run| Run::Agent { id: agent(run), name: None });
+        let call = Call {
+            id: id(of),
+            session: session(),
+            run,
+            prompt: Some(prompt(at)),
+            model: Some(Model::new("m").unwrap()),
+            purpose: None,
+            at: None,
+            cost: None,
+        };
+        let tokens = Tokens { input: 1, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None };
+        Entry::Call(Received { path: Path::Record, call, tokens })
+    }
+
+    fn book(entries: Vec<Entry>) -> Book {
+        let mut book = Book::default();
+        entries.into_iter().for_each(|entry| book.take(entry).unwrap());
+        book
+    }
+
+    fn label(book: &mut Book, number: u128, subject: Subject, says: Says) {
+        let by = Writer::new("me").unwrap();
+        let evidence = Evidence { by, at: Moment(0), strength: Strength::Record };
+        let label = book.labels().following(LabelId(number), subject, says, evidence);
+        book.take(Entry::Label(label)).unwrap();
+    }
+
+    fn row(book: &Book, of: &str) -> CallRow {
+        let rows = rows(book.unsorted(), book, &book.settled());
+        rows.into_iter()
+            .find_map(|row| match row {
+                Row::Call(row) if row.whole.call.id == id(of) => Some(row),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn asked(tool: &str, call: &str) -> Entry {
+        let tool_call = ToolCallId::new(tool).unwrap();
+        Entry::Link(Link::Asked { tool_call, call: id(call), tool: None })
+    }
+
+    fn version(number: u128, after: Option<u128>, changes: Vec<Change>) -> Entry {
+        let (by, at) = (Writer::new("me").unwrap(), Moment(0));
+        let version = Version { id: VersionId(number), after: after.map(VersionId), by, at, changes };
+        Entry::Chart(ChartEntry::Versioned { chart: ChartId(1), version })
+    }
+
+    /// A chart of this ledger, in use, with two accounts, the first of which has the tag `#one`.
+    fn own_chart() -> Vec<Entry> {
+        let add = |number, name: &str, tag: &str| Change::Add {
+            account: AccountId(number),
+            name: AccountName::new(name).unwrap(),
+            parent: None,
+            tags: Tag::new(tag).into_iter().collect(),
+            description: None,
+            origin: None,
+        };
+        let name = ChartName::new("own").unwrap();
+        vec![
+            Entry::Chart(ChartEntry::Opened { id: ChartId(1), name, copied_from: None }),
+            version(10, None, vec![add(11, "x", "one"), add(12, "y", "two")]),
+            Entry::Chart(ChartEntry::Used(ChartId(1))),
+        ]
+    }
+
+    /// ADR-149: a copied response is followed as a call of the run that started the subagent, and
+    /// the order in which records are imported changes nothing.
+    #[test]
+    fn a_copy_a_subagent_holds_is_the_call_of_the_run_that_started_it_in_either_order() {
+        let original = call("c", None, "p");
+        let copy = call("c", Some("a"), "late");
+        let links = [
+            Entry::Link(Link::Started {
+                session: session(),
+                agent: agent("a"),
+                by: Some((ToolCallId::new("t1").unwrap(), Place::Main)),
+            }),
+            Entry::Link(Link::Answered {
+                session: session(),
+                agent: agent("a"),
+                call: id("c"),
+                answers: Answers::Copied,
+            }),
+            asked("t2", "c"),
+        ];
+        let tag = Tag::new("sub").unwrap();
+        for calls in [[original.clone(), copy.clone()], [copy.clone(), original]] {
+            let mut made = book([calls.to_vec(), links.to_vec()].concat());
+            label(&mut made, 1, Subject::Agent(agent("a")), Says::Tag(tag.clone()));
+            let row = row(&made, "c");
+            assert_eq!(row.whole.call.run, Run::Main);
+            assert_eq!(row.served.prompt(), Some(&prompt("p")));
+            assert!(row.marks.tags.is_empty());
+            let tool = Subject::MadeWith(ToolCallId::new("t2").unwrap());
+            assert_eq!(made.found(&tool), Subject::Prompt(prompt("p")));
+        }
+        // The record of the subagent alone: the label of the subagent does not reach it still.
+        let mut alone = book([vec![copy], links.to_vec()].concat());
+        label(&mut alone, 1, Subject::Agent(agent("a")), Says::Tag(tag));
+        assert!(row(&alone, "c").marks.tags.is_empty());
+    }
+
+    /// REQ-46: the strength is written beside the label, of a tag as of an account.
+    #[test]
+    fn a_tag_that_came_by_a_continued_prompt_is_an_estimate() {
+        let tool_call = ToolCallId::new("t1").unwrap();
+        let notice = Link::Continues { session: session(), prompt: prompt("p2"), tool_call };
+        let mut made = book(vec![
+            call("c1", None, "p1"),
+            call("c2", None, "p2"),
+            asked("t1", "c1"),
+            Entry::Link(notice),
+        ]);
+        let tag = Tag::new("t").unwrap();
+        label(&mut made, 1, Subject::Prompt(prompt("p1")), Says::Tag(tag.clone()));
+        let strength = |of| match row(&made, of).marks.tags[&tag].first() {
+            Some(Source::Label(_, _, evidence)) => evidence.strength,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((strength("c1"), strength("c2")), (Strength::Record, Strength::Estimate));
+    }
+
+    /// ADR-155: a rule the user put in place is not passed over; the row says that the chart has
+    /// no account for it.
+    #[test]
+    fn a_rule_whose_account_was_retired_gives_none() {
+        let name = RuleName::new("r").unwrap();
+        let when = When::new(Some(Model::new("m").unwrap()), None, None).unwrap();
+        let rules = vec![Rule { name: name.clone(), when, account: AccountId(11) }];
+        let by = Writer::new("me").unwrap();
+        let rules = Rules { id: RulesId(5), by, at: Moment(0), chart: ChartId(1), rules };
+        let more = vec![
+            Entry::Rules(rules),
+            version(13, Some(10), vec![Change::Retire(AccountId(11))]),
+            call("c", None, "p"),
+        ];
+        let made = book([own_chart(), more].concat());
+        assert_eq!(row(&made, "c").marks.placed, Placed::Unlabelled(Why::Retired(name)));
+    }
+
+    #[test]
+    fn a_tag_of_a_merged_account_names_the_account_that_was_given() {
+        let named = AccountAt { chart: ChartId(1), version: VersionId(10), account: AccountId(11) };
+        let mut made = book([own_chart(), vec![call("c", None, "p")]].concat());
+        label(&mut made, 1, Subject::Call(id("c")), Says::Account(named));
+        let merge = Change::Merge { from: AccountId(11), into: AccountId(12) };
+        made.take(version(13, Some(10), vec![merge])).unwrap();
+        let tags = row(&made, "c").marks.tags;
+        let from = tags[&Tag::new("one").unwrap()].first();
+        assert_eq!(from, Some(&Source::Account(named, Strength::Record)));
+    }
+
+    /// ADR-153: a label given before the import is kept and counted as waiting.
+    #[test]
+    fn a_label_of_a_subagent_not_seen_yet_waits() {
+        let mut made = Book::default();
+        let tag = Tag::new("t").unwrap();
+        label(&mut made, 1, Subject::Agent(agent("a")), Says::Tag(tag.clone()));
+        assert_eq!(made.waiting(&made.settled()), 1);
+        made.take(call("c", Some("a"), "p")).unwrap();
+        assert_eq!(made.waiting(&made.settled()), 0);
+        assert!(row(&made, "c").marks.tags.contains_key(&tag));
     }
 }

@@ -11,9 +11,9 @@ use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::received::{Difference, Path, Paths};
 use tokenprobe_core::domain::route::{Served, Stop};
 use tokenprobe_core::domain::row::{CallRow, Marks, Placed, Row, Source, ToolCallRow, Why};
-use tokenprobe_core::domain::rules::Field;
+use tokenprobe_core::domain::rules::{Field, When};
 use tokenprobe_core::domain::tree::State;
-use tokenprobe_core::domain::words::{AccountId, ChartId};
+use tokenprobe_core::domain::words::ChartId;
 use uuid::Uuid;
 
 use crate::facts::is_never_recorded;
@@ -27,7 +27,7 @@ pub fn header(book: &Book) -> Value {
             "row": "`call`, or `tool_call`: one has no tokens, they are on the row of the call in `asked_by`",
             "input": "without cache",
             "tokens": "null when the records of a call differ and no event tells of it; `received.differences` has what each said",
-            "reported_cost": "what the provider reported, in USD; not a bill; absent when none was reported",
+            "reported_cost": "what the provider reported, in USD; not a bill; null when none was reported",
             "prompt": "the one the record names; `serves` is the one the call was made for",
             "account": "one at most: the sums by account make up the whole with the rows that have none",
             "tags": "any number: the sums by tag overlap",
@@ -46,7 +46,7 @@ fn chart(chart: &Chart) -> Value {
 }
 
 /// The last line: a reader that does not find it did not get every row. `labels_waiting` counts
-/// the labels an agent gave whose record is not imported yet; they reach no row above.
+/// the labels whose tool call or subagent is not imported yet; they reach no row above.
 /// `passed_over` counts what the ledger could not give back: when it is not zero, a call or a
 /// label may be missing above.
 pub fn end(sorted: &Sorted) -> Value {
@@ -135,6 +135,7 @@ fn difference(difference: &Difference) -> Value {
             None => json!("main"),
             Some(id) => json!({ "agent": id.as_str() }),
         }),
+        Difference::Prompt(each) => said("prompt", each, |id| json!(id.as_str())),
     }
 }
 
@@ -203,6 +204,7 @@ fn placed(placed: &Placed, book: &Book) -> Value {
                         Field::Purpose => "purpose",
                     });
                 }
+                Why::Retired(rule) => value["rule"] = json!(rule.as_str()),
                 Why::NotCovered | Why::NoCall => {}
             }
             value
@@ -233,7 +235,7 @@ fn served(served: &Served) -> Value {
     }
 }
 
-fn source(source: &Source) -> Value {
+pub fn source(source: &Source) -> Value {
     match source {
         Source::Label(id, on, evidence) => {
             let on = match on {
@@ -253,15 +255,33 @@ fn source(source: &Source) -> Value {
                 "strength": strength(evidence.strength),
             })
         }
-        Source::Rule(name, rules, by, at) => json!({
+        Source::Rule(name, rules, by, at, when) => json!({
             "rule": name.as_str(),
+            "when": asked(when),
             "rules": uuid(rules.0),
             "by": by.as_str(),
             "at": time_text(Timestamp::from_unix_nanos(at.0)),
             "strength": strength(Strength::Estimate),
         }),
-        Source::Account(AccountId(id)) => json!({ "account": uuid(*id) }),
+        Source::Account(at, how_sure) => {
+            let mut value = given_as(at);
+            value["strength"] = json!(strength(*how_sure));
+            value
+        }
     }
+}
+
+/// What a rule asked, the fields it left out left out.
+fn asked(when: &When) -> Value {
+    let fields = [
+        ("model", when.model().map(|model| model.as_str())),
+        ("agent", when.agent().map(|agent| agent.as_str())),
+        ("purpose", when.purpose().map(|purpose| purpose.as_str())),
+    ];
+    let asked = fields
+        .into_iter()
+        .filter_map(|(field, value)| Some((field.to_string(), json!(value?))));
+    Value::Object(asked.collect())
 }
 
 fn uuid(id: u128) -> String {
@@ -297,6 +317,7 @@ pub fn unlabelled(why: &Why) -> &'static str {
         Why::NotCovered => "not_covered",
         Why::NotObserved(..) => "not_observed",
         Why::OtherChart(_) => "other_chart",
+        Why::Retired(_) => "account_retired",
         Why::NoCall => "call_not_known",
     }
 }
