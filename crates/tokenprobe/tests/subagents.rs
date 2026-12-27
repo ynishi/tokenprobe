@@ -247,6 +247,63 @@ fn a_label_on_a_prompt_reaches_the_calls_its_subagents_made_for_it() {
     );
 }
 
+/// The records, with AGENT compacted after the line it wrote late in the first prompt's work;
+/// `names` is what the line that marks the compaction names.
+fn compacted(names: Value) -> Vec<(String, String)> {
+    let mut records = records(AGENT);
+    let agent = Some(AGENT);
+    let mut boundary = json!({"type": "system", "subtype": "compact_boundary"});
+    for (name, value) in names.as_object().unwrap() {
+        boundary[name] = value.clone();
+    }
+    let boundary = line(31, None, agent, boundary);
+    let summary = line(
+        32,
+        Some(31),
+        agent,
+        json!({"promptId": SECOND, "isCompactSummary": true}),
+    );
+    let after = response(33, "req_compacted", agent, None);
+    records[1].1 += &format!("{boundary}\n{summary}\n{after}\n");
+    records
+}
+
+/// What the line that marks the compaction of [`compacted`] names.
+fn names_the_last_line() -> Value {
+    json!({"compactMetadata": {"preservedSegment": {"tailUuid": id(14)}}})
+}
+
+#[test]
+fn a_label_on_a_prompt_reaches_the_calls_after_a_compaction() {
+    let shelf = Shelf::of("compacted", &compacted(names_the_last_line()));
+    shelf.ok(&["label", "--by", "me", "--prompt", FIRST, "--tag", "#first"]);
+    assert_eq!(
+        shelf.tagged("#first"),
+        [
+            "req_compacted",
+            "req_late_line",
+            "req_main_first",
+            "req_nested",
+            "req_opening",
+        ]
+    );
+}
+
+/// The ledger first holds that no instruction could be told of the call, and the same records,
+/// read again with the line named, place it.
+#[test]
+fn a_call_the_ledger_held_as_untold_is_placed_by_another_import() {
+    let shelf = Shelf::of("compacted_again", &compacted(json!({})));
+    shelf.ok(&["label", "--by", "me", "--prompt", FIRST, "--tag", "#first"]);
+    assert_eq!(
+        shelf.row("req_compacted")["serves"],
+        json!({"stopped": "answer_untold", "at": AGENT})
+    );
+    shelf.import(&compacted(names_the_last_line()));
+    assert_eq!(shelf.row("req_compacted")["serves"]["prompt"], FIRST);
+    assert!(shelf.tagged("#first").contains(&"req_compacted".to_owned()));
+}
+
 #[test]
 fn a_call_whose_prompt_cannot_be_told_says_why_and_takes_no_label_of_a_prompt() {
     let shelf = Shelf::of("stops", &records(NESTED));

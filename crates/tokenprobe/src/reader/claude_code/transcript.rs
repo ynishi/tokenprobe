@@ -19,9 +19,10 @@
 //!            │   each line ── not JSON, not an object, no `type` ──> unreadable input
 //!            │            │
 //!            │            ├─ every line: uuid, parentUuid, promptId, and its shape
-//!            │            │  (type, isMeta, isCompactSummary, origin.kind,
-//!            │            │  origin.from, the ids of tool_use and tool_result
-//!            │            │  blocks) ──────────────────────────> index of the file
+//!            │            │  (type, subtype, isMeta, isCompactSummary,
+//!            │            │  origin.kind, origin.from, the ids of tool_use and
+//!            │            │  tool_result blocks; of a line that marks a
+//!            │            │  compaction, the lines it names) ───> index of the file
 //!            │            ├─ other type ───────────────────────────> other_kinds
 //!            │            └─ assistant, the mark checked first
 //!            │                 `isApiErrorMessage` not true or false ─> unreadable input
@@ -44,8 +45,9 @@
 //!            │     (id, tool, SendMessage's input.to) ──> a tool use, of the run
 //!            │     of the file: the group's prompt (main) or instruction (agent)
 //!            │   a subagent's file: the instruction the group answers ──────────>
-//!            │     parentUuid chain from the group's first line to the first
-//!            │     line of the copy, opening, coordinator, peer, or an end
+//!            │     parentUuid chain from the group's first line, on past a
+//!            │     compaction, to the first line of the copy, opening,
+//!            │     coordinator, peer, or an end
 //!            │     a member it needs that cannot be read ─> every line of the
 //!            │                                             group is unreadable
 //!            v
@@ -71,7 +73,8 @@
 //! the user line has no parent (ADR-113): a line of another kind on the way, a
 //! parent the file does not hold, or a loop, makes it no opening). The
 //! walk follows `parentUuid` from the call's first line and stops at the first
-//! line, the call's own included, that is, in this order:
+//! line, the call's own included, that is, in this order (a compact summary
+//! does not stop it):
 //!
 //! ```text
 //! a line of the copy ────────────────────────────────> Copied
@@ -79,11 +82,22 @@
 //! an opening, one of more ───────────────────────────> OpeningNotUnique
 //! user, isMeta, origin.kind coordinator ─────────────> MainRun(its promptId)
 //! user, isMeta, origin.kind peer ────────────────────> OtherRun(origin.from)
-//! isCompactSummary ──────────────────────────────────> NotReached(CompactSummary)
 //! any other origin.kind but task-notification ───────> NotReached(UnknownOrigin)
 //!   (a kind not known, or coordinator or peer on a line that is not a meta user line)
-//! no parent ─────────────────────────────────────────> NotReached(NoParent)
+//! no parent, not a line that marks a compaction ─────> NotReached(NoParent)
 //! a parent not in the file, or one the walk came by ─> NotReached(ParentNotInFile)
+//! ```
+//!
+//! A compaction is marked by a line of `type` `system` and `subtype`
+//! `compact_boundary`. When it has no parent, the walk goes on from the line it
+//! names as the last one before it, by the same rules (ADR-160):
+//!
+//! ```text
+//! compactMetadata.preservedSegment.tailUuid, in the file ──> go on from it
+//!   not there, or not in the file
+//! logicalParentUuid, in the file ─────────────────────────> go on from it
+//! neither ────────────────────────────────────────────────> NotReached(Compaction)
+//! a line it names that the walk came by ──────────────────> NotReached(ParentNotInFile)
 //! ```
 //!
 //! A meta line of a task notification and one with no origin are passed over.
@@ -136,7 +150,9 @@
 //! - The records of a batch (run starts, tool uses, instructions) count no line:
 //!   a line that gives one is counted as what it is beside them. A response whose
 //!   walk reaches a member it needs that cannot be read (`isMeta`, `origin`,
-//!   `isCompactSummary`, `parentUuid`, a `promptId` of a coordinator line or an
+//!   `isCompactSummary`, `parentUuid`, at a compaction
+//!   `compactMetadata.preservedSegment.tailUuid` and, when that leads to no line,
+//!   `logicalParentUuid`, a `promptId` of a coordinator line or an
 //!   `origin.from` of a peer line that is not an id) is unreadable, every line of
 //!   it, as for a `promptId` the chain of ADR-44 reaches that is not valid.
 //! - A `tool_use` block of a tool that ties a subagent whose `id` is not an id
@@ -162,7 +178,8 @@
 //!   file, is a refusal, and every line of the response is an unreadable input
 //!   that names the member. "Not reached" is only: the parent is null or not
 //!   there, the parent is in no line of a file whose links can all be read, or
-//!   the chain loops. A file in a `subagents` directory named `agent-<x>.jsonl`
+//!   the chain loops; at a compaction, the lines it names count as the parent
+//!   does. A file in a `subagents` directory named `agent-<x>.jsonl`
 //!   is a subagent's file even when `<x>` is not an id the ledger accepts; no
 //!   line of it can be placed.
 //! - A member that is an object is read from a JSON object only, never by
@@ -383,8 +400,25 @@ struct Head {
     prompt_id: Member<String>,
     is_meta: Member<bool>,
     is_compact_summary: Member<bool>,
+    subtype: Member<String>,
+    logical_parent_uuid: Member<String>,
+    compact_metadata: Member<Obj<CompactMetadata>>,
     origin: Member<Obj<Origin>>,
     message: Member<Obj<Blocks>>,
+}
+
+/// What a line that marks a compaction says was kept of what was before it.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct CompactMetadata {
+    preserved_segment: Member<Obj<PreservedSegment>>,
+}
+
+/// Of the kept lines, the last one only.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PreservedSegment {
+    tail_uuid: Member<String>,
 }
 
 /// Where a meta line came from: its kind, and the run that sent it.
@@ -961,7 +995,7 @@ enum Read {
     /// A line that is not JSON, not an object, or has no `type`.
     Refused(String),
     /// A line with a place in the chain of lines of its file.
-    Line { start: Start, kind: Kind },
+    Line { start: Box<Start>, kind: Kind },
 }
 
 fn read_line(line: &[u8], placement: &mut Placement) -> Read {
@@ -986,14 +1020,14 @@ fn read_line(line: &[u8], placement: &mut Placement) -> Read {
     };
     let shape = LineShape::of(&head);
     Read::Line {
-        start: Start {
+        start: Box::new(Start {
             uuid: head.uuid,
             link: Link {
                 prompt: head.prompt_id,
                 parent: head.parent_uuid,
                 shape,
             },
-        },
+        }),
         kind,
     }
 }
@@ -1321,7 +1355,8 @@ fn notice_of(
 /// What a line says that the walk to the instruction a call answers reads: its
 /// kind, whether it is a meta line or a compact summary, the kind and the
 /// sender of its origin, and the ids of its `tool_use` and `tool_result` blocks
-/// (ADR-149). Ids and words only.
+/// (ADR-149), and, of a line that marks a compaction, the lines it names
+/// (ADR-160). Ids and words only.
 #[derive(Clone, Default, PartialEq)]
 struct LineShape {
     kind: Member<String>,
@@ -1334,6 +1369,82 @@ struct LineShape {
     tool_uses: Vec<String>,
     /// The ids, that are texts, the `tool_result` blocks answer.
     tool_results: Vec<String>,
+    /// Of a line that marks a compaction only.
+    compaction: Option<Compaction>,
+}
+
+/// The kind and the subtype of the line that marks a compaction.
+const SYSTEM: &str = "system";
+const COMPACT_BOUNDARY: &str = "compact_boundary";
+
+/// The lines a line that marks a compaction names as the last one before it.
+#[derive(Clone, PartialEq)]
+struct Compaction {
+    /// `Wrong` when it, or an object above it, is not of its type.
+    tail: Member<String>,
+    logical_parent: Member<String>,
+}
+
+impl Compaction {
+    /// None when the line marks no compaction.
+    fn of(head: &Head) -> Option<Compaction> {
+        let marks = matches!(&head.kind, Member::Is(kind) if kind == SYSTEM)
+            && matches!(&head.subtype, Member::Is(subtype) if subtype == COMPACT_BOUNDARY);
+        if !marks {
+            return None;
+        }
+        let tail = match &head.compact_metadata {
+            Member::Is(Obj(metadata)) => match &metadata.preserved_segment {
+                Member::Is(Obj(segment)) => segment.tail_uuid.clone(),
+                Member::Missing => Member::Missing,
+                Member::Wrong => Member::Wrong,
+            },
+            Member::Missing => Member::Missing,
+            Member::Wrong => Member::Wrong,
+        };
+        Some(Compaction {
+            tail,
+            logical_parent: head.logical_parent_uuid.clone(),
+        })
+    }
+}
+
+/// Where a walk goes from a line that marks a compaction and has no parent.
+enum PastCompaction<'a> {
+    /// On to this line, which the file holds.
+    To(&'a str),
+    /// It names a line, and the file holds none it names.
+    NotHeld,
+    /// It names no line.
+    NotNamed,
+    /// A member the walk needs is not of its type: why.
+    Wrong(&'static str),
+}
+
+/// The line before the compaction, as its line names it (ADR-160): the last one
+/// of the preserved segment, or, when that is not there or the file does not
+/// hold it, the logical parent, which is not looked at otherwise.
+fn past_compaction<'a>(
+    compaction: &'a Compaction,
+    index: &HashMap<String, Link>,
+) -> PastCompaction<'a> {
+    let tail_named = match &compaction.tail {
+        Member::Is(tail) if index.contains_key(tail) => return PastCompaction::To(tail),
+        Member::Is(_) => true,
+        Member::Missing => false,
+        Member::Wrong => {
+            return PastCompaction::Wrong(
+                "`compactMetadata.preservedSegment.tailUuid`, or an object above it, is not of its type",
+            );
+        }
+    };
+    match &compaction.logical_parent {
+        Member::Is(parent) if index.contains_key(parent) => PastCompaction::To(parent),
+        Member::Is(_) => PastCompaction::NotHeld,
+        Member::Missing if tail_named => PastCompaction::NotHeld,
+        Member::Missing => PastCompaction::NotNamed,
+        Member::Wrong => PastCompaction::Wrong("`logicalParentUuid` is not text"),
+    }
 }
 
 impl LineShape {
@@ -1372,6 +1483,7 @@ impl LineShape {
             origin_from,
             tool_uses,
             tool_results,
+            compaction: Compaction::of(head),
         }
     }
 
@@ -1389,7 +1501,7 @@ const COORDINATOR: &str = "coordinator";
 const PEER: &str = "peer";
 
 /// The two sets of lines of a subagent's file the walk stops at by their ids
-/// and shape, decided before any walk and never by the order of lines (7.2):
+/// and shape, decided before any walk and never by the order of lines:
 /// the lines of the copy of the starting `tool_use`, and the lines of the
 /// shape of the run's opening instruction.
 struct FileShape {
@@ -1526,9 +1638,9 @@ enum Walked {
 
 /// The instruction the response that starts at `start` answers: the first line,
 /// following `parentUuid` through the lines of the file from the response's
-/// own, that is a line of the copy, an opening instruction, a later instruction
-/// of the main run, a message from another run, or where the links end
-/// (7.2). Ids and shapes only: no time and no order of lines is read.
+/// own, and past a compaction by the line it names, that is a line of the copy,
+/// an opening instruction, a later instruction of the main run, a message from
+/// another run, or where the links end. Ids and shapes only: no time and no order of lines is read.
 fn instruction_of(
     start: &Start,
     index: &HashMap<String, Link>,
@@ -1618,12 +1730,8 @@ fn walk_to_instruction(
                 Err(reason) => refused(&reason),
             };
         }
-        match line.is_compact_summary {
-            Member::Is(true) => {
-                return Walked::Answers(Answers::NotReached(WalkEnd::CompactSummary));
-            }
-            Member::Is(false) | Member::Missing => {}
-            Member::Wrong => return refused("`isCompactSummary` is not true or false"),
+        if line.is_compact_summary == Member::Wrong {
+            return refused("`isCompactSummary` is not true or false");
         }
         // An origin the walk does not know as an instruction stops it: one of a
         // kind not known, and one of the kind of an instruction on a line that
@@ -1634,10 +1742,21 @@ fn walk_to_instruction(
         {
             return Walked::Answers(Answers::NotReached(WalkEnd::UnknownOrigin));
         }
-        let parent = match &link.parent {
-            Member::Is(parent) => parent.as_str(),
-            Member::Missing => return Walked::Answers(Answers::NotReached(WalkEnd::NoParent)),
-            Member::Wrong => return refused("`parentUuid` is neither text nor null"),
+        let unreadable_links = "a line of the file has a `uuid` or `parentUuid` that is not text";
+        let parent = match (&link.parent, &line.compaction) {
+            (Member::Is(parent), _) => parent.as_str(),
+            (Member::Missing, Some(compaction)) => match past_compaction(compaction, index) {
+                PastCompaction::To(before) => before,
+                PastCompaction::NotHeld if links_unreadable => return refused(unreadable_links),
+                PastCompaction::NotHeld | PastCompaction::NotNamed => {
+                    return Walked::Answers(Answers::NotReached(WalkEnd::Compaction));
+                }
+                PastCompaction::Wrong(why) => return refused(why),
+            },
+            (Member::Missing, None) => {
+                return Walked::Answers(Answers::NotReached(WalkEnd::NoParent));
+            }
+            (Member::Wrong, _) => return refused("`parentUuid` is neither text nor null"),
         };
         // A loop names no line outside it to go on to: the links end there as
         // they end on a parent the file does not hold.
@@ -1646,7 +1765,7 @@ fn walk_to_instruction(
         }
         let Some(next) = index.get(parent) else {
             return if links_unreadable {
-                refused("a line of the file has a `uuid` or `parentUuid` that is not text")
+                refused(unreadable_links)
             } else {
                 Walked::Answers(Answers::NotReached(WalkEnd::ParentNotInFile))
             };
@@ -1803,7 +1922,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
                             Entry::Vacant(slot) => {
                                 slot.insert(Group {
                                     first_seen: responses,
-                                    start,
+                                    start: *start,
                                     lines: vec![call_line],
                                 });
                                 responses = responses.saturating_add(1);
@@ -2540,10 +2659,10 @@ mod tests {
             (request("r2"), Answers::MainRun(Some(prompt_id("p2")))),
             (request("r3"), Answers::MainRun(Some(prompt_id("p2")))),
             (request("r4"), Answers::OtherRun(agent_id("a2"))),
-            (request("r5"), Answers::NotReached(WalkEnd::CompactSummary)),
+            (request("r5"), Answers::NotReached(WalkEnd::NoParent)),
             (request("r6"), Answers::NotReached(WalkEnd::UnknownOrigin)),
             (request("r7"), Answers::NotReached(WalkEnd::ParentNotInFile)),
-            (request("r8"), Answers::NotReached(WalkEnd::NoParent)),
+            (request("r8"), Answers::NotReached(WalkEnd::Compaction)),
         ];
         (lines, expected)
     }
@@ -2621,6 +2740,184 @@ mod tests {
                 (request("r2"), Answers::NotReached(WalkEnd::UnknownOrigin)),
                 (request("r3"), Answers::NotReached(WalkEnd::UnknownOrigin)),
             ]
+        );
+    }
+
+    /// A line of `uuid` that marks a compaction, with no parent, naming what
+    /// `names` holds.
+    fn boundary(uuid: &str, names: Value) -> String {
+        let mut more = json!({ "subtype": "compact_boundary" });
+        if let (Some(object), Value::Object(names)) = (more.as_object_mut(), names) {
+            object.extend(names);
+        }
+        line("system", uuid, None, more)
+    }
+
+    /// The names of a compaction whose preserved segment ends at `uuid`.
+    fn tail(uuid: &str) -> Value {
+        json!({ "compactMetadata": { "preservedSegment": { "tailUuid": uuid } } })
+    }
+
+    /// The compact summary `uuid` under `parent`.
+    fn summary(uuid: &str, parent: &str) -> String {
+        line(
+            "user",
+            uuid,
+            Some(parent),
+            json!({ "isCompactSummary": true, "message": { "content": SECRET } }),
+        )
+    }
+
+    /// An opening `l1` and its response `r1`, a compaction naming what `names`
+    /// holds, and the response `r2` after it.
+    fn compacted_once(names: Value) -> Vec<String> {
+        vec![
+            instruction("l1", None),
+            said("a1", Some("l1"), "r1"),
+            boundary("b1", names),
+            attachment("at1", Some("b1")),
+            summary("s1", "at1"),
+            said("a2", Some("s1"), "r2"),
+        ]
+    }
+
+    /// What `r2` of [`compacted_once`] answers.
+    fn after_compaction(name: &str, names: Value) -> Answers {
+        let found = read_lines(name, Some("{}"), &compacted_once(names));
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        let answers = answers(&found);
+        assert_eq!(answers.len(), 2);
+        answers[1].1.clone()
+    }
+
+    #[test]
+    fn a_call_after_a_compaction_answers_what_the_line_it_names_leads_to() {
+        assert_eq!(after_compaction("compaction", tail("a1")), Answers::Opening);
+    }
+
+    #[test]
+    fn a_later_instruction_before_a_compaction_is_the_one_answered_after_it() {
+        let lines = vec![
+            instruction("l1", None),
+            said("a1", Some("l1"), "r1"),
+            meta_line("c1", "a1", json!({ "kind": "coordinator" }), json!("p2")),
+            said("a2", Some("c1"), "r2"),
+            boundary("b1", tail("a2")),
+            summary("s1", "b1"),
+            said("a3", Some("s1"), "r3"),
+        ];
+        let found = read_lines("compaction-after-instruction", Some("{}"), &lines);
+        let later = Answers::MainRun(Some(prompt_id("p2")));
+        assert_eq!(
+            answers(&found),
+            vec![
+                (request("r1"), Answers::Opening),
+                (request("r2"), later.clone()),
+                (request("r3"), later),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_walk_goes_on_past_a_further_compaction() {
+        let lines = vec![
+            instruction("l1", None),
+            said("a1", Some("l1"), "r1"),
+            boundary("b1", tail("a1")),
+            summary("s1", "b1"),
+            said("a2", Some("s1"), "r2"),
+            boundary("b2", tail("a2")),
+            summary("s2", "b2"),
+            said("a3", Some("s2"), "r3"),
+        ];
+        let found = read_lines("two-compactions", Some("{}"), &lines);
+        assert_eq!(
+            answers(&found),
+            vec![
+                (request("r1"), Answers::Opening),
+                (request("r2"), Answers::Opening),
+                (request("r3"), Answers::Opening),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_logical_parent_is_followed_when_the_tail_is_not_in_the_file() {
+        let mut names = tail("not-in-the-file");
+        names["logicalParentUuid"] = json!("a1");
+        assert_eq!(
+            after_compaction("compaction-logical-parent", names),
+            Answers::Opening
+        );
+    }
+
+    #[test]
+    fn a_compaction_that_names_no_line_of_the_file_ends_the_walk() {
+        let ends = Answers::NotReached(WalkEnd::Compaction);
+        assert_eq!(after_compaction("compaction-names-none", json!({})), ends);
+        let mut names = tail("not-in-the-file");
+        names["logicalParentUuid"] = json!("nor-this");
+        assert_eq!(after_compaction("compaction-names-not-held", names), ends);
+    }
+
+    /// That `r2` of `lines` alone is unreadable, for a reason that names `member`.
+    fn only_the_later_call_is_unreadable(name: &str, lines: &[String], member: &str) {
+        let found = read_lines(name, Some("{}"), lines);
+        assert_eq!(answers(&found), vec![(request("r1"), Answers::Opening)]);
+        assert_eq!(found.unreadable.len(), 1, "{:?}", found.unreadable);
+        let said = format!("{:?}", found.unreadable);
+        assert!(said.contains(member), "{said}");
+    }
+
+    #[test]
+    fn a_name_that_is_not_of_its_type_makes_the_call_after_the_compaction_unreadable() {
+        for (name, names, member) in [
+            (
+                "tail",
+                json!({ "logicalParentUuid": "a1",
+                    "compactMetadata": { "preservedSegment": { "tailUuid": 7 } } }),
+                "tailUuid",
+            ),
+            (
+                "segment",
+                json!({ "compactMetadata": { "preservedSegment": "a1" } }),
+                "tailUuid",
+            ),
+            ("metadata", json!({ "compactMetadata": ["a1"] }), "tailUuid"),
+            (
+                "logical-parent",
+                json!({ "logicalParentUuid": 7 }),
+                "logicalParentUuid",
+            ),
+        ] {
+            let lines = compacted_once(names);
+            only_the_later_call_is_unreadable(&format!("compaction-wrong-{name}"), &lines, member);
+        }
+    }
+
+    #[test]
+    fn a_line_named_and_not_held_may_be_one_whose_id_cannot_be_read() {
+        let mut lines = compacted_once(tail("not-in-the-file"));
+        lines.push(json!({ "type": "system", "uuid": 7, "sessionId": "s" }).to_string());
+        only_the_later_call_is_unreadable("compaction-unreadable-link", &lines, "`uuid`");
+    }
+
+    #[test]
+    fn a_line_that_marks_a_compaction_and_has_a_parent_is_followed_by_it() {
+        // The line it names comes after it, and would end the walk.
+        let mut names = tail("s1");
+        names["parentUuid"] = json!("a1");
+        assert_eq!(
+            after_compaction("compaction-with-a-parent", names),
+            Answers::Opening
+        );
+    }
+
+    #[test]
+    fn a_compaction_that_names_a_line_after_it_ends_the_walk() {
+        assert_eq!(
+            after_compaction("compaction-loop", tail("s1")),
+            Answers::NotReached(WalkEnd::ParentNotInFile)
         );
     }
 

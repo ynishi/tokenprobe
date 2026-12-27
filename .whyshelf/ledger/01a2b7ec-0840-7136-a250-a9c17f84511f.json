@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798382028700,
+  "expires": null,
+  "frame": [
+    {
+      "address": "b7684c1b348c38d5192b7b8cc65368c02cee1c68",
+      "hash": "sha256:0cdda4da989cbbd42148872bbf89de5ba9331725739d7e06877a6d198b0f0df5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2b7ec-0840-7136-a250-a9c17f84511f",
+  "kind": "decision",
+  "reason": "Issue #188. The maintainer agreed on 2026-12-27 to the points shown beside the text of ADR-149: the way goes on past a compaction from the line it names; a record that tells no instruction disputes none that tells one; and the names, being ids in fields of the record, leave the way a record and no estimate",
+  "revision": "91ad1ce056eb3c310d02306bd35073fab62652db",
+  "seen": "sha256:3cadc4c274703be31f67f60b12304d74873650c8684c13abe95140212ebfdb3f",
+  "seen_address": "b1cd71dd2816b49e961e7ca67ae17e42b731a08c",
+  "subject": "01a2b7d6-c826-7155-a6c7-2a2360ba6677",
+  "v": 1,
+  "verb": "approve"
+}
