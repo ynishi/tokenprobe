@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798386848976,
+  "id": "01a2b835-9577-7103-860f-923a2497cc30",
+  "kind": "decision",
+  "reason": "Issue #195. It waited for a push to become evidence of an outcome; since 2026-12-19 no outcome is judged, so nothing waits for it. The maintainer chose on 2026-12-27 to retire it",
+  "seen": {
+    "hash": "sha256:a06d64bf259155922cdeb2c59d5d88d35933b5dc4ec76ad9605d668a7a606ad8",
+    "state": "at"
+  },
+  "subject": "01a2318a-3c83-75ea-8d4c-ec5c3636771b",
+  "v": 1,
+  "verb": "retire"
+}

@@ -179,7 +179,12 @@ its issue and the decisions already made say. A document that changes or adds a
 requirement is handed to the maintainer. The agent that implements a change, and
 the agents it uses, do not approve.
 
-The gate does not check that last rule: a commit has the same author whoever
+The approval is recorded before the first commit of the branch, while its `HEAD`
+is still `origin/main`. The record names the commit it was made at, and the
+commits of a branch are not in the history of `main` after the squash: an approval
+made after one of them names a commit `main` does not have.
+
+The gate does not check who approved: a commit has the same author whoever
 made it, and nothing in the record tells the one who implemented from the one
 who ran the approval. It is kept by the `--ran-by` record and by the
 `## Local review` of the pull request ([Pull requests](#pull-requests)), where

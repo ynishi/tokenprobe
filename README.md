@@ -35,10 +35,28 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    what says the cost of a call and what it was for; without them the tokens are
    still there, from the session records.
 
-- Work in Claude Code as you always do. An agent that has the tool `label` puts
-   an account and tags on what it is doing, while it does it. Say in your own
-   instructions to it when to, for example with the tag `#issue:12` when it takes
-   up an issue, and `#commit:a1b2` when it has made a commit.
+- Tell the agent when to label, in the instructions it reads (the `CLAUDE.md` of
+   your project). An agent that only has the tool may not use it, and a call that
+   no label and no rule gives an account has none. For example:
+
+   ```markdown
+   Label your own work with the tokenprobe tool `label`:
+
+   - For every message you get from the user, beside your first tool call: the
+     account of the work it asks for, and the tag `#issue:<number>` when the work
+     is for an issue. A label holds for one message, so give it again when the
+     same work goes on in the next.
+   - When you have made a commit: the tag `#commit:<short hash>`.
+   - When you start a subagent for work of another kind than yours: label that
+     subagent, by its id.
+   ```
+
+- Work in Claude Code as you always do. The agent puts an account and tags on
+   what it is doing, while it does it. A label it gives holds for all the calls
+   made for the message it is working on, those of the subagents it started
+   included, and not for the messages before and after. Of several accounts given
+   for one message the last holds; the tags add up. A subagent that labels its work
+   labels its own calls and those of the subagents it started.
 
 - Read the session records into the ledger. Claude Code keeps them under
    `$HOME/.claude/projects/`, one directory for each project, named after the
