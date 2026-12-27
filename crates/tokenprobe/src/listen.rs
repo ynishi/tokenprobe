@@ -20,6 +20,8 @@
 //! - The stop ends: a write waits for the lock of the ledger for [`LOCK_WAIT`] at most, and a
 //!   delivery that waited that long behind others is not kept, to be sent again.
 //! - That what it says cannot be written is no reason to stop receiving.
+//! - The counts said at the stop are those of the deliveries, added up: a call on which what was
+//!   received differs counts once for each delivery that added to it.
 
 use std::error::Error;
 use std::future::poll_fn;
@@ -159,6 +161,7 @@ impl Shared {
                 tally.calls.new += came.new;
                 tally.calls.joined += came.joined;
                 tally.calls.same += came.same;
+                tally.calls.again += came.again;
                 tally.calls.differing += came.differing;
                 tally.unused.add(batch.unused());
                 tally.unused.add(found.unused);
@@ -227,8 +230,13 @@ fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
     let calls = &tally.calls;
     writeln!(
         out,
-        "calls: {} new, {} held from the records, {} held already, {} that differ from what is held",
-        calls.new, calls.joined, calls.same, calls.differing
+        "calls: {} new, {} held from the records, {} held already, {} held from another event",
+        calls.new, calls.joined, calls.same, calls.again
+    )?;
+    writeln!(
+        out,
+        "of the calls added, those on which what was received differs: {}",
+        calls.differing
     )?;
     writeln!(out, "calls without an id, not kept: {}", tally.without_id)?;
     writeln!(out, "records that could not be read: {}", tally.unreadable)?;

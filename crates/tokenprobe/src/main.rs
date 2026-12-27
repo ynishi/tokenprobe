@@ -314,8 +314,13 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "calls: {} new, {} held from the events, {} held already, {} that differ from what is held",
-        imported.new, imported.joined, imported.same, imported.differing
+        "calls: {} new, {} held from the events, {} held already, {} held from another record",
+        imported.new, imported.joined, imported.same, imported.again
+    )?;
+    writeln!(
+        out,
+        "of the calls added, those on which what was received differs: {}",
+        imported.differing
     )?;
     writeln!(out, "links between calls: {} new", imported.links)?;
     writeln!(

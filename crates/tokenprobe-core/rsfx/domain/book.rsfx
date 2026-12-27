@@ -10,7 +10,7 @@ use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
 use crate::domain::route::{Link, Place, Routes, Served};
 use crate::domain::row::Unsorted;
 use crate::domain::provided;
-use crate::domain::received::{Came, Held, Path, Received, Unread};
+use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 use crate::domain::rules::{Rule, Rules, Said};
 use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
 
@@ -258,6 +258,11 @@ impl Book {
     /// The call of this id, as everything received of it makes it.
     pub fn call(&self, id: &CallId) -> Option<&Call> {
         self.calls.get(id).map(|held| &held.whole().call)
+    }
+
+    /// Everything received of the call of this id, put together.
+    pub fn whole(&self, id: &CallId) -> Option<&Whole> {
+        self.calls.get(id).map(|held| held.whole())
     }
 
     /// The prompt the call served.

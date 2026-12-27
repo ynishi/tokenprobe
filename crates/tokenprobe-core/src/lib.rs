@@ -39,7 +39,7 @@ pub mod domain {
 
         use crate::domain::provided;
 
-        use crate::domain::received::{Came, Held, Path, Received, Unread};
+        use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 
         use crate::domain::rules::{Rule, Rules, Said};
 
@@ -294,6 +294,10 @@ pub mod domain {
 
             pub fn call(&self, id: &CallId) -> Option<&Call> {
                 self.calls.get(id).map(|held| &held.whole().call)
+            }
+
+            pub fn whole(&self, id: &CallId) -> Option<&Whole> {
+                self.calls.get(id).map(|held| held.whole())
             }
 
             pub fn served(&self, call: &Call) -> Served {
@@ -2089,8 +2093,8 @@ pub mod domain {
             Joined,
             /// This is held already.
             Same,
-            /// Something else is held from this path.
-            Differs,
+            /// Another record of it, that says something else, is held from this path: a copy is one.
+            Again,
         }
 
         /// Everything received of one call, the first received first.
@@ -2113,7 +2117,7 @@ pub mod domain {
                 if self.said.contains(received) {
                     Came::Same
                 } else if self.said.iter().any(|said| said.path == received.path) {
-                    Came::Differs
+                    Came::Again
                 } else {
                     Came::Joined
                 }
@@ -4955,7 +4959,7 @@ pub mod app {
     //! A command reads the ledger once, works out every entry it would add, and writes them in one
     //! go (the grade of `LedgerWrite`): a batch is kept whole or refused whole.
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use std::fmt;
 
@@ -5113,7 +5117,11 @@ pub mod app {
         pub joined: u64,
         /// Held already.
         pub same: u64,
-        /// Held already from this path, and saying something else.
+        /// Held already from this path, by another record that says something else: a copy a fork
+        /// holds is one.
+        pub again: u64,
+        /// The calls among those added on which what was received differs, as the whole ledger says
+        /// after the import. Each is one call once, and also one of `new`, `joined` or `again`.
         pub differing: u64,
         /// Links not held before.
         pub links: u64,
@@ -5136,16 +5144,18 @@ pub mod app {
         let Open { mut book, position } = caught_up(open, &*__eff_LedgerRead)?;
         let mut imported = Imported::default();
         let mut entries = Vec::new();
+        let mut added = BTreeSet::new();
         for call in calls {
             match book.receives(&call) {
                 Came::New => imported.new += 1,
                 Came::Joined => imported.joined += 1,
-                Came::Differs => imported.differing += 1,
+                Came::Again => imported.again += 1,
                 Came::Same => {
                     imported.same += 1;
                     continue;
                 }
             }
+            added.insert(call.call.id.clone());
             let entry = Entry::Call(call);
             book.take(entry.clone()).map_err(Stopped::Refused)?;
             entries.push(entry);
@@ -5158,6 +5168,15 @@ pub mod app {
             book.take(entry.clone()).map_err(Stopped::Refused)?;
             entries.push(entry);
             imported.links += 1;
+        }
+        // Asked after the links: they say which records are copies.
+        for id in added {
+            if book
+                .whole(&id)
+                .is_some_and(|whole| !whole.differences.is_empty())
+            {
+                imported.differing += 1;
+            }
         }
         for input in unread {
             if book.holds_unread(&input.digest) {
