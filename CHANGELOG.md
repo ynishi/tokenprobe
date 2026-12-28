@@ -15,12 +15,15 @@ and this project adheres to
   `tokenprobe import` says how many are new and how many could not be used.
   Importing records again adds them for tool calls that were imported before. A
   tool call known by its commit alone has a row too, and takes labels.
+- The row of a call says in `branch` and `worktree` where the session record says
+  it was made: the name of the branch and that of the worktree, and no path.
+  Importing records again adds them for calls that were imported before.
 
 ### Changed
 
-- The lines written to the ledger are of the second version of the form. Those of
-  the first are read as before. A tokenprobe of an earlier version cannot open a
-  ledger that holds a line of the second: first start `listen` and the sessions
+- The lines written to the ledger are of the third version of the form. Those of
+  the earlier ones are read as before. A tokenprobe of an earlier version cannot
+  open a ledger that holds a line of the third: first start `listen` and the sessions
   of your agent again with the new version, then import.
 
 ## [0.3.0] - 2026-12-27
