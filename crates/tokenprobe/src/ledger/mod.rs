@@ -7,10 +7,10 @@
 //! {"v":<another>,..}\n         of a form not known: nothing is read
 //! ```
 //!
-//! Lines are written in the second version of the form, the one that holds what tool calls made.
-//! Those of the first are read as well, and stay as they are. A program that knows the first only
-//! stops at a line of the second: to it such a line would else be damaged, and the calls on it
-//! lost.
+//! Lines are written in the third version of the form. The second holds what tool calls made, and
+//! the third where calls were made as well. Those of the earlier ones are read too, and stay as
+//! they are. A program that knows the earlier ones only stops at a line of a later one: to it such
+//! a line would else be damaged, and the calls on it lost.
 //!
 //! One process writes at a time, under a lock of the file; a write that does not get it within
 //! [`LOCK_WAIT`] fails. On unix the file and the directories made for it are the owner's alone;
@@ -20,6 +20,7 @@ mod chart_dto;
 mod dto;
 mod link_dto;
 mod made_dto;
+mod site_dto;
 
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -35,7 +36,7 @@ pub use chart_dto::{file_of, of_file};
 use dto::{BatchDto, FormDto, NotAnEntry};
 
 /// The version of the form of the lines written.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// The oldest version of the form that is read.
 const FIRST_VERSION: u32 = 1;
 

@@ -16,6 +16,7 @@ use crate::domain::row::Unsorted;
 use crate::domain::provided;
 use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 use crate::domain::rules::{Rule, Rules, Said};
+use crate::domain::site::{MadeIn, Sites};
 use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
 
 /// One thing the ledger holds.
@@ -29,6 +30,8 @@ pub enum Entry {
     Link(Link),
     /// A commit a tool call made.
     Made(Made),
+    /// Where a call was made.
+    MadeIn(MadeIn),
     /// Of the charts of accounts.
     Chart(ChartEntry),
     /// The rules, in place of the ones before.
@@ -91,6 +94,7 @@ pub struct Book {
     prompts: BTreeSet<PromptId>,
     routes: Routes,
     makings: Makings,
+    sites: Sites,
     charts: Charts,
     /// The provided ones, until others are put in place.
     rules: Rules,
@@ -111,6 +115,7 @@ impl Default for Book {
             prompts: BTreeSet::new(),
             routes: Routes::default(),
             makings: Makings::default(),
+            sites: Sites::default(),
             charts: Charts::default(),
             rules: provided::rules(),
             shipped: provided::rules(),
@@ -179,6 +184,7 @@ impl Book {
             }
             // Held whether or not the call that asked for the tool call is.
             Entry::Made(made) => self.makings.take(made),
+            Entry::MadeIn(made) => self.sites.take(made),
             Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
             Entry::Rules(rules) => {
                 let used = self.charts.used();
@@ -312,6 +318,11 @@ impl Book {
     /// What tool calls made.
     pub fn makings(&self) -> &Makings {
         &self.makings
+    }
+
+    /// Where calls were made.
+    pub fn sites(&self) -> &Sites {
+        &self.sites
     }
 
     /// The charts.

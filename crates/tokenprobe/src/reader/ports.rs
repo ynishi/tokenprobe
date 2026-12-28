@@ -410,6 +410,9 @@ pub struct Unused {
     /// Commits a record says a tool call made: the record names one in a form
     /// that cannot be used, or the tool call or the hash is none.
     pub commits: u64,
+    /// Names of branches and worktrees that are no word, and members for them of
+    /// another type.
+    pub sites: u64,
 }
 
 impl Unused {
@@ -421,6 +424,7 @@ impl Unused {
         self.purposes = self.purposes.saturating_add(other.purposes);
         self.ways = self.ways.saturating_add(other.ways);
         self.commits = self.commits.saturating_add(other.commits);
+        self.sites = self.sites.saturating_add(other.sites);
     }
 }
 
@@ -457,7 +461,18 @@ pub struct MadeByToolCall {
     pub commit: MadeCommit,
 }
 
-/// What the lines say of tool calls, of every tool.
+/// Where a record says a call was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    /// The request id of the response.
+    pub call: RequestId,
+    /// The branch it names.
+    pub branch: Option<String>,
+    /// The name of the worktree, never the path to it.
+    pub worktree: Option<String>,
+}
+
+/// What the lines say of tool calls, of every tool, and of where they stand.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCalls {
     /// The tool calls asked for, in the order of the lines.
@@ -466,6 +481,8 @@ pub struct ToolCalls {
     pub made: Vec<MadeByToolCall>,
     /// The notices, in the order of the lines.
     pub notices: Vec<Notice>,
+    /// Where the responses were received, in the order of the lines.
+    pub sites: Vec<CallSite>,
     /// The blocks of a response's content that are of a form not known, or a
     /// `tool_use` with no id that can be read. The other blocks of their line
     /// are read. A content that is no list of blocks and no text counts as one.

@@ -378,10 +378,10 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
 fn a_line_of_a_form_not_known_stops_every_command() {
     let shelf = Shelf::of("other_form", "two_prompts");
     let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":3,\"facts\":{}}\n";
+    let newer = b"{\"v\":4,\"facts\":{}}\n";
     std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
     let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 3 of the form"), "{said}");
+    assert!(said.contains("is of version 4 of the form"), "{said}");
     shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert_eq!(
         std::fs::read(&shelf.ledger).unwrap(),
@@ -568,7 +568,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     // A line of the first version of the form has the shape of one that holds no commit made.
     let before = std::fs::read_to_string(&shelf.ledger)
         .unwrap()
-        .replace(r#"{"v":2,"#, r#"{"v":1,"#);
+        .replace(r#"{"v":3,"#, r#"{"v":1,"#);
     assert!(before.starts_with(r#"{"v":1,"#), "{before}");
     std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
@@ -583,9 +583,76 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     );
     let after = std::fs::read_to_string(&shelf.ledger).unwrap();
     let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":2,"#), "{added}");
+    assert!(added.starts_with(r#"{"v":3,"#), "{added}");
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
+}
+
+/// A response received on this branch in this directory.
+fn response_in(request: &str, branch: &str, directory: &str) -> String {
+    let place = format!(r#""sessionId":"s1","gitBranch":"{branch}","cwd":"{directory}","#);
+    response(request, None, "").replace(r#""sessionId":"s1","#, &place)
+}
+
+fn site_of(shelf: &Shelf, call: &str) -> [Value; 2] {
+    let rows = shelf.ok(&["rows"]);
+    let mut rows = rows
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let row = rows.find(|row| row["call"] == call).unwrap();
+    ["branch", "worktree"].map(|name| row.get(name).cloned().unwrap())
+}
+
+#[test]
+fn the_row_of_a_call_says_the_branch_and_the_worktree_and_no_path() {
+    let (shelf, records) = records_of("site");
+    let lines = [
+        response_in("r1", "feat/login", "/srv/demo/.worktrees/login/src"),
+        response_in("r2", "main", "/srv/demo"),
+        response_in("r3", "HEAD", "/srv/demo"),
+        // One response stands on two lines, which name two branches.
+        response_in("r4", "one", "/srv/demo/.worktrees/login"),
+        response_in("r4", "two", "/srv/demo/.worktrees/login"),
+    ];
+    // Imported once without them, as a tokenprobe of before did.
+    let bare = ["r1", "r2", "r3", "r4"].map(|request| response(request, None, ""));
+    write_records(&records, &bare);
+    import(&shelf, &records);
+    assert_eq!(site_of(&shelf, "r1"), [Value::Null, Value::Null]);
+
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 0 new"), "{said}");
+    assert!(
+        said.contains("branches and worktrees of calls: 4 new\n"),
+        "{said}"
+    );
+    assert_eq!(site_of(&shelf, "r1"), ["feat/login", "login"]);
+    assert_eq!(site_of(&shelf, "r2"), [Value::from("main"), Value::Null]);
+    assert_eq!(site_of(&shelf, "r3"), [Value::Null, Value::Null]);
+    assert_eq!(site_of(&shelf, "r4"), [Value::Null, Value::from("login")]);
+
+    let held = std::fs::read_to_string(&shelf.ledger).unwrap();
+    assert!(!held.contains("srv") && !held.contains("src"), "{held}");
+    import(&shelf, &records);
+    assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), held);
+}
+
+#[test]
+fn a_branch_and_a_directory_of_another_type_are_counted_and_the_call_is_kept() {
+    let (shelf, records) = records_of("site_wrong");
+    let line = response("r1", None, "").replace(
+        r#""sessionId":"s1","#,
+        r#""sessionId":"s1","gitBranch":5,"cwd":["x"],"#,
+    );
+    write_records(&records, &[line]);
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 1 new"), "{said}");
+    assert!(
+        said.contains("names of branches and worktrees that could not be used: 2\n"),
+        "{said}"
+    );
+    assert_eq!(site_of(&shelf, "r1"), [Value::Null, Value::Null]);
 }
 
 #[test]

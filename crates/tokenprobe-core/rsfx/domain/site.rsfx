@@ -1,0 +1,121 @@
+//! Where calls were made: the branch and the worktree a record names.
+//!
+//! ```text
+//! MadeIn { call, site } ──receives──> New | Same
+//!                       ──take──────> Sites ──of──> Site { branch, worktree }
+//! ```
+//!
+//! It is a fact and no label: what a branch or a worktree was for is not said. No path is held,
+//! only the name of the worktree.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::domain::words::{BranchName, CallId, WorktreeName};
+
+/// Where a call was made, as far as it is said.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Site {
+    /// The branch the record names. It can be an older one: the record may keep the branch the
+    /// session was on before.
+    pub branch: Option<BranchName>,
+    /// The name of the worktree.
+    pub worktree: Option<WorktreeName>,
+}
+
+/// That a call was made there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MadeIn {
+    /// The call.
+    pub call: CallId,
+    /// Where.
+    pub site: Site,
+}
+
+/// Where each call was made, with everything that was said of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sites(BTreeMap<CallId, BTreeSet<Site>>);
+
+impl Sites {
+    /// Whether this was said before.
+    pub fn holds(&self, made: &MadeIn) -> bool {
+        self.0.get(&made.call).is_some_and(|said| said.contains(&made.site))
+    }
+
+    /// Takes a fact in. One taken again changes nothing.
+    pub fn take(&mut self, made: MadeIn) {
+        self.0.entry(made.call).or_default().insert(made.site);
+    }
+
+    /// Where the call was made. What two records say differently is left unsaid, and one that
+    /// does not say disputes none that does.
+    pub fn of(&self, call: &CallId) -> Site
+        ensures result.branch.is_none() || self.0.get(call).into_iter().flatten().all(|said| {
+            said.branch.is_none() || said.branch == result.branch
+        })
+        ensures result.worktree.is_none() || self.0.get(call).into_iter().flatten().all(|said| {
+            said.worktree.is_none() || said.worktree == result.worktree
+        })
+    {
+        let said = || self.0.get(call).into_iter().flatten();
+        Site {
+            branch: agreed(said().filter_map(|site| site.branch.as_ref())),
+            worktree: agreed(said().filter_map(|site| site.worktree.as_ref())),
+        }
+    }
+}
+
+/// The one value all of them are, if they are one.
+fn agreed<'a, T: Clone + PartialEq + 'a>(mut said: impl Iterator<Item = &'a T>) -> Option<T> {
+    let first = said.next()?;
+    said.all(|one| one == first).then(|| first.clone())
+}
+
+#[cfg(test)]
+fn site(branch: u8, worktree: u8) -> Site {
+    let name = |n: u8| ["one", "two"].get(usize::from(n % 3)).copied();
+    Site {
+        branch: name(branch).and_then(|name| BranchName::new(name).ok()),
+        worktree: name(worktree).and_then(|name| WorktreeName::new(name).ok()),
+    }
+}
+
+/// The order and the number of times facts come in change nothing, and a value is told when all
+/// that say it agree, and else is not.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_the_order_of_the_facts_changes_nothing(said: Vec<(u8, u8)>) -> bool
+    with {}
+    ensures result
+{
+    let Ok(call) = CallId::new("c") else { return false };
+    let made = |(branch, worktree): &(u8, u8)| MadeIn {
+        call: call.clone(),
+        site: site(*branch, *worktree),
+    };
+    let mut there = Sites::default();
+    said.iter().map(made).for_each(|made| there.take(made));
+    let mut back = Sites::default();
+    said.iter().rev().chain(&said).map(made).for_each(|made| back.take(made));
+    let branches: BTreeSet<BranchName> =
+        said.iter().filter_map(|(branch, _)| site(*branch, 0).branch).collect();
+    there == back && there.of(&call).branch.is_some() == (branches.len() == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_two_and_three_facts() {
+        let facts: Vec<(u8, u8)> = (0..9).map(|n| (n / 3, n % 3)).collect();
+        for one in &facts {
+            for two in &facts {
+                assert!(prop_the_order_of_the_facts_changes_nothing(vec![*one, *two]));
+                assert!(facts.iter().all(|three| {
+                    prop_the_order_of_the_facts_changes_nothing(vec![*one, *two, *three])
+                }));
+            }
+        }
+    }
+}

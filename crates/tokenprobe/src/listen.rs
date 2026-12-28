@@ -48,7 +48,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use tokenprobe_core::app::{self, Clock, Imported, Open, Stopped};
+use tokenprobe_core::app::{self, Brought, Clock, Imported, Open, Stopped};
 use tokenprobe_core::domain::received::Path as CallPath;
 use tokenprobe_core::domain::words::Moment;
 use tokio::net::TcpListener;
@@ -199,13 +199,16 @@ impl Shared {
         }
         let kept: Result<Imported, Stopped> = tried(|| {
             let Found { calls, unread, .. } = found.clone();
+            // The events say nothing of links, of what tool calls made and of where calls were.
+            let brought = Brought {
+                calls,
+                unread,
+                ..Brought::default()
+            };
             let mut writer = self.ledger.clone();
             // Left as one that has read nothing when this stops, so the next reads all of it.
             let from = std::mem::take(&mut *open);
-            // The events say nothing of links and of what tool calls made.
-            let (links, made) = (Vec::new(), Vec::new());
-            let (came, now) =
-                app::import(from, calls, links, made, unread, &self.ledger, &mut writer)?;
+            let (came, now) = app::import(from, brought, &self.ledger, &mut writer)?;
             *open = now;
             Ok(came)
         });

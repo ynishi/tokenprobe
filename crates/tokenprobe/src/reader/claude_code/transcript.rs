@@ -8,7 +8,9 @@
 //! The same read gives what the lines say of the tool calls of every tool:
 //! which response asked for which, which prompt a notice of a finished one
 //! began, and which commit the result of one names (see `made`). A line says the
-//! last whatever else of it can be used, and counts no line of its own.
+//! last whatever else of it can be used, and counts no line of its own. A
+//! response says where it was received (see `site`): of the directory the name of
+//! the worktree alone is kept.
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -220,6 +222,7 @@ use serde_json::value::RawValue;
 
 use super::made::{Said, ToolResult, made_by};
 use super::shape::{Member, kept, member_of, opens_an_object, unbuffered, unreadable_of};
+use super::site::{branch_of, unusable, worktree_of};
 
 use crate::reader::object::Obj;
 use crate::reader::rfc3339::parse_time;
@@ -239,8 +242,8 @@ use crate::reader::domain::tie::{
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
-    AskedToolCall, IgnoredLines, Notice, Place, Skipped, SourceError, ToolCalls, TranscriptBatch,
-    TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
+    AskedToolCall, CallSite, IgnoredLines, Notice, Place, Skipped, SourceError, ToolCalls,
+    TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
 };
 
 /// The session records below a path, as a source of facts.
@@ -1241,6 +1244,8 @@ struct ToolLine {
     agent_id: Member<String>,
     prompt_id: Member<String>,
     request_id: Member<String>,
+    git_branch: Member<String>,
+    cwd: Member<String>,
     #[serde(deserialize_with = "unbuffered")]
     origin: Member<Obj<Origin>>,
     #[serde(deserialize_with = "unbuffered")]
@@ -1323,8 +1328,9 @@ fn answered(message: &Member<Obj<ToolMessage>>) -> impl Iterator<Item = &Member<
     })
 }
 
-/// Adds what a line says of tool calls, and counts in `unused` a commit it names
-/// in a form that cannot be used. A line that is not a JSON object gives
+/// Adds what a line says of tool calls and of where it was received, and counts
+/// in `unused` a commit, a branch or a directory it names in a form that cannot
+/// be used. A line that is not a JSON object gives
 /// nothing: the reading of the calls counts it.
 fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
     if !opens_an_object(line) {
@@ -1338,6 +1344,18 @@ fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
         Said::Made(made) => found.made.push(made),
         Said::Nothing => {}
         Said::Unusable => unused.commits = unused.commits.saturating_add(1),
+    }
+    if let Ok(call) = id_of::<RequestId>(&line.request_id, "requestId") {
+        let (branch, worktree) = (branch_of(&line.git_branch), worktree_of(&line.cwd));
+        let wrong = unusable(&line.git_branch, &line.cwd);
+        unused.sites = unused.sites.saturating_add(wrong);
+        if branch.is_some() || worktree.is_some() {
+            found.sites.push(CallSite {
+                call,
+                branch,
+                worktree,
+            });
+        }
     }
     let Member::Is(Obj(ToolMessage { content })) = line.message else {
         return;

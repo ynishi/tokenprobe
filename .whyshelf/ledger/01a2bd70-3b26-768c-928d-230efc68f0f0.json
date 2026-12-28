@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798474578489,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "5235ed40aae7b158926b24203dd5ee290dcd1b2d",
+      "hash": "sha256:c56f06946bb73221eb65797478ec39ce2b63d4362640e659704badcf82c25b5a",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "66"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2bd66-d844-73ba-8e12-567bf8d7bcf4"
+    }
+  ],
+  "id": "01a2bd70-3b26-768c-928d-230efc68f0f0",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved giving the branch and the worktree of a call on its row, 2026-12-28; one phrase reworded, the meaning unchanged",
+  "revision": "9d60ba57e84a4fa3606b4727b881f4182ceae9fc",
+  "seen": "sha256:1446507591216f0699e5455bb08c105d5dc7086b83a61bea9e6f890b40a4da6d",
+  "seen_address": "0b4ba85dba43e060b01816a5a7ef2a0ffd389a90",
+  "subject": "01a2bd66-d846-712b-af6a-e967c3bc5695",
+  "v": 1,
+  "verb": "approve"
+}

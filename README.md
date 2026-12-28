@@ -91,6 +91,10 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    call made (`made`), by its hash. It is a fact and not a tag: a `null` there
    does not say that no commit was made.
 
+   The row of a call has the `branch` and the `worktree` the session record says
+   it was made in: names, and never a path. The branch can be the one the session
+   was on before, so where both are there the worktree is the surer one.
+
 ## Accounts, tags and groups
 
 A call has one account at most, so the sums by account make up the whole with

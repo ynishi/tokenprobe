@@ -108,6 +108,14 @@ word!(
     ToolCallId, checked
 );
 word!(
+    /// The name of a branch.
+    BranchName, checked
+);
+word!(
+    /// The name of a worktree: that of its directory, without the path to it.
+    WorktreeName, checked
+);
+word!(
     /// The id of a subagent.
     AgentId, checked
 );
