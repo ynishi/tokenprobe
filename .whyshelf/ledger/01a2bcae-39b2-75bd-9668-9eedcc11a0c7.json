@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798461864189,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "9f4178a10fb8d0e49bf8d3c81c865044b97be9a9",
+      "hash": "sha256:1bdf3e59f63560fffa50da1ff4c2eafe57dc04fe52406ba7ff6d27ff43adcf31",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "65"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2bca2-711f-75be-96f2-e7b6006fe26f"
+    }
+  ],
+  "id": "01a2bcae-39b2-75bd-9668-9eedcc11a0c7",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer agreed on 2026-12-28 to add this requirement, as it was put to them, and to go on with an adapter, a port and a translation kept apart; the decision follows from it and passed an independent review of the design",
+  "revision": "7588759efa97c4579b29b922f733b4f9d0af395a",
+  "seen": "sha256:3ceb2df0cb2175d580dfb2f13f77c138c8b8a13d7f1bdd826f4d85a53321bc3b",
+  "seen_address": "efba5551807f45b7edf736eadc117b15ccd77263",
+  "subject": "01a2bca2-711f-75be-96f2-e7b7b95045df",
+  "v": 1,
+  "verb": "approve"
+}
