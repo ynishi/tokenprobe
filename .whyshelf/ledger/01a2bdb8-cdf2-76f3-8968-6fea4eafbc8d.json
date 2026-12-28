@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798479334636,
+  "expires": null,
+  "frame": [],
+  "id": "01a2bdb8-cdf2-76f3-8968-6fea4eafbc8d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved the wording of the requirement and the lines of cost, 2026-12-28",
+  "revision": "f1a7f4f767ad5b109cf49bf38483adbc86de3d92",
+  "seen": "sha256:bd05862c3625c1389ec1ca923564a7375f5aac46f7ebb58442d226673899393c",
+  "seen_address": "6778f707a9d3ccbc9c4d89b253179aaef8eadb2b",
+  "subject": "01a2bd78-4ab9-73d9-8b40-85bb3589c6d3",
+  "v": 1,
+  "verb": "approve"
+}
