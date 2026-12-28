@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798479334636,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "6778f707a9d3ccbc9c4d89b253179aaef8eadb2b",
+      "hash": "sha256:bd05862c3625c1389ec1ca923564a7375f5aac46f7ebb58442d226673899393c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "67"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2bd78-4ab9-73d9-8b40-85bb3589c6d3"
+    }
+  ],
+  "id": "01a2bdb8-ce00-757f-8277-76e0520b4e10",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved the wording of the requirement and the lines of cost, 2026-12-28",
+  "revision": "f1a7f4f767ad5b109cf49bf38483adbc86de3d92",
+  "seen": "sha256:a1c7f64bb115ee0b883946dce7fc76158e4b8735859d569f82c9a64390810465",
+  "seen_address": "a32d0b4b5ff24aa4ed23b12ccd98996d07c92e83",
+  "subject": "01a2bd78-4ab9-73d9-8b40-85bc7bc8e58b",
+  "v": 1,
+  "verb": "approve"
+}

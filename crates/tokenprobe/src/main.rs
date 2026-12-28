@@ -26,6 +26,9 @@
 //!   account, tags, or that one of them is taken back. It is a record, made while the work
 //!   happened, or an estimate.
 //! - **Rule**: what gives an account where no label does.
+//! - **Line of cost**: what a call cost on one ground: `reported` by the provider, worked out from
+//!   the public `list` prices of its day, or from a table you registered. A call has an amount or a
+//!   reason why not on each. No line is filled from another, and none is a bill.
 //!
 //! # How it fits together
 //!
@@ -45,7 +48,7 @@
 //! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `facts` | what was read, as values of the core |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
-//! | `charts`, `ruling` | the commands of the charts and of the rules |
+//! | `charts`, `ruling`, `pricing` | the commands of the charts, of the rules and of the prices |
 //! | `ledger`, `place` | the file, its form and where it is |
 //! | `view`, `spans`, `report` | what is written out |
 //!
@@ -66,7 +69,7 @@
 //!
 //! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
 //! with a line of a form this program does not know is refused, not read in part. Lines are written
-//! in the third version of the form, and those of the earlier ones are read as well.
+//! in the fourth version of the form, and those of the earlier ones are read as well.
 //!
 //! # Limitations
 //!
@@ -83,8 +86,13 @@
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
 //!   call is not recovered.
-//! - The cost and the purpose of a call come with the events only; the row of a call `listen` did
-//!   not see has `null` for both.
+//! - The `list` line is what the tokens cost at the public prices for standard speed and global
+//!   routing. What else changes a price (fast mode, a batch, a region, a fee for a search) is not in
+//!   it, and neither is a discount or a subscription. A model that is not on the list, as
+//!   those no longer offered are not, or a day before its first price there, has none.
+//! - `spans` has the reported cost alone. The other lines of cost are on the rows.
+//! - The reported cost and the purpose of a call come with the events only; the row of a call
+//!   `listen` did not see has `null` for both.
 //! - A label an agent gives reaches the rows once the record of its session is imported.
 //! - Every command reads the ledger whole, so a long one makes them slower. `listen` reads it whole
 //!   when it starts and then only what is added; it holds the calls in memory meanwhile.
@@ -107,6 +115,7 @@ mod listen;
 mod made;
 mod mcp;
 mod place;
+mod pricing;
 mod reader;
 mod report;
 mod ruling;
@@ -134,6 +143,7 @@ use tokenprobe_core::domain::words::{
 use charts::ChartArgs;
 use labelling::{Asked, tags};
 use ledger::LedgerFile;
+use pricing::PricesArgs;
 use reader::claude_code::TranscriptFiles;
 use ruling::RulesArgs;
 use system::StartedAt;
@@ -186,6 +196,9 @@ enum Command {
     /// Show the rules that give an account where no label did, or put others in place. Those
     /// tokenprobe provides are asked until then.
     Rules(RulesArgs),
+    /// Show the prices the lines of cost are worked out from, or register others as a line of
+    /// their own. The public list prices are there from the start.
+    Prices(PricesArgs),
     /// Put an account and tags on calls, tool calls, subagents, prompts and sessions, or take them back. All of it is
     /// kept, or none.
     Label(LabelArgs),
@@ -273,6 +286,7 @@ fn is_for_its_output(matches: &ArgMatches) -> bool {
     match matches.subcommand() {
         Some(("rows" | "spans" | "report", _)) => true,
         Some(("group" | "rules", action)) => action.subcommand_name() == Some("list"),
+        Some(("prices", action)) => matches!(action.subcommand_name(), Some("list" | "show")),
         Some(("chart", action)) => {
             matches!(action.subcommand_name(), Some("all" | "list" | "export"))
         }
@@ -293,6 +307,7 @@ fn run(cli: Cli) -> Outcome<()> {
         Command::Chart(args) => charts::run(&LedgerFile::existing(ledger)?, args),
         Command::Group { action } => group(&LedgerFile::existing(ledger)?, action),
         Command::Rules(args) => ruling::run(&LedgerFile::existing(ledger)?, args),
+        Command::Prices(args) => pricing::run(&LedgerFile::existing(ledger)?, args),
         Command::Label(args) => label(&LedgerFile::existing(ledger)?, &args),
         Command::Mcp => Ok(mcp::serve(ledger, io::stdin().lock(), io::stdout().lock())?),
         Command::Report => report::run(&LedgerFile::existing(ledger)?),

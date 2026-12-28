@@ -3,7 +3,7 @@
 //! A cost is kept exactly: parsed from text and printed back as text. It never
 //! goes through a binary float, so no rounding is there to explain. Trailing
 //! zeros of the fraction are not kept: `0.10` prints as `0.1`. A reported cost
-//! is what the provider said, not a bill (REQ-44); it is written beside its call
+//! is what the provider said, not a bill (REQ-67); it is written beside its call
 //! and never added to another.
 //!
 //! ```text

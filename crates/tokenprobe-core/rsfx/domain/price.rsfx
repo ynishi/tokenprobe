@@ -1,0 +1,477 @@
+//! What a call cost, on lines of different grounds that are never made one.
+//!
+//! ```text
+//! the provider's word ───────────────────────────────> line `reported`
+//! the public list, as of the time of the call ──┐
+//! a table the user registered, `<its line>` ────┴──of──> line of that table
+//! ```
+//!
+//! Each line has an amount or says why it has none. None is filled from another, and none is a
+//! bill. An amount worked out here is exact: a price is a whole number of picodollars a token, and
+//! nothing is rounded.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::domain::call::Tokens;
+use crate::domain::received::Whole;
+use crate::domain::words::{Basis, LineId, Model, Moment, ReportedCost, Writer};
+
+/// The line of what the provider reported.
+pub const REPORTED: &str = "reported";
+/// The line of the public list prices tokenprobe provides.
+pub const LIST: &str = "list";
+
+/// The digits after the point of a price for a million tokens: with more, a token would cost a
+/// part of a picodollar.
+const PRICE_DIGITS: usize = 6;
+/// The digits after the point of a dollar in picodollars.
+const AMOUNT_DIGITS: usize = 12;
+
+/// The price of one token in picodollars, which is that of a million of them in microdollars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Price(u64);
+
+/// A text is no price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAPrice;
+
+impl fmt::Display for NotAPrice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a price is USD for a million tokens, as `2.50`, with {PRICE_DIGITS} digits after the point at most")
+    }
+}
+
+impl std::error::Error for NotAPrice {}
+
+impl Price {
+    /// The price a text gives for a million tokens, in USD. One it cannot hold exactly is refused.
+    pub fn new(text: &str) -> Result<Price, NotAPrice> {
+        let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        if !digits(whole) || !digits(part) || part.len() > PRICE_DIGITS {
+            return Err(NotAPrice);
+        }
+        format!("{whole}{part:0<PRICE_DIGITS$}").parse().map(Price).map_err(|_| NotAPrice)
+    }
+}
+
+impl fmt::Display for Price {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&decimal(self.0, PRICE_DIGITS))
+    }
+}
+
+/// An amount worked out from prices, in picodollars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Amount(pub u64);
+
+/// The amount in USD, with every digit it has.
+impl fmt::Display for Amount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&decimal(self.0, AMOUNT_DIGITS))
+    }
+}
+
+/// A number of the parts a one has at so many digits after the point, without zeros at its end.
+fn decimal(parts: u64, digits: usize) -> String {
+    let text = format!("{parts:0>width$}", width = digits + 1);
+    let (whole, part) = text.split_at(text.len() - digits);
+    match part.trim_end_matches('0') {
+        "" => whole.to_string(),
+        part => format!("{whole}.{part}"),
+    }
+}
+
+/// The price of each kind of token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rates {
+    /// Input, without cache.
+    pub input: Price,
+    /// Output.
+    pub output: Price,
+    /// Read from the cache.
+    pub cache_read: Price,
+    /// Written to the cache for five minutes.
+    pub cache_write_five_minutes: Price,
+    /// Written to the cache for one hour.
+    pub cache_write_one_hour: Price,
+}
+
+/// Why a line has no amount for a call. It is not zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Absent {
+    /// The provider reported none.
+    NotReported,
+    /// The records of the call differ on its tokens.
+    NoTokens,
+    /// No record names its model.
+    NoModel,
+    /// No record says when it was made.
+    NoTime,
+    /// The table has no price for its model.
+    ModelNotInTable,
+    /// The table has prices for its model, and none for that time.
+    NotInEffect,
+    /// Its cache writes are priced by their lifetime, which is not known.
+    NoCacheLifetime,
+    /// The amount is larger than can be held.
+    TooLarge,
+}
+
+impl Rates {
+    /// What the tokens cost, exactly.
+    pub fn amount(&self, tokens: &Tokens) -> Result<Amount, Absent>
+        ensures (match (&result, tokens.cache_write_split) {
+            (Err(Absent::NoCacheLifetime), split) => self.cache_write_five_minutes != self.cache_write_one_hour
+                && split.map_or(tokens.cache_write > 0, |split| {
+                    u128::from(split.five_minutes) + u128::from(split.one_hour) != u128::from(tokens.cache_write)
+                }),
+            (Ok(amount), Some(split)) if self.cache_write_five_minutes != self.cache_write_one_hour => {
+                u128::from(split.five_minutes) + u128::from(split.one_hour) == u128::from(tokens.cache_write)
+                    && u128::from(amount.0) == self.without_writes(tokens)
+                        + times(split.five_minutes, self.cache_write_five_minutes)
+                        + times(split.one_hour, self.cache_write_one_hour)
+            }
+            (Ok(amount), _) => u128::from(amount.0)
+                == self.without_writes(tokens) + times(tokens.cache_write, self.cache_write_one_hour),
+            (Err(why), _) => *why == Absent::TooLarge,
+        })
+    {
+        let writes = if self.cache_write_five_minutes == self.cache_write_one_hour {
+            times(tokens.cache_write, self.cache_write_one_hour)
+        } else {
+            match tokens.cache_write_split {
+                None if tokens.cache_write == 0 => 0,
+                Some(split)
+                    if split.five_minutes.checked_add(split.one_hour) == Some(tokens.cache_write) =>
+                {
+                    times(split.five_minutes, self.cache_write_five_minutes)
+                        + times(split.one_hour, self.cache_write_one_hour)
+                }
+                None | Some(_) => return Err(Absent::NoCacheLifetime),
+            }
+        };
+        let all = self.without_writes(tokens) + writes;
+        u64::try_from(all).map(Amount).map_err(|_| Absent::TooLarge)
+    }
+
+    /// What the tokens cost that are not written to the cache.
+    fn without_writes(&self, tokens: &Tokens) -> u128 {
+        times(tokens.input, self.input)
+            + times(tokens.output, self.output)
+            + times(tokens.cache_read, self.cache_read)
+    }
+}
+
+fn times(tokens: u64, price: Price) -> u128 {
+    u128::from(tokens) * u128::from(price.0)
+}
+
+/// The prices of a model for a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Priced {
+    /// The model, by its name. One with a date at its end is read as the name without it
+    /// where the table does not have it.
+    pub model: Model,
+    /// The first moment they hold; from ever when absent.
+    pub from: Option<Moment>,
+    /// The first moment they hold no more; for ever when absent.
+    pub until: Option<Moment>,
+    /// The prices.
+    pub rates: Rates,
+    /// Those of a call whose prompt, cache and all, is of more tokens than this.
+    pub over: Option<(u64, Rates)>,
+}
+
+impl Priced {
+    /// Whether they hold at that moment.
+    pub fn holds(&self, at: Moment) -> bool {
+        self.from.is_none_or(|from| from <= at) && self.until.is_none_or(|until| at < until)
+    }
+
+    /// Whether there is a moment both hold.
+    fn meets(&self, other: &Priced) -> bool {
+        let ends = |one: &Priced, two: &Priced| {
+            one.until.zip(two.from).is_some_and(|(until, from)| until <= from)
+        };
+        !ends(self, other) && !ends(other, self)
+    }
+
+    /// The prices of a call of these tokens.
+    fn rates(&self, tokens: &Tokens) -> &Rates {
+        let prompt = [tokens.input, tokens.cache_read, tokens.cache_write];
+        let prompt: u128 = prompt.into_iter().map(u128::from).sum();
+        match &self.over {
+            Some((limit, rates)) if prompt > u128::from(*limit) => rates,
+            _ => &self.rates,
+        }
+    }
+}
+
+/// Why prices are no table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrokenTable {
+    /// There are none.
+    Empty,
+    /// The line is one of tokenprobe's own.
+    Taken(LineId),
+    /// Prices of this model end before they start.
+    Ends(Model),
+    /// Two prices of this model hold at once.
+    Twice(Model),
+}
+
+impl fmt::Display for BrokenTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BrokenTable::Empty => f.write_str("the table has no price"),
+            BrokenTable::Taken(line) => write!(f, "the line {line} is tokenprobe's own; give the table another"),
+            BrokenTable::Ends(model) => write!(f, "prices of {model} end before they start"),
+            BrokenTable::Twice(model) => write!(f, "two prices of {model} hold at the same time"),
+        }
+    }
+}
+
+impl std::error::Error for BrokenTable {}
+
+/// The prices of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceTable {
+    /// The line they give.
+    pub line: LineId,
+    /// Where the prices are from, for whoever reads the line.
+    pub basis: Basis,
+    /// Who registered them.
+    pub by: Writer,
+    /// When.
+    pub at: Moment,
+    /// The prices.
+    pub prices: Vec<Priced>,
+}
+
+impl PriceTable {
+    /// Whether it can be registered: of a line of its own, and with one price at most for a model
+    /// at any time.
+    pub fn check(&self) -> Result<(), BrokenTable> {
+        if [REPORTED, LIST].contains(&self.line.as_str()) {
+            return Err(BrokenTable::Taken(self.line.clone()));
+        }
+        self.sound()
+    }
+
+    /// Whether there is one price at most for a model at any time, and any at all.
+    pub(crate) fn sound(&self) -> Result<(), BrokenTable> {
+        if self.prices.is_empty() {
+            return Err(BrokenTable::Empty);
+        }
+        for (n, one) in self.prices.iter().enumerate() {
+            if one.from.zip(one.until).is_some_and(|(from, until)| until <= from) {
+                return Err(BrokenTable::Ends(one.model.clone()));
+            }
+            if self.prices[..n].iter().any(|two| two.model == one.model && two.meets(one)) {
+                return Err(BrokenTable::Twice(one.model.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the other says the same prices on the same ground.
+    pub fn says(&self, other: &PriceTable) -> bool {
+        self.line == other.line && self.basis == other.basis && self.prices == other.prices
+    }
+
+    /// The prices of the model: under its name, or else under its name without the date.
+    fn of_model(&self, model: &Model) -> Vec<&Priced> {
+        let named = |name: &str| -> Vec<&Priced> {
+            self.prices.iter().filter(|priced| priced.model.as_str() == name).collect()
+        };
+        let exact = named(model.as_str());
+        match undated(model.as_str()) {
+            Some(name) if exact.is_empty() => named(name),
+            _ => exact,
+        }
+    }
+
+    /// What the call cost at the prices that held when it was made.
+    pub fn amount(&self, whole: &Whole) -> Result<Amount, Absent>
+        ensures result.is_err() || (whole.tokens.is_some() && whole.call.model.is_some())
+    {
+        let tokens = whole.tokens.as_ref().ok_or(Absent::NoTokens)?;
+        let model = whole.call.model.as_ref().ok_or(Absent::NoModel)?;
+        let prices = self.of_model(model);
+        if prices.is_empty() {
+            return Err(Absent::ModelNotInTable);
+        }
+        let holding = match whole.call.at {
+            Some(at) => prices.iter().find(|priced| priced.holds(at)).ok_or(Absent::NotInEffect)?,
+            // Without a time, prices that always held are those of the call all the same.
+            None => prices
+                .iter()
+                .find(|priced| priced.from.is_none() && priced.until.is_none())
+                .ok_or(Absent::NoTime)?,
+        };
+        holding.rates(tokens).amount(tokens)
+    }
+}
+
+/// The name before a date of eight digits at its end.
+fn undated(model: &str) -> Option<&str> {
+    let (name, date) = model.rsplit_once('-')?;
+    (date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit())).then_some(name)
+}
+
+/// An amount on a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cost {
+    /// As the provider reported it, in its own text.
+    Reported(ReportedCost),
+    /// Worked out from a table.
+    Computed(Amount),
+}
+
+/// What a call cost, by line.
+pub type Costs = BTreeMap<LineId, Result<Cost, Absent>>;
+
+/// The tables of the lines, the last one registered of each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tables(BTreeMap<LineId, PriceTable>);
+
+impl Tables {
+    /// The list tokenprobe provides, alone.
+    pub fn provided(list: PriceTable) -> Tables {
+        Tables(BTreeMap::from([(list.line.clone(), list)]))
+    }
+
+    /// Puts a table in place of the one of its line.
+    pub fn take(&mut self, table: PriceTable) -> Result<(), BrokenTable> {
+        table.check()?;
+        self.0.insert(table.line.clone(), table);
+        Ok(())
+    }
+
+    /// The table of a line.
+    pub fn get(&self, line: &LineId) -> Option<&PriceTable> {
+        self.0.get(line)
+    }
+
+    /// Every table, by line.
+    pub fn all(&self) -> impl Iterator<Item = &PriceTable> {
+        self.0.values()
+    }
+
+    /// What the call cost: every line, each from its own ground alone.
+    pub fn costs(&self, whole: &Whole) -> Costs
+        ensures result.len() == self.0.len() + 1
+        ensures result.iter().all(|(line, cost)| match (self.0.get(line), cost) {
+            (None, Ok(Cost::Reported(cost))) => whole.call.cost.as_ref() == Some(cost),
+            (None, Err(why)) => whole.call.cost.is_none() && *why == Absent::NotReported,
+            (Some(table), Ok(Cost::Computed(amount))) => table.amount(whole) == Ok(*amount),
+            (Some(table), Err(why)) => table.amount(whole) == Err(*why),
+            (None, Ok(Cost::Computed(_))) | (Some(_), Ok(Cost::Reported(_))) => false,
+        })
+    {
+        let reported = whole.call.cost.clone().map(Cost::Reported).ok_or(Absent::NotReported);
+        let mut costs = Costs::from([(LineId::known(REPORTED), reported)]);
+        for (line, table) in &self.0 {
+            costs.insert(line.clone(), table.amount(whole).map(Cost::Computed));
+        }
+        costs
+    }
+}
+
+#[cfg(test)]
+fn rates_of(one: u32) -> Rates {
+    let price = |n: u64| Price(u64::from(one) + n);
+    Rates {
+        input: price(1),
+        output: price(2),
+        cache_read: price(3),
+        cache_write_five_minutes: price(4),
+        cache_write_one_hour: price(5),
+    }
+}
+
+/// A price reads back what it writes, and so does the amount of a million tokens at it.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_a_price_is_exact(price: u32) -> bool
+    with {}
+    ensures result
+{
+    let price = Price(u64::from(price));
+    let million = Amount(price.0 * 1_000_000);
+    Price::new(&price.to_string()) == Ok(price) && million.to_string() == price.to_string()
+}
+
+/// Two calls cost together what one call of their tokens does: nothing is rounded.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_amounts_add_up(one: (u32, u32, u32), two: (u32, u32, u32), price: u32) -> bool
+    with {}
+    ensures result
+{
+    let tokens = |(input, output, cache_read): (u64, u64, u64)| Tokens {
+        input,
+        output,
+        cache_read,
+        cache_write: 0,
+        cache_write_split: None,
+    };
+    let wide = |(a, b, c): (u32, u32, u32)| (u64::from(a % 1000), u64::from(b % 1000), u64::from(c % 1000));
+    let (one, two) = (wide(one), wide(two));
+    let rates = rates_of(price);
+    let amount = |of| rates.amount(&tokens(of)).map(|amount| amount.0);
+    let both = amount((one.0 + two.0, one.1 + two.1, one.2 + two.2));
+    match (amount(one), amount(two)) {
+        (Ok(one), Ok(two)) => both == Ok(one + two),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::call::CacheWriteSplit;
+
+    /// `rsfx test` tries the properties with many more; this keeps them in `cargo test`.
+    #[test]
+    fn the_properties_hold() {
+        for n in [0, 1, 999_999, 1_000_000, 2_500_000, u32::MAX] {
+            assert!(prop_a_price_is_exact(n));
+            assert!(prop_amounts_add_up((n, 2, 3), (4, n, 6), n));
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_exact_price_is_refused() {
+        for text in ["", ".", "1.", ".5", "-1", "1e3", "1.0000001", " 1", "99999999999999999999"] {
+            assert_eq!(Price::new(text), Err(NotAPrice), "{text}");
+        }
+        assert_eq!(Price::new("0.125").unwrap(), Price(125_000));
+        assert_eq!(Price::new("0").unwrap().to_string(), "0");
+    }
+
+    fn writes(cache_write: u64, split: Option<(u64, u64)>) -> Tokens {
+        Tokens {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write,
+            cache_write_split: split
+                .map(|(five_minutes, one_hour)| CacheWriteSplit { five_minutes, one_hour }),
+        }
+    }
+
+    #[test]
+    fn cache_writes_are_priced_by_lifetime_and_not_guessed() {
+        let rates = rates_of(0);
+        assert_eq!(rates.amount(&writes(3, Some((1, 2)))), Ok(Amount(4 + 10)));
+        assert_eq!(rates.amount(&writes(3, None)), Err(Absent::NoCacheLifetime));
+        assert_eq!(rates.amount(&writes(3, Some((1, 1)))), Err(Absent::NoCacheLifetime));
+        assert_eq!(rates.amount(&writes(0, None)), Ok(Amount(0)));
+        let same = Rates { cache_write_one_hour: rates.cache_write_five_minutes, ..rates };
+        assert_eq!(same.amount(&writes(3, None)), Ok(Amount(12)));
+        assert_eq!(rates.amount(&writes(u64::MAX, Some((0, u64::MAX)))), Err(Absent::TooLarge));
+    }
+}

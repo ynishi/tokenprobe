@@ -9,6 +9,7 @@ use tokenprobe_core::domain::call::{Run, Tokens};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
 use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::made::{Commit, How};
+use tokenprobe_core::domain::price::{Absent, Cost, Costs, REPORTED, Tables};
 use tokenprobe_core::domain::received::{Difference, Path, Paths};
 use tokenprobe_core::domain::route::{Served, Stop};
 use tokenprobe_core::domain::row::{CallRow, Ground, Marks, Placed, Row, Source, ToolCallRow, Why};
@@ -24,6 +25,7 @@ pub fn header(book: &Book) -> Value {
     json!({ "tokenprobe_rows": {
         "version": 1,
         "chart": chart(book.charts().used()),
+        "cost_lines": cost_lines(book.prices()),
         "conventions": {
             "row": "`call`, or `tool_call`: one has no tokens, they are on the row of the call in `asked_by`",
             "made": format!(
@@ -36,7 +38,8 @@ pub fn header(book: &Book) -> Value {
             "worktree": "of a call, the name of the directory of the worktree it was made in, without the path; null when it was in none that is known, or two records name others",
             "input": "without cache",
             "tokens": "null when the records of a call differ and no event tells of it; `received.differences` has what each said",
-            "reported_cost": "what the provider reported, in USD; not a bill; null when none was reported",
+            "costs": "of a call, what it cost on each line of `cost_lines`: `usd`, exact and as text, or `absent`, why the line has none, which is not zero. No line is filled from another, they are not to be added to each other, and none is a bill",
+            "reported_cost": "what the provider reported, in USD; not a bill; null when none was reported; the same as the line `reported` of `costs`",
             "prompt": "the one the record names; `serves` is the one the call was made for",
             "account": "one at most: the sums by account make up the whole with the rows that have none",
             "tags": "any number: the sums by tag overlap",
@@ -44,6 +47,25 @@ pub fn header(book: &Book) -> Value {
             "time": "RFC 3339 in UTC",
         },
     }})
+}
+
+/// The lines of cost, each with its ground.
+fn cost_lines(tables: &Tables) -> Value {
+    let reported = json!({
+        "line": REPORTED,
+        "from": "provider",
+        "basis": "what the provider reported for the call",
+    });
+    let computed = tables.all().map(|table| {
+        json!({
+            "line": table.line.as_str(),
+            "from": "prices",
+            "basis": table.basis.as_str(),
+            "by": table.by.as_str(),
+            "at": time_text(Timestamp::from_unix_nanos(table.at.0)),
+        })
+    });
+    std::iter::once(reported).chain(computed).collect()
 }
 
 /// The chart the accounts of the rows are of.
@@ -96,6 +118,7 @@ fn call(row: &CallRow, book: &Book) -> Value {
         "purpose": call.purpose.as_ref().map(|purpose| purpose.as_str()),
         "at": call.at.map(|at| time_text(Timestamp::from_unix_nanos(at.0))),
         "tokens": whole.tokens.as_ref().map(tokens),
+        "costs": costs(&row.costs),
         "reported_cost": call.cost.as_ref().map(|cost| cost.as_str()),
         "account": placed(&row.marks.placed, book),
         "tags": tags(&row.marks),
@@ -113,6 +136,32 @@ fn call(row: &CallRow, book: &Book) -> Value {
             "copied_in": whole.copied_in.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
         },
     })
+}
+
+fn costs(costs: &Costs) -> Value {
+    let each = costs.iter().map(|(line, cost)| {
+        let cost = match cost {
+            Ok(Cost::Reported(cost)) => json!({ "usd": cost.as_str() }),
+            Ok(Cost::Computed(amount)) => json!({ "usd": amount.to_string() }),
+            Err(why) => json!({ "absent": absent(*why) }),
+        };
+        (line.to_string(), cost)
+    });
+    Value::Object(each.collect())
+}
+
+/// Why a line has no amount for a call.
+fn absent(why: Absent) -> &'static str {
+    match why {
+        Absent::NotReported => "not_reported",
+        Absent::NoTokens => "tokens_differ",
+        Absent::NoModel => "model_not_observed",
+        Absent::NoTime => "time_not_observed",
+        Absent::ModelNotInTable => "model_not_in_table",
+        Absent::NotInEffect => "no_price_at_that_time",
+        Absent::NoCacheLifetime => "cache_lifetime_not_observed",
+        Absent::TooLarge => "too_large",
+    }
 }
 
 fn tokens(tokens: &Tokens) -> Value {

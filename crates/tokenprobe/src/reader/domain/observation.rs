@@ -225,7 +225,7 @@ impl Fact {
         &self.cache_write_split
     }
 
-    /// The cost the provider reported, when the path carries it (REQ-44).
+    /// The cost the provider reported, when the path carries it (REQ-67).
     pub fn reported_cost(&self) -> &Measured<Decimal> {
         &self.reported_cost
     }

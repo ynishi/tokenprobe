@@ -18,12 +18,18 @@ and this project adheres to
 - The row of a call says in `branch` and `worktree` where the session record says
   it was made: the name of the branch and that of the worktree, and no path.
   Importing records again adds them for calls that were imported before.
+- The row of a call has its cost in `costs`, on a line for each ground: `reported`
+  by the provider, at the public `list` prices of the day of the call, and at each
+  table you register with `tokenprobe prices set`. A line has the exact amount in
+  USD (`usd`) or says why it has none (`absent`). `cost_lines` on the first line
+  says the ground of each. `reported_cost` stays as it was.
+- `tokenprobe prices list`, `show` and `set`.
 
 ### Changed
 
-- The lines written to the ledger are of the third version of the form. Those of
+- The lines written to the ledger are of the fourth version of the form. Those of
   the earlier ones are read as before. A tokenprobe of an earlier version cannot
-  open a ledger that holds a line of the third: first start `listen` and the sessions
+  open a ledger that holds a line of the fourth: first start `listen` and the sessions
   of your agent again with the new version, then import.
 
 ## [0.3.0] - 2026-12-27

@@ -1,6 +1,6 @@
 //! The provider's log export as an [`EventBatch`]: one request body of the OTLP
 //! JSON encoding in, the facts of its call events out (ADR-4, ADR-5, ADR-21,
-//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-44, REQ-8, REQ-35, REQ-37).
+//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-67, REQ-8, REQ-35, REQ-37).
 //! The attributes it reads and the ones it keeps are listed once, in
 //! [`super`].
 //!
@@ -39,7 +39,7 @@
 //!
 //! Where a figure comes from:
 //!
-//! - The cost (REQ-44) is `cost_usd_micros` divided by one million, built
+//! - The cost (REQ-67) is `cost_usd_micros` divided by one million, built
 //!   as decimal text (the integer part, a point, six digits) and parsed by the
 //!   domain's decimal, so no float is on the way. Without it, `cost_usd` is read
 //!   as the text of its JSON number, whether the provider wrote it as a

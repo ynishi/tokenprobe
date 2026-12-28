@@ -135,8 +135,34 @@ says what gave it its account. Where no label gives one, the rules do
 of agent or what the call was for. A call that nothing covers says so and is in
 no account.
 
-A row holds no prompt text and no path of your machine. tokenprobe computes no
-cost and ships no prices; the reported cost is not a bill.
+A row holds no prompt text and no path of your machine.
+
+## Cost
+
+The row of a call has its cost on several lines in `costs`, each on a ground of
+its own:
+
+| line | the amount |
+|---|---|
+| `reported` | what the provider reported for the call; it comes with the events `listen` receives |
+| `list` | its tokens at Anthropic's public list prices of the day of the call, which come with tokenprobe |
+| one you name | its tokens at the prices of a table you register |
+
+The `list` line is for standard speed and global routing. Fast mode, a batch, a
+region and fees that are not for tokens, such as that of a web search, are not in
+it.
+
+A line that cannot tell the amount of a call says why (`absent`), and is never
+filled from another. Choose the line that answers your question, and do not add
+one to another. None of them is a bill: what you pay under a subscription, say,
+is on no call.
+
+```sh
+tokenprobe prices show list
+tokenprobe prices set agreed prices.json
+```
+
+`show` writes a table in the form `set` reads.
 
 The documentation of the code and the known limits is the crate documentation
 (`cargo doc --open -p tokenprobe`).
