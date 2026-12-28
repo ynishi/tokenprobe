@@ -43,6 +43,8 @@ pub mod domain {
 
         use crate::domain::row::Unsorted;
 
+        use crate::domain::price::{BrokenTable, PriceTable, Tables};
+
         use crate::domain::provided;
 
         use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
@@ -72,6 +74,8 @@ pub mod domain {
             Chart(ChartEntry),
             /// The rules, in place of the ones before.
             Rules(Rules),
+            /// The prices of a line, in place of those it had.
+            Prices(PriceTable),
             /// A group, in place of the one of its name.
             Group(Group),
             /// A label.
@@ -85,6 +89,8 @@ pub mod domain {
             Chart(ChartRefused),
             /// The account of a rule cannot be given.
             Rule(RuleName, ChartRefused),
+            /// The prices are no table.
+            Prices(BrokenTable),
             /// The label does not follow the last one.
             Label(BrokenLabels),
             /// No call of the ledger is of this subject.
@@ -96,6 +102,7 @@ pub mod domain {
                 match self {
                     Refused::Chart(refused) => refused.fmt(f),
                     Refused::Rule(rule, refused) => write!(f, "the rule {rule}: {refused}"),
+                    Refused::Prices(broken) => broken.fmt(f),
                     Refused::Label(broken) => broken.fmt(f),
                     Refused::NoCall(Subject::Call(id)) => write!(f, "the ledger has no call {id}"),
                     Refused::NoCall(Subject::ToolCall(id)) => {
@@ -146,6 +153,8 @@ pub mod domain {
             rules: Rules,
             /// The provided rules, to tell which rows of those in place are of them.
             shipped: Rules,
+            /// The provided list, and what was registered.
+            prices: Tables,
             groups: BTreeMap<GroupName, Group>,
             labels: Labels,
         }
@@ -165,6 +174,7 @@ pub mod domain {
                     charts: Charts::default(),
                     rules: provided::rules(),
                     shipped: provided::rules(),
+                    prices: Tables::provided(provided::prices()),
                     groups: BTreeMap::new(),
                     labels: Labels::default(),
                 }
@@ -242,6 +252,7 @@ pub mod domain {
                         }
                         self.rules = rules;
                     }
+                    Entry::Prices(table) => self.prices.take(table).map_err(Refused::Prices)?,
                     Entry::Group(group) => {
                         self.groups.insert(group.name.clone(), group);
                     }
@@ -368,6 +379,10 @@ pub mod domain {
 
             pub fn charts(&self) -> &Charts {
                 &self.charts
+            }
+
+            pub fn prices(&self) -> &Tables {
+                &self.prices
             }
 
             pub fn rules(&self) -> &Rules {
@@ -2063,12 +2078,620 @@ pub mod domain {
         }
     }
 
+    pub mod price {
+        //! What a call cost, on lines of different grounds that are never made one.
+        //!
+        //! ```text
+        //! the provider's word ───────────────────────────────> line `reported`
+        //! the public list, as of the time of the call ──┐
+        //! a table the user registered, `<its line>` ────┴──of──> line of that table
+        //! ```
+        //!
+        //! Each line has an amount or says why it has none. None is filled from another, and none is a
+        //! bill. An amount worked out here is exact: a price is a whole number of picodollars a token, and
+        //! nothing is rounded.
+
+        use std::collections::BTreeMap;
+
+        use std::fmt;
+
+        use crate::domain::call::Tokens;
+
+        use crate::domain::received::Whole;
+
+        use crate::domain::words::{Basis, LineId, Model, Moment, ReportedCost, Writer};
+
+        /// The line of what the provider reported.
+        pub const REPORTED: &str = "reported";
+
+        /// The line of the public list prices tokenprobe provides.
+        pub const LIST: &str = "list";
+
+        /// The digits after the point of a price for a million tokens: with more, a token would cost a
+        /// part of a picodollar.
+        const PRICE_DIGITS: usize = 6;
+
+        /// The digits after the point of a dollar in picodollars.
+        const AMOUNT_DIGITS: usize = 12;
+
+        /// The price of one token in picodollars, which is that of a million of them in microdollars.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Price(u64);
+
+        /// A text is no price.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct NotAPrice;
+
+        impl fmt::Display for NotAPrice {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    f,
+                    "a price is USD for a million tokens, as `2.50`, with {PRICE_DIGITS} digits after the point at most"
+                )
+            }
+        }
+
+        impl std::error::Error for NotAPrice {}
+
+        impl Price {
+            pub fn new(text: &str) -> Result<Price, NotAPrice> {
+                let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+                let digits =
+                    |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+                if !digits(whole) || !digits(part) || part.len() > PRICE_DIGITS {
+                    return Err(NotAPrice);
+                }
+                format!("{whole}{part:0<PRICE_DIGITS$}")
+                    .parse()
+                    .map(Price)
+                    .map_err(|_| NotAPrice)
+            }
+        }
+
+        impl fmt::Display for Price {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&decimal(self.0, PRICE_DIGITS))
+            }
+        }
+
+        /// An amount worked out from prices, in picodollars.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Amount(pub u64);
+
+        /// The amount in USD, with every digit it has.
+        impl fmt::Display for Amount {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&decimal(self.0, AMOUNT_DIGITS))
+            }
+        }
+
+        /// A number of the parts a one has at so many digits after the point, without zeros at its end.
+        fn decimal(parts: u64, digits: usize) -> String {
+            let text = format!("{parts:0>width$}", width = digits + 1);
+            let (whole, part) = text.split_at(text.len() - digits);
+            match part.trim_end_matches('0') {
+                "" => whole.to_string(),
+                part => format!("{whole}.{part}"),
+            }
+        }
+
+        /// The price of each kind of token.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Rates {
+            /// Input, without cache.
+            pub input: Price,
+            /// Output.
+            pub output: Price,
+            /// Read from the cache.
+            pub cache_read: Price,
+            /// Written to the cache for five minutes.
+            pub cache_write_five_minutes: Price,
+            /// Written to the cache for one hour.
+            pub cache_write_one_hour: Price,
+        }
+
+        /// Why a line has no amount for a call. It is not zero.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Absent {
+            /// The provider reported none.
+            NotReported,
+            /// The records of the call differ on its tokens.
+            NoTokens,
+            /// No record names its model.
+            NoModel,
+            /// No record says when it was made.
+            NoTime,
+            /// The table has no price for its model.
+            ModelNotInTable,
+            /// The table has prices for its model, and none for that time.
+            NotInEffect,
+            /// Its cache writes are priced by their lifetime, which is not known.
+            NoCacheLifetime,
+            /// The amount is larger than can be held.
+            TooLarge,
+        }
+
+        impl Rates {
+            pub fn amount(&self, tokens: &Tokens) -> Result<Amount, Absent> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_amount(tokens);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        (match (&result, tokens.cache_write_split) {
+                            (Err(Absent::NoCacheLifetime), split) =>
+                                self.cache_write_five_minutes != self.cache_write_one_hour
+                                    && split.map_or(tokens.cache_write > 0, |split| {
+                                        u128::from(split.five_minutes) + u128::from(split.one_hour)
+                                            != u128::from(tokens.cache_write)
+                                    }),
+                            (Ok(amount), Some(split))
+                                if self.cache_write_five_minutes != self.cache_write_one_hour =>
+                            {
+                                u128::from(split.five_minutes) + u128::from(split.one_hour)
+                                    == u128::from(tokens.cache_write)
+                                    && u128::from(amount.0)
+                                        == self.without_writes(tokens)
+                                            + times(
+                                                split.five_minutes,
+                                                self.cache_write_five_minutes,
+                                            )
+                                            + times(split.one_hour, self.cache_write_one_hour)
+                            }
+                            (Ok(amount), _) =>
+                                u128::from(amount.0)
+                                    == self.without_writes(tokens)
+                                        + times(tokens.cache_write, self.cache_write_one_hour),
+                            (Err(why), _) => *why == Absent::TooLarge,
+                        }),
+                        "{}",
+                        "rsfx ensures failed: (match (&result, tokens.cache_write_split) {\n            (Err(Absent::NoCacheLifetime), split) => self.cache_write_five_minutes != self.cache_write_one_hour\n                && split.map_or(tokens.cache_write > 0, |split| {\n                    u128::from(split.five_minutes) + u128::from(split.one_hour) != u128::from(tokens.cache_write)\n                }),\n            (Ok(amount), Some(split)) if self.cache_write_five_minutes != self.cache_write_one_hour => {\n                u128::from(split.five_minutes) + u128::from(split.one_hour) == u128::from(tokens.cache_write)\n                    && u128::from(amount.0) == self.without_writes(tokens)\n                        + times(split.five_minutes, self.cache_write_five_minutes)\n                        + times(split.one_hour, self.cache_write_one_hour)\n            }\n            (Ok(amount), _) => u128::from(amount.0)\n                == self.without_writes(tokens) + times(tokens.cache_write, self.cache_write_one_hour),\n            (Err(why), _) => *why == Absent::TooLarge,\n        })"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_amount(&self, tokens: &Tokens) -> Result<Amount, Absent> {
+                let writes = if self.cache_write_five_minutes == self.cache_write_one_hour {
+                    times(tokens.cache_write, self.cache_write_one_hour)
+                } else {
+                    match tokens.cache_write_split {
+                        None if tokens.cache_write == 0 => 0,
+                        Some(split)
+                            if split.five_minutes.checked_add(split.one_hour)
+                                == Some(tokens.cache_write) =>
+                        {
+                            times(split.five_minutes, self.cache_write_five_minutes)
+                                + times(split.one_hour, self.cache_write_one_hour)
+                        }
+                        None | Some(_) => return Err(Absent::NoCacheLifetime),
+                    }
+                };
+                let all = self.without_writes(tokens) + writes;
+                u64::try_from(all).map(Amount).map_err(|_| Absent::TooLarge)
+            }
+
+            fn without_writes(&self, tokens: &Tokens) -> u128 {
+                times(tokens.input, self.input)
+                    + times(tokens.output, self.output)
+                    + times(tokens.cache_read, self.cache_read)
+            }
+        }
+
+        fn times(tokens: u64, price: Price) -> u128 {
+            u128::from(tokens) * u128::from(price.0)
+        }
+
+        /// The prices of a model for a time.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Priced {
+            /// The model, by its name. One with a date at its end is read as the name without it
+            /// where the table does not have it.
+            pub model: Model,
+            /// The first moment they hold; from ever when absent.
+            pub from: Option<Moment>,
+            /// The first moment they hold no more; for ever when absent.
+            pub until: Option<Moment>,
+            /// The prices.
+            pub rates: Rates,
+            /// Those of a call whose prompt, cache and all, is of more tokens than this.
+            pub over: Option<(u64, Rates)>,
+        }
+
+        impl Priced {
+            pub fn holds(&self, at: Moment) -> bool {
+                self.from.is_none_or(|from| from <= at) && self.until.is_none_or(|until| at < until)
+            }
+
+            fn meets(&self, other: &Priced) -> bool {
+                let ends = |one: &Priced, two: &Priced| {
+                    one.until
+                        .zip(two.from)
+                        .is_some_and(|(until, from)| until <= from)
+                };
+                !ends(self, other) && !ends(other, self)
+            }
+
+            fn rates(&self, tokens: &Tokens) -> &Rates {
+                let prompt = [tokens.input, tokens.cache_read, tokens.cache_write];
+                let prompt: u128 = prompt.into_iter().map(u128::from).sum();
+                match &self.over {
+                    Some((limit, rates)) if prompt > u128::from(*limit) => rates,
+                    _ => &self.rates,
+                }
+            }
+        }
+
+        /// Why prices are no table.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum BrokenTable {
+            /// There are none.
+            Empty,
+            /// The line is one of tokenprobe's own.
+            Taken(LineId),
+            /// Prices of this model end before they start.
+            Ends(Model),
+            /// Two prices of this model hold at once.
+            Twice(Model),
+        }
+
+        impl fmt::Display for BrokenTable {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    BrokenTable::Empty => f.write_str("the table has no price"),
+                    BrokenTable::Taken(line) => write!(
+                        f,
+                        "the line {line} is tokenprobe's own; give the table another"
+                    ),
+                    BrokenTable::Ends(model) => {
+                        write!(f, "prices of {model} end before they start")
+                    }
+                    BrokenTable::Twice(model) => {
+                        write!(f, "two prices of {model} hold at the same time")
+                    }
+                }
+            }
+        }
+
+        impl std::error::Error for BrokenTable {}
+
+        /// The prices of a line.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct PriceTable {
+            /// The line they give.
+            pub line: LineId,
+            /// Where the prices are from, for whoever reads the line.
+            pub basis: Basis,
+            /// Who registered them.
+            pub by: Writer,
+            /// When.
+            pub at: Moment,
+            /// The prices.
+            pub prices: Vec<Priced>,
+        }
+
+        impl PriceTable {
+            pub fn check(&self) -> Result<(), BrokenTable> {
+                if [REPORTED, LIST].contains(&self.line.as_str()) {
+                    return Err(BrokenTable::Taken(self.line.clone()));
+                }
+                self.sound()
+            }
+
+            pub(crate) fn sound(&self) -> Result<(), BrokenTable> {
+                if self.prices.is_empty() {
+                    return Err(BrokenTable::Empty);
+                }
+                for (n, one) in self.prices.iter().enumerate() {
+                    if one
+                        .from
+                        .zip(one.until)
+                        .is_some_and(|(from, until)| until <= from)
+                    {
+                        return Err(BrokenTable::Ends(one.model.clone()));
+                    }
+                    if self.prices[..n]
+                        .iter()
+                        .any(|two| two.model == one.model && two.meets(one))
+                    {
+                        return Err(BrokenTable::Twice(one.model.clone()));
+                    }
+                }
+                Ok(())
+            }
+
+            pub fn says(&self, other: &PriceTable) -> bool {
+                self.line == other.line && self.basis == other.basis && self.prices == other.prices
+            }
+
+            fn of_model(&self, model: &Model) -> Vec<&Priced> {
+                let named = |name: &str| -> Vec<&Priced> {
+                    self.prices
+                        .iter()
+                        .filter(|priced| priced.model.as_str() == name)
+                        .collect()
+                };
+                let exact = named(model.as_str());
+                match undated(model.as_str()) {
+                    Some(name) if exact.is_empty() => named(name),
+                    _ => exact,
+                }
+            }
+
+            pub fn amount(&self, whole: &Whole) -> Result<Amount, Absent> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_amount(whole);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_err() || (whole.tokens.is_some() && whole.call.model.is_some()),
+                        "{}",
+                        "rsfx ensures failed: result.is_err() || (whole.tokens.is_some() && whole.call.model.is_some())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_amount(&self, whole: &Whole) -> Result<Amount, Absent> {
+                let tokens = whole.tokens.as_ref().ok_or(Absent::NoTokens)?;
+                let model = whole.call.model.as_ref().ok_or(Absent::NoModel)?;
+                let prices = self.of_model(model);
+                if prices.is_empty() {
+                    return Err(Absent::ModelNotInTable);
+                }
+                let holding = match whole.call.at {
+                    Some(at) => prices
+                        .iter()
+                        .find(|priced| priced.holds(at))
+                        .ok_or(Absent::NotInEffect)?,
+                    // Without a time, prices that always held are those of the call all the same.
+                    None => prices
+                        .iter()
+                        .find(|priced| priced.from.is_none() && priced.until.is_none())
+                        .ok_or(Absent::NoTime)?,
+                };
+                holding.rates(tokens).amount(tokens)
+            }
+        }
+
+        /// The name before a date of eight digits at its end.
+        fn undated(model: &str) -> Option<&str> {
+            let (name, date) = model.rsplit_once('-')?;
+            (date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit())).then_some(name)
+        }
+
+        /// An amount on a line.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum Cost {
+            /// As the provider reported it, in its own text.
+            Reported(ReportedCost),
+            /// Worked out from a table.
+            Computed(Amount),
+        }
+
+        /// What a call cost, by line.
+        pub type Costs = BTreeMap<LineId, Result<Cost, Absent>>;
+
+        /// The tables of the lines, the last one registered of each.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Tables(BTreeMap<LineId, PriceTable>);
+
+        impl Tables {
+            pub fn provided(list: PriceTable) -> Tables {
+                Tables(BTreeMap::from([(list.line.clone(), list)]))
+            }
+
+            pub fn take(&mut self, table: PriceTable) -> Result<(), BrokenTable> {
+                table.check()?;
+                self.0.insert(table.line.clone(), table);
+                Ok(())
+            }
+
+            pub fn get(&self, line: &LineId) -> Option<&PriceTable> {
+                self.0.get(line)
+            }
+
+            pub fn all(&self) -> impl Iterator<Item = &PriceTable> {
+                self.0.values()
+            }
+
+            pub fn costs(&self, whole: &Whole) -> Costs {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_costs(whole);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.len() == self.0.len() + 1,
+                        "{}",
+                        "rsfx ensures failed: result.len() == self.0.len() + 1"
+                    );
+                    assert!(
+                        result
+                            .iter()
+                            .all(|(line, cost)| match (self.0.get(line), cost) {
+                                (None, Ok(Cost::Reported(cost))) =>
+                                    whole.call.cost.as_ref() == Some(cost),
+                                (None, Err(why)) =>
+                                    whole.call.cost.is_none() && *why == Absent::NotReported,
+                                (Some(table), Ok(Cost::Computed(amount))) =>
+                                    table.amount(whole) == Ok(*amount),
+                                (Some(table), Err(why)) => table.amount(whole) == Err(*why),
+                                (None, Ok(Cost::Computed(_)))
+                                | (Some(_), Ok(Cost::Reported(_))) => false,
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.iter().all(|(line, cost)| match (self.0.get(line), cost) {\n            (None, Ok(Cost::Reported(cost))) => whole.call.cost.as_ref() == Some(cost),\n            (None, Err(why)) => whole.call.cost.is_none() && *why == Absent::NotReported,\n            (Some(table), Ok(Cost::Computed(amount))) => table.amount(whole) == Ok(*amount),\n            (Some(table), Err(why)) => table.amount(whole) == Err(*why),\n            (None, Ok(Cost::Computed(_))) | (Some(_), Ok(Cost::Reported(_))) => false,\n        })"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_costs(&self, whole: &Whole) -> Costs {
+                let reported = whole
+                    .call
+                    .cost
+                    .clone()
+                    .map(Cost::Reported)
+                    .ok_or(Absent::NotReported);
+                let mut costs = Costs::from([(LineId::known(REPORTED), reported)]);
+                for (line, table) in &self.0 {
+                    costs.insert(line.clone(), table.amount(whole).map(Cost::Computed));
+                }
+                costs
+            }
+        }
+
+        #[cfg(test)]
+        fn rates_of(one: u32) -> Rates {
+            let price = |n: u64| Price(u64::from(one) + n);
+            Rates {
+                input: price(1),
+                output: price(2),
+                cache_read: price(3),
+                cache_write_five_minutes: price(4),
+                cache_write_one_hour: price(5),
+            }
+        }
+
+        /// A price reads back what it writes, and so does the amount of a million tokens at it.
+        #[cfg(test)]
+        fn prop_a_price_is_exact(price: u32) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_a_price_is_exact(price);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[cfg(test)]
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_prop_a_price_is_exact(price: u32) -> bool {
+            let price = Price(u64::from(price));
+            let million = Amount(price.0 * 1_000_000);
+            Price::new(&price.to_string()) == Ok(price) && million.to_string() == price.to_string()
+        }
+
+        /// Two calls cost together what one call of their tokens does: nothing is rounded.
+        #[cfg(test)]
+        fn prop_amounts_add_up(one: (u32, u32, u32), two: (u32, u32, u32), price: u32) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_amounts_add_up(one, two, price);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[cfg(test)]
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_prop_amounts_add_up(
+            one: (u32, u32, u32),
+            two: (u32, u32, u32),
+            price: u32,
+        ) -> bool {
+            let tokens = |(input, output, cache_read): (u64, u64, u64)| Tokens {
+                input,
+                output,
+                cache_read,
+                cache_write: 0,
+                cache_write_split: None,
+            };
+            let wide = |(a, b, c): (u32, u32, u32)| {
+                (
+                    u64::from(a % 1000),
+                    u64::from(b % 1000),
+                    u64::from(c % 1000),
+                )
+            };
+            let (one, two) = (wide(one), wide(two));
+            let rates = rates_of(price);
+            let amount = |of| rates.amount(&tokens(of)).map(|amount| amount.0);
+            let both = amount((one.0 + two.0, one.1 + two.1, one.2 + two.2));
+            match (amount(one), amount(two)) {
+                (Ok(one), Ok(two)) => both == Ok(one + two),
+                _ => false,
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            use crate::domain::call::CacheWriteSplit;
+
+            /// `rsfx test` tries the properties with many more; this keeps them in `cargo test`.
+            #[test]
+            fn the_properties_hold() {
+                for n in [0, 1, 999_999, 1_000_000, 2_500_000, u32::MAX] {
+                    assert!(prop_a_price_is_exact(n));
+                    assert!(prop_amounts_add_up((n, 2, 3), (4, n, 6), n));
+                }
+            }
+
+            #[test]
+            fn a_text_that_is_no_exact_price_is_refused() {
+                for text in [
+                    "",
+                    ".",
+                    "1.",
+                    ".5",
+                    "-1",
+                    "1e3",
+                    "1.0000001",
+                    " 1",
+                    "99999999999999999999",
+                ] {
+                    assert_eq!(Price::new(text), Err(NotAPrice), "{text}");
+                }
+                assert_eq!(Price::new("0.125").unwrap(), Price(125_000));
+                assert_eq!(Price::new("0").unwrap().to_string(), "0");
+            }
+
+            fn writes(cache_write: u64, split: Option<(u64, u64)>) -> Tokens {
+                Tokens {
+                    input: 0,
+                    output: 0,
+                    cache_read: 0,
+                    cache_write,
+                    cache_write_split: split.map(|(five_minutes, one_hour)| CacheWriteSplit {
+                        five_minutes,
+                        one_hour,
+                    }),
+                }
+            }
+
+            #[test]
+            fn cache_writes_are_priced_by_lifetime_and_not_guessed() {
+                let rates = rates_of(0);
+                assert_eq!(rates.amount(&writes(3, Some((1, 2)))), Ok(Amount(4 + 10)));
+                assert_eq!(rates.amount(&writes(3, None)), Err(Absent::NoCacheLifetime));
+                assert_eq!(
+                    rates.amount(&writes(3, Some((1, 1)))),
+                    Err(Absent::NoCacheLifetime)
+                );
+                assert_eq!(rates.amount(&writes(0, None)), Ok(Amount(0)));
+                let same = Rates {
+                    cache_write_one_hour: rates.cache_write_five_minutes,
+                    ..rates
+                };
+                assert_eq!(same.amount(&writes(3, None)), Ok(Amount(12)));
+                assert_eq!(
+                    rates.amount(&writes(u64::MAX, Some((0, u64::MAX)))),
+                    Err(Absent::TooLarge)
+                );
+            }
+        }
+    }
+
     pub mod provided {
-        //! The chart and the rules tokenprobe provides, so that nobody starts from nothing. Their ids never
+        //! The chart, the rules and the public list prices tokenprobe provides, so that nobody starts from nothing. Their ids never
         //! change and are never used again: ledgers name them. A change of the chart is a version more,
         //! after the ones there; other rules have another id.
 
         use crate::domain::chart::{Chart, Owner, Version};
+
+        use crate::domain::price::{LIST, Price, PriceTable, Priced, Rates};
 
         use crate::domain::rules::{Rule, Rules, When};
 
@@ -2077,8 +2700,8 @@ pub mod domain {
         use crate::domain::tree::Change;
 
         use crate::domain::words::{
-            AccountId, AccountName, AgentName, ChartId, ChartName, Description, Moment, Purpose,
-            RuleName, RulesId, VersionId, Writer,
+            AccountId, AccountName, AgentName, Basis, ChartId, ChartName, Description, LineId,
+            Model, Moment, Purpose, RuleName, RulesId, VersionId, Writer,
         };
 
         const CHART: ChartId = ChartId(0x01a2a9b1_3593_7182_b5dd_99abdc4c3442);
@@ -2269,9 +2892,140 @@ pub mod domain {
             }
         }
 
+        /// Where the list prices are from.
+        const LISTED: &str = "Anthropic's public list prices for the Claude API at standard speed and global routing, https://platform.claude.com/docs/en/about-claude/pricing, by the day of the call in UTC";
+
+        /// The day the list was read.
+        const READ: Moment = day(2026, 12, 28);
+
+        /// The start of a day in UTC, of the years after the epoch.
+        const fn day(year: i64, month: i64, date: i64) -> Moment {
+            // The years start in March, so that a leap day is the last of one.
+            let year = if month <= 2 { year - 1 } else { year };
+            let of_year = (153 * ((month + 9) % 12) + 2) / 5 + date - 1;
+            let days = 365 * year + year / 4 - year / 100 + year / 400 + of_year - 719_468;
+            Moment(days * 86_400_000_000_000)
+        }
+
+        /// USD for a million tokens: input, output, read from the cache, written to it for five minutes
+        /// and for one hour.
+        type Listed = [&'static str; 5];
+
+        const FABLE_5: Listed = ["10", "50", "1", "12.50", "20"];
+
+        const FABLE_5_1: Listed = ["10", "50", "0.25", "12.50", "20"];
+
+        const FABLE_5_2: Listed = ["8", "40", "0.20", "10", "16"];
+
+        const OPUS_4_5: Listed = ["5", "25", "0.50", "6.25", "10"];
+
+        const OPUS_5_5: Listed = ["4", "20", "0.20", "5", "8"];
+
+        const SONNET_4_6: Listed = ["3", "15", "0.30", "3.75", "6"];
+
+        const SONNET_5: Listed = ["2", "10", "0.20", "2.50", "4"];
+
+        const SONNET_5_5: Listed = ["2", "10", "0.10", "2.50", "4"];
+
+        const HAIKU_4_5: Listed = ["1", "5", "0.10", "1.25", "2"];
+
+        const HAIKU_5_5: Listed = ["0.10", "0.50", "0.01", "0.125", "0.20"];
+
+        /// Of a prompt of more tokens than [`HAIKU_5_5_LONG`].
+        const HAIKU_5_5_OVER: Listed = ["0.50", "2.50", "0.05", "0.625", "1"];
+
+        const HAIKU_5_5_LONG: u64 = 100_000;
+
+        /// The day the cache reads of this model became cheaper.
+        const SONNET_5_5_CUT: Moment = day(2026, 10, 7);
+
+        /// The model, the day its prices began to hold, and the prices. A model whose prices before some
+        /// day also went by the length of the prompt is listed from that day on.
+        const PRICES: [(&str, Moment, Listed); 18] = [
+            ("claude-fable-5-2", day(2026, 11, 9), FABLE_5_2),
+            ("claude-mythos-5-2", day(2026, 11, 9), FABLE_5_2),
+            ("claude-fable-5-1", day(2026, 9, 1), FABLE_5_1),
+            ("claude-mythos-5-1", day(2026, 9, 1), FABLE_5_1),
+            ("claude-fable-5", day(2026, 6, 9), FABLE_5),
+            ("claude-mythos-5", day(2026, 6, 9), FABLE_5),
+            ("claude-opus-5-6", day(2026, 12, 21), OPUS_5_5),
+            ("claude-opus-5-5", day(2026, 9, 22), OPUS_5_5),
+            ("claude-opus-5", day(2026, 7, 24), OPUS_4_5),
+            ("claude-opus-4-8", day(2026, 5, 28), OPUS_4_5),
+            ("claude-opus-4-7", day(2026, 4, 16), OPUS_4_5),
+            ("claude-opus-4-6", day(2026, 3, 13), OPUS_4_5),
+            ("claude-opus-4-5", day(2025, 11, 24), OPUS_4_5),
+            ("claude-sonnet-5-6", day(2026, 12, 21), SONNET_5_5),
+            ("claude-sonnet-5-5", SONNET_5_5_CUT, SONNET_5_5),
+            ("claude-sonnet-5", day(2026, 6, 30), SONNET_5),
+            ("claude-sonnet-4-6", day(2026, 3, 13), SONNET_4_6),
+            ("claude-haiku-4-5", day(2025, 10, 15), HAIKU_4_5),
+        ];
+
+        /// The prices as they are listed; none when one is no price, which a test says there is not.
+        fn rates(listed: Listed) -> Option<Rates> {
+            let [input, output, cache_read, five_minutes, one_hour] =
+                listed.map(|text| Price::new(text).ok());
+            Some(Rates {
+                input: input?,
+                output: output?,
+                cache_read: cache_read?,
+                cache_write_five_minutes: five_minutes?,
+                cache_write_one_hour: one_hour?,
+            })
+        }
+
+        /// The public list prices. A price that changes is a row more, and the one before gets its end.
+        pub fn prices() -> PriceTable {
+            let priced = |(model, from, listed): (&'static str, Moment, Listed)| {
+                Some(Priced {
+                    model: Model::known(model),
+                    from: Some(from),
+                    until: None,
+                    rates: rates(listed)?,
+                    over: None,
+                })
+            };
+            let sonnet_before =
+                priced(("claude-sonnet-5-5", day(2026, 9, 28), SONNET_5)).map(|before| Priced {
+                    until: Some(SONNET_5_5_CUT),
+                    ..before
+                });
+            let haiku =
+                priced(("claude-haiku-5-5", day(2026, 10, 7), HAIKU_5_5)).and_then(|short| {
+                    Some(Priced {
+                        over: Some((HAIKU_5_5_LONG, rates(HAIKU_5_5_OVER)?)),
+                        ..short
+                    })
+                });
+            PriceTable {
+                line: LineId::known(LIST),
+                basis: Basis::known(LISTED),
+                by: Writer::known("tokenprobe"),
+                at: READ,
+                prices: PRICES
+                    .into_iter()
+                    .filter_map(priced)
+                    .chain(sonnet_before)
+                    .chain(haiku)
+                    .collect(),
+            }
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
+
+            #[test]
+            fn the_list_is_whole_and_no_two_prices_of_it_hold_at_once() {
+                let list = prices();
+                assert_eq!(list.prices.len(), PRICES.len() + 2);
+                assert_eq!(list.sound(), Ok(()));
+                assert!(Basis::new(LISTED).is_ok() && LineId::new(LIST).is_ok());
+                assert_eq!(day(1970, 1, 1), Moment(0));
+                assert_eq!(day(2026, 12, 24), WRITTEN);
+                assert_eq!(day(2024, 2, 29).0 + 86_400_000_000_000, day(2024, 3, 1).0);
+            }
 
             #[test]
             fn it_is_whole_and_every_word_of_it_is_one() {
@@ -3820,6 +4574,8 @@ pub mod domain {
 
         use crate::domain::made::Commit;
 
+        use crate::domain::price::Costs;
+
         use crate::domain::received::Whole;
 
         use crate::domain::route::Served;
@@ -3933,6 +4689,8 @@ pub mod domain {
             pub served: Served,
             /// Where it was made, as far as the records say.
             pub site: Site,
+            /// What it cost, on every line.
+            pub costs: Costs,
             /// Its labels.
             pub marks: Marks,
         }
@@ -3998,10 +4756,12 @@ pub mod domain {
                         let served = book.served(&whole.call);
                         let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
                         let site = book.sites().of(&whole.call.id);
+                        let costs = book.prices().costs(&whole);
                         Row::Call(CallRow {
                             whole,
                             served,
                             site,
+                            costs,
                             marks,
                         })
                     }
@@ -5409,6 +6169,16 @@ pub mod domain {
         );
 
         word!(
+            /// The name of a line of cost.
+            LineId, named
+        );
+
+        word!(
+            /// Where the prices of a line are from.
+            Basis, checked
+        );
+
+        word!(
             /// Who gave a label.
             Writer, checked
         );
@@ -5551,6 +6321,8 @@ pub mod app {
 
     use crate::domain::made::{Heard, Made};
 
+    use crate::domain::price::{PriceTable, Priced};
+
     use crate::domain::received::{Came, Received, Unread};
 
     use crate::domain::route::Link;
@@ -5564,7 +6336,7 @@ pub mod app {
     use crate::domain::site::MadeIn;
 
     use crate::domain::words::{
-        AccountId, ChartId, ChartName, LabelId, Moment, RulesId, VersionId, Writer,
+        AccountId, Basis, ChartId, ChartName, LabelId, LineId, Moment, RulesId, VersionId, Writer,
     };
 
     /// How far a ledger was read. A write says it, so that nothing is written over what another
@@ -5854,6 +6626,42 @@ pub mod app {
                 rules,
             };
             let entry = Entry::Rules(version);
+            book.take(entry.clone()).map_err(Stopped::Refused)?;
+            entries.push(entry);
+        }
+        keep(position, entries, &mut *__eff_LedgerWrite)?;
+        Ok(())
+    }
+
+    /// Registers the prices of a line, in place of those it had. The same prices again are none.
+    pub fn prices(
+        line: LineId,
+        basis: Basis,
+        prices: Vec<Priced>,
+        by: Writer,
+        __eff_Clock: &dyn Clock,
+        __eff_LedgerRead: &dyn LedgerRead,
+        __eff_LedgerWrite: &mut dyn LedgerWrite,
+    ) -> Result<(), Stopped> {
+        let (mut book, position) = book(&*__eff_LedgerRead)?;
+        let mut entries = Vec::new();
+        let table = PriceTable {
+            line,
+            basis,
+            by,
+            at: __eff_Clock.now(),
+            prices,
+        };
+        // Asked first: the provided list given again is refused, and not held already.
+        table
+            .check()
+            .map_err(|broken| Stopped::Refused(Refused::Prices(broken)))?;
+        if !book
+            .prices()
+            .get(&table.line)
+            .is_some_and(|held| held.says(&table))
+        {
+            let entry = Entry::Prices(table);
             book.take(entry.clone()).map_err(Stopped::Refused)?;
             entries.push(entry);
         }

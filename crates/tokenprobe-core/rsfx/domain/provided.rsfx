@@ -1,13 +1,14 @@
-//! The chart and the rules tokenprobe provides, so that nobody starts from nothing. Their ids never
+//! The chart, the rules and the public list prices tokenprobe provides, so that nobody starts from nothing. Their ids never
 //! change and are never used again: ledgers name them. A change of the chart is a version more,
 //! after the ones there; other rules have another id.
 
 use crate::domain::chart::{Chart, Owner, Version};
+use crate::domain::price::{LIST, Price, PriceTable, Priced, Rates};
 use crate::domain::rules::{Rule, Rules, When};
 use crate::domain::tag::Tag;
 use crate::domain::tree::Change;
 use crate::domain::words::{
-    AccountId, AccountName, AgentName, ChartId, ChartName, Description, Moment, Purpose, RuleName, RulesId,
+    AccountId, AccountName, AgentName, Basis, ChartId, ChartName, Description, LineId, Model, Moment, Purpose, RuleName, RulesId,
     VersionId, Writer,
 };
 
@@ -101,9 +102,109 @@ pub fn rules() -> Rules {
     Rules { id: RULES, by: Writer::known("tokenprobe"), at: WRITTEN, chart: CHART, rules }
 }
 
+/// Where the list prices are from.
+const LISTED: &str = "Anthropic's public list prices for the Claude API at standard speed and global routing, https://platform.claude.com/docs/en/about-claude/pricing, by the day of the call in UTC";
+/// The day the list was read.
+const READ: Moment = day(2026, 12, 28);
+
+/// The start of a day in UTC, of the years after the epoch.
+const fn day(year: i64, month: i64, date: i64) -> Moment {
+    // The years start in March, so that a leap day is the last of one.
+    let year = if month <= 2 { year - 1 } else { year };
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + date - 1;
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + of_year - 719_468;
+    Moment(days * 86_400_000_000_000)
+}
+
+/// USD for a million tokens: input, output, read from the cache, written to it for five minutes
+/// and for one hour.
+type Listed = [&'static str; 5];
+
+const FABLE_5: Listed = ["10", "50", "1", "12.50", "20"];
+const FABLE_5_1: Listed = ["10", "50", "0.25", "12.50", "20"];
+const FABLE_5_2: Listed = ["8", "40", "0.20", "10", "16"];
+const OPUS_4_5: Listed = ["5", "25", "0.50", "6.25", "10"];
+const OPUS_5_5: Listed = ["4", "20", "0.20", "5", "8"];
+const SONNET_4_6: Listed = ["3", "15", "0.30", "3.75", "6"];
+const SONNET_5: Listed = ["2", "10", "0.20", "2.50", "4"];
+const SONNET_5_5: Listed = ["2", "10", "0.10", "2.50", "4"];
+const HAIKU_4_5: Listed = ["1", "5", "0.10", "1.25", "2"];
+const HAIKU_5_5: Listed = ["0.10", "0.50", "0.01", "0.125", "0.20"];
+/// Of a prompt of more tokens than [`HAIKU_5_5_LONG`].
+const HAIKU_5_5_OVER: Listed = ["0.50", "2.50", "0.05", "0.625", "1"];
+const HAIKU_5_5_LONG: u64 = 100_000;
+
+/// The day the cache reads of this model became cheaper.
+const SONNET_5_5_CUT: Moment = day(2026, 10, 7);
+
+/// The model, the day its prices began to hold, and the prices. A model whose prices before some
+/// day also went by the length of the prompt is listed from that day on.
+const PRICES: [(&str, Moment, Listed); 18] = [
+    ("claude-fable-5-2", day(2026, 11, 9), FABLE_5_2),
+    ("claude-mythos-5-2", day(2026, 11, 9), FABLE_5_2),
+    ("claude-fable-5-1", day(2026, 9, 1), FABLE_5_1),
+    ("claude-mythos-5-1", day(2026, 9, 1), FABLE_5_1),
+    ("claude-fable-5", day(2026, 6, 9), FABLE_5),
+    ("claude-mythos-5", day(2026, 6, 9), FABLE_5),
+    ("claude-opus-5-6", day(2026, 12, 21), OPUS_5_5),
+    ("claude-opus-5-5", day(2026, 9, 22), OPUS_5_5),
+    ("claude-opus-5", day(2026, 7, 24), OPUS_4_5),
+    ("claude-opus-4-8", day(2026, 5, 28), OPUS_4_5),
+    ("claude-opus-4-7", day(2026, 4, 16), OPUS_4_5),
+    ("claude-opus-4-6", day(2026, 3, 13), OPUS_4_5),
+    ("claude-opus-4-5", day(2025, 11, 24), OPUS_4_5),
+    ("claude-sonnet-5-6", day(2026, 12, 21), SONNET_5_5),
+    ("claude-sonnet-5-5", SONNET_5_5_CUT, SONNET_5_5),
+    ("claude-sonnet-5", day(2026, 6, 30), SONNET_5),
+    ("claude-sonnet-4-6", day(2026, 3, 13), SONNET_4_6),
+    ("claude-haiku-4-5", day(2025, 10, 15), HAIKU_4_5),
+];
+
+/// The prices as they are listed; none when one is no price, which a test says there is not.
+fn rates(listed: Listed) -> Option<Rates> {
+    let [input, output, cache_read, five_minutes, one_hour] = listed.map(|text| Price::new(text).ok());
+    Some(Rates {
+        input: input?,
+        output: output?,
+        cache_read: cache_read?,
+        cache_write_five_minutes: five_minutes?,
+        cache_write_one_hour: one_hour?,
+    })
+}
+
+/// The public list prices. A price that changes is a row more, and the one before gets its end.
+pub fn prices() -> PriceTable {
+    let priced = |(model, from, listed): (&'static str, Moment, Listed)| {
+        Some(Priced { model: Model::known(model), from: Some(from), until: None, rates: rates(listed)?, over: None })
+    };
+    let sonnet_before = priced(("claude-sonnet-5-5", day(2026, 9, 28), SONNET_5))
+        .map(|before| Priced { until: Some(SONNET_5_5_CUT), ..before });
+    let haiku = priced(("claude-haiku-5-5", day(2026, 10, 7), HAIKU_5_5)).and_then(|short| {
+        Some(Priced { over: Some((HAIKU_5_5_LONG, rates(HAIKU_5_5_OVER)?)), ..short })
+    });
+    PriceTable {
+        line: LineId::known(LIST),
+        basis: Basis::known(LISTED),
+        by: Writer::known("tokenprobe"),
+        at: READ,
+        prices: PRICES.into_iter().filter_map(priced).chain(sonnet_before).chain(haiku).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_is_whole_and_no_two_prices_of_it_hold_at_once() {
+        let list = prices();
+        assert_eq!(list.prices.len(), PRICES.len() + 2);
+        assert_eq!(list.sound(), Ok(()));
+        assert!(Basis::new(LISTED).is_ok() && LineId::new(LIST).is_ok());
+        assert_eq!(day(1970, 1, 1), Moment(0));
+        assert_eq!(day(2026, 12, 24), WRITTEN);
+        assert_eq!(day(2024, 2, 29).0 + 86_400_000_000_000, day(2024, 3, 1).0);
+    }
 
     #[test]
     fn it_is_whole_and_every_word_of_it_is_one() {

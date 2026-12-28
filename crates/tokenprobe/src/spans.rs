@@ -11,6 +11,9 @@
 //!   gave it, when, how sure it is, and as `source` all of what it rests on, the JSON text of
 //!   what the rows have in `from`. Who, when and how sure of the tag of an account are those of
 //!   the account.
+//! - The cost is the one the provider reported and no other: `tokenprobe.cost.absent` says why it
+//!   reported none, not that nothing is known. The lines worked out from prices are on the rows
+//!   alone, where each has its ground beside it.
 //! - A value that is absent is not written, never as zero; why there is none is, where a reader would
 //!   miss it. A call without a time is no span, and the scope of each line counts them.
 //! - The ids are made from the session and the call, so the same ledger gives the same lines.

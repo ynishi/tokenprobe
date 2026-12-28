@@ -378,10 +378,10 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
 fn a_line_of_a_form_not_known_stops_every_command() {
     let shelf = Shelf::of("other_form", "two_prompts");
     let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":4,\"facts\":{}}\n";
+    let newer = b"{\"v\":5,\"facts\":{}}\n";
     std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
     let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 4 of the form"), "{said}");
+    assert!(said.contains("is of version 5 of the form"), "{said}");
     shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert_eq!(
         std::fs::read(&shelf.ledger).unwrap(),
@@ -568,7 +568,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     // A line of the first version of the form has the shape of one that holds no commit made.
     let before = std::fs::read_to_string(&shelf.ledger)
         .unwrap()
-        .replace(r#"{"v":3,"#, r#"{"v":1,"#);
+        .replace(r#"{"v":4,"#, r#"{"v":1,"#);
     assert!(before.starts_with(r#"{"v":1,"#), "{before}");
     std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
@@ -583,7 +583,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     );
     let after = std::fs::read_to_string(&shelf.ledger).unwrap();
     let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":3,"#), "{added}");
+    assert!(added.starts_with(r#"{"v":4,"#), "{added}");
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
 }
@@ -636,6 +636,115 @@ fn the_row_of_a_call_says_the_branch_and_the_worktree_and_no_path() {
     assert!(!held.contains("srv") && !held.contains("src"), "{held}");
     import(&shelf, &records);
     assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), held);
+}
+
+fn costs_of(shelf: &Shelf, call: &str) -> Value {
+    let rows = shelf.rows();
+    let row = rows.iter().find(|row| row["call"] == call).unwrap();
+    row["costs"].clone()
+}
+
+#[test]
+fn a_call_has_a_line_of_cost_for_each_ground_and_none_fills_another() {
+    let (shelf, records) = records_of("costs");
+    let of = |request: &str, model: &str, day: &str, input: &str| {
+        response(request, None, "")
+            .replace(r#""model":"x""#, &format!(r#""model":"{model}""#))
+            .replace("2026-12-02", day)
+            .replace(
+                r#""input_tokens":1,"#,
+                &format!(r#""input_tokens":{input},"#),
+            )
+            .replace(
+                r#""cache_read_input_tokens":0"#,
+                r#""cache_read_input_tokens":1000"#,
+            )
+    };
+    let writing = |line: String| {
+        line.replace(
+            r#""cache_creation_input_tokens":0"#,
+            r#""cache_creation_input_tokens":11000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":10000}"#,
+        )
+    };
+    let lines = [
+        // The cache reads of this model became cheaper on a day in between.
+        of("before", "claude-sonnet-5-5", "2026-10-06", "0"),
+        of("after", "claude-sonnet-5-5", "2026-10-07", "0"),
+        // The prices of this one go by the length of the prompt, cache and all.
+        of("short", "claude-haiku-5-5", "2026-12-02", "99000"),
+        of("long", "claude-haiku-5-5", "2026-12-02", "99001"),
+        of("dated", "claude-haiku-4-5-20251001", "2026-12-02", "0"),
+        of("early", "claude-opus-5-6", "2026-12-20", "0"),
+        of("other", "x", "2026-12-02", "0"),
+        // What is written to the cache for an hour has another price than for five minutes.
+        writing(of("written", "claude-sonnet-5-5", "2026-10-07", "0")),
+        writing(of("ours", "x", "2026-12-02", "0")),
+    ];
+    write_records(&records, &lines);
+    import(&shelf, &records);
+    let listed = |call: &str| costs_of(&shelf, call)["list"].clone();
+    let usd = |text: &str| serde_json::json!({ "usd": text });
+    let absent = |why: &str| serde_json::json!({ "absent": why });
+    assert_eq!(listed("before"), usd("0.00022"));
+    assert_eq!(listed("after"), usd("0.00012"));
+    assert_eq!(listed("written"), usd("0.04262"));
+    assert_eq!(listed("short"), usd("0.009911"));
+    assert_eq!(listed("long"), usd("0.0495555"));
+    assert_eq!(listed("dated"), usd("0.00011"));
+    assert_eq!(listed("early"), absent("no_price_at_that_time"));
+    assert_eq!(listed("other"), absent("model_not_in_table"));
+    assert_eq!(
+        costs_of(&shelf, "after")["reported"],
+        absent("not_reported")
+    );
+
+    let file = shelf.ledger.with_extension("prices.json");
+    let table = |model: &str| {
+        let prices = format!(
+            r#"{{"basis":"an agreement","prices":[{{"model":"{model}","input":"1","output":"1","cache_read":"0","cache_write_five_minutes":"1","cache_write_one_hour":"2"}}]}}"#
+        );
+        std::fs::write(&file, prices).unwrap();
+    };
+    let set = |line: &'static str| ["prices", "set", line, file.to_str().unwrap()];
+    table("x");
+    shelf.ok(&set("ours"));
+    let held = std::fs::read(&shelf.ledger).unwrap();
+    shelf.ok(&set("ours"));
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), held);
+    assert_eq!(
+        costs_of(&shelf, "other"),
+        serde_json::json!({
+            "list": absent("model_not_in_table"),
+            "ours": usd("0.000002"),
+            "reported": absent("not_reported"),
+        })
+    );
+    assert_eq!(costs_of(&shelf, "ours")["ours"], usd("0.021002"));
+    assert_eq!(
+        costs_of(&shelf, "after")["ours"],
+        absent("model_not_in_table")
+    );
+    assert_eq!(listed("after"), usd("0.00012"));
+
+    // The provided list, as it is shown, can be registered, but not in place of itself.
+    std::fs::write(&file, shelf.ok(&["prices", "show", "list"])).unwrap();
+    for line in ["list", "reported"] {
+        let said = shelf.refused(&set(line));
+        assert!(said.contains("is tokenprobe's own"), "{said}");
+    }
+    shelf.ok(&set("copy"));
+    for call in [
+        "before", "after", "short", "long", "dated", "early", "other",
+    ] {
+        let costs = costs_of(&shelf, call);
+        assert_eq!(costs["copy"], costs["list"], "{call}");
+    }
+    let said = shelf.ok(&["prices", "list"]);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    assert_eq!(lines, ["copy", "list", "ours"]);
 }
 
 #[test]

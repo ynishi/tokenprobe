@@ -11,13 +11,14 @@ use crate::domain::chart::{ChartEntry, ChartRefused, CopiedFrom, Version, Whole}
 use crate::domain::group::Group;
 use crate::domain::label::{Evidence, Says, Strength, Subject};
 use crate::domain::made::{Heard, Made};
+use crate::domain::price::{Priced, PriceTable};
 use crate::domain::received::{Came, Received, Unread};
 use crate::domain::route::Link;
 use crate::domain::row::{Row, rows};
 use crate::domain::rules::{Rule, Rules};
 use crate::domain::tree::Change;
 use crate::domain::site::MadeIn;
-use crate::domain::words::{AccountId, ChartId, ChartName, LabelId, Moment, RulesId, VersionId, Writer};
+use crate::domain::words::{AccountId, Basis, ChartId, ChartName, LabelId, LineId, Moment, RulesId, VersionId, Writer};
 
 /// How far a ledger was read. A write says it, so that nothing is written over what another
 /// process added meanwhile.
@@ -280,6 +281,24 @@ pub fn rules(chart: ChartId, rules: Vec<Rule>, by: Writer) -> Result<(), Stopped
     if held.chart != chart || held.rules != rules {
         let version = Rules { id: RulesId(Ids::next()), by, at: Clock::now(), chart, rules };
         let entry = Entry::Rules(version);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+    }
+    keep(position, entries)?;
+    Ok(())
+}
+
+/// Registers the prices of a line, in place of those it had. The same prices again are none.
+pub fn prices(line: LineId, basis: Basis, prices: Vec<Priced>, by: Writer) -> Result<(), Stopped>
+    with { LedgerRead, mut LedgerWrite[1], Clock }
+{
+    let (mut book, position) = book()?;
+    let mut entries = Vec::new();
+    let table = PriceTable { line, basis, by, at: Clock::now(), prices };
+    // Asked first: the provided list given again is refused, and not held already.
+    table.check().map_err(|broken| Stopped::Refused(Refused::Prices(broken)))?;
+    if !book.prices().get(&table.line).is_some_and(|held| held.says(&table)) {
+        let entry = Entry::Prices(table);
         book.take(entry.clone()).map_err(Stopped::Refused)?;
         entries.push(entry);
     }

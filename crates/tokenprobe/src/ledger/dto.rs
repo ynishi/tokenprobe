@@ -8,6 +8,7 @@ use tokenprobe_core::domain::call::{CacheWriteSplit, Call, Run, Tokens};
 use tokenprobe_core::domain::chart::AccountAt;
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Evidence, Label, Says, Strength, Subject};
+use tokenprobe_core::domain::price::NotAPrice;
 use tokenprobe_core::domain::received::{Path, Received, Unread};
 use tokenprobe_core::domain::rules::{NothingAsked, Rule, Rules, When};
 use tokenprobe_core::domain::tag::{NotATag, Tag};
@@ -21,6 +22,7 @@ use uuid::Uuid;
 use super::chart_dto::ChartDto;
 use super::link_dto::LinkDto;
 use super::made_dto::MadeDto;
+use super::price_dto::PriceTableDto;
 use super::site_dto::SiteDto;
 
 /// Why a line is not entries.
@@ -44,6 +46,9 @@ pub enum NotAnEntry {
     /// A value is no hash of a commit.
     #[error("a hash: {0}")]
     Hash(#[from] NotAHash),
+    /// A value is no price.
+    #[error("{0}")]
+    Price(#[from] NotAPrice),
 }
 
 /// The version of the form of a line, whatever else the line has.
@@ -75,6 +80,7 @@ pub enum EntryDto {
         chart: Uuid,
         rules: Vec<RuleDto>,
     },
+    Prices(PriceTableDto),
     Group {
         name: String,
         tags: BTreeSet<String>,
@@ -238,6 +244,7 @@ impl From<Entry> for EntryDto {
                 chart: Uuid::from_u128(rules.chart.0),
                 rules: rules.rules.into_iter().map(Into::into).collect(),
             },
+            Entry::Prices(table) => EntryDto::Prices(table.into()),
             Entry::Group(group) => EntryDto::Group {
                 name: group.name.to_string(),
                 tags: texts(&group.tags),
@@ -283,6 +290,7 @@ impl TryFrom<EntryDto> for Entry {
                     rules,
                 })
             }
+            EntryDto::Prices(table) => Entry::Prices(table.try_into()?),
             EntryDto::Group { name, tags: texts } => Entry::Group(Group {
                 name: GroupName::kept(&name)?,
                 tags: tags(&texts)?,

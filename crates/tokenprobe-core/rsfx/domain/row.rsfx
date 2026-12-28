@@ -30,6 +30,7 @@ use crate::domain::call::Call;
 use crate::domain::chart::AccountAt;
 use crate::domain::label::{Label, Settled, Strength, Subject};
 use crate::domain::made::Commit;
+use crate::domain::price::Costs;
 use crate::domain::received::Whole;
 use crate::domain::route::Served;
 use crate::domain::rules::{Field, Said, When};
@@ -138,6 +139,8 @@ pub struct CallRow {
     pub served: Served,
     /// Where it was made, as far as the records say.
     pub site: Site,
+    /// What it cost, on every line.
+    pub costs: Costs,
     /// Its labels.
     pub marks: Marks,
 }
@@ -198,7 +201,8 @@ impl Unsorted {
                 let served = book.served(&whole.call);
                 let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
                 let site = book.sites().of(&whole.call.id);
-                Row::Call(CallRow { whole, served, site, marks })
+                let costs = book.prices().costs(&whole);
+                Row::Call(CallRow { whole, served, site, costs, marks })
             }
             Owed::ToolCall(id, tool, asked_by) => {
                 let asked_by = asked_by.map(|call| {

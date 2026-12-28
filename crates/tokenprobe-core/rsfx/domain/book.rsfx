@@ -13,6 +13,7 @@ use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
 use crate::domain::made::{Made, Makings};
 use crate::domain::route::{Link, Place, Routes, Served};
 use crate::domain::row::Unsorted;
+use crate::domain::price::{BrokenTable, PriceTable, Tables};
 use crate::domain::provided;
 use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 use crate::domain::rules::{Rule, Rules, Said};
@@ -36,6 +37,8 @@ pub enum Entry {
     Chart(ChartEntry),
     /// The rules, in place of the ones before.
     Rules(Rules),
+    /// The prices of a line, in place of those it had.
+    Prices(PriceTable),
     /// A group, in place of the one of its name.
     Group(Group),
     /// A label.
@@ -49,6 +52,8 @@ pub enum Refused {
     Chart(ChartRefused),
     /// The account of a rule cannot be given.
     Rule(RuleName, ChartRefused),
+    /// The prices are no table.
+    Prices(BrokenTable),
     /// The label does not follow the last one.
     Label(BrokenLabels),
     /// No call of the ledger is of this subject.
@@ -60,6 +65,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::Chart(refused) => refused.fmt(f),
             Refused::Rule(rule, refused) => write!(f, "the rule {rule}: {refused}"),
+            Refused::Prices(broken) => broken.fmt(f),
             Refused::Label(broken) => broken.fmt(f),
             Refused::NoCall(Subject::Call(id)) => write!(f, "the ledger has no call {id}"),
             Refused::NoCall(Subject::ToolCall(id)) => write!(f, "the ledger has no tool call {id}"),
@@ -100,6 +106,8 @@ pub struct Book {
     rules: Rules,
     /// The provided rules, to tell which rows of those in place are of them.
     shipped: Rules,
+    /// The provided list, and what was registered.
+    prices: Tables,
     groups: BTreeMap<GroupName, Group>,
     labels: Labels,
 }
@@ -119,6 +127,7 @@ impl Default for Book {
             charts: Charts::default(),
             rules: provided::rules(),
             shipped: provided::rules(),
+            prices: Tables::provided(provided::prices()),
             groups: BTreeMap::new(),
             labels: Labels::default(),
         }
@@ -197,6 +206,7 @@ impl Book {
                 }
                 self.rules = rules;
             }
+            Entry::Prices(table) => self.prices.take(table).map_err(Refused::Prices)?,
             Entry::Group(group) => {
                 self.groups.insert(group.name.clone(), group);
             }
@@ -328,6 +338,11 @@ impl Book {
     /// The charts.
     pub fn charts(&self) -> &Charts {
         &self.charts
+    }
+
+    /// The prices of every line.
+    pub fn prices(&self) -> &Tables {
+        &self.prices
     }
 
     /// The rules in place.

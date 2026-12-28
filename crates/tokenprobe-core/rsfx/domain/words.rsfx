@@ -148,6 +148,14 @@ word!(
     ReportedCost, checked
 );
 word!(
+    /// The name of a line of cost.
+    LineId, named
+);
+word!(
+    /// Where the prices of a line are from.
+    Basis, checked
+);
+word!(
     /// Who gave a label.
     Writer, checked
 );
