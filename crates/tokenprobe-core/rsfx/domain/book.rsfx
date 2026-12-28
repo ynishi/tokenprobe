@@ -1,4 +1,7 @@
 //! The book: everything the ledger holds, made by taking its entries in one after the other.
+//!
+//! The tool calls it knows are those a record says a call asked for and those a record says made
+//! a commit: each has a row, and takes labels.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -7,6 +10,7 @@ use crate::domain::call::{Call, Run};
 use crate::domain::chart::{ChartEntry, ChartRefused, Charts};
 use crate::domain::group::Group;
 use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
+use crate::domain::made::{Made, Makings};
 use crate::domain::route::{Link, Place, Routes, Served};
 use crate::domain::row::Unsorted;
 use crate::domain::provided;
@@ -23,6 +27,8 @@ pub enum Entry {
     Unread(Unread),
     /// A record that ties calls, tool calls and subagents.
     Link(Link),
+    /// A commit a tool call made.
+    Made(Made),
     /// Of the charts of accounts.
     Chart(ChartEntry),
     /// The rules, in place of the ones before.
@@ -84,6 +90,7 @@ pub struct Book {
     /// The prompts of the calls the sessions made themselves: those a label can be put on.
     prompts: BTreeSet<PromptId>,
     routes: Routes,
+    makings: Makings,
     charts: Charts,
     /// The provided ones, until others are put in place.
     rules: Rules,
@@ -103,6 +110,7 @@ impl Default for Book {
             agents: BTreeSet::new(),
             prompts: BTreeSet::new(),
             routes: Routes::default(),
+            makings: Makings::default(),
             charts: Charts::default(),
             rules: provided::rules(),
             shipped: provided::rules(),
@@ -169,6 +177,8 @@ impl Book {
                     self.settle(&call);
                 }
             }
+            // Held whether or not the call that asked for the tool call is.
+            Entry::Made(made) => self.makings.take(made),
             Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
             Entry::Rules(rules) => {
                 let used = self.charts.used();
@@ -234,7 +244,7 @@ impl Book {
     fn has(&self, subject: &Subject) -> bool {
         match subject {
             Subject::Call(id) => self.calls.contains_key(id),
-            Subject::ToolCall(id) => self.routes.has_tool_call(id),
+            Subject::ToolCall(id) => self.knows_tool_call(id),
             Subject::Prompt(id) => self.prompts.contains(id),
             Subject::Session(id) => self.sessions.contains(id),
             // An agent is labelled by the one who started it, maybe before it is imported. Whether
@@ -270,10 +280,23 @@ impl Book {
         self.routes.served(call, |id| self.call(id))
     }
 
+    /// Every tool call the ledger knows, each once: those a call asked for, and those known by
+    /// what they made alone.
+    fn known_tool_calls(&self) -> BTreeSet<&ToolCallId> {
+        self.routes.tool_calls().chain(self.makings.tool_calls()).collect()
+    }
+
+    /// Whether the tool call is one of [`Book::known_tool_calls`], asked without gathering them:
+    /// the two name the same sources, and change together.
+    fn knows_tool_call(&self, id: &ToolCallId) -> bool {
+        self.routes.has_tool_call(id) || self.makings.has_tool_call(id)
+    }
+
     /// Every call and every tool call, each owed a row.
     pub fn unsorted(&self) -> Vec<Unsorted> {
         let calls = self.calls.values().map(|held| Unsorted::call(held.whole().clone()));
-        calls.chain(self.routes.tool_calls().map(|id| self.unsorted_tool_call(id))).collect()
+        let tool_calls = self.known_tool_calls().into_iter();
+        calls.chain(tool_calls.map(|id| self.unsorted_tool_call(id))).collect()
     }
 
     fn unsorted_tool_call(&self, id: &ToolCallId) -> Unsorted {
@@ -284,6 +307,11 @@ impl Book {
     /// What ties the calls of subagents to the prompts they served.
     pub fn routes(&self) -> &Routes {
         &self.routes
+    }
+
+    /// What tool calls made.
+    pub fn makings(&self) -> &Makings {
+        &self.makings
     }
 
     /// The charts.
@@ -375,14 +403,15 @@ mod tests {
     use crate::domain::call::Tokens;
     use crate::domain::chart::{AccountAt, Version};
     use crate::domain::label::{Evidence, Strength};
+    use crate::domain::made::Commit;
     use crate::domain::route::Answers;
     use crate::domain::row::{CallRow, Ground, Placed, Row, Source, Why, rows};
     use crate::domain::rules::When;
     use crate::domain::tag::Tag;
     use crate::domain::tree::Change;
     use crate::domain::words::{
-        AccountId, AccountName, ChartId, ChartName, LabelId, Model, Moment, RulesId, VersionId,
-        Writer,
+        AccountId, AccountName, ChartId, ChartName, CommitHash, LabelId, Model, Moment, RulesId,
+        VersionId, Writer,
     };
 
     fn session() -> SessionId {
@@ -557,6 +586,23 @@ mod tests {
                 assert_eq!((*given, *strength), (named, Strength::Record));
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// ADR-156: the tool calls listed for rows and those a label is taken of are the same.
+    #[test]
+    fn a_tool_call_is_known_when_it_is_one_of_those_listed() {
+        let makes = |tool: &str| {
+            let tool_call = ToolCallId::new(tool).unwrap();
+            let commit = Commit { hash: CommitHash::new("a1b2").unwrap(), how: None };
+            Entry::Made(Made { tool_call, commit })
+        };
+        let entries = vec![asked("asked", "c"), asked("both", "c"), makes("both"), makes("made")];
+        let held = book(entries);
+        for (tool, known) in [("asked", true), ("made", true), ("both", true), ("neither", false)] {
+            let id = ToolCallId::new(tool).unwrap();
+            assert_eq!(held.known_tool_calls().contains(&id), known, "{tool}");
+            assert_eq!(held.knows_tool_call(&id), known, "{tool}");
         }
     }
 

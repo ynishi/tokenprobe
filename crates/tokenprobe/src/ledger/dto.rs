@@ -13,13 +13,14 @@ use tokenprobe_core::domain::rules::{NothingAsked, Rule, Rules, When};
 use tokenprobe_core::domain::tag::{NotATag, Tag};
 use tokenprobe_core::domain::words::{
     AccountId, AgentId, AgentName, CallId, ChartId, Digest, GroupName, LabelId, Model, Moment,
-    NotAWord, PromptId, Purpose, Reason, ReportedCost, RuleName, RulesId, SessionId, ToolCallId,
-    VersionId, Writer,
+    NotAHash, NotAWord, PromptId, Purpose, Reason, ReportedCost, RuleName, RulesId, SessionId,
+    ToolCallId, VersionId, Writer,
 };
 use uuid::Uuid;
 
 use super::chart_dto::ChartDto;
 use super::link_dto::LinkDto;
+use super::made_dto::MadeDto;
 
 /// Why a line is not entries.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +40,9 @@ pub enum NotAnEntry {
     /// A rule asks nothing.
     #[error("a rule: {0}")]
     NothingAsked(#[from] NothingAsked),
+    /// A value is no hash of a commit.
+    #[error("a hash: {0}")]
+    Hash(#[from] NotAHash),
 }
 
 /// The version of the form of a line, whatever else the line has.
@@ -60,6 +64,7 @@ pub enum EntryDto {
     Call(CallDto),
     Unread(UnreadDto),
     Link(LinkDto),
+    Made(MadeDto),
     Chart(ChartDto),
     Rules {
         id: Uuid,
@@ -221,6 +226,7 @@ impl From<Entry> for EntryDto {
                 at_unix_nanos: unread.at.0,
             }),
             Entry::Link(link) => EntryDto::Link(link.into()),
+            Entry::Made(made) => EntryDto::Made(made.into()),
             Entry::Chart(entry) => EntryDto::Chart(entry.into()),
             Entry::Rules(rules) => EntryDto::Rules {
                 id: Uuid::from_u128(rules.id.0),
@@ -252,6 +258,7 @@ impl TryFrom<EntryDto> for Entry {
                 at: Moment(dto.at_unix_nanos),
             }),
             EntryDto::Link(link) => Entry::Link(link.try_into()?),
+            EntryDto::Made(made) => Entry::Made(made.try_into()?),
             EntryDto::Chart(entry) => Entry::Chart(entry.try_into()?),
             EntryDto::Rules {
                 id,

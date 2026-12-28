@@ -168,6 +168,46 @@ word!(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AccountId(pub u128);
 
+/// Why a text is not the hash of a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAHash;
+
+impl fmt::Display for NotAHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("it is not 4 to 64 lowercase hexadecimal digits")
+    }
+}
+
+impl std::error::Error for NotAHash {}
+
+/// The hash of a commit, or the start of one: a record most often gives a short one, so whoever
+/// joins it to a repository compares it as the start of a hash. No repository is asked for it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommitHash(String);
+
+impl CommitHash {
+    /// The text as a hash, or that it is none.
+    pub fn new(text: &str) -> Result<Self, NotAHash> {
+        let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        if (4..=64).contains(&text.len()) && text.bytes().all(digit) {
+            Ok(Self(text.to_string()))
+        } else {
+            Err(NotAHash)
+        }
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CommitHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The id of a chart. Made outside the domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChartId(pub u128);
@@ -198,5 +238,15 @@ mod tests {
         assert_eq!(GroupName::new(" a"), Err(NotAWord::Padded));
         assert_eq!(AccountName::kept("fix ").map(|name| name.to_string()), Ok("fix ".to_string()));
         assert!(AccountName::new("two words").is_ok());
+    }
+
+    #[test]
+    fn a_hash_is_4_to_64_lowercase_hexadecimal_digits() {
+        for text in ["a1b2", "0123456789abcdef", &"f".repeat(64)] {
+            assert_eq!(CommitHash::new(text).map(|hash| hash.to_string()), Ok(text.to_string()));
+        }
+        for text in ["", "abc", "A1B2", "a1b2 ", "g123", &"f".repeat(65)] {
+            assert_eq!(CommitHash::new(text), Err(NotAHash), "{text}");
+        }
     }
 }

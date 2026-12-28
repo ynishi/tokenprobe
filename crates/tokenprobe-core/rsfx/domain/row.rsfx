@@ -9,6 +9,10 @@
 //! A tool call has its own label nearer than all of these, which are those of its call.
 //! ```
 //!
+//! The row of a tool call also holds the commits a record says it made. They are facts and not
+//! labels: they give no account and no tag. None says that no record names one, not that none was
+//! made. A tool call known by a commit alone has a row, which says that its call is not known.
+//!
 //! Each account and tag of a row carries what it rests on in one type, [`Source`]: who gave it,
 //! when, how sure it is on the row, and one of three grounds:
 //!
@@ -25,6 +29,7 @@ use crate::domain::book::Book;
 use crate::domain::call::Call;
 use crate::domain::chart::AccountAt;
 use crate::domain::label::{Label, Settled, Strength, Subject};
+use crate::domain::made::Commit;
 use crate::domain::received::Whole;
 use crate::domain::route::Served;
 use crate::domain::rules::{Field, Said, When};
@@ -144,6 +149,8 @@ pub struct ToolCallRow {
     /// The call that asked for it, with the prompt that served; none when the ledger does not hold
     /// the call, or the records name two.
     pub asked_by: Option<(Call, Served)>,
+    /// The commits it made, in the order of their hashes; none when no record names one.
+    pub made: Vec<Commit>,
     /// Its labels: its own, then those of that call.
     pub marks: Marks,
 }
@@ -196,7 +203,8 @@ impl Unsorted {
                 });
                 let of = asked_by.as_ref().map(|(call, served)| (call, served));
                 let marks = marks(vec![Subject::ToolCall(id.clone())], of, book, labels);
-                Row::ToolCall(ToolCallRow { id, tool, asked_by, marks })
+                let made = book.makings().by(&id);
+                Row::ToolCall(ToolCallRow { id, tool, asked_by, made, marks })
             }
         }
     }

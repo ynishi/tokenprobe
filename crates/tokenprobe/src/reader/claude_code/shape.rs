@@ -13,9 +13,16 @@
 //! Invariants: a member of another type is a value of its own, so the caller can
 //! refuse it with a reason that names the member and not mistake it for one that
 //! is not there. A structure is read from an object only, as `Obj` says.
+//!
+//! A [`Member`] makes a value of all it is given before it asks for the type, so
+//! a text or a number in it that serde_json can make no value of fails the
+//! structure around it, though nothing reads it. A member read by
+//! [`unbuffered`] is passed over as it is written and read afterwards: what its
+//! type does not read is never made a value.
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::reader::ports::{InputDigest, UnreadableInput};
@@ -136,6 +143,24 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
             Some(Loose::Other(_)) => Member::Wrong,
         })
     }
+}
+
+/// The [`Member`] a value is, read from its text as it is written: none, or
+/// null, is missing. Nothing its type does not read becomes a value.
+pub(super) fn member_of<'de, T: Deserialize<'de>>(written: Option<&'de RawValue>) -> Member<T> {
+    match written {
+        None => Member::Missing,
+        Some(written) => serde_json::from_str(written.get()).map_or(Member::Wrong, Member::Is),
+    }
+}
+
+/// Reads a [`Member`] as [`member_of`] does, for `deserialize_with`. Only
+/// serde_json reading a line can give the text: not a value already made of it,
+/// so the structures around such a member are read this way too.
+pub(super) fn unbuffered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Member<T>, D::Error> {
+    Option::<&'de RawValue>::deserialize(deserializer).map(member_of)
 }
 
 #[cfg(test)]

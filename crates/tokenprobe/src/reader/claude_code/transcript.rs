@@ -6,8 +6,9 @@
 //! keeps are listed once, in [`super`].
 //!
 //! The same read gives what the lines say of the tool calls of every tool:
-//! which response asked for which, and which prompt a notice of a finished one
-//! began.
+//! which response asked for which, which prompt a notice of a finished one
+//! began, and which commit the result of one names (see `made`). A line says the
+//! last whatever else of it can be used, and counts no line of its own.
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -208,14 +209,17 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 
-use super::shape::{Member, kept, opens_an_object, unreadable_of};
+use super::made::{Said, ToolResult, made_by};
+use super::shape::{Member, kept, member_of, opens_an_object, unbuffered, unreadable_of};
 
 use crate::reader::object::Obj;
 use crate::reader::rfc3339::parse_time;
@@ -1225,8 +1229,11 @@ const NOTICE: &str = "task-notification";
 const OPEN: &str = "<tool-use-id>";
 const CLOSE: &str = "</tool-use-id>";
 
-/// What a line is read for to tell the tool calls it asks for, or, of a notice,
-/// the ones it is about. A member of another form costs that member alone.
+/// What a line is read for to tell the tool calls it asks for, of a notice the
+/// ones it is about, and of a result what its tool call made. A member of
+/// another form costs that member alone, and what none of these read, the output
+/// of a tool among it, costs nothing: every structure on the way to a member
+/// read is taken [`unbuffered`].
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct ToolLine {
@@ -1234,25 +1241,58 @@ struct ToolLine {
     agent_id: Member<String>,
     prompt_id: Member<String>,
     request_id: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
     origin: Member<Obj<Origin>>,
+    #[serde(deserialize_with = "unbuffered")]
     message: Member<Obj<ToolMessage>>,
+    #[serde(deserialize_with = "unbuffered")]
+    tool_use_result: Member<Obj<ToolResult>>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ToolMessage {
+    #[serde(deserialize_with = "unbuffered")]
     content: Member<ToolContent>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
+/// A text, or a list of blocks. Read by hand: serde's untagged enum would make a
+/// value of all that a block holds.
 enum ToolContent {
     Text(String),
     Blocks(Vec<Member<Obj<ToolBlock>>>),
 }
 
-/// A block: its kind, the id and the name of a `tool_use`, and the text, which
-/// is looked at in a notice only.
+impl<'de> Deserialize<'de> for ToolContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextOrBlocks;
+
+        impl<'de> Visitor<'de> for TextOrBlocks {
+            type Value = ToolContent;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a text or a list of blocks")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(ToolContent::Text(text.to_owned()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut blocks = Vec::new();
+                while let Some(written) = seq.next_element::<Option<&'de RawValue>>()? {
+                    blocks.push(member_of(written));
+                }
+                Ok(ToolContent::Blocks(blocks))
+            }
+        }
+
+        deserializer.deserialize_any(TextOrBlocks)
+    }
+}
+
+/// A block: its kind, the id and the name of a `tool_use`, the id a
+/// `tool_result` answers, and the text, which is looked at in a notice only.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ToolBlock {
@@ -1260,18 +1300,45 @@ struct ToolBlock {
     kind: Member<String>,
     id: Member<String>,
     name: Member<String>,
+    tool_use_id: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
     text: Member<String>,
 }
 
-/// Adds what a line says of tool calls. A line that is not a JSON object gives
+/// The ids the `tool_result` blocks of a message answer.
+fn answered(message: &Member<Obj<ToolMessage>>) -> impl Iterator<Item = &Member<String>> {
+    let blocks = match message {
+        Member::Is(Obj(ToolMessage {
+            content: Member::Is(ToolContent::Blocks(blocks)),
+        })) => blocks.as_slice(),
+        _ => &[],
+    };
+    blocks.iter().filter_map(|block| match block {
+        Member::Is(Obj(block))
+            if matches!(&block.kind, Member::Is(kind) if kind == "tool_result") =>
+        {
+            Some(&block.tool_use_id)
+        }
+        _ => None,
+    })
+}
+
+/// Adds what a line says of tool calls, and counts in `unused` a commit it names
+/// in a form that cannot be used. A line that is not a JSON object gives
 /// nothing: the reading of the calls counts it.
-fn read_tool_calls(line: &[u8], found: &mut ToolCalls) {
+fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
     if !opens_an_object(line) {
         return;
     }
     let Ok(line) = serde_json::from_slice::<ToolLine>(line) else {
         return;
     };
+    // Asked before anything of the message can end the reading of the line.
+    match made_by(&line.tool_use_result, answered(&line.message)) {
+        Said::Made(made) => found.made.push(made),
+        Said::Nothing => {}
+        Said::Unusable => unused.commits = unused.commits.saturating_add(1),
+    }
     let Member::Is(Obj(ToolMessage { content })) = line.message else {
         return;
     };
@@ -1865,7 +1932,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
         if session.is_none() {
             session = session_of(line);
         }
-        read_tool_calls(line, &mut found.tool_calls);
+        read_tool_calls(line, &mut found.tool_calls, &mut found.unused);
         let place = || Place {
             path: file.to_path_buf(),
             line: number,
@@ -2437,6 +2504,7 @@ mod tests {
 
     // ---- the records beside the facts (ADR-149) ----
 
+    use crate::reader::domain::made::HowMade;
     use serde_json::{Value, json};
 
     /// A value that must be found in no record and no reason.
@@ -3115,6 +3183,215 @@ mod tests {
         assert!(found.instructions.is_empty() && found.run_starts.is_empty());
         let kept = format!("{:?}", found.tool_uses);
         assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    /// The line of a result: `result` is its `toolUseResult`, and `answered`
+    /// the ids its `tool_result` blocks answer. It names the agent `agent`
+    /// (none: the main run).
+    fn result_line(answered: &[&str], result: &Value, agent: Option<&str>) -> String {
+        let blocks: Vec<Value> = answered
+            .iter()
+            .map(|id| json!({ "type": "tool_result", "tool_use_id": id, "content": SECRET }))
+            .collect();
+        let mut more = json!({ "toolUseResult": result, "message": { "content": blocks } });
+        if let Some(agent) = agent {
+            more["agentId"] = json!(agent);
+        }
+        line("user", "u1", None, more)
+    }
+
+    /// The commits a record says tool calls made: the tool call, the hash and
+    /// how it came about.
+    fn makings(found: &Found) -> Vec<(&str, &str, Option<HowMade>)> {
+        let each = found.tool_calls.made.iter();
+        each.map(|made| {
+            let commit = &made.commit;
+            (made.tool_call.as_str(), commit.hash.as_str(), commit.how)
+        })
+        .collect()
+    }
+
+    /// The result of a tool call that says it made this commit, with what else
+    /// such a result holds.
+    fn made_result(commit: Value) -> Value {
+        json!({ "stdout": SECRET, "gitOperation": {
+            "commit": commit, "branch": { "action": "merged", "ref": SECRET } } })
+    }
+
+    #[test]
+    fn the_commit_a_result_names_is_read_with_the_tool_call_the_line_answers() {
+        let cases = [
+            ("committed", json!("committed"), Some(HowMade::New)),
+            ("amended", json!("amended"), Some(HowMade::Amended)),
+            (
+                "picked",
+                json!("cherry-picked"),
+                Some(HowMade::CherryPicked),
+            ),
+            ("unknown", json!("squashed"), None),
+            ("not-text", json!(7), None),
+            ("no-kind", Value::Null, None),
+        ];
+        for (name, kind, how) in cases {
+            let result = made_result(json!({ "sha": "a1b2c3d", "kind": kind }));
+            let lines = vec![result_line(&["t1"], &result, None)];
+            let found = read_lines(&format!("made-{name}"), None, &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!(makings(&found), vec![("t1", "a1b2c3d", how)], "{name}");
+            assert_eq!((found.unused.commits, found.other_kinds), (0, 1), "{name}");
+            let kept = format!("{:?}", found.tool_calls);
+            assert!(!kept.contains(SECRET), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_commit_of_a_subagents_record_is_read_the_same_way() {
+        let result = made_result(json!({ "sha": "a1b2c3d", "kind": "committed" }));
+        let lines = vec![result_line(&["t1"], &result, Some("a1"))];
+        let found = read_lines("made-subagent", Some("{}"), &lines);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(makings(&found), vec![("t1", "a1b2c3d", Some(HowMade::New))]);
+    }
+
+    /// The hash is handed over as it is given: whether it is one is asked where
+    /// it becomes a value of the core.
+    #[test]
+    fn a_text_that_is_no_hash_is_handed_over_as_it_is() {
+        let result = made_result(json!({ "sha": "not a hash" }));
+        let lines = vec![result_line(&["  "], &result, None)];
+        let found = read_lines("made-as-given", None, &lines);
+        assert_eq!(makings(&found), vec![("  ", "not a hash", None)]);
+        assert_eq!(found.unused.commits, 0);
+    }
+
+    #[test]
+    fn a_result_that_names_no_commit_says_nothing_and_one_that_cannot_be_used_is_counted() {
+        let commit = json!({ "sha": "a1b2c3d", "kind": "committed" });
+        let cases = [
+            ("a-text", vec!["t1"], json!("the tool failed"), 0),
+            ("no-operation", vec!["t1"], json!({ "stdout": SECRET }), 0),
+            (
+                "a-branch-alone",
+                vec!["t1"],
+                json!({ "gitOperation": { "branch": { "ref": SECRET } } }),
+                0,
+            ),
+            (
+                "operation-no-object",
+                vec!["t1"],
+                json!({ "gitOperation": SECRET }),
+                1,
+            ),
+            (
+                "commit-no-object",
+                vec!["t1"],
+                made_result(json!("a1b2c3d")),
+                1,
+            ),
+            (
+                "no-sha",
+                vec!["t1"],
+                made_result(json!({ "kind": "committed" })),
+                1,
+            ),
+            (
+                "sha-no-text",
+                vec!["t1"],
+                made_result(json!({ "sha": 7 })),
+                1,
+            ),
+            ("no-result-block", vec![], made_result(commit.clone()), 1),
+            (
+                "two-result-blocks",
+                vec!["t1", "t2"],
+                made_result(commit.clone()),
+                1,
+            ),
+            ("no-id", vec![""], made_result(commit.clone()), 1),
+        ];
+        for (name, answered, result, unusable) in cases {
+            let lines = vec![result_line(&answered, &result, None)];
+            let found = read_lines(&format!("made-none-{name}"), None, &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!(makings(&found), vec![], "{name}");
+            assert_eq!(found.unused.commits, unusable, "{name}");
+        }
+        // A message that cannot be used answers no tool call.
+        let more = json!({ "toolUseResult": made_result(commit), "message": 7 });
+        let found = read_lines("made-no-message", None, &[line("user", "u1", None, more)]);
+        assert_eq!((makings(&found), found.unused.commits), (vec![], 1));
+    }
+
+    /// What JSON can write and serde_json can make no value of.
+    const NO_VALUE: [&str; 2] = [r#""\ud800""#, "1e999"];
+
+    /// The line with `written` put, as it is, where it holds the text `?`.
+    fn with_written(line: &str, written: &str) -> String {
+        line.replace(r#""?""#, written)
+    }
+
+    /// ADR-162: what a tool wrote is not read, so it takes nothing off the
+    /// fact beside it, and counts as nothing.
+    #[test]
+    fn what_is_not_read_of_a_result_cannot_take_the_commit_from_it() {
+        for (number, written) in NO_VALUE.into_iter().enumerate() {
+            let result = json!({ "stdout": "?", "gitOperation": {
+                "commit": { "sha": "a1b2c3d", "kind": "committed", "more": "?" },
+                "branch": { "ref": "?" } } });
+            let lines = vec![with_written(&result_line(&["t1"], &result, None), written)];
+            let found = read_lines(&format!("unread-result-{number}"), None, &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!(makings(&found), vec![("t1", "a1b2c3d", Some(HowMade::New))]);
+            assert_eq!(found.unused.commits, 0, "{written}");
+            // How it came about in no text is left unsaid, and the commit kept.
+            let result = made_result(json!({ "sha": "a1b2c3d", "kind": "?" }));
+            let lines = vec![with_written(&result_line(&["t1"], &result, None), written)];
+            let found = read_lines(&format!("unread-kind-{number}"), None, &lines);
+            assert_eq!(makings(&found), vec![("t1", "a1b2c3d", None)], "{written}");
+            assert_eq!(found.unused.commits, 0, "{written}");
+            // A result that is no object says nothing, whatever it is.
+            let lines = vec![with_written(
+                &result_line(&["t1"], &json!("?"), None),
+                written,
+            )];
+            let found = read_lines(&format!("unread-text-{number}"), None, &lines);
+            assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+            assert_eq!((makings(&found), found.unused.commits), (vec![], 0));
+            // The block of the result holds the output as well. The reading of
+            // the calls reads the line apart, and is not asked here.
+            let commit = json!({ "sha": "a1b2c3d", "kind": "committed" });
+            let more = json!({ "toolUseResult": made_result(commit), "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "?" } ] } });
+            let lines = vec![with_written(&line("user", "u1", None, more), written)];
+            let found = read_lines(&format!("unread-block-{number}"), None, &lines);
+            assert_eq!(makings(&found), vec![("t1", "a1b2c3d", Some(HowMade::New))]);
+            assert_eq!(found.unused.commits, 0, "{written}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_read_of_a_result_cannot_take_the_tool_calls_of_the_line() {
+        for (number, written) in NO_VALUE.into_iter().enumerate() {
+            let result = json!({ "stdout": "?" });
+            let asking = json!({ "requestId": "r1", "toolUseResult": result, "message": {
+                "content": [{ "type": "tool_use", "id": "t1", "name": "Bash" }] } });
+            let notice = json!({ "promptId": "p1", "toolUseResult": result,
+                "origin": { "kind": NOTICE },
+                "message": { "content": format!("{OPEN}t1{CLOSE}") } });
+            let lines = vec![
+                with_written(&line("assistant", "a1", None, asking), written),
+                with_written(&line("user", "u1", None, notice), written),
+            ];
+            let found = read_lines(&format!("unread-calls-{number}"), None, &lines);
+            let asked: Vec<&str> = found
+                .tool_calls
+                .asked
+                .iter()
+                .map(|asked| asked.tool_call.as_str())
+                .collect();
+            assert_eq!(asked, ["t1"], "{written}");
+            assert_eq!(found.tool_calls.notices.len(), 1, "{written}");
+        }
     }
 
     #[test]

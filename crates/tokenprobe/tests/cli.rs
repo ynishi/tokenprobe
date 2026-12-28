@@ -378,10 +378,10 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
 fn a_line_of_a_form_not_known_stops_every_command() {
     let shelf = Shelf::of("other_form", "two_prompts");
     let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":2,\"facts\":{}}\n";
+    let newer = b"{\"v\":3,\"facts\":{}}\n";
     std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
     let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 2 of the form"), "{said}");
+    assert!(said.contains("is of version 3 of the form"), "{said}");
     shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert_eq!(
         std::fs::read(&shelf.ledger).unwrap(),
@@ -484,6 +484,184 @@ fn tool_calls_are_read_from_the_same_lines_as_the_calls() {
     import(&shelf, &records);
     assert_eq!(shelf.rows().len(), 1);
     assert_eq!(tool_calls(&shelf), ["t1"]);
+}
+
+/// The name of a branch, which is neither kept nor written out.
+const BRANCH: &str = "branch-name-7c2a";
+
+/// The line of the result of the tool call, which says it made this commit.
+fn result(tool_call: &str, commit: Value) -> String {
+    serde_json::json!({
+        "type": "user", "uuid": format!("r-{tool_call}"), "parentUuid": null, "sessionId": "s1",
+        "toolUseResult": {
+            "stdout": BRANCH,
+            "gitOperation": { "commit": commit, "branch": { "action": "merged", "ref": BRANCH } },
+        },
+        "message": { "content": [
+            { "type": "tool_result", "tool_use_id": tool_call, "content": BRANCH },
+        ] },
+    })
+    .to_string()
+}
+
+fn commit(hash: &str) -> Value {
+    serde_json::json!({ "sha": hash, "kind": "committed" })
+}
+
+/// A response that asks for these tool calls.
+fn asking(request: &str, tool_calls: &[&str]) -> String {
+    let blocks: Vec<String> = tool_calls
+        .iter()
+        .map(|id| format!(r#"{{"type":"tool_use","id":"{id}","name":"Bash"}}"#))
+        .collect();
+    response(request, None, &blocks.join(","))
+}
+
+fn write_records(records: &Path, lines: &[String]) {
+    std::fs::write(records.join("s1.jsonl"), lines.join("\n") + "\n").unwrap();
+}
+
+fn tool_row(shelf: &Shelf, tool_call: &str) -> Value {
+    let rows = shelf.ok(&["rows"]);
+    let mut rows = rows
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    rows.find(|row| row["tool_call"] == tool_call).unwrap()
+}
+
+#[test]
+fn the_row_of_a_tool_call_holds_the_commit_its_record_says_it_made() {
+    let (shelf, records) = records_of("made");
+    let lines = [asking("r1", &["t1", "t2"]), result("t1", commit("a1b2c3d"))];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("commits that tool calls made: 1 new\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("commits that could not be used: 0\n"),
+        "{said}"
+    );
+    let new = serde_json::json!([{ "commit": "a1b2c3d", "how": "new" }]);
+    assert_eq!(tool_row(&shelf, "t1")["made"], new);
+    let other = tool_row(&shelf, "t2");
+    assert_eq!(other.get("made"), Some(&Value::Null));
+
+    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    for text in [String::from_utf8_lossy(&bytes), shelf.ok(&["rows"]).into()] {
+        assert!(!text.contains(BRANCH), "{text}");
+    }
+    let again = import(&shelf, &records);
+    assert!(
+        again.contains("commits that tool calls made: 0 new\n"),
+        "{again}"
+    );
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+}
+
+#[test]
+fn a_ledger_written_before_gets_the_commits_from_another_import() {
+    let (shelf, records) = records_of("made_before");
+    write_records(&records, &[asking("r1", &["t1"])]);
+    import(&shelf, &records);
+    // A line of the first version of the form has the shape of one that holds no commit made.
+    let before = std::fs::read_to_string(&shelf.ledger)
+        .unwrap()
+        .replace(r#"{"v":2,"#, r#"{"v":1,"#);
+    assert!(before.starts_with(r#"{"v":1,"#), "{before}");
+    std::fs::write(&shelf.ledger, &before).unwrap();
+    assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
+
+    let lines = [asking("r1", &["t1"]), result("t1", commit("a1b2c3d"))];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 0 new"), "{said}");
+    assert!(
+        said.contains("commits that tool calls made: 1 new\n"),
+        "{said}"
+    );
+    let after = std::fs::read_to_string(&shelf.ledger).unwrap();
+    let added = after.strip_prefix(&before).unwrap();
+    assert!(added.starts_with(r#"{"v":2,"#), "{added}");
+    assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
+    assert_eq!(shelf.rows().len(), 1);
+}
+
+#[test]
+fn a_tool_call_whose_call_is_not_known_has_its_commit_on_a_row_that_takes_labels() {
+    let (shelf, records) = records_of("made_alone");
+    // No response asked for `t9`, and two calls are said to have asked for `t2`.
+    let lines = [
+        asking("r1", &["t2"]),
+        asking("r2", &["t2"]),
+        result("t2", commit("a1b2c3d")),
+        result("t9", commit("b2c3d4e")),
+    ];
+    write_records(&records, &lines);
+    import(&shelf, &records);
+    for (tool_call, hash) in [("t2", "a1b2c3d"), ("t9", "b2c3d4e")] {
+        let row = tool_row(&shelf, tool_call);
+        assert_eq!(row["asked_by"], Value::Null, "{row}");
+        assert_eq!(row["made"][0]["commit"], hash, "{row}");
+    }
+    assert_eq!(shelf.rows().len(), 2);
+
+    shelf.ok(&["label", "--by", "me", "--tool-call", "t9", "--tag", "#mine"]);
+    assert!(has_tag(&tool_row(&shelf, "t9"), "#mine"));
+}
+
+#[test]
+fn how_a_commit_came_about_is_added_by_a_later_record_and_is_no_new_commit() {
+    let (shelf, records) = records_of("made_how");
+    let untold = result("t1", serde_json::json!({ "sha": "a1b2c3d" }));
+    write_records(&records, &[asking("r1", &["t1"]), untold.clone()]);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("commits that tool calls made: 1 new\n"),
+        "{said}"
+    );
+    assert_eq!(tool_row(&shelf, "t1")["made"][0]["how"], Value::Null);
+
+    let told = result("t1", commit("a1b2c3d"));
+    write_records(&records, &[asking("r1", &["t1"]), untold, told]);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("commits that tool calls made: 0 new\n"),
+        "{said}"
+    );
+    let made = serde_json::json!([{ "commit": "a1b2c3d", "how": "new" }]);
+    assert_eq!(tool_row(&shelf, "t1")["made"], made);
+}
+
+#[test]
+fn each_way_a_commit_came_about_reaches_its_row_and_what_is_no_hash_is_counted() {
+    let (shelf, records) = records_of("made_ways");
+    let way = |hash: &str, kind: &str| serde_json::json!({ "sha": hash, "kind": kind });
+    let lines = [
+        asking("r1", &["t1", "t2", "t3"]),
+        result("t1", way("a1b2c3d", "amended")),
+        result("t2", way("b2c3d4e", "cherry-picked")),
+        result("t3", commit("not a hash")),
+    ];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("commits that tool calls made: 2 new\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("commits that could not be used: 1\n"),
+        "{said}"
+    );
+    for (tool_call, hash, how) in [
+        ("t1", "a1b2c3d", "amended"),
+        ("t2", "b2c3d4e", "cherry_picked"),
+    ] {
+        let made = serde_json::json!([{ "commit": hash, "how": how }]);
+        assert_eq!(tool_row(&shelf, tool_call)["made"], made);
+    }
+    assert_eq!(tool_row(&shelf, "t3")["made"], Value::Null);
 }
 
 #[test]

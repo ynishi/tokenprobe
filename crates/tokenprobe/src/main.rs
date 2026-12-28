@@ -16,6 +16,8 @@
 //! - **Call**: one request to the model and its answer, named by the provider's request id.
 //! - **Tool call**: one use of a tool the model asked for. It has no tokens of its own; they are on
 //!   the call that asked for it.
+//! - **Commit a tool call made**: what the session record says the tool call made, on the row of the
+//!   tool call: the hash, and how it came about. It is a fact of the record and not a label.
 //! - **Account**: what a call is put to. A call has one at most.
 //! - **Tag**: a word such as `#commit:a1b2`. A call has any number.
 //! - **Chart**: the accounts to choose from, as a tree, with every version kept.
@@ -40,7 +42,7 @@
 //! | module | holds |
 //! |---|---|
 //! | `reader` | what Claude Code writes and sends, read into facts |
-//! | `transcripts`, `links`, `tool_calls`, `facts` | what was read, as values of the core |
+//! | `transcripts`, `links`, `tool_calls`, `made`, `facts` | what was read, as values of the core |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
 //! | `charts`, `ruling` | the commands of the charts and of the rules |
@@ -55,17 +57,22 @@
 //! The session records, the events and what an agent asks of `mcp` are not trusted: an input that
 //! cannot be read is kept by its digest and never quoted. `listen` takes connections on the loopback
 //! address alone, and refuses a request a page of a browser could have made; any program of this
-//! machine can still send it events. No prompt text, tool input or tool output is kept. The
+//! machine can still send it events. No prompt text, tool input or tool output is kept: of the
+//! result of a tool call, the hash of a commit it names and how that came about alone. The
 //! environment is read for the place of the ledger only.
 //!
 //! # Compatibility
 //!
 //! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
-//! with a line of a form this program does not know is refused, not read in part.
+//! with a line of a form this program does not know is refused, not read in part. Lines are written
+//! in the second version of the form, and those of the first are read as well.
 //!
 //! # Limitations
 //!
 //! - Claude Code is the only agent read.
+//! - Of the commits tool calls made, those the session record names are known, and no other: one
+//!   made with `--quiet`, or whose output was sent elsewhere, is not named, and of several made by
+//!   one tool call the first alone is. A row that names none does not say that none was made.
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
@@ -91,6 +98,7 @@ mod labelling;
 mod ledger;
 mod links;
 mod listen;
+mod made;
 mod mcp;
 mod place;
 mod reader;
@@ -119,6 +127,7 @@ use tokenprobe_core::domain::words::{
 use charts::ChartArgs;
 use labelling::{Asked, tags};
 use ledger::LedgerFile;
+use reader::claude_code::TranscriptFiles;
 use ruling::RulesArgs;
 use system::StartedAt;
 
@@ -291,6 +300,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         found,
         unread_at,
         links,
+        made,
         unfinished,
         without_id,
         error_responses,
@@ -298,14 +308,15 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         blocks_passed_over,
         unused,
         unopened,
-    } = transcripts::read(path, at.now())?;
+    } = transcripts::read(&TranscriptFiles::new(path), at.now())?;
     let ledger = LedgerFile::made(ledger)?;
     let (imported, _) = system::tried(|| {
-        let (found, links) = (found.clone(), links.clone());
+        let (found, links, made) = (found.clone(), links.clone(), made.clone());
         app::import(
             Open::default(),
             found.calls,
             links,
+            made,
             found.unread,
             &ledger,
             &mut ledger.clone(),
@@ -323,6 +334,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         imported.differing
     )?;
     writeln!(out, "links between calls: {} new", imported.links)?;
+    writeln!(out, "commits that tool calls made: {} new", imported.made)?;
     writeln!(
         out,
         "lines still being written, left for the next import: {unfinished}"
@@ -362,6 +374,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
             unused.addressees,
         ),
         ("calls whose way to a prompt could not be used", unused.ways),
+        ("commits that could not be used", unused.commits),
     ] {
         writeln!(out, "{what}: {count}")?;
     }

@@ -5,6 +5,7 @@ pub mod cost;
 pub mod hex;
 pub mod ids;
 pub mod instruction;
+pub mod made;
 pub mod measured;
 pub mod observation;
 pub mod tie;

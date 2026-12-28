@@ -7,6 +7,11 @@
 //! {"v":<another>,..}\n         of a form not known: nothing is read
 //! ```
 //!
+//! Lines are written in the second version of the form, the one that holds what tool calls made.
+//! Those of the first are read as well, and stay as they are. A program that knows the first only
+//! stops at a line of the second: to it such a line would else be damaged, and the calls on it
+//! lost.
+//!
 //! One process writes at a time, under a lock of the file; a write that does not get it within
 //! [`LOCK_WAIT`] fails. On unix the file and the directories made for it are the owner's alone;
 //! what was there keeps its permissions.
@@ -14,6 +19,7 @@
 mod chart_dto;
 mod dto;
 mod link_dto;
+mod made_dto;
 
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -28,8 +34,10 @@ use tokenprobe_core::domain::book::Entry;
 pub use chart_dto::{file_of, of_file};
 use dto::{BatchDto, FormDto, NotAnEntry};
 
-/// The version of the form of a line.
-const VERSION: u32 = 1;
+/// The version of the form of the lines written.
+const VERSION: u32 = 2;
+/// The oldest version of the form that is read.
+const FIRST_VERSION: u32 = 1;
 
 /// The longest a write waits for another process to let go of the ledger.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -283,7 +291,7 @@ fn whole_lines(bytes: &[u8]) -> usize {
 fn parse(line: &[u8]) -> Result<Vec<Entry>, NotAnEntry> {
     // Asked first: a line of another form need not have the shape of this one.
     let form: FormDto = serde_json::from_slice(line)?;
-    if form.v != VERSION {
+    if !(FIRST_VERSION..=VERSION).contains(&form.v) {
         return Err(NotAnEntry::Version(form.v));
     }
     let batch: BatchDto = serde_json::from_slice(line)?;

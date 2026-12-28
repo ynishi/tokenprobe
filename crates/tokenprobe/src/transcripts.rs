@@ -1,18 +1,17 @@
-//! The session records of Claude Code as calls of the core.
+//! The session records a [`TranscriptSource`] gives, as values of the core.
 
-use std::path::Path as FilePath;
-
-use crate::reader::claude_code::TranscriptFiles;
 use crate::reader::ports::{Place, SourceError, TranscriptSource, Unopened, Unused};
+use tokenprobe_core::domain::made::Made;
 use tokenprobe_core::domain::received::Path;
 use tokenprobe_core::domain::route::Link;
 use tokenprobe_core::domain::words::Moment;
 
 use crate::facts::{Found, found};
 use crate::links::links_of;
+use crate::made::made_of;
 use crate::tool_calls::links_of_tool_calls;
 
-/// What was read below a path.
+/// What was read of a source.
 pub struct Read {
     /// The calls, and what could not be read.
     pub found: Found,
@@ -20,6 +19,8 @@ pub struct Read {
     pub unread_at: Vec<(Place, String)>,
     /// What ties the calls of subagents to the rest.
     pub links: Vec<Link>,
+    /// The commits tool calls made.
+    pub made: Vec<Made>,
     /// The last lines of files that are still being written: the next import reads them.
     pub unfinished: u64,
     /// Response lines with no request id or no usage, which are no call.
@@ -30,18 +31,20 @@ pub struct Read {
     pub gone: u64,
     /// Blocks of responses passed over, their form not known.
     pub blocks_passed_over: u64,
-    /// Values that could not be used, on calls that are kept.
+    /// Values that could not be used. What held one is kept without it.
     pub unused: Unused,
     /// Files and directories that could not be read.
     pub unopened: Vec<Unopened>,
 }
 
-/// Reads the records below a path.
-pub fn read(path: &FilePath, at: Moment) -> Result<Read, SourceError> {
-    let batch = TranscriptFiles::new(path).read()?;
+/// Reads everything a source of session records holds.
+pub fn read(source: &impl TranscriptSource, at: Moment) -> Result<Read, SourceError> {
+    let batch = source.read()?;
     let found = found(batch.facts(), batch.unreadable(), Path::Record, at);
     let mut unused = batch.unused();
     unused.add(found.unused);
+    let (made, refused) = made_of(&batch.tool_calls().made);
+    unused.commits = unused.commits.saturating_add(refused);
     let mut links = links_of_tool_calls(batch.tool_calls());
     // A link of an id that is no word ties nothing: the call it is of was not kept either.
     links.extend(links_of(batch.records()).into_iter().flatten());
@@ -54,6 +57,7 @@ pub fn read(path: &FilePath, at: Moment) -> Result<Read, SourceError> {
         found,
         unread_at,
         links,
+        made,
         unfinished: batch.skipped().incomplete_lines(),
         without_id: batch.ignored().without_call_key(),
         error_responses: batch.ignored().error_responses(),

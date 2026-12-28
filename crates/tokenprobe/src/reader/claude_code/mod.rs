@@ -29,8 +29,9 @@
 //! that name only the members used, and every other member is ignored, because
 //! the provider adds members between versions. Nothing about content is read:
 //! no prompt, no tool input or output, no path, no account or organisation id.
-//! The one text looked at is that of a notice of a finished tool call, for the
-//! id of the tool call alone.
+//! Of the result of a tool call, the hash of a commit it names and the word for
+//! how that came about are read, and nothing else. The one text looked at is
+//! that of a notice of a finished tool call, for the id of the tool call alone.
 //! A member that is an object is read from a JSON object only, never by
 //! position from an array.
 //!
@@ -43,6 +44,9 @@
 //!   `compactMetadata.preservedSegment.tailUuid` (ADR-160).
 //! - A response's `tool_use` blocks: `id` and `name`, of every tool; of
 //!   `SendMessage` `input.to` besides.
+//! - A line whose `toolUseResult` is an object: of its `gitOperation.commit`,
+//!   `sha` and `kind`, and then the `tool_use_id` of the one `tool_result` block
+//!   of the line.
 //! - A line whose `origin.kind` is `task-notification` and that has no
 //!   `agentId`: `sessionId`, `promptId`, and in its text what stands in
 //!   `<tool-use-id>`.
@@ -172,6 +176,7 @@
 //! the ledger.
 
 mod events;
+mod made;
 mod shape;
 mod tied;
 mod transcript;
