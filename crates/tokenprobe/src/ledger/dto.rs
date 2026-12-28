@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::chart_dto::ChartDto;
 use super::link_dto::LinkDto;
 use super::made_dto::MadeDto;
+use super::site_dto::SiteDto;
 
 /// Why a line is not entries.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +66,7 @@ pub enum EntryDto {
     Unread(UnreadDto),
     Link(LinkDto),
     Made(MadeDto),
+    MadeIn(SiteDto),
     Chart(ChartDto),
     Rules {
         id: Uuid,
@@ -227,6 +229,7 @@ impl From<Entry> for EntryDto {
             }),
             Entry::Link(link) => EntryDto::Link(link.into()),
             Entry::Made(made) => EntryDto::Made(made.into()),
+            Entry::MadeIn(made) => EntryDto::MadeIn(made.into()),
             Entry::Chart(entry) => EntryDto::Chart(entry.into()),
             Entry::Rules(rules) => EntryDto::Rules {
                 id: Uuid::from_u128(rules.id.0),
@@ -259,6 +262,7 @@ impl TryFrom<EntryDto> for Entry {
             }),
             EntryDto::Link(link) => Entry::Link(link.try_into()?),
             EntryDto::Made(made) => Entry::Made(made.try_into()?),
+            EntryDto::MadeIn(made) => Entry::MadeIn(made.try_into()?),
             EntryDto::Chart(entry) => Entry::Chart(entry.try_into()?),
             EntryDto::Rules {
                 id,

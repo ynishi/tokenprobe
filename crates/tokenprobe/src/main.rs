@@ -42,7 +42,7 @@
 //! | module | holds |
 //! |---|---|
 //! | `reader` | what Claude Code writes and sends, read into facts |
-//! | `transcripts`, `links`, `tool_calls`, `made`, `facts` | what was read, as values of the core |
+//! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `facts` | what was read, as values of the core |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
 //! | `charts`, `ruling` | the commands of the charts and of the rules |
@@ -59,13 +59,14 @@
 //! address alone, and refuses a request a page of a browser could have made; any program of this
 //! machine can still send it events. No prompt text, tool input or tool output is kept: of the
 //! result of a tool call, the hash of a commit it names and how that came about alone. The
-//! environment is read for the place of the ledger only.
+//! names of the branch and of the worktree a call was made in are kept and written on its row, and
+//! no path is. The environment is read for the place of the ledger only.
 //!
 //! # Compatibility
 //!
 //! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
 //! with a line of a form this program does not know is refused, not read in part. Lines are written
-//! in the second version of the form, and those of the first are read as well.
+//! in the third version of the form, and those of the earlier ones are read as well.
 //!
 //! # Limitations
 //!
@@ -73,6 +74,11 @@
 //! - Of the commits tool calls made, those the session record names are known, and no other: one
 //!   made with `--quiet`, or whose output was sent elsewhere, is not named, and of several made by
 //!   one tool call the first alone is. A row that names none does not say that none was made.
+//! - A call made in the main checkout has a branch and no worktree. The name of a worktree is that
+//!   of the directory right inside the one that holds the worktrees: of a worktree kept a level
+//!   deeper, it is the name of the level between.
+//! - A branch or a worktree can be given a name that another had before. The rows do not tell the
+//!   two apart.
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
@@ -105,6 +111,7 @@ mod reader;
 mod report;
 mod ruling;
 mod setup;
+mod sites;
 mod spans;
 mod system;
 mod tool_calls;
@@ -117,7 +124,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use tokenprobe_core::app::{self, Clock, Open, Unseen};
+use tokenprobe_core::app::{self, Brought, Clock, Open, Unseen};
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::words::{
@@ -301,6 +308,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         unread_at,
         links,
         made,
+        sites,
         unfinished,
         without_id,
         error_responses,
@@ -310,14 +318,17 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         unopened,
     } = transcripts::read(&TranscriptFiles::new(path), at.now())?;
     let ledger = LedgerFile::made(ledger)?;
+    let brought = Brought {
+        calls: found.calls,
+        links,
+        made,
+        sites,
+        unread: found.unread.clone(),
+    };
     let (imported, _) = system::tried(|| {
-        let (found, links, made) = (found.clone(), links.clone(), made.clone());
         app::import(
             Open::default(),
-            found.calls,
-            links,
-            made,
-            found.unread,
+            brought.clone(),
             &ledger,
             &mut ledger.clone(),
         )
@@ -335,6 +346,11 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     )?;
     writeln!(out, "links between calls: {} new", imported.links)?;
     writeln!(out, "commits that tool calls made: {} new", imported.made)?;
+    writeln!(
+        out,
+        "branches and worktrees of calls: {} new",
+        imported.sites
+    )?;
     writeln!(
         out,
         "lines still being written, left for the next import: {unfinished}"
@@ -375,6 +391,10 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         ),
         ("calls whose way to a prompt could not be used", unused.ways),
         ("commits that could not be used", unused.commits),
+        (
+            "names of branches and worktrees that could not be used",
+            unused.sites,
+        ),
     ] {
         writeln!(out, "{what}: {count}")?;
     }

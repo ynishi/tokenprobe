@@ -12,6 +12,7 @@ pub mod received;
 pub mod route;
 pub mod row;
 pub mod rules;
+pub mod site;
 pub mod tag;
 pub mod tree;
 pub mod words;

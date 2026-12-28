@@ -1,8 +1,8 @@
-//! The names the provider gives what a tool call made are written in its adapter alone.
+//! The names the provider gives what a tool call made, and where, are written in its adapter alone.
 
 use std::path::{Path, PathBuf};
 
-const NAMES: [&str; 2] = ["gitOperation", "toolUseResult"];
+const NAMES: [&str; 3] = ["gitOperation", "toolUseResult", "gitBranch"];
 
 fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(below).unwrap() {

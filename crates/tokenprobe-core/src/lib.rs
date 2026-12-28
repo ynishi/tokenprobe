@@ -49,6 +49,8 @@ pub mod domain {
 
         use crate::domain::rules::{Rule, Rules, Said};
 
+        use crate::domain::site::{MadeIn, Sites};
+
         use crate::domain::words::{
             AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId,
         };
@@ -64,6 +66,8 @@ pub mod domain {
             Link(Link),
             /// A commit a tool call made.
             Made(Made),
+            /// Where a call was made.
+            MadeIn(MadeIn),
             /// Of the charts of accounts.
             Chart(ChartEntry),
             /// The rules, in place of the ones before.
@@ -136,6 +140,7 @@ pub mod domain {
             prompts: BTreeSet<PromptId>,
             routes: Routes,
             makings: Makings,
+            sites: Sites,
             charts: Charts,
             /// The provided ones, until others are put in place.
             rules: Rules,
@@ -156,6 +161,7 @@ pub mod domain {
                     prompts: BTreeSet::new(),
                     routes: Routes::default(),
                     makings: Makings::default(),
+                    sites: Sites::default(),
                     charts: Charts::default(),
                     rules: provided::rules(),
                     shipped: provided::rules(),
@@ -221,6 +227,7 @@ pub mod domain {
                     }
                     // Held whether or not the call that asked for the tool call is.
                     Entry::Made(made) => self.makings.take(made),
+                    Entry::MadeIn(made) => self.sites.take(made),
                     Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
                     Entry::Rules(rules) => {
                         let used = self.charts.used();
@@ -353,6 +360,10 @@ pub mod domain {
 
             pub fn makings(&self) -> &Makings {
                 &self.makings
+            }
+
+            pub fn sites(&self) -> &Sites {
+                &self.sites
             }
 
             pub fn charts(&self) -> &Charts {
@@ -3815,6 +3826,8 @@ pub mod domain {
 
         use crate::domain::rules::{Field, Said, When};
 
+        use crate::domain::site::Site;
+
         use crate::domain::tag::Tag;
 
         use crate::domain::words::{
@@ -3918,6 +3931,8 @@ pub mod domain {
             pub whole: Whole,
             /// The prompt it served, through its subagents: a label on that prompt reaches it.
             pub served: Served,
+            /// Where it was made, as far as the records say.
+            pub site: Site,
             /// Its labels.
             pub marks: Marks,
         }
@@ -3982,9 +3997,11 @@ pub mod domain {
                     Owed::Call(whole) => {
                         let served = book.served(&whole.call);
                         let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
+                        let site = book.sites().of(&whole.call.id);
                         Row::Call(CallRow {
                             whole,
                             served,
+                            site,
                             marks,
                         })
                     }
@@ -4351,6 +4368,165 @@ pub mod domain {
                     When::new(Some(model.clone()), None, None).unwrap().model(),
                     Some(&model)
                 );
+            }
+        }
+    }
+
+    pub mod site {
+        //! Where calls were made: the branch and the worktree a record names.
+        //!
+        //! ```text
+        //! MadeIn { call, site } ──receives──> New | Same
+        //!                       ──take──────> Sites ──of──> Site { branch, worktree }
+        //! ```
+        //!
+        //! It is a fact and no label: what a branch or a worktree was for is not said. No path is held,
+        //! only the name of the worktree.
+
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use crate::domain::words::{BranchName, CallId, WorktreeName};
+
+        /// Where a call was made, as far as it is said.
+        #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Site {
+            /// The branch the record names. It can be an older one: the record may keep the branch the
+            /// session was on before.
+            pub branch: Option<BranchName>,
+            /// The name of the worktree.
+            pub worktree: Option<WorktreeName>,
+        }
+
+        /// That a call was made there.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct MadeIn {
+            /// The call.
+            pub call: CallId,
+            /// Where.
+            pub site: Site,
+        }
+
+        /// Where each call was made, with everything that was said of it.
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct Sites(BTreeMap<CallId, BTreeSet<Site>>);
+
+        impl Sites {
+            pub fn holds(&self, made: &MadeIn) -> bool {
+                self.0
+                    .get(&made.call)
+                    .is_some_and(|said| said.contains(&made.site))
+            }
+
+            pub fn take(&mut self, made: MadeIn) {
+                self.0.entry(made.call).or_default().insert(made.site);
+            }
+
+            pub fn of(&self, call: &CallId) -> Site {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_of(call);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.branch.is_none()
+                            || self.0.get(call).into_iter().flatten().all(|said| {
+                                said.branch.is_none() || said.branch == result.branch
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.branch.is_none() || self.0.get(call).into_iter().flatten().all(|said| {\n            said.branch.is_none() || said.branch == result.branch\n        })"
+                    );
+                    assert!(
+                        result.worktree.is_none()
+                            || self.0.get(call).into_iter().flatten().all(|said| {
+                                said.worktree.is_none() || said.worktree == result.worktree
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.worktree.is_none() || self.0.get(call).into_iter().flatten().all(|said| {\n            said.worktree.is_none() || said.worktree == result.worktree\n        })"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of(&self, call: &CallId) -> Site {
+                let said = || self.0.get(call).into_iter().flatten();
+                Site {
+                    branch: agreed(said().filter_map(|site| site.branch.as_ref())),
+                    worktree: agreed(said().filter_map(|site| site.worktree.as_ref())),
+                }
+            }
+        }
+
+        /// The one value all of them are, if they are one.
+        fn agreed<'a, T: Clone + PartialEq + 'a>(
+            mut said: impl Iterator<Item = &'a T>,
+        ) -> Option<T> {
+            let first = said.next()?;
+            said.all(|one| one == first).then(|| first.clone())
+        }
+
+        #[cfg(test)]
+        fn site(branch: u8, worktree: u8) -> Site {
+            let name = |n: u8| ["one", "two"].get(usize::from(n % 3)).copied();
+            Site {
+                branch: name(branch).and_then(|name| BranchName::new(name).ok()),
+                worktree: name(worktree).and_then(|name| WorktreeName::new(name).ok()),
+            }
+        }
+
+        /// The order and the number of times facts come in change nothing, and a value is told when all
+        /// that say it agree, and else is not.
+        #[cfg(test)]
+        fn prop_the_order_of_the_facts_changes_nothing(said: Vec<(u8, u8)>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_the_order_of_the_facts_changes_nothing(said);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[cfg(test)]
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_prop_the_order_of_the_facts_changes_nothing(said: Vec<(u8, u8)>) -> bool {
+            let Ok(call) = CallId::new("c") else {
+                return false;
+            };
+            let made = |(branch, worktree): &(u8, u8)| MadeIn {
+                call: call.clone(),
+                site: site(*branch, *worktree),
+            };
+            let mut there = Sites::default();
+            said.iter().map(made).for_each(|made| there.take(made));
+            let mut back = Sites::default();
+            said.iter()
+                .rev()
+                .chain(&said)
+                .map(made)
+                .for_each(|made| back.take(made));
+            let branches: BTreeSet<BranchName> = said
+                .iter()
+                .filter_map(|(branch, _)| site(*branch, 0).branch)
+                .collect();
+            there == back && there.of(&call).branch.is_some() == (branches.len() == 1)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            #[test]
+            fn the_property_holds_for_every_two_and_three_facts() {
+                let facts: Vec<(u8, u8)> = (0..9).map(|n| (n / 3, n % 3)).collect();
+                for one in &facts {
+                    for two in &facts {
+                        assert!(prop_the_order_of_the_facts_changes_nothing(vec![
+                            *one, *two
+                        ]));
+                        assert!(facts.iter().all(|three| {
+                            prop_the_order_of_the_facts_changes_nothing(vec![*one, *two, *three])
+                        }));
+                    }
+                }
             }
         }
     }
@@ -5183,6 +5359,16 @@ pub mod domain {
         );
 
         word!(
+            /// The name of a branch.
+            BranchName, checked
+        );
+
+        word!(
+            /// The name of a worktree: that of its directory, without the path to it.
+            WorktreeName, checked
+        );
+
+        word!(
             /// The id of a subagent.
             AgentId, checked
         );
@@ -5375,6 +5561,8 @@ pub mod app {
 
     use crate::domain::tree::Change;
 
+    use crate::domain::site::MadeIn;
+
     use crate::domain::words::{
         AccountId, ChartId, ChartName, LabelId, Moment, RulesId, VersionId, Writer,
     };
@@ -5521,24 +5709,45 @@ pub mod app {
         pub links: u64,
         /// Commits tool calls made, each not held before for its tool call.
         pub made: u64,
+        /// Places calls were made in, each not held before for its call.
+        pub sites: u64,
         /// Inputs that could not be read, not held before.
         pub unread: u64,
     }
 
-    /// Keeps the calls, the links, the commits tool calls made and the record of what could not be
-    /// read that are not held yet.
+    /// What was read of a source, to be kept.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Brought {
+        /// The calls.
+        pub calls: Vec<Received>,
+        /// What ties the calls of subagents to the rest.
+        pub links: Vec<Link>,
+        /// The commits tool calls made.
+        pub made: Vec<Made>,
+        /// Where calls were made.
+        pub sites: Vec<MadeIn>,
+        /// What could not be read.
+        pub unread: Vec<Unread>,
+    }
+
+    /// Keeps the calls, the links, the commits tool calls made, where calls were made and the record
+    /// of what could not be read that are not held yet.
     ///
     /// It goes on from a book that is open and gives it back with what was kept, so that one who
     /// imports again and again reads only what is new. When it stops, the book is to be opened again.
     pub fn import(
         open: Open,
-        calls: Vec<Received>,
-        links: Vec<Link>,
-        made: Vec<Made>,
-        unread: Vec<Unread>,
+        brought: Brought,
         __eff_LedgerRead: &dyn LedgerRead,
         __eff_LedgerWrite: &mut dyn LedgerWrite,
     ) -> Result<(Imported, Open), Stopped> {
+        let Brought {
+            calls,
+            links,
+            made,
+            sites,
+            unread,
+        } = brought;
         let Open { mut book, position } = caught_up(open, &*__eff_LedgerRead)?;
         let mut imported = Imported::default();
         let mut entries = Vec::new();
@@ -5577,6 +5786,16 @@ pub mod app {
             let entry = Entry::Made(made);
             book.take(entry.clone()).map_err(Stopped::Refused)?;
             entries.push(entry);
+        }
+        // Asked after the calls: of a response that is no call of the ledger nothing is kept.
+        for made in sites {
+            if book.call(&made.call).is_none() || book.sites().holds(&made) {
+                continue;
+            }
+            let entry = Entry::MadeIn(made);
+            book.take(entry.clone()).map_err(Stopped::Refused)?;
+            entries.push(entry);
+            imported.sites += 1;
         }
         // Asked after the links: they say which records are copies.
         for id in added {

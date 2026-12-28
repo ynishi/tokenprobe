@@ -28,7 +28,9 @@
 //! A record is JSON lines. Each line is read through small private structures
 //! that name only the members used, and every other member is ignored, because
 //! the provider adds members between versions. Nothing about content is read:
-//! no prompt, no tool input or output, no path, no account or organisation id.
+//! no prompt, no tool input or output, no account or organisation id. Of the
+//! directory a response was received in, the name of the worktree alone is read,
+//! and no path is handed on.
 //! Of the result of a tool call, the hash of a commit it names and the word for
 //! how that came about are read, and nothing else. The one text looked at is
 //! that of a notice of a finished tool call, for the id of the tool call alone.
@@ -59,6 +61,7 @@
 //!   `cache_creation.ephemeral_1h_input_tokens`, `service_tier`, `speed`,
 //!   `inference_geo`, `output_tokens_details.thinking_tokens` and
 //!   `server_tool_use.web_search_requests` and `.web_fetch_requests`.
+//! - A line with a `requestId`: `gitBranch` and `cwd`, where it was received.
 //! - The meta file beside a subagent's record: `parentAgentId`, `agentType`,
 //!   the type the agent was started as (such as `Explore`), and `toolUseId`, the
 //!   tool call that started the run (REQ-9).
@@ -178,6 +181,7 @@
 mod events;
 mod made;
 mod shape;
+mod site;
 mod tied;
 mod transcript;
 

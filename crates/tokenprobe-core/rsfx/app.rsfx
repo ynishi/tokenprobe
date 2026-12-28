@@ -16,6 +16,7 @@ use crate::domain::route::Link;
 use crate::domain::row::{Row, rows};
 use crate::domain::rules::{Rule, Rules};
 use crate::domain::tree::Change;
+use crate::domain::site::MadeIn;
 use crate::domain::words::{AccountId, ChartId, ChartName, LabelId, Moment, RulesId, VersionId, Writer};
 
 /// How far a ledger was read. A write says it, so that nothing is written over what another
@@ -160,24 +161,36 @@ pub struct Imported {
     pub links: u64,
     /// Commits tool calls made, each not held before for its tool call.
     pub made: u64,
+    /// Places calls were made in, each not held before for its call.
+    pub sites: u64,
     /// Inputs that could not be read, not held before.
     pub unread: u64,
 }
 
-/// Keeps the calls, the links, the commits tool calls made and the record of what could not be
-/// read that are not held yet.
+/// What was read of a source, to be kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brought {
+    /// The calls.
+    pub calls: Vec<Received>,
+    /// What ties the calls of subagents to the rest.
+    pub links: Vec<Link>,
+    /// The commits tool calls made.
+    pub made: Vec<Made>,
+    /// Where calls were made.
+    pub sites: Vec<MadeIn>,
+    /// What could not be read.
+    pub unread: Vec<Unread>,
+}
+
+/// Keeps the calls, the links, the commits tool calls made, where calls were made and the record
+/// of what could not be read that are not held yet.
 ///
 /// It goes on from a book that is open and gives it back with what was kept, so that one who
 /// imports again and again reads only what is new. When it stops, the book is to be opened again.
-pub fn import(
-    open: Open,
-    calls: Vec<Received>,
-    links: Vec<Link>,
-    made: Vec<Made>,
-    unread: Vec<Unread>,
-) -> Result<(Imported, Open), Stopped>
+pub fn import(open: Open, brought: Brought) -> Result<(Imported, Open), Stopped>
     with Adding
 {
+    let Brought { calls, links, made, sites, unread } = brought;
     let Open { mut book, position } = caught_up(open)?;
     let mut imported = Imported::default();
     let mut entries = Vec::new();
@@ -216,6 +229,16 @@ pub fn import(
         let entry = Entry::Made(made);
         book.take(entry.clone()).map_err(Stopped::Refused)?;
         entries.push(entry);
+    }
+    // Asked after the calls: of a response that is no call of the ledger nothing is kept.
+    for made in sites {
+        if book.call(&made.call).is_none() || book.sites().holds(&made) {
+            continue;
+        }
+        let entry = Entry::MadeIn(made);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+        imported.sites += 1;
     }
     // Asked after the links: they say which records are copies.
     for id in added {

@@ -33,6 +33,7 @@ use crate::domain::made::Commit;
 use crate::domain::received::Whole;
 use crate::domain::route::Served;
 use crate::domain::rules::{Field, Said, When};
+use crate::domain::site::Site;
 use crate::domain::tag::Tag;
 use crate::domain::words::{
     AccountId, AgentId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
@@ -135,6 +136,8 @@ pub struct CallRow {
     pub whole: Whole,
     /// The prompt it served, through its subagents: a label on that prompt reaches it.
     pub served: Served,
+    /// Where it was made, as far as the records say.
+    pub site: Site,
     /// Its labels.
     pub marks: Marks,
 }
@@ -194,7 +197,8 @@ impl Unsorted {
             Owed::Call(whole) => {
                 let served = book.served(&whole.call);
                 let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
-                Row::Call(CallRow { whole, served, marks })
+                let site = book.sites().of(&whole.call.id);
+                Row::Call(CallRow { whole, served, site, marks })
             }
             Owed::ToolCall(id, tool, asked_by) => {
                 let asked_by = asked_by.map(|call| {
