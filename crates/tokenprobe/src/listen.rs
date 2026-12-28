@@ -202,8 +202,10 @@ impl Shared {
             let mut writer = self.ledger.clone();
             // Left as one that has read nothing when this stops, so the next reads all of it.
             let from = std::mem::take(&mut *open);
+            // The events say nothing of links and of what tool calls made.
+            let (links, made) = (Vec::new(), Vec::new());
             let (came, now) =
-                app::import(from, calls, Vec::new(), unread, &self.ledger, &mut writer)?;
+                app::import(from, calls, links, made, unread, &self.ledger, &mut writer)?;
             *open = now;
             Ok(came)
         });

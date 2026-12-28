@@ -8,6 +8,7 @@
 //! Chart ─┤
 //! Rules ─┼─> Book ──rows()──> Row { call, account, tags, groups }
 //! Label ─┤
+//! Made ──┤
 //! Group ─┘
 //! ```
 //!
@@ -20,6 +21,9 @@ pub mod domain {
 
     pub mod book {
         //! The book: everything the ledger holds, made by taking its entries in one after the other.
+        //!
+        //! The tool calls it knows are those a record says a call asked for and those a record says made
+        //! a commit: each has a row, and takes labels.
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +36,8 @@ pub mod domain {
         use crate::domain::group::Group;
 
         use crate::domain::label::{BrokenLabels, Label, Labels, Says, Settled, Subject};
+
+        use crate::domain::made::{Made, Makings};
 
         use crate::domain::route::{Link, Place, Routes, Served};
 
@@ -56,6 +62,8 @@ pub mod domain {
             Unread(Unread),
             /// A record that ties calls, tool calls and subagents.
             Link(Link),
+            /// A commit a tool call made.
+            Made(Made),
             /// Of the charts of accounts.
             Chart(ChartEntry),
             /// The rules, in place of the ones before.
@@ -127,6 +135,7 @@ pub mod domain {
             /// The prompts of the calls the sessions made themselves: those a label can be put on.
             prompts: BTreeSet<PromptId>,
             routes: Routes,
+            makings: Makings,
             charts: Charts,
             /// The provided ones, until others are put in place.
             rules: Rules,
@@ -146,6 +155,7 @@ pub mod domain {
                     agents: BTreeSet::new(),
                     prompts: BTreeSet::new(),
                     routes: Routes::default(),
+                    makings: Makings::default(),
                     charts: Charts::default(),
                     rules: provided::rules(),
                     shipped: provided::rules(),
@@ -209,6 +219,8 @@ pub mod domain {
                             self.settle(&call);
                         }
                     }
+                    // Held whether or not the call that asked for the tool call is.
+                    Entry::Made(made) => self.makings.take(made),
                     Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
                     Entry::Rules(rules) => {
                         let used = self.charts.used();
@@ -273,7 +285,7 @@ pub mod domain {
             fn has(&self, subject: &Subject) -> bool {
                 match subject {
                     Subject::Call(id) => self.calls.contains_key(id),
-                    Subject::ToolCall(id) => self.routes.has_tool_call(id),
+                    Subject::ToolCall(id) => self.knows_tool_call(id),
                     Subject::Prompt(id) => self.prompts.contains(id),
                     Subject::Session(id) => self.sessions.contains(id),
                     // An agent is labelled by the one who started it, maybe before it is imported. Whether
@@ -304,17 +316,25 @@ pub mod domain {
                 self.routes.served(call, |id| self.call(id))
             }
 
+            fn known_tool_calls(&self) -> BTreeSet<&ToolCallId> {
+                self.routes
+                    .tool_calls()
+                    .chain(self.makings.tool_calls())
+                    .collect()
+            }
+
+            fn knows_tool_call(&self, id: &ToolCallId) -> bool {
+                self.routes.has_tool_call(id) || self.makings.has_tool_call(id)
+            }
+
             pub fn unsorted(&self) -> Vec<Unsorted> {
                 let calls = self
                     .calls
                     .values()
                     .map(|held| Unsorted::call(held.whole().clone()));
+                let tool_calls = self.known_tool_calls().into_iter();
                 calls
-                    .chain(
-                        self.routes
-                            .tool_calls()
-                            .map(|id| self.unsorted_tool_call(id)),
-                    )
+                    .chain(tool_calls.map(|id| self.unsorted_tool_call(id)))
                     .collect()
             }
 
@@ -329,6 +349,10 @@ pub mod domain {
 
             pub fn routes(&self) -> &Routes {
                 &self.routes
+            }
+
+            pub fn makings(&self) -> &Makings {
+                &self.makings
             }
 
             pub fn charts(&self) -> &Charts {
@@ -411,6 +435,8 @@ pub mod domain {
 
             use crate::domain::label::{Evidence, Strength};
 
+            use crate::domain::made::Commit;
+
             use crate::domain::route::Answers;
 
             use crate::domain::row::{CallRow, Ground, Placed, Row, Source, Why, rows};
@@ -422,8 +448,8 @@ pub mod domain {
             use crate::domain::tree::Change;
 
             use crate::domain::words::{
-                AccountId, AccountName, ChartId, ChartName, LabelId, Model, Moment, RulesId,
-                VersionId, Writer,
+                AccountId, AccountName, ChartId, ChartName, CommitHash, LabelId, Model, Moment,
+                RulesId, VersionId, Writer,
             };
 
             fn session() -> SessionId {
@@ -681,6 +707,36 @@ pub mod domain {
                         assert_eq!((*given, *strength), (named, Strength::Record));
                     }
                     other => panic!("{other:?}"),
+                }
+            }
+
+            /// ADR-156: the tool calls listed for rows and those a label is taken of are the same.
+            #[test]
+            fn a_tool_call_is_known_when_it_is_one_of_those_listed() {
+                let makes = |tool: &str| {
+                    let tool_call = ToolCallId::new(tool).unwrap();
+                    let commit = Commit {
+                        hash: CommitHash::new("a1b2").unwrap(),
+                        how: None,
+                    };
+                    Entry::Made(Made { tool_call, commit })
+                };
+                let entries = vec![
+                    asked("asked", "c"),
+                    asked("both", "c"),
+                    makes("both"),
+                    makes("made"),
+                ];
+                let held = book(entries);
+                for (tool, known) in [
+                    ("asked", true),
+                    ("made", true),
+                    ("both", true),
+                    ("neither", false),
+                ] {
+                    let id = ToolCallId::new(tool).unwrap();
+                    assert_eq!(held.known_tool_calls().contains(&id), known, "{tool}");
+                    assert_eq!(held.knows_tool_call(&id), known, "{tool}");
                 }
             }
 
@@ -1723,6 +1779,279 @@ pub mod domain {
         }
     }
 
+    pub mod made {
+        //! What tool calls made: the commits a record says came of them.
+        //!
+        //! ```text
+        //! Made { tool_call, commit } ──receives──> New | Fuller | Same
+        //!                            ──take──────> Makings ──by(tool_call)──> its commits
+        //! ```
+        //!
+        //! A commit made is a fact and not a label: it gives no account and no tag. It is no link either:
+        //! the way from a call to the prompt it served does not go through it. A record that names no
+        //! commit says nothing, which is not that none was made.
+        //!
+        //! A tool call has each commit once, told apart by its hash. A record that does not say how the
+        //! commit came about disputes none that does; when two say it differently, it is left unsaid.
+        //! Records that name different commits for one tool call are all kept.
+
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use crate::domain::words::{CommitHash, ToolCallId};
+
+        /// How a commit came about.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum How {
+            /// It is a new commit.
+            New,
+            /// It takes the place of one by amending it.
+            Amended,
+            /// It was picked from another.
+            CherryPicked,
+        }
+
+        /// A commit, as a record names it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Commit {
+            /// Its hash.
+            pub hash: CommitHash,
+            /// How it came about, when that is said.
+            pub how: Option<How>,
+        }
+
+        /// That a tool call made a commit.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Made {
+            /// The tool call.
+            pub tool_call: ToolCallId,
+            /// The commit.
+            pub commit: Commit,
+        }
+
+        /// What receiving a fact would come to.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Heard {
+            /// The tool call is not held with this commit.
+            New,
+            /// It is, and the fact says of it a way it came about that was not said.
+            Fuller,
+            /// It adds nothing.
+            Same,
+        }
+
+        /// The commits of each tool call, each with every way it was said to have come about.
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct Makings(BTreeMap<ToolCallId, BTreeMap<CommitHash, BTreeSet<How>>>);
+
+        impl Makings {
+            pub fn receives(&self, made: &Made) -> Heard {
+                let held = self
+                    .0
+                    .get(&made.tool_call)
+                    .and_then(|of| of.get(&made.commit.hash));
+                let Some(said) = held else { return Heard::New };
+                match made.commit.how {
+                    Some(how) if !said.contains(&how) => Heard::Fuller,
+                    Some(_) | None => Heard::Same,
+                }
+            }
+
+            pub fn take(&mut self, made: Made) {
+                let of = self.0.entry(made.tool_call).or_default();
+                of.entry(made.commit.hash)
+                    .or_default()
+                    .extend(made.commit.how);
+            }
+
+            pub fn by(&self, tool_call: &ToolCallId) -> Vec<Commit> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_by(tool_call);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.windows(2).all(|two| two[0].hash < two[1].hash),
+                        "{}",
+                        "rsfx ensures failed: result.windows(2).all(|two| two[0].hash < two[1].hash)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_by(&self, tool_call: &ToolCallId) -> Vec<Commit> {
+                let of = self.0.get(tool_call).into_iter().flatten();
+                of.map(|(hash, said)| {
+                    let how = if said.len() == 1 {
+                        said.first().copied()
+                    } else {
+                        None
+                    };
+                    Commit {
+                        hash: hash.clone(),
+                        how,
+                    }
+                })
+                .collect()
+            }
+
+            pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallId> {
+                self.0.keys()
+            }
+
+            pub fn has_tool_call(&self, tool_call: &ToolCallId) -> bool {
+                self.0.contains_key(tool_call)
+            }
+        }
+
+        /// Facts read out of a number, of few tool calls and few hashes so that they meet.
+        #[cfg(test)]
+        fn told(from: u64) -> Vec<Made> {
+            let mut all = Vec::new();
+            let mut state = from;
+            for _ in 0..40 {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mixed = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                let step = mixed ^ (mixed >> 27);
+                let tool_call = ToolCallId::new(&format!("t{}", step % 3));
+                let hash = CommitHash::new(&format!("abc{}", step / 3 % 4));
+                let how = [
+                    None,
+                    Some(How::New),
+                    Some(How::Amended),
+                    Some(How::CherryPicked),
+                ];
+                let how = how
+                    .get(usize::from((step / 12 % 4) as u8))
+                    .copied()
+                    .flatten();
+                if let (Ok(tool_call), Ok(hash)) = (tool_call, hash) {
+                    all.push(Made {
+                        tool_call,
+                        commit: Commit { hash, how },
+                    });
+                }
+            }
+            all
+        }
+
+        #[cfg(test)]
+        fn made_of(all: impl IntoIterator<Item = Made>) -> Makings {
+            let mut makings = Makings::default();
+            all.into_iter().for_each(|made| makings.take(made));
+            makings
+        }
+
+        /// What was taken in is held, and taking it again changes nothing.
+        #[cfg(test)]
+        fn a_fact_taken_again_changes_nothing(from: u64) -> bool {
+            let mut makings = Makings::default();
+            told(from).into_iter().all(|made| {
+                makings.take(made.clone());
+                let once = makings.clone();
+                let same = makings.receives(&made) == Heard::Same;
+                makings.take(made);
+                same && once == makings
+            })
+        }
+
+        /// The order the facts come in changes nothing.
+        #[cfg(test)]
+        fn the_order_of_the_facts_changes_nothing(from: u64) -> bool {
+            let all = told(from);
+            let mut turned = all.clone();
+            turned.reverse();
+            let half = turned.len() / 2;
+            turned.rotate_left(half);
+            made_of(all) == made_of(turned)
+        }
+
+        /// A tool call has each commit once, a fact is new once for each, and how one came about is said
+        /// when the facts that say it say one way.
+        #[cfg(test)]
+        fn a_commit_is_one_however_often_it_is_told(from: u64) -> bool {
+            let all = told(from);
+            let mut makings = Makings::default();
+            let mut new = 0;
+            for made in &all {
+                new += usize::from(makings.receives(made) == Heard::New);
+                makings.take(made.clone());
+            }
+            let mut commits = 0;
+            let each = makings.tool_calls().all(|tool_call| {
+                let held = makings.by(tool_call);
+                commits += held.len();
+                held.iter().all(|commit| {
+                    let of_it = all.iter().filter(|made| {
+                        made.tool_call == *tool_call && made.commit.hash == commit.hash
+                    });
+                    let said: BTreeSet<How> = of_it.filter_map(|made| made.commit.how).collect();
+                    commit.how == said.first().copied().filter(|_| said.len() == 1)
+                })
+            });
+            each && new == commits
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            fn made(hash: &str, how: Option<How>) -> Made {
+                let tool_call = ToolCallId::new("t1").unwrap();
+                Made {
+                    tool_call,
+                    commit: Commit {
+                        hash: CommitHash::new(hash).unwrap(),
+                        how,
+                    },
+                }
+            }
+
+            /// `rsfx test` tries the properties with many more; this keeps them in `cargo test`.
+            #[test]
+            fn the_properties_hold_for_the_first_numbers() {
+                assert!((0..500).all(|from| {
+                    a_fact_taken_again_changes_nothing(from)
+                        && the_order_of_the_facts_changes_nothing(from)
+                        && a_commit_is_one_however_often_it_is_told(from)
+                }));
+            }
+
+            #[test]
+            fn how_a_commit_came_about_is_said_by_the_facts_that_say_it() {
+                let mut makings = Makings::default();
+                let heard = |makings: &mut Makings, how| {
+                    let heard = makings.receives(&made("a1b2", how));
+                    makings.take(made("a1b2", how));
+                    heard
+                };
+                let tool_call = ToolCallId::new("t1").unwrap();
+                let how = |makings: &Makings| {
+                    makings.by(&tool_call).first().and_then(|commit| commit.how)
+                };
+                assert_eq!(heard(&mut makings, None), Heard::New);
+                assert_eq!(how(&makings), None);
+                assert_eq!(heard(&mut makings, Some(How::New)), Heard::Fuller);
+                assert_eq!(how(&makings), Some(How::New));
+                assert_eq!(heard(&mut makings, None), Heard::Same);
+                assert_eq!(how(&makings), Some(How::New));
+                assert_eq!(heard(&mut makings, Some(How::Amended)), Heard::Fuller);
+                assert_eq!(how(&makings), None);
+                assert_eq!(makings.by(&tool_call).len(), 1);
+            }
+
+            #[test]
+            fn commits_that_differ_are_all_kept() {
+                let makings = made_of([made("b2c3", None), made("a1b2", None)]);
+                let tool_call = ToolCallId::new("t1").unwrap();
+                let hashes: Vec<String> = makings
+                    .by(&tool_call)
+                    .iter()
+                    .map(|commit| commit.hash.to_string())
+                    .collect();
+                assert_eq!(hashes, ["a1b2", "b2c3"]);
+            }
+        }
+    }
+
     pub mod provided {
         //! The chart and the rules tokenprobe provides, so that nobody starts from nothing. Their ids never
         //! change and are never used again: ledgers name them. A change of the chart is a version more,
@@ -2609,6 +2938,8 @@ pub mod domain {
         //! made in, and the way goes on from there. The id is read out of the text of the notice, a form
         //! nothing guarantees, so a way that uses one is an estimate.
         //!
+        //! What a tool call made is no link and no part of a way: see [`made`](crate::domain::made).
+        //!
         //! What always holds:
         //!
         //! - The prompt id a subagent's call carries is never taken for the prompt it serves: it is the
@@ -3452,6 +3783,10 @@ pub mod domain {
         //! A tool call has its own label nearer than all of these, which are those of its call.
         //! ```
         //!
+        //! The row of a tool call also holds the commits a record says it made. They are facts and not
+        //! labels: they give no account and no tag. None says that no record names one, not that none was
+        //! made. A tool call known by a commit alone has a row, which says that its call is not known.
+        //!
         //! Each account and tag of a row carries what it rests on in one type, [`Source`]: who gave it,
         //! when, how sure it is on the row, and one of three grounds:
         //!
@@ -3471,6 +3806,8 @@ pub mod domain {
         use crate::domain::chart::AccountAt;
 
         use crate::domain::label::{Label, Settled, Strength, Subject};
+
+        use crate::domain::made::Commit;
 
         use crate::domain::received::Whole;
 
@@ -3595,6 +3932,8 @@ pub mod domain {
             /// The call that asked for it, with the prompt that served; none when the ledger does not hold
             /// the call, or the records name two.
             pub asked_by: Option<(Call, Served)>,
+            /// The commits it made, in the order of their hashes; none when no record names one.
+            pub made: Vec<Commit>,
             /// Its labels: its own, then those of that call.
             pub marks: Marks,
         }
@@ -3656,10 +3995,12 @@ pub mod domain {
                         });
                         let of = asked_by.as_ref().map(|(call, served)| (call, served));
                         let marks = marks(vec![Subject::ToolCall(id.clone())], of, book, labels);
+                        let made = book.makings().by(&id);
                         Row::ToolCall(ToolCallRow {
                             id,
                             tool,
                             asked_by,
+                            made,
                             marks,
                         })
                     }
@@ -4915,6 +5256,44 @@ pub mod domain {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct AccountId(pub u128);
 
+        /// Why a text is not the hash of a commit.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct NotAHash;
+
+        impl fmt::Display for NotAHash {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("it is not 4 to 64 lowercase hexadecimal digits")
+            }
+        }
+
+        impl std::error::Error for NotAHash {}
+
+        /// The hash of a commit, or the start of one: a record most often gives a short one, so whoever
+        /// joins it to a repository compares it as the start of a hash. No repository is asked for it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct CommitHash(String);
+
+        impl CommitHash {
+            pub fn new(text: &str) -> Result<Self, NotAHash> {
+                let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+                if (4..=64).contains(&text.len()) && text.bytes().all(digit) {
+                    Ok(Self(text.to_string()))
+                } else {
+                    Err(NotAHash)
+                }
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for CommitHash {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
         /// The id of a chart. Made outside the domain.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct ChartId(pub u128);
@@ -4949,6 +5328,19 @@ pub mod domain {
                 );
                 assert!(AccountName::new("two words").is_ok());
             }
+
+            #[test]
+            fn a_hash_is_4_to_64_lowercase_hexadecimal_digits() {
+                for text in ["a1b2", "0123456789abcdef", &"f".repeat(64)] {
+                    assert_eq!(
+                        CommitHash::new(text).map(|hash| hash.to_string()),
+                        Ok(text.to_string())
+                    );
+                }
+                for text in ["", "abc", "A1B2", "a1b2 ", "g123", &"f".repeat(65)] {
+                    assert_eq!(CommitHash::new(text), Err(NotAHash), "{text}");
+                }
+            }
         }
     }
 }
@@ -4970,6 +5362,8 @@ pub mod app {
     use crate::domain::group::Group;
 
     use crate::domain::label::{Evidence, Says, Strength, Subject};
+
+    use crate::domain::made::{Heard, Made};
 
     use crate::domain::received::{Came, Received, Unread};
 
@@ -5125,11 +5519,14 @@ pub mod app {
         pub differing: u64,
         /// Links not held before.
         pub links: u64,
+        /// Commits tool calls made, each not held before for its tool call.
+        pub made: u64,
         /// Inputs that could not be read, not held before.
         pub unread: u64,
     }
 
-    /// Keeps the calls, the links and the record of what could not be read that are not held yet.
+    /// Keeps the calls, the links, the commits tool calls made and the record of what could not be
+    /// read that are not held yet.
     ///
     /// It goes on from a book that is open and gives it back with what was kept, so that one who
     /// imports again and again reads only what is new. When it stops, the book is to be opened again.
@@ -5137,6 +5534,7 @@ pub mod app {
         open: Open,
         calls: Vec<Received>,
         links: Vec<Link>,
+        made: Vec<Made>,
         unread: Vec<Unread>,
         __eff_LedgerRead: &dyn LedgerRead,
         __eff_LedgerWrite: &mut dyn LedgerWrite,
@@ -5168,6 +5566,17 @@ pub mod app {
             book.take(entry.clone()).map_err(Stopped::Refused)?;
             entries.push(entry);
             imported.links += 1;
+        }
+        // Of a record read again the calls are held already; what a tool call made is kept all the same.
+        for made in made {
+            match book.makings().receives(&made) {
+                Heard::New => imported.made += 1,
+                Heard::Fuller => {}
+                Heard::Same => continue,
+            }
+            let entry = Entry::Made(made);
+            book.take(entry.clone()).map_err(Stopped::Refused)?;
+            entries.push(entry);
         }
         // Asked after the links: they say which records are copies.
         for id in added {

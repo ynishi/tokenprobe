@@ -6,6 +6,7 @@
 //! Chart ─┤
 //! Rules ─┼─> Book ──rows()──> Row { call, account, tags, groups }
 //! Label ─┤
+//! Made ──┤
 //! Group ─┘
 //! ```
 //!

@@ -18,6 +18,8 @@
 //! made in, and the way goes on from there. The id is read out of the text of the notice, a form
 //! nothing guarantees, so a way that uses one is an estimate.
 //!
+//! What a tool call made is no link and no part of a way: see [`made`](crate::domain::made).
+//!
 //! What always holds:
 //!
 //! - The prompt id a subagent's call carries is never taken for the prompt it serves: it is the

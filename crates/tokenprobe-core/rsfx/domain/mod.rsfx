@@ -6,6 +6,7 @@ pub mod call;
 pub mod chart;
 pub mod group;
 pub mod label;
+pub mod made;
 pub mod provided;
 pub mod received;
 pub mod route;

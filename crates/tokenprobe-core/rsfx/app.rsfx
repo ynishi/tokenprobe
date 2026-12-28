@@ -10,6 +10,7 @@ use crate::domain::book::{Book, Entry, Refused};
 use crate::domain::chart::{ChartEntry, ChartRefused, CopiedFrom, Version, Whole};
 use crate::domain::group::Group;
 use crate::domain::label::{Evidence, Says, Strength, Subject};
+use crate::domain::made::{Heard, Made};
 use crate::domain::received::{Came, Received, Unread};
 use crate::domain::route::Link;
 use crate::domain::row::{Row, rows};
@@ -157,11 +158,14 @@ pub struct Imported {
     pub differing: u64,
     /// Links not held before.
     pub links: u64,
+    /// Commits tool calls made, each not held before for its tool call.
+    pub made: u64,
     /// Inputs that could not be read, not held before.
     pub unread: u64,
 }
 
-/// Keeps the calls, the links and the record of what could not be read that are not held yet.
+/// Keeps the calls, the links, the commits tool calls made and the record of what could not be
+/// read that are not held yet.
 ///
 /// It goes on from a book that is open and gives it back with what was kept, so that one who
 /// imports again and again reads only what is new. When it stops, the book is to be opened again.
@@ -169,6 +173,7 @@ pub fn import(
     open: Open,
     calls: Vec<Received>,
     links: Vec<Link>,
+    made: Vec<Made>,
     unread: Vec<Unread>,
 ) -> Result<(Imported, Open), Stopped>
     with Adding
@@ -200,6 +205,17 @@ pub fn import(
         book.take(entry.clone()).map_err(Stopped::Refused)?;
         entries.push(entry);
         imported.links += 1;
+    }
+    // Of a record read again the calls are held already; what a tool call made is kept all the same.
+    for made in made {
+        match book.makings().receives(&made) {
+            Heard::New => imported.made += 1,
+            Heard::Fuller => {}
+            Heard::Same => continue,
+        }
+        let entry = Entry::Made(made);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
     }
     // Asked after the links: they say which records are copies.
     for id in added {

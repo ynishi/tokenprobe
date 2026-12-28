@@ -8,6 +8,7 @@ use tokenprobe_core::domain::book::Book;
 use tokenprobe_core::domain::call::{Run, Tokens};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
 use tokenprobe_core::domain::label::{Strength, Subject};
+use tokenprobe_core::domain::made::{Commit, How};
 use tokenprobe_core::domain::received::{Difference, Path, Paths};
 use tokenprobe_core::domain::route::{Served, Stop};
 use tokenprobe_core::domain::row::{CallRow, Ground, Marks, Placed, Row, Source, ToolCallRow, Why};
@@ -25,6 +26,12 @@ pub fn header(book: &Book) -> Value {
         "chart": chart(book.charts().used()),
         "conventions": {
             "row": "`call`, or `tool_call`: one has no tokens, they are on the row of the call in `asked_by`",
+            "made": format!(
+                "of a tool call, the commits its record says it made: `commit` is the hash as the record gives it, most often a short one; `how` is `{}`, `{}`, `{}`, or null when the record does not say, says it in a word not known, or records say it differently; a null `made` does not mean that none was made",
+                how_word(How::New),
+                how_word(How::Amended),
+                how_word(How::CherryPicked),
+            ),
             "input": "without cache",
             "tokens": "null when the records of a call differ and no event tells of it; `received.differences` has what each said",
             "reported_cost": "what the provider reported, in USD; not a bill; null when none was reported",
@@ -150,10 +157,32 @@ fn tool_call(row: &ToolCallRow, book: &Book) -> Value {
         "session": asked_by.map(|(call, _)| call.session.as_str()),
         "serves": asked_by.map(|(_, prompt)| served(prompt)),
         "run": asked_by.map(|(call, _)| run(&call.run)),
+        "made": made(&row.made),
         "account": placed(&row.marks.placed, book),
         "tags": tags(&row.marks),
         "groups": groups(&row.marks),
     })
+}
+
+/// The commits a tool call made; null when no record names one.
+fn made(commits: &[Commit]) -> Value {
+    if commits.is_empty() {
+        return Value::Null;
+    }
+    let each = commits.iter().map(|commit| {
+        let how = commit.how.map(how_word);
+        json!({ "commit": commit.hash.as_str(), "how": how })
+    });
+    Value::Array(each.collect())
+}
+
+/// How a commit came about, as the rows and their first line write it.
+fn how_word(how: How) -> &'static str {
+    match how {
+        How::New => "new",
+        How::Amended => "amended",
+        How::CherryPicked => "cherry_picked",
+    }
 }
 
 fn run(run: &Run) -> Value {

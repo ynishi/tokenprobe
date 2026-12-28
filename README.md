@@ -87,6 +87,10 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    `tokenprobe spans` writes the calls as spans of the OpenTelemetry GenAI
    conventions, for a tool that reads those.
 
+   The row of a tool call also has the commit the session record says the tool
+   call made (`made`), by its hash. It is a fact and not a tag: a `null` there
+   does not say that no commit was made.
+
 ## Accounts, tags and groups
 
 A call has one account at most, so the sums by account make up the whole with

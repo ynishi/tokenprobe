@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::reader::domain::ids::{PromptId, RequestId, SessionId, ToolCallId};
 use crate::reader::domain::instruction::CallInstruction;
+use crate::reader::domain::made::MadeCommit;
 use crate::reader::domain::observation::Fact;
 use crate::reader::domain::tie::{RunStart, TranscriptToolUse};
 
@@ -406,6 +407,9 @@ pub struct Unused {
     /// The ways from calls to their prompts, one for each call: a member of a
     /// record that only leads to the prompt, or the prompt id of an event.
     pub ways: u64,
+    /// Commits a record says a tool call made: the record names one in a form
+    /// that cannot be used, or the tool call or the hash is none.
+    pub commits: u64,
 }
 
 impl Unused {
@@ -416,6 +420,7 @@ impl Unused {
         self.costs = self.costs.saturating_add(other.costs);
         self.purposes = self.purposes.saturating_add(other.purposes);
         self.ways = self.ways.saturating_add(other.ways);
+        self.commits = self.commits.saturating_add(other.commits);
     }
 }
 
@@ -443,11 +448,22 @@ pub struct Notice {
     pub tool_calls: Vec<ToolCallId>,
 }
 
+/// That a record says a tool call made a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeByToolCall {
+    /// The id of the tool call.
+    pub tool_call: ToolCallId,
+    /// The commit.
+    pub commit: MadeCommit,
+}
+
 /// What the lines say of tool calls, of every tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCalls {
     /// The tool calls asked for, in the order of the lines.
     pub asked: Vec<AskedToolCall>,
+    /// The commits tool calls made, in the order of the lines.
+    pub made: Vec<MadeByToolCall>,
     /// The notices, in the order of the lines.
     pub notices: Vec<Notice>,
     /// The blocks of a response's content that are of a form not known, or a
