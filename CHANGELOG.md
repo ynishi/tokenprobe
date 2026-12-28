@@ -8,6 +8,21 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- The row of a tool call says in `made` the commit the session record says the
+  tool call made: its hash as the record gives it, and how it came about.
+  `tokenprobe import` says how many are new and how many could not be used.
+  Importing records again adds them for tool calls that were imported before. A
+  tool call known by its commit alone has a row too, and takes labels.
+
+### Changed
+
+- The lines written to the ledger are of the second version of the form. Those of
+  the first are read as before. A tokenprobe of an earlier version cannot open a
+  ledger that holds a line of the second: first start `listen` and the sessions
+  of your agent again with the new version, then import.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
