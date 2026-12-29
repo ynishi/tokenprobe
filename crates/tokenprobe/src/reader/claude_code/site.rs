@@ -1,20 +1,264 @@
-//! Where Claude Code says a response was received: the one place the members it says it in are
-//! written.
+//! Where Claude Code says a response was received and what its tool calls worked on: the one place
+//! the members it says these in are written.
 //!
 //! ```text
 //! a response line ──> gitBranch ──> the branch; none when it is `HEAD`, which is no branch
 //!                 ──> cwd ────────> the name after the last `worktrees` in it, with a dot before it or not
+//! a tool call ──────> input ──────> file_path, path, notebook_path, command ──> names of worktrees
 //! ```
 //!
-//! Of the directory that name alone is read, and the path goes no further than this module. A
-//! session that works outside such a directory gives no name. A member that is there and is no text
-//! says nothing, and is counted.
+//! Of a directory and of an input the names of worktrees alone are read, and no path and no command
+//! goes further than this module. A session that works outside such a directory gives no name. A
+//! member of a line that is there and is no text says nothing, and is counted; one of an input that
+//! is no text says nothing.
+//!
+//! In an input, a worktree is named by what follows a directory named `worktrees` with a dot before
+//! it, or one with no dot inside the directory the client makes worktrees in itself:
+//!
+//! - The name stands as a whole and is made of letters, digits, `.`, `_` and `-`; `.` and `..` are
+//!   none. So a variable or a pattern of a command is no name. In a member that is a path, nothing
+//!   but the end or a separator stands after it; in a command, what ends a path there does too, but
+//!   for a space that a backslash makes part of the name.
+//! - One that the path leaves again by `..` is none.
+//! - Of a path that has two levels of them, the last that gives a name counts.
+//! - Every path of a command is read, those in quoted text too. The body of a here-document is not,
+//!   and a `<<` in quoted text is taken for the start of one.
 
-use super::shape::Member;
+use std::collections::BTreeSet;
 
+use serde::Deserialize;
+
+use super::shape::{Member, unbuffered};
+
+/// The word the directories that hold worktrees have in their names.
+const WORKTREES: &str = "worktrees";
 /// The directories worktrees are kept in: the one Claude Code makes them in, and the hidden one
 /// that is a habit.
-const HOLD_WORKTREES: [&str; 2] = ["worktrees", ".worktrees"];
+const HOLD_WORKTREES: [&str; 2] = [WORKTREES, ".worktrees"];
+/// What opens and closes a quoted text of a command.
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
+/// Of the input of a tool call, the members that say a place, and no other.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct PlaceInput {
+    #[serde(deserialize_with = "unbuffered")]
+    file_path: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
+    path: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
+    notebook_path: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
+    command: Member<String>,
+}
+
+impl PlaceInput {
+    /// The names of the worktrees these members name, each once.
+    pub(super) fn worktrees(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for member in [&self.file_path, &self.path, &self.notebook_path] {
+            if let Member::Is(path) = member {
+                names_in(path, Text::Path, &mut names);
+            }
+        }
+        if let Member::Is(command) = &self.command {
+            let read = outside_here_documents(command);
+            names_in(&read, Text::Command, &mut names);
+        }
+        names
+    }
+}
+
+/// What a text is, which says where a path in it begins and ends.
+#[derive(Clone, Copy)]
+enum Text {
+    /// One path, the whole of it.
+    Path,
+    /// A command of a shell, which can hold several.
+    Command,
+}
+
+impl Text {
+    /// Whether a path ends before this character.
+    fn ends_a_path(self, c: char) -> bool {
+        match self {
+            Text::Path => false,
+            Text::Command => {
+                c.is_whitespace()
+                    || QUOTES.contains(&c)
+                    || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | ':' | ',')
+            }
+        }
+    }
+
+    /// Whether the directory that holds worktrees can stand after `before`.
+    fn begins_after(self, before: &str) -> bool {
+        before.chars().next_back().is_none_or(|c| {
+            is_separator(c)
+                || match self {
+                    Text::Path => false,
+                    Text::Command => {
+                        c.is_whitespace()
+                            || QUOTES.contains(&c)
+                            || matches!(c, '=' | '(' | '<' | '>')
+                    }
+                }
+        })
+    }
+
+    /// Whether the name of a worktree is whole when `rest` stands after it.
+    fn is_whole_before(self, rest: &str) -> bool {
+        let mut after = rest.chars();
+        match (after.next(), after.next()) {
+            (None, _) => true,
+            // A space that is part of the name.
+            (Some('\\'), Some(c)) if matches!(self, Text::Command) => !c.is_whitespace(),
+            // A `(` right after a name begins no other word of a command, so the name is not whole.
+            (Some(c), _) => is_separator(c) || (c != '(' && self.ends_a_path(c)),
+        }
+    }
+
+    /// Whether the path that goes on with `rest` goes up again out of the directory before it.
+    fn leaves(self, rest: &str) -> bool {
+        let path = rest.split(|c| self.ends_a_path(c)).next().unwrap_or(rest);
+        let mut below: usize = 0;
+        for part in path.split(is_separator) {
+            match (part, below.checked_sub(1)) {
+                ("" | ".", _) => {}
+                ("..", None) => return true,
+                ("..", Some(above)) => below = above,
+                _ => below += 1,
+            }
+        }
+        false
+    }
+}
+
+/// What stands between the parts of a path.
+fn is_separator(c: char) -> bool {
+    matches!(c, '/' | '\\')
+}
+
+/// Adds the names of the worktrees the paths of `text` are in. Of the levels of one path the last
+/// that gives a name counts.
+fn names_in(text: &str, kind: Text, names: &mut BTreeSet<String>) {
+    // The last name found and where it ends: a deeper level of the same path takes its place.
+    let mut last: Option<(&str, usize)> = None;
+    for (at, _) in text.match_indices(WORKTREES) {
+        let (before, from) = text.split_at(at);
+        let Some((name, rest)) = name_at(before, from, kind) else {
+            continue;
+        };
+        let end = text.len() - rest.len();
+        // Nothing lies between two levels when the earlier name is itself such a directory.
+        if let Some((earlier, its_end)) = last.replace((name, end))
+            && text
+                .get(its_end..at)
+                .is_some_and(|between| between.contains(|c| kind.ends_a_path(c)))
+        {
+            names.insert(earlier.to_owned());
+        }
+    }
+    names.extend(last.map(|(name, _)| name.to_owned()));
+}
+
+/// The name of the worktree where the word `worktrees` stands between `before` and `from`, and
+/// what follows the name.
+fn name_at<'a>(before: &str, from: &'a str, kind: Text) -> Option<(&'a str, &'a str)> {
+    let outer = before
+        .strip_suffix(".claude/")
+        .or_else(|| before.strip_suffix(".claude\\"))
+        .or_else(|| before.strip_suffix('.'))?;
+    if !kind.begins_after(outer) {
+        return None;
+    }
+    let after = from.strip_prefix(WORKTREES)?.strip_prefix(is_separator)?;
+    let in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let end = after.find(|c| !in_a_name(c)).unwrap_or(after.len());
+    let (name, rest) = after.split_at(end);
+    let is_name = !matches!(name, "" | "." | "..");
+    (is_name && kind.is_whole_before(rest) && !kind.leaves(rest)).then_some((name, rest))
+}
+
+/// The end of a here-document: the line that is its word.
+struct HereEnd {
+    word: String,
+    /// Whether tabs before the word are taken off the line.
+    tabs: bool,
+}
+
+/// The lines of a command that are no body of a here-document. A body that is not ended takes all
+/// that follows.
+fn outside_here_documents(command: &str) -> String {
+    let mut kept = String::new();
+    let mut open: std::collections::VecDeque<HereEnd> = std::collections::VecDeque::new();
+    for line in command.lines() {
+        match open.front() {
+            Some(end) => {
+                let said = if end.tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                if said == end.word {
+                    open.pop_front();
+                }
+            }
+            None => {
+                kept.push_str(line);
+                kept.push('\n');
+                open.extend(here_ends(line));
+            }
+        }
+    }
+    kept
+}
+
+/// The here-documents a line opens, in order. A shift of an arithmetic is taken as one: less is
+/// read then, never more.
+fn here_ends(line: &str) -> Vec<HereEnd> {
+    let mut ends = Vec::new();
+    let mut rest = line;
+    while let Some((_, after)) = rest.split_once("<<") {
+        if after.starts_with('<') {
+            // A here-string: its text stands on the line.
+            rest = after.trim_start_matches('<');
+            continue;
+        }
+        let (tabs, word) = match after.strip_prefix('-') {
+            Some(word) => (true, word),
+            None => (false, after),
+        };
+        if let Some(word) = word_of(word.trim_start_matches([' ', '\t'])) {
+            ends.push(HereEnd { word, tabs });
+        }
+        rest = after;
+    }
+    ends
+}
+
+/// The word `text` begins with, as a shell reads it: quotes and backslashes taken off. An empty
+/// one is a word when it is written in quotes, and none when nothing is there.
+fn word_of(text: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(open) if c == open => {
+                quote = None;
+                quoted = true;
+            }
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\\' => word.extend(chars.next()),
+            None if c.is_whitespace() || ";&|()<>`".contains(c) => break,
+            None => word.push(c),
+        }
+    }
+    (quoted || !word.is_empty()).then_some(word)
+}
 
 /// The branch a line names.
 pub(super) fn branch_of(git_branch: &Member<String>) -> Option<String> {
@@ -48,6 +292,7 @@ pub(super) fn unusable(git_branch: &Member<String>, cwd: &Member<String>) -> u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn worktree(cwd: &str) -> Option<String> {
         worktree_of(&Member::Is(cwd.to_owned()))
@@ -72,6 +317,155 @@ mod tests {
         ] {
             assert_eq!(worktree(cwd), None, "{cwd}");
         }
+    }
+
+    /// The names read of an input, which is written as a record writes it.
+    fn read(input: serde_json::Value) -> Vec<String> {
+        let input: PlaceInput = serde_json::from_str(&input.to_string()).expect("an input");
+        input.worktrees().into_iter().collect()
+    }
+
+    #[test]
+    fn the_members_that_say_a_place_name_their_worktrees() {
+        for (input, names) in [
+            (
+                json!({ "file_path": "/a b/demo/.worktrees/login/src/a.rs" }),
+                vec!["login"],
+            ),
+            (
+                json!({ "path": "/demo/.claude/worktrees/search" }),
+                vec!["search"],
+            ),
+            (
+                json!({ "notebook_path": "C:\\demo\\.worktrees\\notes\\a.ipynb" }),
+                vec!["notes"],
+            ),
+            (
+                json!({ "file_path": "/demo/.worktrees/outer/.worktrees/inner/a" }),
+                vec!["inner"],
+            ),
+            (
+                json!({ "command": "cd /demo/.worktrees/one && cat '.worktrees/two/f' >\
+                    /demo/.worktrees/three/x/.worktrees/four/f; ls --dir=.worktrees/five:x \
+                    (ls .worktrees/six)\nls \".claude/worktrees/seven\"" }),
+                vec!["five", "four", "one", "seven", "six", "two"],
+            ),
+        ] {
+            assert_eq!(read(input.clone()), names, "{input}");
+        }
+    }
+
+    #[test]
+    fn what_stands_not_as_a_whole_name_is_none() {
+        for text in [
+            "$wt",
+            ".worktrees/$wt",
+            ".worktrees/<name>",
+            ".worktrees/*",
+            ".worktrees/a*",
+            ".worktrees/.",
+            ".worktrees/..",
+            ".worktrees",
+            "src/worktrees/mod.rs",
+            "my.worktrees/x",
+            "my.claude/worktrees/x",
+        ] {
+            assert!(read(json!({ "file_path": text })).is_empty(), "{text}");
+            let command = format!("ls {text}");
+            assert!(read(json!({ "command": command })).is_empty(), "{text}");
+        }
+    }
+
+    /// In a member that is a path, a space, a quote or a colon is part of a name.
+    #[test]
+    fn a_name_that_goes_on_after_a_space_is_none() {
+        for path in [
+            "/demo/.worktrees/a b/f",
+            "/demo/.worktrees/a:b/f",
+            "/demo/.worktrees/a'b/f",
+            "/demo/x .worktrees/a/f",
+        ] {
+            assert!(read(json!({ "file_path": path })).is_empty(), "{path}");
+        }
+        let command = "cat /demo/.worktrees/a\\ b/f";
+        assert!(read(json!({ "command": command })).is_empty());
+        let command = "cat C:\\demo\\.worktrees\\a\\f";
+        assert_eq!(read(json!({ "command": command })), ["a"]);
+    }
+
+    #[test]
+    fn a_redirection_stands_on_either_side_of_a_path() {
+        for (command, name) in [
+            ("ls >.worktrees/a/f", "a"),
+            ("wc <.worktrees/a/f", "a"),
+            ("ls 2>/demo/.worktrees/a>out", "a"),
+            ("cat /demo/.worktrees/a<in", "a"),
+        ] {
+            assert_eq!(read(json!({ "command": command })), [name], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_the_path_leaves_again_is_none() {
+        for (path, names) in [
+            ("/demo/.worktrees/a/..", vec![]),
+            ("/demo/.worktrees/a/../b/f", vec![]),
+            ("/demo/.worktrees/a//./../b/f", vec![]),
+            ("/demo/.worktrees/a/src/../../b", vec![]),
+            ("/demo/.worktrees/a/src/../f", vec!["a"]),
+            ("/demo/.worktrees/a/..b/f", vec!["a"]),
+            ("/demo/.worktrees/outer/.worktrees/inner/..", vec!["outer"]),
+        ] {
+            assert_eq!(read(json!({ "file_path": path })), names, "{path}");
+            let command = format!("ls {path}; ls ..");
+            assert_eq!(read(json!({ "command": command })), names, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_here_document_of_an_empty_word_ends_at_an_empty_line() {
+        for word in ["''", "\"\"", "-''"] {
+            let command = format!("cat <<{word}\n.worktrees/body\n\nls .worktrees/after");
+            assert_eq!(read(json!({ "command": command })), ["after"], "{word}");
+        }
+        // No word is written, so none is opened.
+        let command = "cat <<\nls .worktrees/after";
+        assert_eq!(read(json!({ "command": command })), ["after"]);
+    }
+
+    #[test]
+    fn no_other_member_and_no_member_that_is_no_text_is_read() {
+        let path = "/demo/.worktrees/login/a";
+        let input = json!({ "content": path, "prompt": path, "message": path, "new_string": path });
+        assert!(read(input).is_empty());
+        assert!(read(json!({ "path": 7, "command": [path] })).is_empty());
+    }
+
+    #[test]
+    fn the_body_of_a_here_document_is_not_read_and_what_follows_it_is() {
+        let command = [
+            "cat <<'EOF' > .worktrees/to/f",
+            "see .worktrees/body",
+            "EOF",
+            "ls .worktrees/after",
+            "cat <<-END",
+            "\t.worktrees/tabbed",
+            "\tEND",
+            "wc <<< .worktrees/string",
+            "cat << \"A\" <<B",
+            ".worktrees/first",
+            "A",
+            ".worktrees/second",
+            "B",
+            "ls .worktrees/last",
+            "cat <<open",
+            ".worktrees/unended",
+        ]
+        .join("\n");
+        assert_eq!(
+            read(json!({ "command": command })),
+            ["after", "last", "string", "to"]
+        );
     }
 
     #[test]

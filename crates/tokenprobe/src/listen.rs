@@ -199,7 +199,8 @@ impl Shared {
         }
         let kept: Result<Imported, Stopped> = tried(|| {
             let Found { calls, unread, .. } = found.clone();
-            // The events say nothing of links, of what tool calls made and of where calls were.
+            // The events say nothing of links, of what tool calls made or worked on, and of where
+            // calls were.
             let brought = Brought {
                 calls,
                 unread,

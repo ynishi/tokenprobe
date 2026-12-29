@@ -4,13 +4,13 @@ use crate::reader::ports::{Place, SourceError, TranscriptSource, Unopened, Unuse
 use tokenprobe_core::domain::made::Made;
 use tokenprobe_core::domain::received::Path;
 use tokenprobe_core::domain::route::Link;
-use tokenprobe_core::domain::site::MadeIn;
+use tokenprobe_core::domain::site::{MadeIn, WorkedOn};
 use tokenprobe_core::domain::words::Moment;
 
 use crate::facts::{Found, found};
 use crate::links::links_of;
 use crate::made::made_of;
-use crate::sites::sites_of;
+use crate::sites::{sites_of, worked_of};
 use crate::tool_calls::links_of_tool_calls;
 
 /// What was read of a source.
@@ -25,6 +25,8 @@ pub struct Read {
     pub made: Vec<Made>,
     /// Where the calls were made.
     pub sites: Vec<MadeIn>,
+    /// What tool calls worked on.
+    pub worked: Vec<WorkedOn>,
     /// The last lines of files that are still being written: the next import reads them.
     pub unfinished: u64,
     /// Response lines with no request id or no usage, which are no call.
@@ -51,6 +53,8 @@ pub fn read(source: &impl TranscriptSource, at: Moment) -> Result<Read, SourceEr
     unused.commits = unused.commits.saturating_add(refused);
     let (sites, refused) = sites_of(&batch.tool_calls().sites);
     unused.sites = unused.sites.saturating_add(refused);
+    let (worked, refused) = worked_of(&batch.tool_calls().worked);
+    unused.sites = unused.sites.saturating_add(refused);
     let mut links = links_of_tool_calls(batch.tool_calls());
     // A link of an id that is no word ties nothing: the call it is of was not kept either.
     links.extend(links_of(batch.records()).into_iter().flatten());
@@ -65,6 +69,7 @@ pub fn read(source: &impl TranscriptSource, at: Moment) -> Result<Read, SourceEr
         links,
         made,
         sites,
+        worked,
         unfinished: batch.skipped().incomplete_lines(),
         without_id: batch.ignored().without_call_key(),
         error_responses: batch.ignored().error_responses(),

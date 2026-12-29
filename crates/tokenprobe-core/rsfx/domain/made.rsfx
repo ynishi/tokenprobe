@@ -7,7 +7,8 @@
 //!
 //! A commit made is a fact and not a label: it gives no account and no tag. It is no link either:
 //! the way from a call to the prompt it served does not go through it. A record that names no
-//! commit says nothing, which is not that none was made.
+//! commit says nothing, which is not that none was made. Which work the tool call served is said
+//! by the labels of its row: see [`aim`](crate::domain::aim).
 //!
 //! A tool call has each commit once, told apart by its hash. A record that does not say how the
 //! commit came about disputes none that does; when two say it differently, it is left unsaid.

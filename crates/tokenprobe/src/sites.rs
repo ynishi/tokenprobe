@@ -1,9 +1,10 @@
-//! Where the session records say calls were made, as facts of the core.
+//! Where the session records say calls were made and what their tool calls worked on, as facts of
+//! the core.
 
-use tokenprobe_core::domain::site::{MadeIn, Site};
-use tokenprobe_core::domain::words::{BranchName, CallId, WorktreeName};
+use tokenprobe_core::domain::site::{MadeIn, Site, WorkedOn};
+use tokenprobe_core::domain::words::{BranchName, CallId, ToolCallId, WorktreeName};
 
-use crate::reader::ports::CallSite;
+use crate::reader::ports::{CallSite, WorkedByToolCall};
 
 /// The facts of those read, each once, and how many values are no word of the core. A call whose
 /// id is none was not kept either.
@@ -35,10 +36,49 @@ pub fn sites_of(read: &[CallSite]) -> (Vec<MadeIn>, u64) {
     (facts, refused)
 }
 
+/// The worktrees tool calls worked on, each once for its tool call, and how many names are no
+/// word of the core. An id that is none ties nothing: its call was not kept either.
+pub fn worked_of(read: &[WorkedByToolCall]) -> (Vec<WorkedOn>, u64) {
+    let mut refused: u64 = 0;
+    let mut facts: Vec<WorkedOn> = Vec::new();
+    for one in read {
+        let (Ok(call), Ok(tool_call)) = (
+            CallId::new(one.call.as_str()),
+            ToolCallId::new(one.tool_call.as_str()),
+        ) else {
+            continue;
+        };
+        match WorktreeName::new(&one.worktree) {
+            Ok(worktree) => facts.push(WorkedOn {
+                call,
+                tool_call,
+                worktree,
+            }),
+            Err(_) => refused = refused.saturating_add(1),
+        }
+    }
+    facts.sort_unstable();
+    facts.dedup();
+    (facts, refused)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader::domain::ids::RequestId;
+    use crate::reader::domain::ids::{RequestId, ToolCallId as ReadToolCallId};
+
+    #[test]
+    fn a_name_of_a_worktree_that_is_no_word_is_left_out_and_counted() {
+        let worked = |worktree: &str| WorkedByToolCall {
+            tool_call: ReadToolCallId::try_from("t1").expect("an id"),
+            call: RequestId::try_from("r1").expect("an id"),
+            worktree: worktree.to_owned(),
+        };
+        let too_long = "a".repeat(257);
+        let (facts, refused) = worked_of(&[worked(&too_long), worked("login"), worked("login")]);
+        let names: Vec<_> = facts.iter().map(|fact| fact.worktree.as_str()).collect();
+        assert_eq!((names, refused), (vec!["login"], 1));
+    }
 
     #[test]
     fn a_value_that_is_no_word_is_left_out_and_counted_and_a_repeat_is_none() {

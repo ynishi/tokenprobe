@@ -17,7 +17,7 @@ use crate::domain::price::{BrokenTable, PriceTable, Tables};
 use crate::domain::provided;
 use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 use crate::domain::rules::{Rule, Rules, Said};
-use crate::domain::site::{MadeIn, Sites};
+use crate::domain::site::{MadeIn, Sites, WorkedOn, Works};
 use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
 
 /// One thing the ledger holds.
@@ -33,6 +33,8 @@ pub enum Entry {
     Made(Made),
     /// Where a call was made.
     MadeIn(MadeIn),
+    /// A worktree a tool call worked on.
+    WorkedOn(WorkedOn),
     /// Of the charts of accounts.
     Chart(ChartEntry),
     /// The rules, in place of the ones before.
@@ -101,6 +103,7 @@ pub struct Book {
     routes: Routes,
     makings: Makings,
     sites: Sites,
+    works: Works,
     charts: Charts,
     /// The provided ones, until others are put in place.
     rules: Rules,
@@ -124,6 +127,7 @@ impl Default for Book {
             routes: Routes::default(),
             makings: Makings::default(),
             sites: Sites::default(),
+            works: Works::default(),
             charts: Charts::default(),
             rules: provided::rules(),
             shipped: provided::rules(),
@@ -194,6 +198,7 @@ impl Book {
             // Held whether or not the call that asked for the tool call is.
             Entry::Made(made) => self.makings.take(made),
             Entry::MadeIn(made) => self.sites.take(made),
+            Entry::WorkedOn(worked) => self.works.take(worked),
             Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
             Entry::Rules(rules) => {
                 let used = self.charts.used();
@@ -286,6 +291,11 @@ impl Book {
         self.calls.get(id).map(|held| &held.whole().call)
     }
 
+    /// Every call, each as everything received of it makes it.
+    pub fn calls(&self) -> impl Iterator<Item = &Call> {
+        self.calls.values().map(|held| &held.whole().call)
+    }
+
     /// Everything received of the call of this id, put together.
     pub fn whole(&self, id: &CallId) -> Option<&Whole> {
         self.calls.get(id).map(|held| held.whole())
@@ -333,6 +343,11 @@ impl Book {
     /// Where calls were made.
     pub fn sites(&self) -> &Sites {
         &self.sites
+    }
+
+    /// What tool calls worked on.
+    pub fn works(&self) -> &Works {
+        &self.works
     }
 
     /// The charts.
@@ -658,8 +673,10 @@ mod tests {
         let marks = row(&made, "c").marks;
         let Placed::Given { source: account, .. } = marks.placed else { panic!("no account") };
         let ground = Ground::Account { named, of: Box::new(account.clone()) };
-        let Source { by, at, strength, .. } = account;
-        let tag = Source { by, at, strength, ground };
+        let at = account.at();
+        let Source { by, strength, .. } = account;
+        let tag = Source { by, strength, ground };
+        assert_eq!((tag.at(), at), (Some(Moment(0)), Some(Moment(0))));
         assert_eq!(marks.tags[&Tag::new("one").unwrap()].first(), Some(&tag));
     }
 
@@ -678,7 +695,7 @@ mod tests {
         else {
             panic!("{tags:?}")
         };
-        let ground = Ground::Rule { name, rules: RulesId(5), read: when };
+        let ground = Ground::Rule { name, rules: RulesId(5), at: Moment(0), read: when };
         assert_eq!((&of.ground, of.strength), (&ground, Strength::Estimate));
     }
 

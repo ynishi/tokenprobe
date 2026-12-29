@@ -95,6 +95,14 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    it was made in: names, and never a path. The branch can be the one the session
    was on before, so where both are there the worktree is the surer one.
 
+   What a call was for is in `work`, on the rows of calls and of tool calls, and
+   as a tag that tokenprobe gives: `#worktree:<name>`, or `#branch:<name>` where
+   no worktree is known. It is told from what the tool calls worked on, then where
+   the call was made, then what the other calls of the same prompt worked on, then
+   the branch (`main` and `master` aside). It is an estimate. Where one step has
+   several candidates, none is chosen and `work` lists them. Of the input of a
+   tool call the name of the worktree is kept, and no path and no command.
+
 ## Accounts, tags and groups
 
 A call has one account at most, so the sums by account make up the whole with

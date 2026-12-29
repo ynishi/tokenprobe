@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798532505783,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "d036a5cfe5a83162fdb4148d34463faa4595d91c",
+      "hash": "sha256:f95af3e6dabbcd4402d278f1e369c322a67dba1f271d25bbd0d7475919ea1284",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "68"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c0ca-eb4c-759a-bdf5-df6f30d97f0a"
+    }
+  ],
+  "id": "01a2c0e4-2170-7670-886f-75b37fc03254",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Only the link to the replaced requirement changed, to the one in its place",
+  "revision": "b1d65f709b4316fb48bb6ec219302782471e6858",
+  "seen": "sha256:1446507591216f0699e5455bb08c105d5dc7086b83a61bea9e6f890b40a4da6d",
+  "seen_address": "10a13c6b485bbcd1900b0870a9ec90388bc13fa6",
+  "subject": "01a2bd66-d846-712b-af6a-e967c3bc5695",
+  "v": 1,
+  "verb": "approve"
+}

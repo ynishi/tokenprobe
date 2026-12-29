@@ -9,8 +9,9 @@
 //! which response asked for which, which prompt a notice of a finished one
 //! began, and which commit the result of one names (see `made`). A line says the
 //! last whatever else of it can be used, and counts no line of its own. A
-//! response says where it was received (see `site`): of the directory the name of
-//! the worktree alone is kept.
+//! response says where it was received and the inputs of its tool calls what
+//! these worked on (see `site`): of a directory and of an input the names of
+//! worktrees alone are kept.
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -63,8 +64,9 @@
 //! a prompt of its own. The record marks such a line by its origin; the tool
 //! call it is about stands in its text as `<tool-use-id>`, as measured with
 //! Claude Code. When that form changes, no link is made. Of a response's
-//! `tool_use` blocks only the id and the name of the tool are kept; a block of
-//! a form not known is passed over alone, and counted.
+//! `tool_use` blocks only the id, the name of the tool and the names of the
+//! worktrees its input names are kept; a block of a form not known is passed
+//! over alone, and counted.
 //!
 //! The instruction a call of a subagent's run answers (ADR-149). Before any
 //! walk, two sets of lines are decided by ids and shape, never by the order of
@@ -222,7 +224,7 @@ use serde_json::value::RawValue;
 
 use super::made::{Said, ToolResult, made_by};
 use super::shape::{Member, kept, member_of, opens_an_object, unbuffered, unreadable_of};
-use super::site::{branch_of, unusable, worktree_of};
+use super::site::{PlaceInput, branch_of, unusable, worktree_of};
 
 use crate::reader::object::Obj;
 use crate::reader::rfc3339::parse_time;
@@ -244,6 +246,7 @@ use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
     AskedToolCall, CallSite, IgnoredLines, Notice, Place, Skipped, SourceError, ToolCalls,
     TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
+    WorkedByToolCall,
 };
 
 /// The session records below a path, as a source of facts.
@@ -456,9 +459,11 @@ struct Blocks {
     content: Member<Vec<Member<Obj<Block>>>>,
 }
 
-/// What a block of `message.content` is read for: its kind, the id of a
-/// `tool_use` and its tool's name, the id a `tool_result` answers, and, of a
-/// message's input, the addressee. No text, no other member of an input.
+/// What a block of `message.content` is read for when its call is read: its kind,
+/// the id of a `tool_use` and its tool's name, the id a `tool_result` answers,
+/// and, of a message's input, the addressee. No text, no other member of an
+/// input: the members that say a place are read with the tool calls of every tool
+/// (`ToolBlock`).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Block {
@@ -470,7 +475,7 @@ struct Block {
     input: Member<Obj<BlockInput>>,
 }
 
-/// Of the input of a tool call, the addressee of a message only.
+/// Of the input of a tool call, what ties a subagent: the addressee of a message.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct BlockInput {
@@ -1296,8 +1301,9 @@ impl<'de> Deserialize<'de> for ToolContent {
     }
 }
 
-/// A block: its kind, the id and the name of a `tool_use`, the id a
-/// `tool_result` answers, and the text, which is looked at in a notice only.
+/// A block: its kind, the id and the name of a `tool_use` and the members of its
+/// input that say a place (see `site`), the id a `tool_result` answers, and the
+/// text, which is looked at in a notice only.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ToolBlock {
@@ -1306,6 +1312,8 @@ struct ToolBlock {
     id: Member<String>,
     name: Member<String>,
     tool_use_id: Member<String>,
+    #[serde(deserialize_with = "unbuffered")]
+    input: Member<Obj<PlaceInput>>,
     #[serde(deserialize_with = "unbuffered")]
     text: Member<String>,
 }
@@ -1404,6 +1412,14 @@ fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
             found.blocks_passed_over = found.blocks_passed_over.saturating_add(1);
             continue;
         };
+        if let Member::Is(Obj(input)) = &block.input {
+            let worked = input.worktrees().into_iter();
+            found.worked.extend(worked.map(|worktree| WorkedByToolCall {
+                tool_call: tool_call.clone(),
+                call: call.clone(),
+                worktree,
+            }));
+        }
         found.asked.push(AskedToolCall {
             tool_call,
             call: call.clone(),

@@ -61,15 +61,17 @@
 //! cannot be read is kept by its digest and never quoted. `listen` takes connections on the loopback
 //! address alone, and refuses a request a page of a browser could have made; any program of this
 //! machine can still send it events. No prompt text, tool input or tool output is kept: of the
-//! result of a tool call, the hash of a commit it names and how that came about alone. The
-//! names of the branch and of the worktree a call was made in are kept and written on its row, and
-//! no path is. The environment is read for the place of the ledger only.
+//! result of a tool call, the hash of a commit it names and how that came about alone, and of the
+//! members of its input that say a place (a path, or the command of a shell) the names of
+//! worktrees alone. The names of the branch and of the worktree a call was made in are kept and
+//! written on its row. No path and no command is kept. The environment is read for the place of
+//! the ledger only.
 //!
 //! # Compatibility
 //!
 //! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
 //! with a line of a form this program does not know is refused, not read in part. Lines are written
-//! in the fourth version of the form, and those of the earlier ones are read as well.
+//! in the fifth version of the form, and those of the earlier ones are read as well.
 //!
 //! # Limitations
 //!
@@ -82,6 +84,12 @@
 //!   deeper, it is the name of the level between.
 //! - A branch or a worktree can be given a name that another had before. The rows do not tell the
 //!   two apart.
+//! - The work a call served is an estimate. A worktree a tool call only read counts as worked on,
+//!   and so does one whose path stands in quoted text of a command, where a name with a space is
+//!   read up to the space. A path written with a variable or a pattern names none. What follows a `<<` in quoted text of a command is sometimes not
+//!   read. A default branch of another name than `main` or `master` is taken for a piece of work.
+//! - `label --no-tag` takes back the tags a person or an agent gave, and not the one tokenprobe
+//!   gives of the work a call served. That one is told from them by what it rests on (`from`).
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
@@ -256,7 +264,8 @@ struct LabelArgs {
     /// A tag to give. It can be given several times.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
-    /// Take back a tag given to it.
+    /// Take back a tag a person or an agent gave to it. One that tokenprobe gave stays; the rows
+    /// tell it by what it rests on (`from`).
     #[arg(long = "no-tag", value_name = "TAG")]
     no_tags: Vec<String>,
     /// The label is given while the work happens. Without it, it is an estimate.
@@ -324,6 +333,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         links,
         made,
         sites,
+        worked,
         unfinished,
         without_id,
         error_responses,
@@ -338,6 +348,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         links,
         made,
         sites,
+        worked,
         unread: found.unread.clone(),
     };
     let (imported, _) = system::tried(|| {
@@ -365,6 +376,11 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         out,
         "branches and worktrees of calls: {} new",
         imported.sites
+    )?;
+    writeln!(
+        out,
+        "worktrees that tool calls worked on: {} new",
+        imported.worked
     )?;
     writeln!(
         out,

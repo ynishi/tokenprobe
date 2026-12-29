@@ -1,8 +1,8 @@
-//! The form where a call was made is kept in.
+//! The forms where a call was made and what a tool call worked on are kept in.
 
 use serde::{Deserialize, Serialize};
-use tokenprobe_core::domain::site::{MadeIn, Site};
-use tokenprobe_core::domain::words::{BranchName, CallId, WorktreeName};
+use tokenprobe_core::domain::site::{MadeIn, Site, WorkedOn};
+use tokenprobe_core::domain::words::{BranchName, CallId, ToolCallId, WorktreeName};
 
 use super::dto::{NotAnEntry, word};
 
@@ -36,6 +36,36 @@ impl TryFrom<SiteDto> for MadeIn {
                 branch: word(dto.branch.as_ref(), BranchName::new)?,
                 worktree: word(dto.worktree.as_ref(), WorktreeName::new)?,
             },
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkedDto {
+    call: String,
+    tool_call: String,
+    worktree: String,
+}
+
+impl From<WorkedOn> for WorkedDto {
+    fn from(worked: WorkedOn) -> WorkedDto {
+        WorkedDto {
+            call: worked.call.to_string(),
+            tool_call: worked.tool_call.to_string(),
+            worktree: worked.worktree.to_string(),
+        }
+    }
+}
+
+impl TryFrom<WorkedDto> for WorkedOn {
+    type Error = NotAnEntry;
+
+    fn try_from(dto: WorkedDto) -> Result<WorkedOn, NotAnEntry> {
+        Ok(WorkedOn {
+            call: CallId::new(&dto.call)?,
+            tool_call: ToolCallId::new(&dto.tool_call)?,
+            worktree: WorktreeName::new(&dto.worktree)?,
         })
     }
 }
