@@ -23,19 +23,26 @@ pub mod domain {
     //! are handed in.
 
     pub mod aim {
-        //! Which piece of work a call, or a tool call, served. It is worked out when the rows are made,
-        //! and not kept (ADR-165).
+        //! Which piece of work a call, or a tool call, served, and of which repository. It is worked out
+        //! when the rows are made, and not kept (ADR-165, ADR-166).
         //!
         //! ```text
         //! a call       worked on ──> made in ──> worked on by the calls of the prompt ──> branch
         //! a tool call  what it worked on itself ──> else what its call served
         //!
-        //! the first step that has a candidate decides: one ──> One; more ──> Several; no step ──> Untold
+        //! a step that names a worktree or a branch decides: one ──> One; more ──> Several
+        //! a step that tells of repositories alone:          one ──> a later step can name what was worked
+        //!                                                           on in this repository, and in no other
+        //!                                                   more ──> Several
+        //! nothing tells of any ──> Untold
         //! ```
         //!
         //! What always holds:
         //!
-        //! - Several candidates on one step: none is chosen, on this step or on a later one.
+        //! - A name and the repository beside it are of one place: they are never put together from two.
+        //! - Several candidates on one step: none is chosen, on this step or on a later one. The same name
+        //!   in two repositories is two; one without a repository says less than the same with one, and
+        //!   disputes nothing.
         //! - `main` and `master` name no piece of work.
         //! - Every one is an estimate. Whether the work counts as an outcome is not said.
         //!
@@ -49,11 +56,13 @@ pub mod domain {
 
         use crate::domain::route::Served;
 
-        use crate::domain::site::{Sites, Works};
+        use crate::domain::site::{Named, Sites, WorkPlace, Works, told_most};
 
         use crate::domain::tag::Tag;
 
-        use crate::domain::words::{BranchName, CallId, PromptId, ToolCallId, WorktreeName};
+        use crate::domain::words::{
+            BranchName, CallId, PromptId, RepoName, ToolCallId, WorktreeName,
+        };
 
         /// The branches that name no piece of work. What tells a reader of them takes them from here.
         pub const NO_WORK: [&str; 2] = ["main", "master"];
@@ -80,40 +89,58 @@ pub mod domain {
             Branch(&'a BranchName),
         }
 
-        impl<'a> Name<'a> {
-            pub fn as_str(self) -> &'a str {
-                match self {
-                    Name::Worktree(name) => name.as_str(),
-                    Name::Branch(name) => name.as_str(),
+        /// What is told of the work: the name and the repository, one of them at least.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Told<'a> {
+            /// The repository.
+            pub repo: Option<&'a RepoName>,
+            /// The name; none when the repository alone is told, which is no piece of work.
+            pub name: Option<Name<'a>>,
+        }
+
+        impl<'a> From<&'a WorkPlace> for Told<'a> {
+            fn from(place: &'a WorkPlace) -> Told<'a> {
+                Told {
+                    repo: place.repo(),
+                    name: place.worktree().map(Name::Worktree),
                 }
             }
         }
 
-        /// The one piece of work, by the step that told it.
+        impl<'a> From<&'a Named<BranchName>> for Told<'a> {
+            fn from(branch: &'a Named<BranchName>) -> Told<'a> {
+                Told {
+                    repo: branch.repo.as_ref(),
+                    name: Some(Name::Branch(&branch.name)),
+                }
+            }
+        }
+
+        /// The one piece of work, or the one repository, by the step that told it.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum One {
             /// Worked on.
-            WorkedOn(WorktreeName),
+            WorkedOn(WorkPlace),
             /// The call was made there.
-            MadeIn(WorktreeName),
+            MadeIn(WorkPlace),
             /// The calls of the prompt worked on it.
             Prompt {
                 /// The prompt.
                 id: PromptId,
-                /// The worktree.
-                worktree: WorktreeName,
+                /// The place.
+                place: WorkPlace,
             },
             /// The branch of the call.
-            Branch(BranchName),
+            Branch(Named<BranchName>),
         }
 
         impl One {
-            pub fn name(&self) -> Name<'_> {
+            pub fn told(&self) -> Told<'_> {
                 match self {
-                    One::WorkedOn(worktree)
-                    | One::MadeIn(worktree)
-                    | One::Prompt { worktree, .. } => Name::Worktree(worktree),
-                    One::Branch(branch) => Name::Branch(branch),
+                    One::WorkedOn(place) | One::MadeIn(place) | One::Prompt { place, .. } => {
+                        place.into()
+                    }
+                    One::Branch(branch) => branch.into(),
                 }
             }
 
@@ -130,12 +157,17 @@ pub mod domain {
                 Strength::Estimate
             }
 
-            pub fn tag(&self) -> Option<Tag> {
-                let text = match self.name() {
+            pub fn tags(&self) -> Vec<Tag> {
+                let Told { repo, name } = self.told();
+                let name = name.map(|name| match name {
                     Name::Worktree(name) => format!("worktree:{name}"),
                     Name::Branch(name) => format!("branch:{name}"),
-                };
-                Tag::new(&text).ok()
+                });
+                let repo = repo.map(|repo| format!("repo:{repo}"));
+                name.into_iter()
+                    .chain(repo)
+                    .filter_map(|text| Tag::new(&text).ok())
+                    .collect()
             }
         }
 
@@ -145,10 +177,10 @@ pub mod domain {
 
         #[derive(Clone, Debug, PartialEq, Eq)]
         enum Among {
-            WorkedOn(BTreeSet<WorktreeName>),
-            MadeIn(BTreeSet<WorktreeName>),
-            Prompt(BTreeSet<WorktreeName>),
-            Branch(BTreeSet<BranchName>),
+            WorkedOn(BTreeSet<WorkPlace>),
+            MadeIn(BTreeSet<WorkPlace>),
+            Prompt(BTreeSet<WorkPlace>),
+            Branch(BTreeSet<Named<BranchName>>),
         }
 
         impl Several {
@@ -161,12 +193,12 @@ pub mod domain {
                 }
             }
 
-            pub fn names(&self) -> Vec<Name<'_>> {
+            pub fn told(&self) -> Vec<Told<'_>> {
                 match &self.0 {
-                    Among::WorkedOn(names) | Among::MadeIn(names) | Among::Prompt(names) => {
-                        names.iter().map(Name::Worktree).collect()
+                    Among::WorkedOn(places) | Among::MadeIn(places) | Among::Prompt(places) => {
+                        places.iter().map(Told::from).collect()
                     }
-                    Among::Branch(names) => names.iter().map(Name::Branch).collect(),
+                    Among::Branch(names) => names.iter().map(Told::from).collect(),
                 }
             }
         }
@@ -174,7 +206,7 @@ pub mod domain {
         /// The piece of work a row served.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum Aim {
-            /// This one.
+            /// This one, or no more than its repository.
             One(One),
             /// The first step that told any told more than one, and none is chosen.
             Several(Several),
@@ -185,11 +217,11 @@ pub mod domain {
         /// What the candidates of one step come to; none when the step has none. The one place a
         /// [`Several`] is made.
         fn decided<T: Clone + Ord>(
-            candidates: BTreeSet<&T>,
+            candidates: BTreeSet<T>,
             one: impl FnOnce(T) -> One,
             several: impl FnOnce(BTreeSet<T>) -> Among,
         ) -> Option<Aim> {
-            let mut names = candidates.into_iter().cloned();
+            let mut names = candidates.into_iter();
             let first = names.next()?;
             Some(match names.next() {
                 None => Aim::One(one(first)),
@@ -200,22 +232,60 @@ pub mod domain {
             })
         }
 
+        /// A step that tells of places.
+        #[derive(Clone, Copy)]
+        enum Step<'p> {
+            WorkedOn,
+            MadeIn,
+            Prompt(&'p PromptId),
+        }
+
+        impl Step<'_> {
+            fn decides(self, candidates: BTreeSet<WorkPlace>) -> Option<Aim> {
+                match self {
+                    Step::WorkedOn => decided(candidates, One::WorkedOn, Among::WorkedOn),
+                    Step::MadeIn => decided(candidates, One::MadeIn, Among::MadeIn),
+                    Step::Prompt(id) => {
+                        let one = |place| One::Prompt {
+                            id: id.clone(),
+                            place,
+                        };
+                        decided(candidates, one, Among::Prompt)
+                    }
+                }
+            }
+        }
+
+        /// Those of the places that have the name of a worktree.
+        fn with_a_name(places: &BTreeSet<WorkPlace>) -> BTreeSet<WorkPlace> {
+            let named = places.iter().filter_map(|place| match place {
+                WorkPlace::Worktree(named) => Some(named.clone()),
+                WorkPlace::Repo(_) => None,
+            });
+            told_most(named.collect())
+                .into_iter()
+                .map(WorkPlace::Worktree)
+                .collect()
+        }
+
         /// What the work of each row is told from.
         pub struct Aims<'a> {
             works: &'a Works,
             sites: &'a Sites,
             /// What all the calls of each prompt worked on, together.
-            prompts: BTreeMap<PromptId, BTreeSet<WorktreeName>>,
+            prompts: BTreeMap<PromptId, BTreeSet<WorkPlace>>,
         }
 
         impl<'a> Aims<'a> {
             pub fn of(book: &'a Book) -> Aims<'a> {
                 let works = book.works();
-                let mut prompts: BTreeMap<PromptId, BTreeSet<WorktreeName>> = BTreeMap::new();
+                let mut prompts: BTreeMap<PromptId, BTreeSet<WorkPlace>> = BTreeMap::new();
                 for call in book.calls() {
                     if let Some(prompt) = book.served(call).prompt() {
-                        let worked = works.of_call(&call.id).into_iter().cloned();
-                        prompts.entry(prompt.clone()).or_default().extend(worked);
+                        prompts
+                            .entry(prompt.clone())
+                            .or_default()
+                            .extend(works.of_call(&call.id));
                     }
                 }
                 Aims {
@@ -226,11 +296,7 @@ pub mod domain {
             }
 
             pub fn of_call(&self, call: &CallId, served: &Served) -> Aim {
-                decided(self.works.of_call(call), One::WorkedOn, Among::WorkedOn)
-                    .or_else(|| decided(self.sites.worktrees(call), One::MadeIn, Among::MadeIn))
-                    .or_else(|| self.of_prompt(served.prompt()?))
-                    .or_else(|| self.of_branch(call))
-                    .unwrap_or(Aim::Untold)
+                self.on_the_steps(None, Some((call, served)))
             }
 
             pub fn of_tool_call(
@@ -238,28 +304,61 @@ pub mod domain {
                 tool_call: &ToolCallId,
                 asked_by: Option<(&CallId, &Served)>,
             ) -> Aim {
-                decided(
-                    self.works.of_tool_call(tool_call),
-                    One::WorkedOn,
-                    Among::WorkedOn,
-                )
-                .or_else(|| asked_by.map(|(call, served)| self.of_call(call, served)))
-                .unwrap_or(Aim::Untold)
+                self.on_the_steps(Some(tool_call), asked_by)
             }
 
-            fn of_prompt(&self, prompt: &PromptId) -> Option<Aim> {
-                let candidates = self.prompts.get(prompt)?.iter().collect();
-                let one = |worktree| One::Prompt {
-                    id: prompt.clone(),
-                    worktree,
-                };
-                decided(candidates, one, Among::Prompt)
+            fn on_the_steps(
+                &self,
+                tool_call: Option<&ToolCallId>,
+                call: Option<(&CallId, &Served)>,
+            ) -> Aim {
+                let own = tool_call.map(|id| (Step::WorkedOn, self.works.of_tool_call(id)));
+                let of_call = call.map(|(id, _)| {
+                    [
+                        (Step::WorkedOn, self.works.of_call(id)),
+                        (Step::MadeIn, self.sites.places(id)),
+                    ]
+                });
+                let of_prompt = call.and_then(|(_, served)| {
+                    let prompt = served.prompt()?;
+                    Some((Step::Prompt(prompt), self.prompts.get(prompt)?.clone()))
+                });
+                let mut alone: Option<(RepoName, Aim)> = None;
+                for (step, mut places) in own
+                    .into_iter()
+                    .chain(of_call.into_iter().flatten())
+                    .chain(of_prompt)
+                {
+                    if let Some((repo, _)) = &alone {
+                        places.retain(|place| place.repo() == Some(repo));
+                    }
+                    if let Some(aim) = step.decides(with_a_name(&places)) {
+                        return aim;
+                    }
+                    if alone.is_some() {
+                        continue;
+                    }
+                    // Every place of the step is a repository alone.
+                    let first = places.iter().find_map(|place| place.repo().cloned());
+                    match (first, step.decides(places)) {
+                        (Some(repo), Some(aim @ Aim::One(_))) => alone = Some((repo, aim)),
+                        (_, Some(aim)) => return aim,
+                        (_, None) => {}
+                    }
+                }
+                let repo = alone.as_ref().map(|(repo, _)| repo);
+                call.and_then(|(id, _)| self.of_branch(id, repo))
+                    .or_else(|| alone.map(|(_, aim)| aim))
+                    .unwrap_or(Aim::Untold)
             }
 
-            fn of_branch(&self, call: &CallId) -> Option<Aim> {
+            fn of_branch(&self, call: &CallId, repo: Option<&RepoName>) -> Option<Aim> {
                 let mut candidates = self.sites.branches(call);
-                candidates.retain(|branch| !NO_WORK.contains(&branch.as_str()));
-                decided(candidates, One::Branch, Among::Branch)
+                candidates.retain(|branch| {
+                    !NO_WORK.contains(&branch.name.as_str())
+                        && (repo.is_none() || branch.repo.as_ref() == repo)
+                });
+                decided(told_most(candidates), One::Branch, Among::Branch)
             }
         }
 
@@ -307,23 +406,154 @@ pub mod domain {
 
         #[cfg(test)]
         fn worked(of: &str, tool_call: &str, worktree: &str) -> Option<Entry> {
+            worked_at(of, tool_call, None, Some(worktree))
+        }
+
+        #[cfg(test)]
+        fn worked_at(
+            of: &str,
+            tool_call: &str,
+            repo: Option<&str>,
+            worktree: Option<&str>,
+        ) -> Option<Entry> {
+            let repo = repo.and_then(|name| RepoName::new(name).ok());
+            let worktree = worktree.and_then(|name| WorktreeName::new(name).ok());
             Some(Entry::WorkedOn(WorkedOn {
                 call: CallId::new(of).ok()?,
                 tool_call: ToolCallId::new(tool_call).ok()?,
-                worktree: WorktreeName::new(worktree).ok()?,
+                place: WorkPlace::of(repo, worktree)?,
             }))
         }
 
         #[cfg(test)]
         fn made_in(of: &str, branch: Option<&str>, worktree: Option<&str>) -> Option<Entry> {
+            made_at(of, None, branch, worktree)
+        }
+
+        #[cfg(test)]
+        fn made_at(
+            of: &str,
+            repo: Option<&str>,
+            branch: Option<&str>,
+            worktree: Option<&str>,
+        ) -> Option<Entry> {
             let site = Site {
                 branch: branch.and_then(|name| BranchName::new(name).ok()),
                 worktree: worktree.and_then(|name| WorktreeName::new(name).ok()),
+                repo: repo.and_then(|name| RepoName::new(name).ok()),
             };
             Some(Entry::MadeIn(MadeIn {
                 call: CallId::new(of).ok()?,
                 site,
             }))
+        }
+
+        /// The words of what is told, the repository first.
+        #[cfg(test)]
+        type Words<'a> = (Option<&'a str>, Option<&'a str>);
+
+        #[cfg(test)]
+        fn words(told: Told<'_>) -> Words<'_> {
+            let name = told.name.map(|name| match name {
+                Name::Worktree(name) => name.as_str(),
+                Name::Branch(name) => name.as_str(),
+            });
+            (told.repo.map(|repo| repo.as_str()), name)
+        }
+
+        /// What an aim tells of: one, several, or nothing.
+        #[cfg(test)]
+        fn all_told(aim: &Aim) -> Vec<Told<'_>> {
+            match aim {
+                Aim::One(one) => vec![one.told()],
+                Aim::Several(several) => several.told(),
+                Aim::Untold => Vec::new(),
+            }
+        }
+
+        /// Whatever is told stands together in one fact. The first step that has any tells the repository
+        /// when it tells of one alone, and no later step names what is of another. The order and the
+        /// repeats of the facts change nothing.
+        #[cfg(test)]
+        fn prop_a_name_and_its_repository_are_of_one_place(said: Vec<(u8, u8, u8)>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_a_name_and_its_repository_are_of_one_place(said);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[cfg(test)]
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_prop_a_name_and_its_repository_are_of_one_place(
+            said: Vec<(u8, u8, u8)>,
+        ) -> bool {
+            let fact = |(kind, of, at): &(u8, u8, u8)| match kind % 3 {
+                0 => worked_at("c", "t", repo_at(*of), name_at(*at)),
+                1 => made_at("c", repo_at(*of), None, name_at(*at)),
+                _ => made_at("c", repo_at(*of), name_at(*at), None),
+            };
+            let Ok(id) = CallId::new("c") else {
+                return false;
+            };
+            let aim = |facts: Vec<Option<Entry>>| {
+                let mut book = Book::default();
+                for entry in [call("c", None)]
+                    .into_iter()
+                    .flatten()
+                    .chain(facts.into_iter().flatten())
+                {
+                    book.take(entry).ok()?;
+                }
+                let served = book.served(book.call(&id)?);
+                Some(Aims::of(&book).of_call(&id, &served))
+            };
+            let Some(there) = aim(said.iter().map(fact).collect()) else {
+                return false;
+            };
+            let back = aim(said.iter().rev().chain(&said).map(fact).collect());
+            let of_kinds = |wanted: &[u8]| -> BTreeSet<Words<'static>> {
+                let of = said
+                    .iter()
+                    .filter(|(kind, _, _)| wanted.contains(&(kind % 3)));
+                of.map(|(_, of, at)| (repo_at(*of), name_at(*at))).collect()
+            };
+            let told: BTreeSet<_> = all_told(&there).into_iter().map(words).collect();
+            let is_said = told.iter().all(|(repo, name)| {
+                said.iter().any(|(_, of, at)| {
+                    name_at(*at) == *name && repo_at(*of) == *repo
+                        || name.is_none() && repo_at(*of) == *repo
+                })
+            });
+            // What the tool calls worked on comes first, then where the call was made.
+            let worked: BTreeSet<_> = of_kinds(&[0]);
+            let first: BTreeSet<_> = worked.iter().filter_map(|one| one.0).collect();
+            let names_first = worked.iter().any(|one| one.1.is_some());
+            let is_of_the_first = names_first
+                || match first.len() {
+                    0 => true,
+                    1 => told.iter().all(|one| one.0 == first.first().copied()),
+                    _ => told == first.iter().map(|repo| (Some(*repo), None)).collect(),
+                };
+            let has_any = said
+                .iter()
+                .any(|(_, of, at)| repo_at(*of).is_some() || name_at(*at).is_some());
+            is_said
+                && is_of_the_first
+                && has_any != told.is_empty()
+                && matches!(there, Aim::Several(_)) == (told.len() >= 2)
+                && back.as_ref() == Some(&there)
+        }
+
+        #[cfg(test)]
+        fn repo_at(n: u8) -> Option<&'static str> {
+            [None, Some("r/one"), Some("r/two")][usize::from(n % 3)]
+        }
+
+        #[cfg(test)]
+        fn name_at(n: u8) -> Option<&'static str> {
+            [None, Some("a"), Some("b")][usize::from(n % 3)]
         }
 
         /// Whatever the order and the number of times the facts come in, the work told is the same; one
@@ -377,11 +607,10 @@ pub mod domain {
             let Some(aim) = there.clone() else {
                 return false;
             };
-            let told: BTreeSet<&str> = match &aim {
-                Aim::One(one) => [one.name().as_str()].into_iter().collect(),
-                Aim::Several(several) => several.names().into_iter().map(Name::as_str).collect(),
-                Aim::Untold => BTreeSet::new(),
-            };
+            let told: BTreeSet<&str> = all_told(&aim)
+                .into_iter()
+                .filter_map(|told| words(told).1)
+                .collect();
             there == back
                 && told == expected
                 && matches!(aim, Aim::Several(_)) == (expected.len() >= 2)
@@ -410,6 +639,15 @@ pub mod domain {
                 for one in &facts {
                     for two in &facts {
                         assert!(prop_one_is_the_only_candidate_of_its_step(vec![*one, *two]));
+                    }
+                }
+                let places: Vec<(u8, u8, u8)> =
+                    (0..27).map(|n| (n / 9, n / 3 % 3, n % 3)).collect();
+                for one in &places {
+                    for two in &places {
+                        assert!(prop_a_name_and_its_repository_are_of_one_place(vec![
+                            *one, *two
+                        ]));
                     }
                 }
             }
@@ -452,8 +690,8 @@ pub mod domain {
                     .unwrap()
             }
 
-            fn worktree(name: &str) -> WorktreeName {
-                WorktreeName::new(name).unwrap()
+            fn worktree(name: &str) -> WorkPlace {
+                WorkPlace::of(None, WorktreeName::new(name).ok()).unwrap()
             }
 
             fn tags(row: &CallRow) -> Vec<String> {
@@ -463,16 +701,158 @@ pub mod domain {
             /// The step, the names and whether there is one.
             fn told(aim: &Aim) -> (Option<RestsOn>, Vec<&str>) {
                 match aim {
-                    Aim::One(one) => (Some(one.rests_on()), vec![one.name().as_str()]),
-                    Aim::Several(several) => {
-                        let names = several.names().into_iter().map(Name::as_str).collect();
-                        (Some(several.rests_on()), names)
-                    }
+                    Aim::One(one) => (Some(one.rests_on()), names(aim)),
+                    Aim::Several(several) => (Some(several.rests_on()), names(aim)),
                     Aim::Untold => (None, Vec::new()),
                 }
             }
 
-            /// REQ-68, ADR-165.
+            fn names(aim: &Aim) -> Vec<&str> {
+                all_told(aim)
+                    .into_iter()
+                    .filter_map(|told| words(told).1)
+                    .collect()
+            }
+
+            /// The step, and each candidate with its repository.
+            fn whole(aim: &Aim) -> (Option<RestsOn>, Vec<Words<'_>>) {
+                (told(aim).0, all_told(aim).into_iter().map(words).collect())
+            }
+
+            /// REQ-70, ADR-166.
+            #[test]
+            fn a_name_has_the_repository_of_its_own_place() {
+                let made = book(vec![
+                    // It stands in one repository and works on another.
+                    call("worked", None),
+                    worked_at("worked", "t1", Some("r/far"), Some("w")),
+                    made_at("worked", Some("r/here"), Some("f"), None),
+                    // The branch it stands on is of another repository than the one it works on.
+                    call("branch", None),
+                    worked_at("branch", "t2", Some("r/far"), None),
+                    made_at("branch", Some("r/here"), Some("f"), None),
+                    call("tree", None),
+                    worked_at("tree", "t8", Some("r/far"), None),
+                    made_at("tree", Some("r/here"), None, Some("w")),
+                    // The same one, and the place gives the name.
+                    call("own", None),
+                    worked_at("own", "t9", Some("r/here"), None),
+                    made_at("own", Some("r/here"), Some("f"), None),
+                    call("asks", Some("p")),
+                    call("mate", Some("p")),
+                    worked_at("mate", "t10", Some("r/far"), Some("w")),
+                    call("asks_repo", Some("q")),
+                    call("mate_repo", Some("q")),
+                    worked_at("mate_repo", "t11", Some("r/far"), None),
+                    // The tool calls of one call: each has what it worked on itself.
+                    call("two", None),
+                    asked("t12", "two"),
+                    worked_at("two", "t12", Some("r/far"), None),
+                    worked_at("two", "t13", Some("r/here"), Some("w")),
+                    call("alone", None),
+                    worked_at("alone", "t3", Some("r/far"), None),
+                    made_at("alone", Some("r/here"), Some("main"), None),
+                    call("both", None),
+                    asked("t4", "both"),
+                    worked_at("both", "t4", Some("r/far"), None),
+                    worked_at("both", "t5", Some("r/here"), None),
+                    made_at("both", Some("r/here"), None, None),
+                    call("same", None),
+                    worked_at("same", "t6", Some("r/far"), Some("w")),
+                    worked_at("same", "t7", Some("r/here"), Some("w")),
+                ]);
+                let (far, here) = (Some("r/far"), Some("r/here"));
+                for (call, step, expected, expected_tags) in [
+                    (
+                        "worked",
+                        RestsOn::WorkedOn,
+                        vec![(far, Some("w"))],
+                        vec!["#repo:r/far", "#worktree:w"],
+                    ),
+                    (
+                        "branch",
+                        RestsOn::WorkedOn,
+                        vec![(far, None)],
+                        vec!["#repo:r/far"],
+                    ),
+                    (
+                        "tree",
+                        RestsOn::WorkedOn,
+                        vec![(far, None)],
+                        vec!["#repo:r/far"],
+                    ),
+                    (
+                        "own",
+                        RestsOn::Branch,
+                        vec![(here, Some("f"))],
+                        vec!["#branch:f", "#repo:r/here"],
+                    ),
+                    (
+                        "asks",
+                        RestsOn::Prompt,
+                        vec![(far, Some("w"))],
+                        vec!["#repo:r/far", "#worktree:w"],
+                    ),
+                    (
+                        "asks_repo",
+                        RestsOn::Prompt,
+                        vec![(far, None)],
+                        vec!["#repo:r/far"],
+                    ),
+                    (
+                        "alone",
+                        RestsOn::WorkedOn,
+                        vec![(far, None)],
+                        vec!["#repo:r/far"],
+                    ),
+                    (
+                        "both",
+                        RestsOn::WorkedOn,
+                        vec![(far, None), (here, None)],
+                        vec![],
+                    ),
+                    (
+                        "same",
+                        RestsOn::WorkedOn,
+                        vec![(far, Some("w")), (here, Some("w"))],
+                        vec![],
+                    ),
+                ] {
+                    let row = call_row(&made, call);
+                    assert_eq!(whole(&row.work), (Some(step), expected), "{call}");
+                    assert_eq!(tags(&row), expected_tags, "{call}");
+                }
+                for tool_call in ["t4", "t12"] {
+                    let row = tool_row(&made, tool_call);
+                    assert_eq!(
+                        whole(&row.work),
+                        (Some(RestsOn::WorkedOn), vec![(far, None)]),
+                        "{tool_call}"
+                    );
+                }
+            }
+
+            /// REQ-70: what was imported before the user named the directories gets its repository later.
+            #[test]
+            fn a_name_without_a_repository_gives_way_to_the_same_with_one() {
+                let made = book(vec![
+                    call("worked", None),
+                    worked("worked", "t1", "w"),
+                    worked_at("worked", "t1", Some("r/a"), Some("w")),
+                    call("made", None),
+                    made_in("made", Some("f"), Some("m")),
+                    made_at("made", Some("r/a"), Some("f"), Some("m")),
+                    call("branch", None),
+                    made_in("branch", Some("f"), None),
+                    made_at("branch", Some("r/a"), Some("f"), None),
+                ]);
+                for (call, name) in [("worked", "w"), ("made", "m"), ("branch", "f")] {
+                    let row = call_row(&made, call);
+                    assert_eq!(whole(&row.work).1, [(Some("r/a"), Some(name))], "{call}");
+                }
+            }
+
+            /// REQ-70, ADR-165.
             #[test]
             fn a_step_is_asked_only_when_those_above_tell_nothing() {
                 let made = book(vec![
@@ -516,7 +896,7 @@ pub mod domain {
                 }
             }
 
-            /// REQ-68, REQ-69.
+            /// REQ-70, REQ-69.
             #[test]
             fn a_tool_call_has_the_work_of_what_it_worked_on_itself() {
                 let hash = CommitHash::new("a1b2").unwrap();
@@ -553,7 +933,7 @@ pub mod domain {
                 assert_eq!(tool_row(&made, "unknown").work, Aim::Untold);
             }
 
-            /// REQ-68: two records that differ are two candidates, and no later step is asked.
+            /// REQ-70: two records that differ are two candidates, and no later step is asked.
             #[test]
             fn two_records_that_differ_choose_none() {
                 let made = book(vec![
@@ -605,7 +985,7 @@ pub mod domain {
                     work,
                     Aim::One(One::Prompt {
                         id,
-                        worktree: worktree("a")
+                        place: worktree("a")
                     })
                 );
             }
@@ -660,7 +1040,7 @@ pub mod domain {
                 assert!(tags(&row).is_empty());
             }
 
-            /// REQ-68, REQ-63: a label of a user stands beside, the account is not touched, and a group
+            /// REQ-70, REQ-63: a label of a user stands beside, the account is not touched, and a group
             /// gathers the tag.
             #[test]
             fn the_tag_stands_beside_that_of_a_user_and_gives_no_account() {
@@ -754,7 +1134,7 @@ pub mod domain {
             Made(Made),
             /// Where a call was made.
             MadeIn(MadeIn),
-            /// A worktree a tool call worked on.
+            /// A place a tool call worked on.
             WorkedOn(WorkedOn),
             /// Of the charts of accounts.
             Chart(ChartEntry),
@@ -5241,8 +5621,8 @@ pub mod domain {
         //! ```text
         //! account   the nearest hand: call, its subagent and those above, prompt, session; then the
         //!           rules; else why there is none
-        //! tags      all of them: of each of these and of its account, and the one of the work it served,
-        //!           which tokenprobe gives (see `aim`)
+        //! tags      all of them: of each of these and of its account, and those of the work it served and
+        //!           its repository, which tokenprobe gives (see `aim`)
         //!
         //! A tool call has its own label nearer than all of these, which are those of its call.
         //! ```
@@ -5538,7 +5918,7 @@ pub mod domain {
             }
         }
 
-        /// The labels of what stands on `own` and, farther off, on what the call stands on, and the tag
+        /// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
         /// of the work when one is told. The work gives no account.
         fn marks(
             own: Vec<Subject>,
@@ -5573,14 +5953,14 @@ pub mod domain {
                     });
                 }
             }
-            if let Aim::One(one) = work
-                && let Some(tag) = one.tag()
-            {
-                tags.entry(tag).or_default().insert(Source {
-                    by: Writer::known("tokenprobe"),
-                    strength: one.strength(),
-                    ground: Ground::Aim(one.clone()),
-                });
+            if let Aim::One(one) = work {
+                for tag in one.tags() {
+                    tags.entry(tag).or_default().insert(Source {
+                        by: Writer::known("tokenprobe"),
+                        strength: one.strength(),
+                        ground: Ground::Aim(one.clone()),
+                    });
+                }
             }
             let gathered = book
                 .groups()
@@ -5707,7 +6087,9 @@ pub mod domain {
         mod tests {
             use super::*;
 
-            use crate::domain::words::WorktreeName;
+            use crate::domain::site::WorkPlace;
+
+            use crate::domain::words::RepoName;
 
             /// The order the rows write the sources of a tag in: the time comes before how sure it is and
             /// before the id, and the tag of the work, which has no time, before those that have one.
@@ -5732,7 +6114,7 @@ pub mod domain {
                 };
                 let early = label(2, 1, Strength::Estimate);
                 let late = label(1, 2, Strength::Record);
-                let aim = Ground::Aim(One::WorkedOn(WorktreeName::known("w")));
+                let aim = Ground::Aim(One::WorkedOn(WorkPlace::Repo(RepoName::known("r"))));
                 let work = source(Strength::Estimate, aim);
                 let sources = BTreeSet::from([late.clone(), early.clone(), work.clone()]);
                 assert!(sources.iter().eq([&work, &early, &late]));
@@ -5935,21 +6317,77 @@ pub mod domain {
     }
 
     pub mod site {
-        //! Where calls were made, the branch and the worktree a record names; and which worktrees their
-        //! tool calls worked on.
+        //! Where calls were made, the branch, the worktree and the repository a record names; and which
+        //! places their tool calls worked on.
         //!
         //! ```text
-        //! MadeIn { call, site } ─────────────────take──> Sites ──of──────────────> Site { branch, worktree }
-        //!                                                      ──worktrees, branches──> all that was said
-        //! WorkedOn { call, tool_call, worktree } ──take──> Works ──of_call, of_tool_call──> worktrees
+        //! MadeIn { call, site } ──────────────take──> Sites ──of─────────────> Site { branch, worktree, repo }
+        //!                                                   ──places, branches──> all that was said
+        //! WorkedOn { call, tool_call, place } ──take──> Works ──of_call, of_tool_call──> places
         //! ```
         //!
         //! These are facts and no labels. Which work a call served is worked out from them when the rows
-        //! are made: see [`aim`](crate::domain::aim). No path is held, only the name of the worktree.
+        //! are made: see [`aim`](crate::domain::aim). No path is held, only the name of the worktree and
+        //! the one the user gives the repository.
 
         use std::collections::{BTreeMap, BTreeSet};
 
-        use crate::domain::words::{BranchName, CallId, ToolCallId, WorktreeName};
+        use crate::domain::words::{BranchName, CallId, RepoName, ToolCallId, WorktreeName};
+
+        /// A name, and the repository it is one of, when that is told: the same name in two repositories
+        /// is two.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Named<T> {
+            /// The name.
+            pub name: T,
+            /// The repository.
+            pub repo: Option<RepoName>,
+        }
+
+        /// A place, as far as a directory or a path tells of it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum WorkPlace {
+            /// A worktree.
+            Worktree(Named<WorktreeName>),
+            /// A repository, and no worktree of it.
+            Repo(RepoName),
+        }
+
+        impl WorkPlace {
+            pub fn of(repo: Option<RepoName>, worktree: Option<WorktreeName>) -> Option<WorkPlace> {
+                match worktree {
+                    Some(name) => Some(WorkPlace::Worktree(Named { name, repo })),
+                    None => repo.map(WorkPlace::Repo),
+                }
+            }
+
+            pub fn repo(&self) -> Option<&RepoName> {
+                match self {
+                    WorkPlace::Worktree(named) => named.repo.as_ref(),
+                    WorkPlace::Repo(repo) => Some(repo),
+                }
+            }
+
+            pub fn worktree(&self) -> Option<&WorktreeName> {
+                match self {
+                    WorkPlace::Worktree(named) => Some(&named.name),
+                    WorkPlace::Repo(_) => None,
+                }
+            }
+        }
+
+        /// Those that count: a name without a repository says less than the same name with one, and
+        /// disputes nothing.
+        pub fn told_most<T: Clone + Ord>(said: BTreeSet<Named<T>>) -> BTreeSet<Named<T>> {
+            let of_a_repo: BTreeSet<T> = said
+                .iter()
+                .filter(|one| one.repo.is_some())
+                .map(|one| one.name.clone())
+                .collect();
+            said.into_iter()
+                .filter(|one| one.repo.is_some() || !of_a_repo.contains(&one.name))
+                .collect()
+        }
 
         /// Where a call was made, as far as it is said.
         #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -5959,6 +6397,8 @@ pub mod domain {
             pub branch: Option<BranchName>,
             /// The name of the worktree.
             pub worktree: Option<WorktreeName>,
+            /// The repository.
+            pub repo: Option<RepoName>,
         }
 
         /// That a call was made there.
@@ -5970,15 +6410,15 @@ pub mod domain {
             pub site: Site,
         }
 
-        /// That a tool call of a call worked on a worktree.
+        /// That a tool call of a call worked on a place.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct WorkedOn {
             /// The call whose response asked for the tool call.
             pub call: CallId,
             /// The tool call.
             pub tool_call: ToolCallId,
-            /// The worktree its input names.
-            pub worktree: WorktreeName,
+            /// The place its input names.
+            pub place: WorkPlace,
         }
 
         /// Where each call was made, with everything that was said of it.
@@ -6017,6 +6457,17 @@ pub mod domain {
                         "{}",
                         "rsfx ensures failed: result.worktree.is_none() || self.0.get(call).into_iter().flatten().all(|said| {\n            said.worktree.is_none() || said.worktree == result.worktree\n        })"
                     );
+                    assert!(
+                        result.repo.is_none()
+                            || self
+                                .0
+                                .get(call)
+                                .into_iter()
+                                .flatten()
+                                .all(|said| { said.repo.is_none() || said.repo == result.repo }),
+                        "{}",
+                        "rsfx ensures failed: result.repo.is_none() || self.0.get(call).into_iter().flatten().all(|said| {\n            said.repo.is_none() || said.repo == result.repo\n        })"
+                    );
                 }
                 result
             }
@@ -6026,27 +6477,35 @@ pub mod domain {
                 Site {
                     branch: agreed(said().filter_map(|site| site.branch.as_ref())),
                     worktree: agreed(said().filter_map(|site| site.worktree.as_ref())),
+                    repo: agreed(said().filter_map(|site| site.repo.as_ref())),
                 }
             }
 
-            pub fn worktrees(&self, call: &CallId) -> BTreeSet<&WorktreeName> {
+            pub fn places(&self, call: &CallId) -> BTreeSet<WorkPlace> {
                 let said = self.0.get(call).into_iter().flatten();
-                said.filter_map(|site| site.worktree.as_ref()).collect()
+                said.filter_map(|site| WorkPlace::of(site.repo.clone(), site.worktree.clone()))
+                    .collect()
             }
 
-            pub fn branches(&self, call: &CallId) -> BTreeSet<&BranchName> {
+            pub fn branches(&self, call: &CallId) -> BTreeSet<Named<BranchName>> {
                 let said = self.0.get(call).into_iter().flatten();
-                said.filter_map(|site| site.branch.as_ref()).collect()
+                said.filter_map(|site| {
+                    Some(Named {
+                        name: site.branch.clone()?,
+                        repo: site.repo.clone(),
+                    })
+                })
+                .collect()
             }
         }
 
-        /// The worktrees that were worked on, by call and by tool call. The order and the number of times
+        /// The places that were worked on, by call and by tool call. The order and the number of times
         /// the facts come in change nothing.
         #[derive(Clone, Debug, Default, PartialEq, Eq)]
         pub struct Works {
             held: BTreeSet<WorkedOn>,
-            calls: BTreeMap<CallId, BTreeSet<WorktreeName>>,
-            tool_calls: BTreeMap<ToolCallId, BTreeSet<WorktreeName>>,
+            calls: BTreeMap<CallId, BTreeSet<WorkPlace>>,
+            tool_calls: BTreeMap<ToolCallId, BTreeSet<WorkPlace>>,
         }
 
         impl Works {
@@ -6058,22 +6517,18 @@ pub mod domain {
                 self.calls
                     .entry(worked.call.clone())
                     .or_default()
-                    .insert(worked.worktree.clone());
+                    .insert(worked.place.clone());
                 let of_tool_call = self.tool_calls.entry(worked.tool_call.clone()).or_default();
-                of_tool_call.insert(worked.worktree.clone());
+                of_tool_call.insert(worked.place.clone());
                 self.held.insert(worked);
             }
 
-            pub fn of_call(&self, call: &CallId) -> BTreeSet<&WorktreeName> {
-                self.calls.get(call).into_iter().flatten().collect()
+            pub fn of_call(&self, call: &CallId) -> BTreeSet<WorkPlace> {
+                self.calls.get(call).cloned().unwrap_or_default()
             }
 
-            pub fn of_tool_call(&self, tool_call: &ToolCallId) -> BTreeSet<&WorktreeName> {
-                self.tool_calls
-                    .get(tool_call)
-                    .into_iter()
-                    .flatten()
-                    .collect()
+            pub fn of_tool_call(&self, tool_call: &ToolCallId) -> BTreeSet<WorkPlace> {
+                self.tool_calls.get(tool_call).cloned().unwrap_or_default()
             }
         }
 
@@ -6091,6 +6546,7 @@ pub mod domain {
             Site {
                 branch: name(branch).and_then(|name| BranchName::new(name).ok()),
                 worktree: name(worktree).and_then(|name| WorktreeName::new(name).ok()),
+                repo: name(worktree).and_then(|name| RepoName::new(name).ok()),
             }
         }
 
@@ -6155,8 +6611,8 @@ pub mod domain {
 
     pub mod tag {
         //! A tag: a word put on anything, to gather rows by afterwards. A user puts one, and what it means
-        //! is the user's. tokenprobe puts one too, on a call and a tool call, for what they were used for,
-        //! and says the meaning of that one alone (see [`aim`](crate::domain::aim)). Nothing turns on what
+        //! is the user's. tokenprobe puts some too, on a call and a tool call, for what they were used for
+        //! and for which repository, and says the meaning of these alone (see [`aim`](crate::domain::aim)). Nothing turns on what
         //! one says.
         //!
         //! ```text
@@ -6993,6 +7449,11 @@ pub mod domain {
         );
 
         word!(
+            /// The name a user gives a repository, such as `acme/demo`.
+            RepoName, checked
+        );
+
+        word!(
             /// The id of a subagent.
             AgentId, checked
         );
@@ -7347,7 +7808,7 @@ pub mod app {
         pub made: u64,
         /// Places calls were made in, each not held before for its call.
         pub sites: u64,
-        /// Worktrees tool calls worked on, each not held before for its tool call.
+        /// Places tool calls worked on, each not held before for its tool call.
         pub worked: u64,
         /// Inputs that could not be read, not held before.
         pub unread: u64,
@@ -7768,7 +8229,9 @@ pub mod app {
 
         use crate::domain::received::Path;
 
-        use crate::domain::words::{CallId, SessionId, ToolCallId, WorktreeName};
+        use crate::domain::site::WorkPlace;
+
+        use crate::domain::words::{CallId, RepoName, SessionId, ToolCallId};
 
         /// A ledger that holds nothing.
         struct Empty;
@@ -7806,7 +8269,7 @@ pub mod app {
             let worked = WorkedOn {
                 call: id.clone(),
                 tool_call: ToolCallId::new("t").unwrap(),
-                worktree: WorktreeName::new("w").unwrap(),
+                place: WorkPlace::Repo(RepoName::new("r/a").unwrap()),
             };
             let call = Call {
                 id,

@@ -1,6 +1,6 @@
 //! A tag: a word put on anything, to gather rows by afterwards. A user puts one, and what it means
-//! is the user's. tokenprobe puts one too, on a call and a tool call, for what they were used for,
-//! and says the meaning of that one alone (see [`aim`](crate::domain::aim)). Nothing turns on what
+//! is the user's. tokenprobe puts some too, on a call and a tool call, for what they were used for
+//! and for which repository, and says the meaning of these alone (see [`aim`](crate::domain::aim)). Nothing turns on what
 //! one says.
 //!
 //! ```text

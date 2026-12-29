@@ -164,7 +164,7 @@ pub struct Imported {
     pub made: u64,
     /// Places calls were made in, each not held before for its call.
     pub sites: u64,
-    /// Worktrees tool calls worked on, each not held before for its tool call.
+    /// Places tool calls worked on, each not held before for its tool call.
     pub worked: u64,
     /// Inputs that could not be read, not held before.
     pub unread: u64,
@@ -478,7 +478,8 @@ mod tests {
     use super::*;
     use crate::domain::call::{Call, Run, Tokens};
     use crate::domain::received::Path;
-    use crate::domain::words::{CallId, SessionId, ToolCallId, WorktreeName};
+    use crate::domain::site::WorkPlace;
+    use crate::domain::words::{CallId, RepoName, SessionId, ToolCallId};
 
     /// A ledger that holds nothing.
     struct Empty;
@@ -507,7 +508,7 @@ mod tests {
         let worked = WorkedOn {
             call: id.clone(),
             tool_call: ToolCallId::new("t").unwrap(),
-            worktree: WorktreeName::new("w").unwrap(),
+            place: WorkPlace::Repo(RepoName::new("r/a").unwrap()),
         };
         let call = Call {
             id,

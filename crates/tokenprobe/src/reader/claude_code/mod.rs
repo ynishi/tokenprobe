@@ -31,7 +31,8 @@
 //! no prompt, no tool output, no account or organisation id, and of the input of
 //! a tool call the addressee of a message and the members that say a place
 //! alone. Of the directory a response was received in and of those members, the
-//! names of worktrees alone are handed on, and no path and no command.
+//! names of worktrees and those the user gave the repositories are handed on, and
+//! no path and no command.
 //! Of the result of a tool call, the hash of a commit it names and the word for
 //! how that came about are read, and nothing else. The one text looked at is
 //! that of a notice of a finished tool call, for the id of the tool call alone.
@@ -48,7 +49,7 @@
 //! - A response's `tool_use` blocks: `id` and `name`, of every tool; of
 //!   `SendMessage` `input.to` besides; and of the `input` of every tool
 //!   `file_path`, `path`, `notebook_path` and `command`, when they are texts,
-//!   for the names of worktrees in them (see `site`).
+//!   for the names of worktrees and of repositories in them (see `site`).
 //! - A line whose `toolUseResult` is an object: of its `gitOperation.commit`,
 //!   `sha` and `kind`, and then the `tool_use_id` of the one `tool_result` block
 //!   of the line.

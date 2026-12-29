@@ -33,7 +33,7 @@ pub enum Entry {
     Made(Made),
     /// Where a call was made.
     MadeIn(MadeIn),
-    /// A worktree a tool call worked on.
+    /// A place a tool call worked on.
     WorkedOn(WorkedOn),
     /// Of the charts of accounts.
     Chart(ChartEntry),

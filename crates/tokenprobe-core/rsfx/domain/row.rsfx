@@ -4,8 +4,8 @@
 //! ```text
 //! account   the nearest hand: call, its subagent and those above, prompt, session; then the
 //!           rules; else why there is none
-//! tags      all of them: of each of these and of its account, and the one of the work it served,
-//!           which tokenprobe gives (see `aim`)
+//! tags      all of them: of each of these and of its account, and those of the work it served and
+//!           its repository, which tokenprobe gives (see `aim`)
 //!
 //! A tool call has its own label nearer than all of these, which are those of its call.
 //! ```
@@ -264,7 +264,7 @@ impl Unsorted {
     }
 }
 
-/// The labels of what stands on `own` and, farther off, on what the call stands on, and the tag
+/// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
 /// of the work when one is told. The work gives no account.
 fn marks(
     own: Vec<Subject>,
@@ -294,14 +294,14 @@ fn marks(
             });
         }
     }
-    if let Aim::One(one) = work
-        && let Some(tag) = one.tag()
-    {
-        tags.entry(tag).or_default().insert(Source {
-            by: Writer::known("tokenprobe"),
-            strength: one.strength(),
-            ground: Ground::Aim(one.clone()),
-        });
+    if let Aim::One(one) = work {
+        for tag in one.tags() {
+            tags.entry(tag).or_default().insert(Source {
+                by: Writer::known("tokenprobe"),
+                strength: one.strength(),
+                ground: Ground::Aim(one.clone()),
+            });
+        }
     }
     let gathered = book.groups().filter(|group| group.tags.iter().any(|tag| tags.contains_key(tag)));
     let groups = gathered.map(|group| group.name.clone()).collect();
@@ -399,7 +399,8 @@ pub fn rows(owed: Vec<Unsorted>, book: &Book, labels: &Settled) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::words::WorktreeName;
+    use crate::domain::site::WorkPlace;
+    use crate::domain::words::RepoName;
 
     /// The order the rows write the sources of a tag in: the time comes before how sure it is and
     /// before the id, and the tag of the work, which has no time, before those that have one.
@@ -412,7 +413,7 @@ mod tests {
         };
         let early = label(2, 1, Strength::Estimate);
         let late = label(1, 2, Strength::Record);
-        let aim = Ground::Aim(One::WorkedOn(WorktreeName::known("w")));
+        let aim = Ground::Aim(One::WorkedOn(WorkPlace::Repo(RepoName::known("r"))));
         let work = source(Strength::Estimate, aim);
         let sources = BTreeSet::from([late.clone(), early.clone(), work.clone()]);
         assert!(sources.iter().eq([&work, &early, &late]));

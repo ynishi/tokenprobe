@@ -116,6 +116,10 @@ word!(
     WorktreeName, checked
 );
 word!(
+    /// The name a user gives a repository, such as `acme/demo`.
+    RepoName, checked
+);
+word!(
     /// The id of a subagent.
     AgentId, checked
 );

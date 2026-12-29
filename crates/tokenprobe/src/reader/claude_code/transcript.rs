@@ -11,7 +11,7 @@
 //! last whatever else of it can be used, and counts no line of its own. A
 //! response says where it was received and the inputs of its tool calls what
 //! these worked on (see `site`): of a directory and of an input the names of
-//! worktrees alone are kept.
+//! worktrees and of the repositories the user named alone are kept.
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -65,7 +65,7 @@
 //! call it is about stands in its text as `<tool-use-id>`, as measured with
 //! Claude Code. When that form changes, no link is made. Of a response's
 //! `tool_use` blocks only the id, the name of the tool and the names of the
-//! worktrees its input names are kept; a block of a form not known is passed
+//! places its input names are kept; a block of a form not known is passed
 //! over alone, and counted.
 //!
 //! The instruction a call of a subagent's run answers (ADR-149). Before any
@@ -224,9 +224,10 @@ use serde_json::value::RawValue;
 
 use super::made::{Said, ToolResult, made_by};
 use super::shape::{Member, kept, member_of, opens_an_object, unbuffered, unreadable_of};
-use super::site::{PlaceInput, branch_of, unusable, worktree_of};
+use super::site::{PlaceInput, branch_of, repo_of, unusable, worktree_of};
 
 use crate::reader::object::Obj;
+use crate::reader::repos::Repos;
 use crate::reader::rfc3339::parse_time;
 use crate::reader::system_files::is_system_file;
 
@@ -253,6 +254,7 @@ use crate::reader::ports::{
 #[derive(Debug, Clone)]
 pub struct TranscriptFiles {
     path: PathBuf,
+    repos: Repos,
 }
 
 impl TranscriptFiles {
@@ -261,7 +263,15 @@ impl TranscriptFiles {
     pub fn new(path: &Path) -> TranscriptFiles {
         TranscriptFiles {
             path: path.to_path_buf(),
+            repos: Repos::default(),
         }
+    }
+
+    /// The same source, which tells the repositories of the calls by these directories.
+    #[must_use]
+    pub fn naming(mut self, repos: Repos) -> TranscriptFiles {
+        self.repos = repos;
+        self
     }
 }
 
@@ -269,7 +279,7 @@ impl TranscriptSource for TranscriptFiles {
     fn read(&self) -> Result<TranscriptBatch, SourceError> {
         let mut found = Found::default();
         for file in transcript_files(&self.path, &mut found.unopened)? {
-            match read_file(&file, &mut found) {
+            match read_file(&file, &self.repos, &mut found) {
                 Ok(()) => {}
                 // The path given itself: there is nothing else to read.
                 Err(error) if file == self.path => {
@@ -1340,7 +1350,7 @@ fn answered(message: &Member<Obj<ToolMessage>>) -> impl Iterator<Item = &Member<
 /// in `unused` a commit, a branch or a directory it names in a form that cannot
 /// be used. A line that is not a JSON object gives
 /// nothing: the reading of the calls counts it.
-fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
+fn read_tool_calls(line: &[u8], repos: &Repos, found: &mut ToolCalls, unused: &mut Unused) {
     if !opens_an_object(line) {
         return;
     }
@@ -1357,11 +1367,13 @@ fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
         let (branch, worktree) = (branch_of(&line.git_branch), worktree_of(&line.cwd));
         let wrong = unusable(&line.git_branch, &line.cwd);
         unused.sites = unused.sites.saturating_add(wrong);
-        if branch.is_some() || worktree.is_some() {
+        let repo = repo_of(&line.cwd, repos);
+        if branch.is_some() || worktree.is_some() || repo.is_some() {
             found.sites.push(CallSite {
                 call,
                 branch,
                 worktree,
+                repo,
             });
         }
     }
@@ -1413,11 +1425,11 @@ fn read_tool_calls(line: &[u8], found: &mut ToolCalls, unused: &mut Unused) {
             continue;
         };
         if let Member::Is(Obj(input)) = &block.input {
-            let worked = input.worktrees().into_iter();
-            found.worked.extend(worked.map(|worktree| WorkedByToolCall {
+            let worked = input.places(repos, &line.cwd).into_iter();
+            found.worked.extend(worked.map(|place| WorkedByToolCall {
                 tool_call: tool_call.clone(),
                 call: call.clone(),
-                worktree,
+                place,
             }));
         }
         found.asked.push(AskedToolCall {
@@ -1923,7 +1935,7 @@ fn without_break(segment: &[u8]) -> &[u8] {
     }
 }
 
-fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
+fn read_file(file: &Path, repos: &Repos, found: &mut Found) -> io::Result<()> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         // The file was listed and is gone: the provider removed it, or a tool
@@ -1966,7 +1978,7 @@ fn read_file(file: &Path, found: &mut Found) -> io::Result<()> {
         if session.is_none() {
             session = session_of(line);
         }
-        read_tool_calls(line, &mut found.tool_calls, &mut found.unused);
+        read_tool_calls(line, repos, &mut found.tool_calls, &mut found.unused);
         let place = || Place {
             path: file.to_path_buf(),
             line: number,
@@ -2220,7 +2232,7 @@ mod tests {
     fn a_file_that_is_gone_when_it_is_read_is_counted_and_is_no_error() {
         let mut found = Found::default();
         let gone = Path::new("/nonexistent-tokenprobe-test-directory/not-there.jsonl");
-        read_file(gone, &mut found).expect("no error");
+        read_file(gone, &Repos::default(), &mut found).expect("no error");
         assert_eq!(found.files_gone, 1);
         assert!(found.facts.is_empty() && found.unreadable.is_empty());
     }
@@ -2622,7 +2634,7 @@ mod tests {
         text.push('\n');
         fs::write(dir.join(file), text).expect("the record is written");
         let mut found = Found::default();
-        read_file(&dir.join(file), &mut found).expect("read");
+        read_file(&dir.join(file), &Repos::default(), &mut found).expect("read");
         found
     }
 

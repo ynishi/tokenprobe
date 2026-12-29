@@ -7,9 +7,9 @@
 //! {"v":<another>,..}\n         of a form not known: nothing is read
 //! ```
 //!
-//! Lines are written in the fifth version of the form. The second holds what tool calls made, the
-//! third where calls were made as well, the fourth the prices of a line of cost, and the fifth what
-//! tool calls worked on. Those of the earlier ones are read too, and stay as they are. A program
+//! Lines are written in the sixth version of the form. The second holds what tool calls made, the
+//! third where calls were made as well, the fourth the prices of a line of cost, the fifth what
+//! tool calls worked on, and the sixth the repositories of both. Those of the earlier ones are read too, and stay as they are. A program
 //! that knows the earlier ones only stops at a line of a later one: to it such a line would else be
 //! damaged, and the calls on it lost.
 //!
@@ -38,7 +38,7 @@ pub use chart_dto::{file_of, of_file};
 use dto::{BatchDto, FormDto, NotAnEntry};
 
 /// The version of the form of the lines written.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 /// The oldest version of the form that is read.
 const FIRST_VERSION: u32 = 1;
 
