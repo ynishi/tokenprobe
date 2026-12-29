@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798542217381,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "7ad9a6cbbbfdce00b6efc98a85f5f0c15e801810",
+      "hash": "sha256:79dc1be8b9096ed8c1f181e2d7ebd02418c5bcfbb89d9ce5e5cb4505451d04c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "69"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c0ca-eb4c-759a-bdf5-df70b6e71642"
+    },
+    {
+      "address": "5de9bce1ed8ea3597989f9d026e55b48eda19f01",
+      "hash": "sha256:612e432441bd1dde8bd28155c696f77c78cbb6f93fdf0e929425a7a6bafbd8bc",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "70"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c177-e9a6-72eb-ba36-8579b88244f2"
+    }
+  ],
+  "id": "01a2c178-59a9-737c-a0f2-2c642b4e46b2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved that tokenprobe says for which repository a call worked, beside the piece of work it served, 2026-12-29",
+  "revision": "8290a34a4b0bea1153c6ee626b8709a10a6ac191",
+  "seen": "sha256:c70d2220ec1614f484278c96f894585d3698ef3deb04bd8f6d5d8f8e430034af",
+  "seen_address": "d0205f839936c01a5f9b6e6d48e60904e92aa270",
+  "subject": "01a2c0ca-eb4c-759a-bdf5-df714be00720",
+  "v": 1,
+  "verb": "approve"
+}

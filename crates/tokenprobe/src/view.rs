@@ -5,7 +5,7 @@ use crate::reader::rfc3339::time_text;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokenprobe_core::app::Sorted;
-use tokenprobe_core::domain::aim::{Aim, NO_WORK, Name, One, RestsOn};
+use tokenprobe_core::domain::aim::{Aim, NO_WORK, Name, One, RestsOn, Told};
 use tokenprobe_core::domain::book::Book;
 use tokenprobe_core::domain::call::{Run, Tokens};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
@@ -46,7 +46,7 @@ pub fn header(book: &Book) -> Value {
             "account": "one at most: the sums by account make up the whole with the rows that have none",
             "tags": "any number: the sums by tag overlap",
             "work": format!(
-                "the piece of work the row served: `worktree` or `branch` names it, and `rests_on` the first step that told of any: `{}`, what the tool calls of the call worked on; `{}`, where the call was made; `{}`, what the calls of the same prompt (`prompt`) worked on; `{}`, the branch, {} aside. It is worked out when the rows are written, and `strength` is always `{}`. `several`, with `rests_on`, when that step had more than one: none is chosen. null when nothing tells of it. Of a tool call, what it worked on itself comes before the work of its call. Whether the work counts as an outcome is not said",
+                "the piece of work the row served: `worktree` or `branch` names it and `repo` its repository, by the name the user gave it at the import; `repo` alone says no piece of work, and is left out when it is not known. `rests_on` is the first step that told of any: `{}`, what the tool calls of the call worked on; `{}`, where the call was made; `{}`, what the calls of the same prompt (`prompt`) worked on; `{}`, the branch, {} aside. It is worked out when the rows are written, and `strength` is always `{}`. `several`, with `rests_on`, lists them in the same form when that step had more than one: none is chosen. A step that tells of one repository alone leaves the name to the later ones, which can name only what is of that repository. null when nothing tells of it. Of a tool call, what it worked on itself comes before the work of its call. Whether the work counts as an outcome is not said",
                 rests_on_word(RestsOn::WorkedOn),
                 rests_on_word(RestsOn::MadeIn),
                 rests_on_word(RestsOn::Prompt),
@@ -55,7 +55,7 @@ pub fn header(book: &Book) -> Value {
                 strength(Strength::Estimate),
             ),
             "from": format!(
-                "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), for a tag, the account of the row (`of` says what that one rests on), or, for the tag tokenprobe gives of the work the row served, `work` (as `work` of the row, its `rests_on` `{}`, `{}`, `{}` or `{}`), whose `at` is null",
+                "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), for a tag, the account of the row (`of` says what that one rests on), or, for the tags tokenprobe gives of the work the row served and of its repository, `work` (as `work` of the row, its `rests_on` `{}`, `{}`, `{}` or `{}`), whose `at` is null",
                 rests_on_word(RestsOn::WorkedOn),
                 rests_on_word(RestsOn::MadeIn),
                 rests_on_word(RestsOn::Prompt),
@@ -242,16 +242,37 @@ fn tool_call(row: &ToolCallRow, book: &Book) -> Value {
 enum WorkDto<'a> {
     One {
         #[serde(flatten)]
-        name: NameDto<'a>,
+        told: ToldDto<'a>,
         rests_on: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         prompt: Option<&'a str>,
         strength: &'static str,
     },
     Several {
-        several: Vec<&'a str>,
+        several: Vec<ToldDto<'a>>,
         rests_on: &'static str,
     },
+}
+
+/// What is told of a piece of work.
+#[derive(Serialize)]
+struct ToldDto<'a> {
+    #[serde(flatten)]
+    name: Option<NameDto<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<&'a str>,
+}
+
+impl<'a> From<Told<'a>> for ToldDto<'a> {
+    fn from(told: Told<'a>) -> ToldDto<'a> {
+        ToldDto {
+            name: told.name.map(|name| match name {
+                Name::Worktree(name) => NameDto::Worktree(name.as_str()),
+                Name::Branch(name) => NameDto::Branch(name.as_str()),
+            }),
+            repo: told.repo.map(|repo| repo.as_str()),
+        }
+    }
 }
 
 /// The name of a piece of work, under what it is the name of.
@@ -267,7 +288,7 @@ fn work(aim: &Aim) -> Option<WorkDto<'_>> {
     match aim {
         Aim::One(one) => Some(one_work(one)),
         Aim::Several(several) => Some(WorkDto::Several {
-            several: several.names().into_iter().map(Name::as_str).collect(),
+            several: several.told().into_iter().map(ToldDto::from).collect(),
             rests_on: rests_on_word(several.rests_on()),
         }),
         Aim::Untold => None,
@@ -276,10 +297,7 @@ fn work(aim: &Aim) -> Option<WorkDto<'_>> {
 
 fn one_work(one: &One) -> WorkDto<'_> {
     WorkDto::One {
-        name: match one.name() {
-            Name::Worktree(name) => NameDto::Worktree(name.as_str()),
-            Name::Branch(name) => NameDto::Branch(name.as_str()),
-        },
+        told: one.told().into(),
         rests_on: rests_on_word(one.rests_on()),
         prompt: match one {
             One::Prompt { id, .. } => Some(id.as_str()),
@@ -497,20 +515,24 @@ pub fn unlabelled(why: &Why) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokenprobe_core::domain::words::{BranchName, PromptId, WorktreeName};
+    use tokenprobe_core::domain::site::{Named, WorkPlace};
+    use tokenprobe_core::domain::words::{BranchName, PromptId, RepoName};
 
     /// The first line explains the words the rows use for a step.
     #[test]
     fn the_steps_of_the_rows_are_those_the_first_line_explains() {
-        let worktree = WorktreeName::new("login").expect("a name");
+        let place = WorkPlace::Repo(RepoName::new("acme/demo").expect("a name"));
         let told = [
-            One::WorkedOn(worktree.clone()),
-            One::MadeIn(worktree.clone()),
+            One::WorkedOn(place.clone()),
+            One::MadeIn(place.clone()),
             One::Prompt {
                 id: PromptId::new("p1").expect("an id"),
-                worktree,
+                place,
             },
-            One::Branch(BranchName::new("feat/login").expect("a name")),
+            One::Branch(Named {
+                name: BranchName::new("feat/login").expect("a name"),
+                repo: None,
+            }),
         ];
         let header = header(&Book::default());
         let conventions = &header["tokenprobe_rows"]["conventions"];

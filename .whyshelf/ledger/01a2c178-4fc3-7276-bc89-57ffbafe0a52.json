@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798542215864,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "4f10904a907df0bd13d04cb127e2bf626e245c90",
+      "hash": "sha256:a42c030418fea49e05737d925a11b3e0570a7fca5ff40417346a7fd5d03252c5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "63"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2b490-198c-76e6-b0c6-b14eadf7871a"
+    }
+  ],
+  "id": "01a2c178-4fc3-7276-bc89-57ffbafe0a52",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved that tokenprobe says for which repository a call worked, beside the piece of work it served, 2026-12-29",
+  "revision": "8290a34a4b0bea1153c6ee626b8709a10a6ac191",
+  "seen": "sha256:612e432441bd1dde8bd28155c696f77c78cbb6f93fdf0e929425a7a6bafbd8bc",
+  "seen_address": "5de9bce1ed8ea3597989f9d026e55b48eda19f01",
+  "subject": "01a2c177-e9a6-72eb-ba36-8579b88244f2",
+  "v": 1,
+  "verb": "approve"
+}

@@ -26,6 +26,12 @@ and this project adheres to
   tool call the names of worktrees are kept, and no path and no command.
   `tokenprobe import` says how many are new, and importing records again adds
   them for calls that were imported before.
+- `tokenprobe import --repos <FILE>` says which directory is which repository, and
+  `work` names the repository of the piece of work in `repo`, beside the worktree or
+  the branch and of the same place. Where no worktree and no branch is told, it names
+  the repository alone. tokenprobe gives it as the tag `#repo:<name>`. No path is
+  kept, and nothing of the file but the names. Importing records again with it adds
+  the repositories for calls that were imported before.
 - The row of a call has its cost in `costs`, on a line for each ground: `reported`
   by the provider, at the public `list` prices of the day of the call, and at each
   table you register with `tokenprobe prices set`. A line has the exact amount in
@@ -35,9 +41,9 @@ and this project adheres to
 
 ### Changed
 
-- The lines written to the ledger are of the fifth version of the form. Those of
+- The lines written to the ledger are of the sixth version of the form. Those of
   the earlier ones are read as before. A tokenprobe of an earlier version cannot
-  open a ledger that holds a line of the fifth: first start `listen` and the sessions
+  open a ledger that holds a line of the sixth: first start `listen` and the sessions
   of your agent again with the new version, then import.
 
 ## [0.3.0] - 2026-12-27

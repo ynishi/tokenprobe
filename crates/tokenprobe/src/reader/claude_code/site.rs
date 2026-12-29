@@ -4,11 +4,14 @@
 //! ```text
 //! a response line ──> gitBranch ──> the branch; none when it is `HEAD`, which is no branch
 //!                 ──> cwd ────────> the name after the last `worktrees` in it, with a dot before it or not
-//! a tool call ──────> input ──────> file_path, path, notebook_path, command ──> names of worktrees
+//!                             └───> the repository whose directory holds it
+//! a tool call ──────> input ──────> file_path, path, notebook_path, command ──> places: names of
+//!                                   worktrees, each with its repository, and repositories alone
 //! ```
 //!
-//! Of a directory and of an input the names of worktrees alone are read, and no path and no command
-//! goes further than this module. A session that works outside such a directory gives no name. A
+//! Of a directory and of an input the names of worktrees and the names the user gave the
+//! repositories alone are handed on, and no path and no command goes further than this module. A
+//! session that works outside such a directory gives no name of a worktree. A
 //! member of a line that is there and is no text says nothing, and is counted; one of an input that
 //! is no text says nothing.
 //!
@@ -23,12 +26,26 @@
 //! - Of a path that has two levels of them, the last that gives a name counts.
 //! - Every path of a command is read, those in quoted text too. The body of a here-document is not,
 //!   and a `<<` in quoted text is taken for the start of one.
+//!
+//! A repository is told of a path by the directories the user named: of a path in a worktree by the
+//! directory of the worktree, of any other by the whole of it. A relative path is read from the
+//! directory of the line, and in a command from where the command stands:
+//!
+//! - A `cd` that begins a command moves those after it, to the end of the `( )` it stands in. Where
+//!   it goes is a path that was worked on.
+//! - `-C <directory>` moves its own command alone, and is one too.
+//! - After a `cd` to a place that is not written out (`~`, a variable, `-`), or behind a word that is
+//!   not read (`pushd`), a relative path is of no repository that is known.
+//! - Any other relative word tells of a repository only when it names a worktree, since any word of
+//!   a command can be a relative path.
 
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
 use super::shape::{Member, unbuffered};
+use crate::reader::ports::NamedPlace;
+use crate::reader::repos::{Dir, Repos, is_separator};
 
 /// The word the directories that hold worktrees have in their names.
 const WORKTREES: &str = "worktrees";
@@ -53,19 +70,200 @@ pub(super) struct PlaceInput {
 }
 
 impl PlaceInput {
-    /// The names of the worktrees these members name, each once.
-    pub(super) fn worktrees(&self) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
+    /// The places these members name, each once. The tool call was asked for in `cwd`.
+    pub(super) fn places(&self, repos: &Repos, cwd: &Member<String>) -> BTreeSet<NamedPlace> {
+        let cwd = match cwd {
+            Member::Is(cwd) => Dir::absolute(cwd),
+            Member::Missing | Member::Wrong => None,
+        };
+        let mut places = BTreeSet::new();
         for member in [&self.file_path, &self.path, &self.notebook_path] {
             if let Member::Is(path) = member {
-                names_in(path, Text::Path, &mut names);
+                let whole = Stretch {
+                    path,
+                    from: 0,
+                    to: path.len(),
+                    stands_in: cwd.clone(),
+                    is_a_path: true,
+                };
+                places_in(path, Text::Path, &[whole], repos, &mut places);
             }
         }
         if let Member::Is(command) = &self.command {
             let read = outside_here_documents(command);
-            names_in(&read, Text::Command, &mut names);
+            places_in(
+                &read,
+                Text::Command,
+                &paths_of(&read, cwd),
+                repos,
+                &mut places,
+            );
         }
-        names
+        places
+    }
+}
+
+/// A stretch of a text that can be a path, and the directory a relative one is read from.
+struct Stretch<'a> {
+    path: &'a str,
+    /// Where it begins in the text.
+    from: usize,
+    /// Where it ends.
+    to: usize,
+    /// None when that is not known.
+    stands_in: Option<Dir>,
+    /// Whether it is a path for sure, and no other word: a relative one tells of a repository then.
+    is_a_path: bool,
+}
+
+impl Stretch<'_> {
+    /// The directory `path` of this stretch leads to; none when a relative one begins with what is
+    /// not written out, or stands where it is not known.
+    fn dir_of(&self, path: &str) -> Option<Dir> {
+        Dir::absolute(path).or_else(|| {
+            let is_written_out = !path.starts_with(['~', '$', '-']);
+            is_written_out.then(|| Some(self.stands_in.as_ref()?.join(path)))?
+        })
+    }
+}
+
+/// How a command moves, as far as it is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    /// The next word is where a `cd` goes.
+    Cd,
+    /// The next word is the directory of a `-C`.
+    Within,
+    No,
+}
+
+/// The stretches of a command that can be paths, each with where it stands.
+fn paths_of(command: &str, cwd: Option<Dir>) -> Vec<Stretch<'_>> {
+    // Where the commands stand, and where they stood before each `(` that is open.
+    let mut stands_in = cwd;
+    let mut around: Vec<Option<Dir>> = Vec::new();
+    // Where this one command stands, when a `-C` says it.
+    let mut within: Option<Option<Dir>> = None;
+    let mut moves = Moves::No;
+    let mut is_first = true;
+    let mut from = 0;
+    let mut found = Vec::new();
+    let is_drive = |at: usize, from: usize| {
+        let after = command.get(at + 1..).unwrap_or_default();
+        command.get(from..at).is_some_and(|word| {
+            word.len() == 1 && word.starts_with(|c: char| c.is_ascii_alphabetic())
+        }) && after.starts_with(is_separator)
+    };
+    let ends = command
+        .char_indices()
+        .filter(|(_, c)| Text::Command.ends_a_path(*c));
+    let ends = ends.map(|(at, c)| (at, at + c.len_utf8(), Some(c)));
+    for (to, next, c) in ends.chain([(command.len(), command.len(), None)]) {
+        if c == Some(':') && is_drive(to, from) {
+            continue;
+        }
+        let word = command.get(from..to).unwrap_or_default();
+        from = next;
+        // The value of an option or of a variable.
+        let value = word.rsplit_once('=').map(|(_, value)| value);
+        let path = value.unwrap_or(word);
+        // A space that is part of a name: the last part is not whole.
+        let path = match (path.strip_suffix('\\'), c) {
+            (Some(cut), Some(c)) if c.is_whitespace() => {
+                cut.rfind(is_separator).map_or("", |at| &cut[..=at])
+            }
+            _ => path,
+        };
+        if !word.is_empty() {
+            let mut stretch = Stretch {
+                path,
+                from: to - word.len(),
+                to,
+                stands_in: within.clone().unwrap_or_else(|| stands_in.clone()),
+                is_a_path: false,
+            };
+            let is_option = word.starts_with('-') && word != "-";
+            moves = match moves {
+                Moves::Cd if is_option => Moves::Cd,
+                Moves::Cd => {
+                    stands_in = stretch.dir_of(path);
+                    stretch.is_a_path = true;
+                    Moves::No
+                }
+                Moves::Within => {
+                    within = Some(stretch.dir_of(path));
+                    stretch.is_a_path = true;
+                    Moves::No
+                }
+                Moves::No if is_first && word == "cd" => Moves::Cd,
+                Moves::No if is_first && matches!(word, "pushd" | "popd") => {
+                    stands_in = None;
+                    Moves::No
+                }
+                Moves::No if word == "-C" => Moves::Within,
+                Moves::No => Moves::No,
+            };
+            // `NAME=value` before a command is none of its words.
+            is_first = is_first && value.is_some() && !is_option;
+            found.push(stretch);
+        }
+        if c.is_none_or(|c| matches!(c, ';' | '&' | '|' | '(' | ')' | '\n')) {
+            // A `cd` that names nothing goes home.
+            if moves == Moves::Cd {
+                stands_in = None;
+            }
+            (moves, within, is_first) = (Moves::No, None, true);
+        }
+        match c {
+            Some('(') => around.push(stands_in.clone()),
+            Some(')') => stands_in = around.pop().unwrap_or(None),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Adds the places the paths of `text` tell of: of each the worktree it is in with the repository
+/// that holds this, else the repository that holds the path.
+fn places_in(
+    text: &str,
+    kind: Text,
+    paths: &[Stretch<'_>],
+    repos: &Repos,
+    places: &mut BTreeSet<NamedPlace>,
+) {
+    let names = names_in(text, kind);
+    for found in &names {
+        let holds = paths
+            .iter()
+            .find(|path| (path.from..path.to).contains(&found.at));
+        let repo = holds.and_then(|path| {
+            // The path begins after the name of an option or of a variable.
+            let word = text.get(path.from..path.to)?;
+            let begins = path.from + word.find(path.path)?;
+            let worktree = path.dir_of(text.get(begins..found.end)?)?;
+            repos.holding(&worktree)
+        });
+        places.insert(NamedPlace::Worktree {
+            name: found.name.to_owned(),
+            repo: repo.map(str::to_owned),
+        });
+    }
+    for path in paths {
+        if names
+            .iter()
+            .any(|found| (path.from..path.to).contains(&found.at))
+        {
+            continue;
+        }
+        let dir = if path.is_a_path {
+            path.dir_of(path.path)
+        } else {
+            Dir::absolute(path.path)
+        };
+        if let Some(repo) = dir.as_ref().and_then(|dir| repos.holding(dir)) {
+            places.insert(NamedPlace::Repo(repo.to_owned()));
+        }
     }
 }
 
@@ -134,16 +332,19 @@ impl Text {
     }
 }
 
-/// What stands between the parts of a path.
-fn is_separator(c: char) -> bool {
-    matches!(c, '/' | '\\')
+/// The name of a worktree, where the directory that holds it is named, and where the name ends.
+struct FoundName<'a> {
+    name: &'a str,
+    at: usize,
+    end: usize,
 }
 
-/// Adds the names of the worktrees the paths of `text` are in. Of the levels of one path the last
-/// that gives a name counts.
-fn names_in(text: &str, kind: Text, names: &mut BTreeSet<String>) {
-    // The last name found and where it ends: a deeper level of the same path takes its place.
-    let mut last: Option<(&str, usize)> = None;
+/// The names of the worktrees the paths of `text` are in. Of the levels of one path the last that
+/// gives a name counts.
+fn names_in(text: &str, kind: Text) -> Vec<FoundName<'_>> {
+    let mut names = Vec::new();
+    // The last name found: a deeper level of the same path takes its place.
+    let mut last: Option<FoundName<'_>> = None;
     for (at, _) in text.match_indices(WORKTREES) {
         let (before, from) = text.split_at(at);
         let Some((name, rest)) = name_at(before, from, kind) else {
@@ -151,15 +352,16 @@ fn names_in(text: &str, kind: Text, names: &mut BTreeSet<String>) {
         };
         let end = text.len() - rest.len();
         // Nothing lies between two levels when the earlier name is itself such a directory.
-        if let Some((earlier, its_end)) = last.replace((name, end))
+        if let Some(earlier) = last.replace(FoundName { name, at, end })
             && text
-                .get(its_end..at)
+                .get(earlier.end..at)
                 .is_some_and(|between| between.contains(|c| kind.ends_a_path(c)))
         {
-            names.insert(earlier.to_owned());
+            names.push(earlier);
         }
     }
-    names.extend(last.map(|(name, _)| name.to_owned()));
+    names.extend(last);
+    names
 }
 
 /// The name of the worktree where the word `worktrees` stands between `before` and `from`, and
@@ -268,17 +470,40 @@ pub(super) fn branch_of(git_branch: &Member<String>) -> Option<String> {
     }
 }
 
+/// The repository the directory of a line is in: that of the worktree, when it is in one.
+pub(super) fn repo_of(cwd: &Member<String>, repos: &Repos) -> Option<String> {
+    let Member::Is(cwd) = cwd else {
+        return None;
+    };
+    let dir = match worktree_in(cwd) {
+        Some((_, end)) => cwd.get(..end)?,
+        None => cwd,
+    };
+    repos.holding(&Dir::absolute(dir)?).map(str::to_owned)
+}
+
 /// The name of the worktree the directory of a line is in.
 pub(super) fn worktree_of(cwd: &Member<String>) -> Option<String> {
     let Member::Is(cwd) = cwd else {
         return None;
     };
-    let parts: Vec<&str> = cwd.split(['/', '\\']).collect();
-    parts
-        .windows(2)
-        .rev()
-        .find(|two| HOLD_WORKTREES.contains(&two[0]) && !two[1].is_empty())
-        .map(|two| two[1].to_owned())
+    worktree_in(cwd).map(|(name, _)| name.to_owned())
+}
+
+/// The name of the innermost worktree a directory is in, and where the name ends.
+fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
+    let mut last = None;
+    let mut before = "";
+    let mut from = 0;
+    for part in cwd.split(is_separator) {
+        let end = from + part.len();
+        if HOLD_WORKTREES.contains(&before) && !part.is_empty() {
+            last = Some((part, end));
+        }
+        before = part;
+        from = end + 1;
+    }
+    last
 }
 
 /// How many of the two members are there and cannot be used.
@@ -322,7 +547,163 @@ mod tests {
     /// The names read of an input, which is written as a record writes it.
     fn read(input: serde_json::Value) -> Vec<String> {
         let input: PlaceInput = serde_json::from_str(&input.to_string()).expect("an input");
-        input.worktrees().into_iter().collect()
+        let places = input
+            .places(&Repos::default(), &Member::Missing)
+            .into_iter();
+        let name = |place| match place {
+            NamedPlace::Worktree { name, repo: None } => name,
+            other => panic!("no repository is named: {other:?}"),
+        };
+        places.map(name).collect()
+    }
+
+    /// The places read of an input asked for in `/srv/here`: `<repository> <worktree>`, a `-` for
+    /// what is not told.
+    fn places(input: serde_json::Value) -> Vec<String> {
+        let named = |dir: &str, name: &str| (Dir::absolute(dir).expect("a path"), name.to_owned());
+        let repos = Repos::new(vec![
+            named("/srv/here", "here"),
+            named("/srv/far", "far"),
+            named("/srv/x/.worktrees/own", "own"),
+            named("C:\\srv\\api", "api"),
+        ]);
+        let input: PlaceInput = serde_json::from_str(&input.to_string()).expect("an input");
+        let cwd = Member::Is("/srv/here/src".to_owned());
+        let places = input.places(&repos, &cwd).into_iter();
+        let told = |place| match place {
+            NamedPlace::Worktree { name, repo } => {
+                format!("{} {name}", repo.unwrap_or_else(|| "-".to_owned()))
+            }
+            NamedPlace::Repo(repo) => format!("{repo} -"),
+        };
+        let mut told: Vec<String> = places.map(told).collect();
+        told.sort_unstable();
+        told
+    }
+
+    #[test]
+    fn a_path_names_the_repository_that_holds_it() {
+        for (path, place) in [
+            ("/srv/far/a.rs", vec!["far -"]),
+            ("/srv/far/.worktrees/w/a.rs", vec!["far w"]),
+            ("/srv/far/.claude/worktrees/w/a.rs", vec!["far w"]),
+            ("/srv/far/.worktrees/w/../../a.rs", vec!["far -"]),
+            ("/srv/far/../here/a.rs", vec!["here -"]),
+            ("/srv/none/a.rs", vec![]),
+            ("/srv/none/.worktrees/w/a.rs", vec!["- w"]),
+            ("a.rs", vec!["here -"]),
+            ("../../far/a.rs", vec!["far -"]),
+            ("../.worktrees/w/a.rs", vec!["here w"]),
+            ("~/a.rs", vec![]),
+            ("/srv/x/.worktrees/own/a.rs", vec!["own own"]),
+            ("C:\\srv\\api\\a.rs", vec!["api -"]),
+        ] {
+            assert_eq!(places(json!({ "file_path": path })), place, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_relative_path_of_a_command_is_read_from_where_the_command_stands() {
+        for (command, named) in [
+            ("ls ../.worktrees/w", vec!["here w"]),
+            ("cd /srv/far && ls .worktrees/w", vec!["far -", "far w"]),
+            ("cd /srv/far\nls .worktrees/w", vec!["far -", "far w"]),
+            (
+                "cd '/srv/far' && cd src; ls ../.worktrees/w",
+                vec!["far -", "far w"],
+            ),
+            (
+                "ls .worktrees/v; cd /srv/far; ls .worktrees/w",
+                vec!["far -", "far w", "here v"],
+            ),
+            (
+                "cd /srv/far/.worktrees/w && ls ../../.worktrees/v",
+                vec!["far v", "far w"],
+            ),
+            // Where a `cd` goes is worked on, a relative one too.
+            ("cd ../../far && make", vec!["far -"]),
+            ("cd .. && ls .worktrees/w", vec!["here -", "here w"]),
+            ("cd -P /srv/far; ls .worktrees/w", vec!["far -", "far w"]),
+            ("A=b cd /srv/far; ls .worktrees/w", vec!["far -", "far w"]),
+            // It holds to the end of the parentheses around it.
+            (
+                "(cd /srv/far && make); ls ../.worktrees/w",
+                vec!["far -", "here w"],
+            ),
+            (
+                "cd /srv/far; (cd /srv/here; make); ls .worktrees/w",
+                vec!["far -", "far w", "here -"],
+            ),
+            (
+                "x=$(cd /srv/far; ls); ls ../.worktrees/w",
+                vec!["far -", "here w"],
+            ),
+            // A `-C` moves its own command alone.
+            (
+                "git -C /srv/far worktree add .worktrees/w",
+                vec!["far -", "far w"],
+            ),
+            (
+                "git -C /srv/far pull; ls ../.worktrees/w",
+                vec!["far -", "here w"],
+            ),
+            ("git -C ../../far pull", vec!["far -"]),
+            // A word is no `cd` when it does not begin a command.
+            (
+                "grep cd /srv/far/x; ls ../.worktrees/w",
+                vec!["far -", "here w"],
+            ),
+            ("pushd /srv/far; ls .worktrees/w", vec!["- w", "far -"]),
+            // Where it goes is not written out.
+            ("cd ~/x && ls .worktrees/w", vec!["- w"]),
+            ("cd $x && ls .worktrees/w", vec!["- w"]),
+            ("cd - ; ls .worktrees/w", vec!["- w"]),
+            ("cd; ls .worktrees/w", vec!["- w"]),
+            ("ls $x/.worktrees/w", vec!["- w"]),
+            // A word that is no absolute path tells nothing of a repository.
+            ("cat src/a.rs far", vec![]),
+            ("ls --dir=/srv/far/a:b", vec!["far -"]),
+            ("x=/srv/far/.worktrees/w cmd", vec!["far w"]),
+            ("cat /srv/far\\ two/a", vec![]),
+            ("cat /srv/far/a\\ b", vec!["far -"]),
+            ("cat <<EOF\n/srv/far/a\nEOF", vec![]),
+            ("ls /srv/x/.worktrees/own/a", vec!["own own"]),
+            ("cat C:/srv/api/a", vec!["api -"]),
+        ] {
+            assert_eq!(places(json!({ "command": command })), named, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_directory_of_a_line_and_a_path_name_the_same_repository() {
+        let named = |dir: &str, name: &str| (Dir::absolute(dir).expect("a path"), name.to_owned());
+        let repos = Repos::new(vec![
+            named("/srv/far", "far"),
+            named("/srv/x/.worktrees/own", "own"),
+            named("/srv/far/.worktrees/w/deps", "deps"),
+        ]);
+        for (cwd, name) in [
+            ("/srv/far/src", Some("far")),
+            ("/srv/far/.worktrees/w/src", Some("far")),
+            ("/srv/far/.worktrees/w/deps", Some("far")),
+            ("/srv/x/.worktrees/own/src", Some("own")),
+            ("/srv/none", None),
+        ] {
+            let cwd = cwd.to_owned();
+            assert_eq!(
+                repo_of(&Member::Is(cwd.clone()), &repos).as_deref(),
+                name,
+                "{cwd}"
+            );
+            let input = json!({ "file_path": cwd }).to_string();
+            let input: PlaceInput = serde_json::from_str(&input).expect("an input");
+            let read = input.places(&repos, &Member::Missing).into_iter().next();
+            let of_path = read.and_then(|place| match place {
+                NamedPlace::Worktree { repo, .. } => repo,
+                NamedPlace::Repo(repo) => Some(repo),
+            });
+            assert_eq!(of_path.as_deref(), name, "{cwd}");
+        }
     }
 
     #[test]

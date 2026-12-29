@@ -97,11 +97,13 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
    What a call was for is in `work`, on the rows of calls and of tool calls, and
    as a tag that tokenprobe gives: `#worktree:<name>`, or `#branch:<name>` where
-   no worktree is known. It is told from what the tool calls worked on, then where
+   no worktree is known, with `#repo:<name>` for its repository when you say at the
+   import which directory is which repository (`--repos`). It is told from what the tool calls worked on, then where
    the call was made, then what the other calls of the same prompt worked on, then
    the branch (`main` and `master` aside). It is an estimate. Where one step has
    several candidates, none is chosen and `work` lists them. Of the input of a
-   tool call the name of the worktree is kept, and no path and no command.
+   tool call the names of the worktree and of the repository are kept, and no path
+   and no command.
 
 ## Accounts, tags and groups
 

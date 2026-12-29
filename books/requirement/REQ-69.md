@@ -1,7 +1,7 @@
 ---
 id: "01a2c0ca-eb4c-759a-bdf5-df70b6e71642"
 key: "REQ-69"
-after: ["REQ-58", "REQ-37", "REQ-68"]
+after: ["REQ-58", "REQ-37", "REQ-70"]
 area: "label"
 basis: ["Decision of the maintainer, 2026-12-29: to sort a call into its account is also to say what it was used for and to what end; tokenprobe gives that label, and what counts as an outcome and which measure the work bears on is another question, of whoever reads the rows", "Decision of the maintainer, 2026-12-28: which tool call made a commit is a fact of the provider's record, and tokenprobe hands it over"]
 replaces: ["REQ-65"]

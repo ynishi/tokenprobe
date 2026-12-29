@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! tokenprobe setup
-//! tokenprobe import <directory of the session records>
+//! tokenprobe import <directory of the session records> --repos <which directory is which repository>
 //! tokenprobe chart copy mine
 //! tokenprobe chart add review --under work --tag '#direct'
 //! tokenprobe label --by me --prompt <id> --account review --tag '#commit:a1b2'
@@ -46,6 +46,7 @@
 //! |---|---|
 //! | `reader` | what Claude Code writes and sends, read into facts |
 //! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `facts` | what was read, as values of the core |
+//! | `repos` | which directory is which repository, as you say it |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
 //! | `charts`, `ruling`, `pricing` | the commands of the charts, of the rules and of the prices |
@@ -63,15 +64,17 @@
 //! machine can still send it events. No prompt text, tool input or tool output is kept: of the
 //! result of a tool call, the hash of a commit it names and how that came about alone, and of the
 //! members of its input that say a place (a path, or the command of a shell) the names of
-//! worktrees alone. The names of the branch and of the worktree a call was made in are kept and
-//! written on its row. No path and no command is kept. The environment is read for the place of
+//! worktrees and of repositories alone. The names of the branch and of the worktree a call was made
+//! in are kept and written on its row. No path and no command is kept, and neither is what the file
+//! of `import --repos` says of the directories: the name you give a repository there is, and stands
+//! on the rows. The environment is read for the place of
 //! the ledger only.
 //!
 //! # Compatibility
 //!
 //! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
 //! with a line of a form this program does not know is refused, not read in part. Lines are written
-//! in the fifth version of the form, and those of the earlier ones are read as well.
+//! in the sixth version of the form, and those of the earlier ones are read as well.
 //!
 //! # Limitations
 //!
@@ -88,8 +91,17 @@
 //!   and so does one whose path stands in quoted text of a command, where a name with a space is
 //!   read up to the space. A path written with a variable or a pattern names none. What follows a `<<` in quoted text of a command is sometimes not
 //!   read. A default branch of another name than `main` or `master` is taken for a piece of work.
-//! - `label --no-tag` takes back the tags a person or an agent gave, and not the one tokenprobe
-//!   gives of the work a call served. That one is told from them by what it rests on (`from`).
+//! - The repository of the work is told only of the directories `import --repos` names. A repository
+//!   inside one of them counts as that one unless it is named itself. A repository that is given
+//!   another name, and one inside another that is named later, is two from then on for the calls
+//!   that were imported under both: none is chosen for them.
+//! - A path that a call only read names its repository all the same. A call that stands in a
+//!   worktree and reads files of another repository alone is taken for work on that one.
+//! - Of a relative path in a command, the repository is told where a `cd` or a `-C` goes and where the
+//!   path names a worktree, and not of other words.
+//! - `label --no-tag` takes back the tags a person or an agent gave, and not those tokenprobe gives
+//!   of the work a call served and of its repository. These are told from them by what they rest on
+//!   (`from`).
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
@@ -126,6 +138,7 @@ mod place;
 mod pricing;
 mod reader;
 mod report;
+mod repos;
 mod ruling;
 mod setup;
 mod sites;
@@ -179,6 +192,11 @@ enum Command {
     Import {
         /// A session record (`.jsonl`), or a directory: every record below it is read.
         path: PathBuf,
+        /// Which directory is which repository, for the rows to say which one a call worked for: a
+        /// JSON list of `{"repo": "acme/demo", "path": "/work/demo"}`. No path is kept. Importing
+        /// again with it adds the repositories for the calls that are there.
+        #[arg(long, value_name = "FILE")]
+        repos: Option<PathBuf>,
     },
     /// Receive the events Claude Code sends while it works, until it is stopped. They say what a
     /// call was for and what it cost, which the session records do not.
@@ -310,7 +328,7 @@ fn is_closed(error: &io::Error) -> bool {
 fn run(cli: Cli) -> Outcome<()> {
     let ledger = &place::of(cli.ledger)?;
     match cli.command {
-        Command::Import { path } => import(ledger, &path),
+        Command::Import { path, repos } => import(ledger, &path, repos.as_deref()),
         Command::Listen { port } => listen::run(ledger, port),
         Command::Setup { port } => setup::run(ledger, port),
         Command::Chart(args) => charts::run(&LedgerFile::existing(ledger)?, args),
@@ -325,7 +343,8 @@ fn run(cli: Cli) -> Outcome<()> {
     }
 }
 
-fn import(ledger: &Path, path: &Path) -> Outcome<()> {
+fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
+    let repos = repos.map(repos::read).transpose()?.unwrap_or_default();
     let at = StartedAt::read().ok_or("the clock of this machine cannot be read")?;
     let transcripts::Read {
         found,
@@ -341,7 +360,7 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
         blocks_passed_over,
         unused,
         unopened,
-    } = transcripts::read(&TranscriptFiles::new(path), at.now())?;
+    } = transcripts::read(&TranscriptFiles::new(path).naming(repos), at.now())?;
     let ledger = LedgerFile::made(ledger)?;
     let brought = Brought {
         calls: found.calls,
@@ -372,14 +391,10 @@ fn import(ledger: &Path, path: &Path) -> Outcome<()> {
     )?;
     writeln!(out, "links between calls: {} new", imported.links)?;
     writeln!(out, "commits that tool calls made: {} new", imported.made)?;
+    writeln!(out, "places calls were made in: {} new", imported.sites)?;
     writeln!(
         out,
-        "branches and worktrees of calls: {} new",
-        imported.sites
-    )?;
-    writeln!(
-        out,
-        "worktrees that tool calls worked on: {} new",
+        "places that tool calls worked on: {} new",
         imported.worked
     )?;
     writeln!(

@@ -49,6 +49,9 @@ pub enum NotAnEntry {
     /// A value is no price.
     #[error("{0}")]
     Price(#[from] NotAPrice),
+    /// What was worked on names neither a worktree nor a repository.
+    #[error("a place without a name")]
+    NoPlace,
 }
 
 /// The version of the form of a line, whatever else the line has.
