@@ -18,6 +18,14 @@ and this project adheres to
 - The row of a call says in `branch` and `worktree` where the session record says
   it was made: the name of the branch and that of the worktree, and no path.
   Importing records again adds them for calls that were imported before.
+- The rows of calls and of tool calls say in `work` the piece of work they served,
+  and tokenprobe gives it as the tag `#worktree:<name>`, or `#branch:<name>` where
+  no worktree is known. It is an estimate, told from what the tool calls worked
+  on, where the call was made, what the calls of the same prompt worked on, and
+  the branch. When there are several candidates none is chosen. Of the input of a
+  tool call the names of worktrees are kept, and no path and no command.
+  `tokenprobe import` says how many are new, and importing records again adds
+  them for calls that were imported before.
 - The row of a call has its cost in `costs`, on a line for each ground: `reported`
   by the provider, at the public `list` prices of the day of the call, and at each
   table you register with `tokenprobe prices set`. A line has the exact amount in
@@ -27,9 +35,9 @@ and this project adheres to
 
 ### Changed
 
-- The lines written to the ledger are of the fourth version of the form. Those of
+- The lines written to the ledger are of the fifth version of the form. Those of
   the earlier ones are read as before. A tokenprobe of an earlier version cannot
-  open a ledger that holds a line of the fourth: first start `listen` and the sessions
+  open a ledger that holds a line of the fifth: first start `listen` and the sessions
   of your agent again with the new version, then import.
 
 ## [0.3.0] - 2026-12-27

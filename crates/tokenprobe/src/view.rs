@@ -2,8 +2,10 @@
 
 use crate::reader::domain::time::Timestamp;
 use crate::reader::rfc3339::time_text;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokenprobe_core::app::Sorted;
+use tokenprobe_core::domain::aim::{Aim, NO_WORK, Name, One, RestsOn};
 use tokenprobe_core::domain::book::Book;
 use tokenprobe_core::domain::call::{Run, Tokens};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
@@ -43,7 +45,22 @@ pub fn header(book: &Book) -> Value {
             "prompt": "the one the record names; `serves` is the one the call was made for",
             "account": "one at most: the sums by account make up the whole with the rows that have none",
             "tags": "any number: the sums by tag overlap",
-            "from": "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), or, for a tag, the account of the row (`of` says what that one rests on)",
+            "work": format!(
+                "the piece of work the row served: `worktree` or `branch` names it, and `rests_on` the first step that told of any: `{}`, what the tool calls of the call worked on; `{}`, where the call was made; `{}`, what the calls of the same prompt (`prompt`) worked on; `{}`, the branch, {} aside. It is worked out when the rows are written, and `strength` is always `{}`. `several`, with `rests_on`, when that step had more than one: none is chosen. null when nothing tells of it. Of a tool call, what it worked on itself comes before the work of its call. Whether the work counts as an outcome is not said",
+                rests_on_word(RestsOn::WorkedOn),
+                rests_on_word(RestsOn::MadeIn),
+                rests_on_word(RestsOn::Prompt),
+                rests_on_word(RestsOn::Branch),
+                NO_WORK.map(|branch| format!("`{branch}`")).join(" and "),
+                strength(Strength::Estimate),
+            ),
+            "from": format!(
+                "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), for a tag, the account of the row (`of` says what that one rests on), or, for the tag tokenprobe gives of the work the row served, `work` (as `work` of the row, its `rests_on` `{}`, `{}`, `{}` or `{}`), whose `at` is null",
+                rests_on_word(RestsOn::WorkedOn),
+                rests_on_word(RestsOn::MadeIn),
+                rests_on_word(RestsOn::Prompt),
+                rests_on_word(RestsOn::Branch),
+            ),
             "time": "RFC 3339 in UTC",
         },
     }})
@@ -114,6 +131,7 @@ fn call(row: &CallRow, book: &Book) -> Value {
         "run": run(&call.run),
         "branch": row.site.branch.as_ref().map(|name| name.as_str()),
         "worktree": row.site.worktree.as_ref().map(|name| name.as_str()),
+        "work": work(&row.work),
         "model": call.model.as_ref().map(|model| model.as_str()),
         "purpose": call.purpose.as_ref().map(|purpose| purpose.as_str()),
         "at": call.at.map(|at| time_text(Timestamp::from_unix_nanos(at.0))),
@@ -211,10 +229,74 @@ fn tool_call(row: &ToolCallRow, book: &Book) -> Value {
         "serves": asked_by.map(|(_, prompt)| served(prompt)),
         "run": asked_by.map(|(call, _)| run(&call.run)),
         "made": made(&row.made),
+        "work": work(&row.work),
         "account": placed(&row.marks.placed, book),
         "tags": tags(&row.marks),
         "groups": groups(&row.marks),
     })
+}
+
+/// The piece of work a row served, as the rows write it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WorkDto<'a> {
+    One {
+        #[serde(flatten)]
+        name: NameDto<'a>,
+        rests_on: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<&'a str>,
+        strength: &'static str,
+    },
+    Several {
+        several: Vec<&'a str>,
+        rests_on: &'static str,
+    },
+}
+
+/// The name of a piece of work, under what it is the name of.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NameDto<'a> {
+    Worktree(&'a str),
+    Branch(&'a str),
+}
+
+/// The work of a row; none when nothing tells of it.
+fn work(aim: &Aim) -> Option<WorkDto<'_>> {
+    match aim {
+        Aim::One(one) => Some(one_work(one)),
+        Aim::Several(several) => Some(WorkDto::Several {
+            several: several.names().into_iter().map(Name::as_str).collect(),
+            rests_on: rests_on_word(several.rests_on()),
+        }),
+        Aim::Untold => None,
+    }
+}
+
+fn one_work(one: &One) -> WorkDto<'_> {
+    WorkDto::One {
+        name: match one.name() {
+            Name::Worktree(name) => NameDto::Worktree(name.as_str()),
+            Name::Branch(name) => NameDto::Branch(name.as_str()),
+        },
+        rests_on: rests_on_word(one.rests_on()),
+        prompt: match one {
+            One::Prompt { id, .. } => Some(id.as_str()),
+            One::WorkedOn(_) | One::MadeIn(_) | One::Branch(_) => None,
+        },
+        strength: strength(one.strength()),
+    }
+}
+
+/// The step that told a piece of work, as the rows and their first line write it.
+fn rests_on_word(step: RestsOn) -> &'static str {
+    match step {
+        RestsOn::WorkedOn => "worked_on",
+        RestsOn::MadeIn => "made_in",
+        RestsOn::Prompt => "prompt",
+        RestsOn::Branch => "branch",
+    }
 }
 
 /// The commits a tool call made; null when no record names one.
@@ -320,7 +402,9 @@ fn served(served: &Served) -> Value {
 /// An account or a tag's source, with all it rests on, as every output takes it from here.
 pub fn source(source: &Source) -> Value {
     let mut value = match &source.ground {
-        Ground::Label { id, on, made_with } => {
+        Ground::Label {
+            id, on, made_with, ..
+        } => {
             let (on, on_id) = match on {
                 Subject::Call(id) => ("call", id.as_str()),
                 Subject::Prompt(id) => ("prompt", id.as_str()),
@@ -336,7 +420,9 @@ pub fn source(source: &Source) -> Value {
             }
             value
         }
-        Ground::Rule { name, rules, read } => json!({
+        Ground::Rule {
+            name, rules, read, ..
+        } => json!({
             "rule": name.as_str(),
             "when": asked(read),
             "rules": uuid(rules.0),
@@ -346,9 +432,13 @@ pub fn source(source: &Source) -> Value {
             value["of"] = self::source(of);
             value
         }
+        Ground::Aim(one) => json!({ "work": one_work(one) }),
     };
     value["by"] = json!(source.by.as_str());
-    value["at"] = json!(time_text(Timestamp::from_unix_nanos(source.at.0)));
+    let at = source
+        .at()
+        .map(|at| time_text(Timestamp::from_unix_nanos(at.0)));
+    value["at"] = json!(at);
     value["strength"] = json!(strength(source.strength));
     value
 }
@@ -401,5 +491,36 @@ pub fn unlabelled(why: &Why) -> &'static str {
         Why::OtherChart(_) => "other_chart",
         Why::Retired(_) => "account_retired",
         Why::NoCall => "call_not_known",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokenprobe_core::domain::words::{BranchName, PromptId, WorktreeName};
+
+    /// The first line explains the words the rows use for a step.
+    #[test]
+    fn the_steps_of_the_rows_are_those_the_first_line_explains() {
+        let worktree = WorktreeName::new("login").expect("a name");
+        let told = [
+            One::WorkedOn(worktree.clone()),
+            One::MadeIn(worktree.clone()),
+            One::Prompt {
+                id: PromptId::new("p1").expect("an id"),
+                worktree,
+            },
+            One::Branch(BranchName::new("feat/login").expect("a name")),
+        ];
+        let header = header(&Book::default());
+        let conventions = &header["tokenprobe_rows"]["conventions"];
+        for one in told {
+            let written = json!(work(&Aim::One(one)));
+            let step = written["rests_on"].as_str().expect("a step");
+            for key in ["work", "from"] {
+                let said = conventions[key].as_str().expect("a text");
+                assert!(said.contains(&format!("`{step}`")), "{key}: {step}");
+            }
+        }
     }
 }

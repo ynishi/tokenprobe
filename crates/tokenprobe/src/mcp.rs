@@ -168,7 +168,8 @@ fn tool(ledger: &Path) -> Value {
                 "no_tags": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Tags given before that do not hold.",
+                    "description": "Tags a person or an agent gave before that do not hold. One that \
+                                    tokenprobe gave stays; the rows tell it by what it rests on (`from`).",
                 },
                 "agent": {
                     "type": "string",

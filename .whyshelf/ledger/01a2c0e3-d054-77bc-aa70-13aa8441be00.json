@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798532485035,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "4f10904a907df0bd13d04cb127e2bf626e245c90",
+      "hash": "sha256:a42c030418fea49e05737d925a11b3e0570a7fca5ff40417346a7fd5d03252c5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "63"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2b490-198c-76e6-b0c6-b14eadf7871a"
+    }
+  ],
+  "id": "01a2c0e3-d054-77bc-aa70-13aa8441be00",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved that tokenprobe says what a call was used for, with the changes made after the review of the design, 2026-12-29",
+  "revision": "b1d65f709b4316fb48bb6ec219302782471e6858",
+  "seen": "sha256:f95af3e6dabbcd4402d278f1e369c322a67dba1f271d25bbd0d7475919ea1284",
+  "seen_address": "d036a5cfe5a83162fdb4148d34463faa4595d91c",
+  "subject": "01a2c0ca-eb4c-759a-bdf5-df6f30d97f0a",
+  "v": 1,
+  "verb": "approve"
+}

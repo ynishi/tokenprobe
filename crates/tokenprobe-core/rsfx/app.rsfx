@@ -17,7 +17,7 @@ use crate::domain::route::Link;
 use crate::domain::row::{Row, rows};
 use crate::domain::rules::{Rule, Rules};
 use crate::domain::tree::Change;
-use crate::domain::site::MadeIn;
+use crate::domain::site::{MadeIn, WorkedOn};
 use crate::domain::words::{AccountId, Basis, ChartId, ChartName, LabelId, LineId, Moment, RulesId, VersionId, Writer};
 
 /// How far a ledger was read. A write says it, so that nothing is written over what another
@@ -164,6 +164,8 @@ pub struct Imported {
     pub made: u64,
     /// Places calls were made in, each not held before for its call.
     pub sites: u64,
+    /// Worktrees tool calls worked on, each not held before for its tool call.
+    pub worked: u64,
     /// Inputs that could not be read, not held before.
     pub unread: u64,
 }
@@ -179,19 +181,21 @@ pub struct Brought {
     pub made: Vec<Made>,
     /// Where calls were made.
     pub sites: Vec<MadeIn>,
+    /// What tool calls worked on.
+    pub worked: Vec<WorkedOn>,
     /// What could not be read.
     pub unread: Vec<Unread>,
 }
 
-/// Keeps the calls, the links, the commits tool calls made, where calls were made and the record
-/// of what could not be read that are not held yet.
+/// Keeps the calls, the links, the commits tool calls made, where calls were made, what tool calls
+/// worked on and the record of what could not be read that are not held yet.
 ///
 /// It goes on from a book that is open and gives it back with what was kept, so that one who
 /// imports again and again reads only what is new. When it stops, the book is to be opened again.
 pub fn import(open: Open, brought: Brought) -> Result<(Imported, Open), Stopped>
     with Adding
 {
-    let Brought { calls, links, made, sites, unread } = brought;
+    let Brought { calls, links, made, sites, worked, unread } = brought;
     let Open { mut book, position } = caught_up(open)?;
     let mut imported = Imported::default();
     let mut entries = Vec::new();
@@ -240,6 +244,16 @@ pub fn import(open: Open, brought: Brought) -> Result<(Imported, Open), Stopped>
         book.take(entry.clone()).map_err(Stopped::Refused)?;
         entries.push(entry);
         imported.sites += 1;
+    }
+    // As the places: of a call the ledger does not hold nothing is kept.
+    for worked in worked {
+        if book.call(&worked.call).is_none() || book.works().holds(&worked) {
+            continue;
+        }
+        let entry = Entry::WorkedOn(worked);
+        book.take(entry.clone()).map_err(Stopped::Refused)?;
+        entries.push(entry);
+        imported.worked += 1;
     }
     // Asked after the links: they say which records are copies.
     for id in added {
@@ -457,4 +471,61 @@ pub fn sorted() -> Result<Sorted, Stopped>
     let labels = book.settled();
     let rows = rows(book.unsorted(), &book, &labels);
     Ok(Sorted { rows, waiting: book.waiting(&labels), book })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::call::{Call, Run, Tokens};
+    use crate::domain::received::Path;
+    use crate::domain::words::{CallId, SessionId, ToolCallId, WorktreeName};
+
+    /// A ledger that holds nothing.
+    struct Empty;
+
+    impl LedgerRead for Empty {
+        fn lines(&self, _after: Position) -> Result<Lines, LedgerFailed> {
+            Ok(Lines { all: true, entries: Vec::new(), unreadable: 0, position: Position(0) })
+        }
+    }
+
+    /// Goes on by one for each entry, so that the position tells how many were written.
+    struct Counting;
+
+    impl LedgerWrite for Counting {
+        fn append(&mut self, after: Position, entries: Vec<Entry>) -> Result<Written, LedgerFailed> {
+            Ok(Written::Kept(Position(after.0 + entries.len() as u64)))
+        }
+    }
+
+    /// Of a call the ledger does not hold, what its tool calls worked on is not kept.
+    #[test]
+    fn what_was_worked_on_is_kept_of_a_call_that_is_held_alone() {
+        using LedgerRead = Empty;
+        using mut LedgerWrite = Counting;
+        let id = CallId::new("c").unwrap();
+        let worked = WorkedOn {
+            call: id.clone(),
+            tool_call: ToolCallId::new("t").unwrap(),
+            worktree: WorktreeName::new("w").unwrap(),
+        };
+        let call = Call {
+            id,
+            session: SessionId::new("s").unwrap(),
+            run: Run::Main,
+            prompt: None,
+            model: None,
+            purpose: None,
+            at: None,
+            cost: None,
+        };
+        let tokens = Tokens { input: 1, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None };
+        let received = Received { path: Path::Record, call, tokens };
+        for (calls, kept, written) in [(Vec::new(), 0, 0), (vec![received], 1, 2)] {
+            let brought = Brought { calls, worked: vec![worked.clone()], ..Brought::default() };
+            let (imported, open) = import(Open::default(), brought).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!((imported.worked, open.position), (kept, Position(written)));
+            assert_eq!(open.book.works().holds(&worked), kept == 1);
+        }
+    }
 }

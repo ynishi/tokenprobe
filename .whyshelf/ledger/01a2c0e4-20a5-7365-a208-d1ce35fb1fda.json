@@ -1,0 +1,12 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798532505584,
+  "id": "01a2c0e4-20a5-7365-a208-d1ce35fb1fda",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Replaced by REQ-68.",
+  "seen": "sha256:c56f06946bb73221eb65797478ec39ce2b63d4362640e659704badcf82c25b5a",
+  "subject": "01a2bd66-d844-73ba-8e12-567bf8d7bcf4",
+  "v": 1,
+  "verb": "deprecate"
+}

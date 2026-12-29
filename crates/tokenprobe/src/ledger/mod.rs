@@ -7,10 +7,11 @@
 //! {"v":<another>,..}\n         of a form not known: nothing is read
 //! ```
 //!
-//! Lines are written in the fourth version of the form. The second holds what tool calls made, the
-//! third where calls were made as well, and the fourth the prices of a line of cost. Those of the
-//! earlier ones are read too, and stay as they are. A program that knows the earlier ones only stops
-//! at a line of a later one: to it such a line would else be damaged, and the calls on it lost.
+//! Lines are written in the fifth version of the form. The second holds what tool calls made, the
+//! third where calls were made as well, the fourth the prices of a line of cost, and the fifth what
+//! tool calls worked on. Those of the earlier ones are read too, and stay as they are. A program
+//! that knows the earlier ones only stops at a line of a later one: to it such a line would else be
+//! damaged, and the calls on it lost.
 //!
 //! One process writes at a time, under a lock of the file; a write that does not get it within
 //! [`LOCK_WAIT`] fails. On unix the file and the directories made for it are the owner's alone;
@@ -37,7 +38,7 @@ pub use chart_dto::{file_of, of_file};
 use dto::{BatchDto, FormDto, NotAnEntry};
 
 /// The version of the form of the lines written.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// The oldest version of the form that is read.
 const FIRST_VERSION: u32 = 1;
 

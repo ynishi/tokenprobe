@@ -378,10 +378,10 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
 fn a_line_of_a_form_not_known_stops_every_command() {
     let shelf = Shelf::of("other_form", "two_prompts");
     let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":5,\"facts\":{}}\n";
+    let newer = b"{\"v\":6,\"facts\":{}}\n";
     std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
     let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 5 of the form"), "{said}");
+    assert!(said.contains("is of version 6 of the form"), "{said}");
     shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert_eq!(
         std::fs::read(&shelf.ledger).unwrap(),
@@ -568,7 +568,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     // A line of the first version of the form has the shape of one that holds no commit made.
     let before = std::fs::read_to_string(&shelf.ledger)
         .unwrap()
-        .replace(r#"{"v":4,"#, r#"{"v":1,"#);
+        .replace(r#"{"v":5,"#, r#"{"v":1,"#);
     assert!(before.starts_with(r#"{"v":1,"#), "{before}");
     std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
@@ -583,7 +583,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     );
     let after = std::fs::read_to_string(&shelf.ledger).unwrap();
     let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":4,"#), "{added}");
+    assert!(added.starts_with(r#"{"v":5,"#), "{added}");
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
 }
@@ -762,6 +762,143 @@ fn a_branch_and_a_directory_of_another_type_are_counted_and_the_call_is_kept() {
         "{said}"
     );
     assert_eq!(site_of(&shelf, "r1"), [Value::Null, Value::Null]);
+}
+
+/// What stands in the paths and commands of inputs and reaches neither the ledger nor a row.
+const PLACE: &str = "place-name-5e1d";
+
+/// A response that asks for these tool calls, each with its input.
+fn working(request: &str, tool_calls: &[(&str, Value)]) -> String {
+    let blocks: Vec<String> = tool_calls
+        .iter()
+        .map(|(id, input)| {
+            serde_json::json!({ "type": "tool_use", "id": id, "name": "Bash", "input": input })
+                .to_string()
+        })
+        .collect();
+    response(request, None, &blocks.join(","))
+}
+
+fn call_row(shelf: &Shelf, call: &str) -> Value {
+    let rows = shelf.rows();
+    rows.into_iter().find(|row| row["call"] == call).unwrap()
+}
+
+#[test]
+fn the_rows_say_what_a_call_served_and_hold_no_path_and_no_command() {
+    let (shelf, records) = records_of("work");
+    let file = format!("/srv/{PLACE}/.worktrees/login/{PLACE}.rs");
+    let command = format!("cd /srv/{PLACE}/.worktrees/search && grep {PLACE} a");
+    let docs = format!("/srv/{PLACE}/.worktrees/docs");
+    let prompted = |line: String| line.replace(r#""parentUuid":null"#, r#""parentUuid":"p""#);
+    let asked = serde_json::json!({
+        "type": "user", "uuid": "p", "parentUuid": null, "sessionId": "s1", "promptId": "p1",
+        "message": { "content": PLACE },
+    });
+    let lines = [
+        working(
+            "r1",
+            &[
+                ("t1", serde_json::json!({ "file_path": file })),
+                ("t2", serde_json::json!({ "command": command })),
+            ],
+        ),
+        result("t1", commit("a1b2c3d")),
+        response_in("r2", "main", "/srv/demo/.worktrees/notes"),
+        response_in("r3", "feat/login", "/srv/demo"),
+        response_in("r4", "main", "/srv/demo"),
+        asked.to_string(),
+        prompted(response("r5", None, "")),
+        prompted(working(
+            "r6",
+            &[("t6", serde_json::json!({ "path": docs }))],
+        )),
+    ];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("worktrees that tool calls worked on: 3 new\n"),
+        "{said}"
+    );
+
+    let one = |name: &str, of: &str, rests_on: &str| {
+        let mut work = serde_json::json!({ "rests_on": rests_on, "strength": "estimate" });
+        work[of] = Value::from(name);
+        work
+    };
+    let several = serde_json::json!({ "several": ["login", "search"], "rests_on": "worked_on" });
+    let mut of_prompt = one("docs", "worktree", "prompt");
+    of_prompt["prompt"] = Value::from("p1");
+    for (call, work) in [
+        ("r1", several),
+        ("r2", one("notes", "worktree", "made_in")),
+        ("r3", one("feat/login", "branch", "branch")),
+        ("r4", Value::Null),
+        ("r5", of_prompt),
+        ("r6", one("docs", "worktree", "worked_on")),
+    ] {
+        assert_eq!(call_row(&shelf, call).get("work"), Some(&work), "{call}");
+    }
+    assert!(has_tag(&call_row(&shelf, "r3"), "#branch:feat/login"));
+    assert_eq!(call_row(&shelf, "r1")["tags"], serde_json::json!([]));
+    assert_eq!(call_row(&shelf, "r4")["tags"], serde_json::json!([]));
+
+    let commit_row = tool_row(&shelf, "t1");
+    assert_eq!(commit_row["made"][0]["commit"], "a1b2c3d");
+    let work = one("login", "worktree", "worked_on");
+    assert_eq!(commit_row["work"], work);
+    let from = serde_json::json!([
+        { "work": work, "by": "tokenprobe", "at": null, "strength": "estimate" }
+    ]);
+    let tags = serde_json::json!([{ "tag": "#worktree:login", "from": from }]);
+    assert_eq!(commit_row["tags"], tags);
+    assert!(has_tag(&tool_row(&shelf, "t2"), "#worktree:search"));
+
+    let spans = shelf.ok(&["spans"]);
+    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    for text in [
+        String::from_utf8_lossy(&bytes),
+        shelf.ok(&["rows"]).into(),
+        spans.into(),
+    ] {
+        assert!(!text.contains(PLACE), "{text}");
+    }
+    let again = import(&shelf, &records);
+    assert!(
+        again.contains("worktrees that tool calls worked on: 0 new\n"),
+        "{again}"
+    );
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+}
+
+#[test]
+fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
+    for version in 1..=4 {
+        let (shelf, records) = records_of(&format!("worked_before_{version}"));
+        write_records(&records, &[asking("r1", &["t1"])]);
+        import(&shelf, &records);
+        // A line with no such fact has the shape of every version before.
+        let of_before = format!(r#"{{"v":{version},"#);
+        let before = std::fs::read_to_string(&shelf.ledger)
+            .unwrap()
+            .replace(r#"{"v":5,"#, &of_before);
+        assert!(before.starts_with(&of_before), "{before}");
+        std::fs::write(&shelf.ledger, &before).unwrap();
+        assert_eq!(call_row(&shelf, "r1")["work"], Value::Null);
+
+        let input = serde_json::json!({ "path": "/srv/demo/.worktrees/login" });
+        write_records(&records, &[working("r1", &[("t1", input)])]);
+        let said = import(&shelf, &records);
+        assert!(said.starts_with("calls: 0 new"), "{said}");
+        assert!(
+            said.contains("worktrees that tool calls worked on: 1 new\n"),
+            "{said}"
+        );
+        let after = std::fs::read_to_string(&shelf.ledger).unwrap();
+        let added = after.strip_prefix(&before).unwrap();
+        assert!(added.starts_with(r#"{"v":5,"#), "{added}");
+        assert_eq!(call_row(&shelf, "r1")["work"]["worktree"], "login");
+    }
 }
 
 #[test]

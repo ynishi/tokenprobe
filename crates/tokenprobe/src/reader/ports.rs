@@ -472,6 +472,17 @@ pub struct CallSite {
     pub worktree: Option<String>,
 }
 
+/// That the input of a tool call names a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkedByToolCall {
+    /// The id of the tool call.
+    pub tool_call: ToolCallId,
+    /// The request id of the response that asked for it.
+    pub call: RequestId,
+    /// The name of the worktree, never a path or a command.
+    pub worktree: String,
+}
+
 /// What the lines say of tool calls, of every tool, and of where they stand.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCalls {
@@ -483,6 +494,8 @@ pub struct ToolCalls {
     pub notices: Vec<Notice>,
     /// Where the responses were received, in the order of the lines.
     pub sites: Vec<CallSite>,
+    /// The worktrees the inputs of tool calls name, in the order of the lines.
+    pub worked: Vec<WorkedByToolCall>,
     /// The blocks of a response's content that are of a form not known, or a
     /// `tool_use` with no id that can be read. The other blocks of their line
     /// are read. A content that is no list of blocks and no text counts as one.

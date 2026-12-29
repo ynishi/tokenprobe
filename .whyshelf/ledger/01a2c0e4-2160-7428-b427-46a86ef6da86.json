@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798532505783,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "e925f47a84462fd4c44c26e7121b0ef17cb0372a",
+      "hash": "sha256:79dc1be8b9096ed8c1f181e2d7ebd02418c5bcfbb89d9ce5e5cb4505451d04c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "69"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c0ca-eb4c-759a-bdf5-df70b6e71642"
+    }
+  ],
+  "id": "01a2c0e4-2160-7428-b427-46a86ef6da86",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Only the link to the replaced requirement changed, to the one in its place",
+  "revision": "b1d65f709b4316fb48bb6ec219302782471e6858",
+  "seen": "sha256:3ceb2df0cb2175d580dfb2f13f77c138c8b8a13d7f1bdd826f4d85a53321bc3b",
+  "seen_address": "6fd637774a1fd6e547e0ede62b397a606254c252",
+  "subject": "01a2bca2-711f-75be-96f2-e7b7b95045df",
+  "v": 1,
+  "verb": "approve"
+}

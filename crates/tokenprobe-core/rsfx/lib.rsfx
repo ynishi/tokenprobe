@@ -1,13 +1,16 @@
 //! The core of tokenprobe, written in rsfx: every call is one row, with its tokens, one account
-//! and any number of tags, and what each of them rests on. Nothing is added up here.
+//! and any number of tags, the piece of work it served, and what each of them rests on. Nothing is
+//! added up here.
 //!
 //! ```text
-//! Call ──┐
-//! Chart ─┤
-//! Rules ─┼─> Book ──rows()──> Row { call, account, tags, groups }
-//! Label ─┤
-//! Made ──┤
-//! Group ─┘
+//! Call ─────┐
+//! Chart ────┤
+//! Rules ────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
+//! Label ────┤
+//! Made ─────┤
+//! MadeIn ───┤
+//! WorkedOn ─┤
+//! Group ────┘
 //! ```
 //!
 //! `domain` is pure (`#[allow_effects()]`). `app` reaches the outside through the ports only.

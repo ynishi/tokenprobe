@@ -28,9 +28,10 @@
 //! A record is JSON lines. Each line is read through small private structures
 //! that name only the members used, and every other member is ignored, because
 //! the provider adds members between versions. Nothing about content is read:
-//! no prompt, no tool input or output, no account or organisation id. Of the
-//! directory a response was received in, the name of the worktree alone is read,
-//! and no path is handed on.
+//! no prompt, no tool output, no account or organisation id, and of the input of
+//! a tool call the addressee of a message and the members that say a place
+//! alone. Of the directory a response was received in and of those members, the
+//! names of worktrees alone are handed on, and no path and no command.
 //! Of the result of a tool call, the hash of a commit it names and the word for
 //! how that came about are read, and nothing else. The one text looked at is
 //! that of a notice of a finished tool call, for the id of the tool call alone.
@@ -45,7 +46,9 @@
 //!   and, of a line that marks a compaction, `subtype`, `logicalParentUuid` and
 //!   `compactMetadata.preservedSegment.tailUuid` (ADR-160).
 //! - A response's `tool_use` blocks: `id` and `name`, of every tool; of
-//!   `SendMessage` `input.to` besides.
+//!   `SendMessage` `input.to` besides; and of the `input` of every tool
+//!   `file_path`, `path`, `notebook_path` and `command`, when they are texts,
+//!   for the names of worktrees in them (see `site`).
 //! - A line whose `toolUseResult` is an object: of its `gitOperation.commit`,
 //!   `sha` and `kind`, and then the `tool_use_id` of the one `tool_result` block
 //!   of the line.

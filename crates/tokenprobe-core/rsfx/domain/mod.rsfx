@@ -1,6 +1,7 @@
 //! The rules of labelling. Nothing here reads a file, a clock or a random source: ids and times
 //! are handed in.
 
+pub mod aim;
 pub mod book;
 pub mod call;
 pub mod chart;

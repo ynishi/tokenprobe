@@ -1,16 +1,18 @@
-//! Where calls were made: the branch and the worktree a record names.
+//! Where calls were made, the branch and the worktree a record names; and which worktrees their
+//! tool calls worked on.
 //!
 //! ```text
-//! MadeIn { call, site } ──receives──> New | Same
-//!                       ──take──────> Sites ──of──> Site { branch, worktree }
+//! MadeIn { call, site } ─────────────────take──> Sites ──of──────────────> Site { branch, worktree }
+//!                                                      ──worktrees, branches──> all that was said
+//! WorkedOn { call, tool_call, worktree } ──take──> Works ──of_call, of_tool_call──> worktrees
 //! ```
 //!
-//! It is a fact and no label: what a branch or a worktree was for is not said. No path is held,
-//! only the name of the worktree.
+//! These are facts and no labels. Which work a call served is worked out from them when the rows
+//! are made: see [`aim`](crate::domain::aim). No path is held, only the name of the worktree.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::words::{BranchName, CallId, WorktreeName};
+use crate::domain::words::{BranchName, CallId, ToolCallId, WorktreeName};
 
 /// Where a call was made, as far as it is said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,6 +31,17 @@ pub struct MadeIn {
     pub call: CallId,
     /// Where.
     pub site: Site,
+}
+
+/// That a tool call of a call worked on a worktree.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkedOn {
+    /// The call whose response asked for the tool call.
+    pub call: CallId,
+    /// The tool call.
+    pub tool_call: ToolCallId,
+    /// The worktree its input names.
+    pub worktree: WorktreeName,
 }
 
 /// Where each call was made, with everything that was said of it.
@@ -61,6 +74,52 @@ impl Sites {
             branch: agreed(said().filter_map(|site| site.branch.as_ref())),
             worktree: agreed(said().filter_map(|site| site.worktree.as_ref())),
         }
+    }
+
+    /// Every worktree a record says the call was made in: more than one when they differ.
+    pub fn worktrees(&self, call: &CallId) -> BTreeSet<&WorktreeName> {
+        let said = self.0.get(call).into_iter().flatten();
+        said.filter_map(|site| site.worktree.as_ref()).collect()
+    }
+
+    /// Every branch a record names for the call: more than one when they differ.
+    pub fn branches(&self, call: &CallId) -> BTreeSet<&BranchName> {
+        let said = self.0.get(call).into_iter().flatten();
+        said.filter_map(|site| site.branch.as_ref()).collect()
+    }
+}
+
+/// The worktrees that were worked on, by call and by tool call. The order and the number of times
+/// the facts come in change nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Works {
+    held: BTreeSet<WorkedOn>,
+    calls: BTreeMap<CallId, BTreeSet<WorktreeName>>,
+    tool_calls: BTreeMap<ToolCallId, BTreeSet<WorktreeName>>,
+}
+
+impl Works {
+    /// Whether this was said before.
+    pub fn holds(&self, worked: &WorkedOn) -> bool {
+        self.held.contains(worked)
+    }
+
+    /// Takes a fact in. One taken again changes nothing.
+    pub fn take(&mut self, worked: WorkedOn) {
+        self.calls.entry(worked.call.clone()).or_default().insert(worked.worktree.clone());
+        let of_tool_call = self.tool_calls.entry(worked.tool_call.clone()).or_default();
+        of_tool_call.insert(worked.worktree.clone());
+        self.held.insert(worked);
+    }
+
+    /// The worktrees the tool calls of the call worked on.
+    pub fn of_call(&self, call: &CallId) -> BTreeSet<&WorktreeName> {
+        self.calls.get(call).into_iter().flatten().collect()
+    }
+
+    /// The worktrees the tool call worked on.
+    pub fn of_tool_call(&self, tool_call: &ToolCallId) -> BTreeSet<&WorktreeName> {
+        self.tool_calls.get(tool_call).into_iter().flatten().collect()
     }
 }
 

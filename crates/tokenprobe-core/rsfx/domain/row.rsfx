@@ -4,7 +4,8 @@
 //! ```text
 //! account   the nearest hand: call, its subagent and those above, prompt, session; then the
 //!           rules; else why there is none
-//! tags      all of them: of each of these and of its account
+//! tags      all of them: of each of these and of its account, and the one of the work it served,
+//!           which tokenprobe gives (see `aim`)
 //!
 //! A tool call has its own label nearer than all of these, which are those of its call.
 //! ```
@@ -14,17 +15,21 @@
 //! made. A tool call known by a commit alone has a row, which says that its call is not known.
 //!
 //! Each account and tag of a row carries what it rests on in one type, [`Source`]: who gave it,
-//! when, how sure it is on the row, and one of three grounds:
+//! when, how sure it is on the row, and one of four grounds:
 //!
 //! ```text
 //! a label               its id, what it was put on and, when an agent gave it for the work it
 //!                       was doing, the tool call it was given with
 //! a rule                its name, the version of the rules, the fields it read and their values
 //! the account of a row  the account as it was given, and what that account itself rests on
+//! the work of a row     the step that told it and its name; it has no time, being worked out
+//!                       when the rows are made
 //! ```
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::domain::aim::{Aim, Aims, One};
 use crate::domain::book::Book;
 use crate::domain::call::Call;
 use crate::domain::chart::AccountAt;
@@ -42,16 +47,44 @@ use crate::domain::words::{
 };
 
 /// What gave an account or a tag of a row, and what that rests on.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// Those of one tag stand in the order of who gave it, when, how sure it is and the ground.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// Who gave it: the writer of the label, or who put the rules in place.
+    /// Who gave it: the writer of the label, who put the rules in place, or `tokenprobe` for the
+    /// work of a row.
     pub by: Writer,
-    /// When the label or the rules were received.
-    pub at: Moment,
     /// How sure it is on this row: no surer than the way it came by.
     pub strength: Strength,
     /// What it rests on.
     pub ground: Ground,
+}
+
+impl Source {
+    /// When the label or the rules were received, that of an account for a tag of it; none for the
+    /// work of a row, which is worked out when the rows are made and was received at no time.
+    pub fn at(&self) -> Option<Moment> {
+        match &self.ground {
+            Ground::Label { at, .. } | Ground::Rule { at, .. } => Some(*at),
+            Ground::Account { of, .. } => of.at(),
+            Ground::Aim(_) => None,
+        }
+    }
+}
+
+impl Ord for Source {
+    fn cmp(&self, other: &Source) -> Ordering {
+        let before_ground = (&self.by, self.at(), self.strength);
+        before_ground
+            .cmp(&(&other.by, other.at(), other.strength))
+            .then_with(|| self.ground.cmp(&other.ground))
+    }
+}
+
+impl PartialOrd for Source {
+    fn partial_cmp(&self, other: &Source) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// What a [`Source`] rests on.
@@ -61,6 +94,8 @@ pub enum Ground {
     Label {
         /// Its id.
         id: LabelId,
+        /// When it was received.
+        at: Moment,
         /// What it was put on: of one given for the work its writer was doing, what that was
         /// found to be.
         on: Subject,
@@ -74,6 +109,8 @@ pub enum Ground {
         name: RuleName,
         /// The version of the rules.
         rules: RulesId,
+        /// When that version was received.
+        at: Moment,
         /// What it asked, which is also what it read of the call: it holds only when they are the
         /// same.
         read: When,
@@ -82,9 +119,11 @@ pub enum Ground {
     Account {
         /// The account as it was given.
         named: AccountAt,
-        /// What that account itself rests on.
+        /// What that account itself rests on; the tag was received when that was.
         of: Box<Source>,
     },
+    /// The work the row served, as tokenprobe works it out from the records.
+    Aim(One),
 }
 
 /// Why a row has no account.
@@ -139,6 +178,8 @@ pub struct CallRow {
     pub served: Served,
     /// Where it was made, as far as the records say.
     pub site: Site,
+    /// The piece of work it served.
+    pub work: Aim,
     /// What it cost, on every line.
     pub costs: Costs,
     /// Its labels.
@@ -157,6 +198,8 @@ pub struct ToolCallRow {
     pub asked_by: Option<(Call, Served)>,
     /// The commits it made, in the order of their hashes; none when no record names one.
     pub made: Vec<Commit>,
+    /// The piece of work it served.
+    pub work: Aim,
     /// Its labels: its own, then those of that call.
     pub marks: Marks,
 }
@@ -193,16 +236,17 @@ impl Unsorted {
         Unsorted { owed: Owed::ToolCall(id, tool, asked_by) }
     }
 
-    /// Its row.
-    pub fn sorted(self, book: &Book, labels: &Settled) -> Row {
+    /// Its row. `aims` is made of the same book.
+    pub fn sorted(self, book: &Book, labels: &Settled, aims: &Aims<'_>) -> Row {
         let Unsorted { owed } = self;
         match owed {
             Owed::Call(whole) => {
                 let served = book.served(&whole.call);
-                let marks = marks(Vec::new(), Some((&whole.call, &served)), book, labels);
+                let work = aims.of_call(&whole.call.id, &served);
+                let marks = marks(Vec::new(), Some((&whole.call, &served)), &work, book, labels);
                 let site = book.sites().of(&whole.call.id);
                 let costs = book.prices().costs(&whole);
-                Row::Call(CallRow { whole, served, site, costs, marks })
+                Row::Call(CallRow { whole, served, site, work, costs, marks })
             }
             Owed::ToolCall(id, tool, asked_by) => {
                 let asked_by = asked_by.map(|call| {
@@ -210,16 +254,25 @@ impl Unsorted {
                     (call, served)
                 });
                 let of = asked_by.as_ref().map(|(call, served)| (call, served));
-                let marks = marks(vec![Subject::ToolCall(id.clone())], of, book, labels);
+                let work = aims.of_tool_call(&id, of.map(|(call, served)| (&call.id, served)));
+                let own = vec![Subject::ToolCall(id.clone())];
+                let marks = marks(own, of, &work, book, labels);
                 let made = book.makings().by(&id);
-                Row::ToolCall(ToolCallRow { id, tool, asked_by, made, marks })
+                Row::ToolCall(ToolCallRow { id, tool, asked_by, made, work, marks })
             }
         }
     }
 }
 
-/// The labels of what stands on `own` and, farther off, on what the call stands on.
-fn marks(own: Vec<Subject>, of: Option<(&Call, &Served)>, book: &Book, labels: &Settled) -> Marks {
+/// The labels of what stands on `own` and, farther off, on what the call stands on, and the tag
+/// of the work when one is told. The work gives no account.
+fn marks(
+    own: Vec<Subject>,
+    of: Option<(&Call, &Served)>,
+    work: &Aim,
+    book: &Book,
+    labels: &Settled,
+) -> Marks {
     let mut subjects = own;
     if let Some((call, served)) = of {
         subjects.extend(self::subjects(call, served, book.routes().lineage(call)));
@@ -236,11 +289,19 @@ fn marks(own: Vec<Subject>, of: Option<(&Call, &Served)>, book: &Book, labels: &
         for tag in own.into_iter().flatten() {
             tags.entry(tag.clone()).or_default().insert(Source {
                 by: source.by.clone(),
-                at: source.at,
                 strength: source.strength,
                 ground: Ground::Account { named: *named, of: Box::new(source.clone()) },
             });
         }
+    }
+    if let Aim::One(one) = work
+        && let Some(tag) = one.tag()
+    {
+        tags.entry(tag).or_default().insert(Source {
+            by: Writer::known("tokenprobe"),
+            strength: one.strength(),
+            ground: Ground::Aim(one.clone()),
+        });
     }
     let gathered = book.groups().filter(|group| group.tags.iter().any(|tag| tags.contains_key(tag)));
     let groups = gathered.map(|group| group.name.clone()).collect();
@@ -275,11 +336,11 @@ fn from_label(label: &Label, on: &Subject, of: Option<(&Call, &Served)>) -> Sour
         | Subject::Prompt(_)
         | Subject::Session(_) => None,
     };
+    let (id, at) = (label.id, label.evidence.at);
     Source {
         by: label.evidence.by.clone(),
-        at: label.evidence.at,
         strength: label.evidence.strength.max(way),
-        ground: Ground::Label { id: label.id, on: on.clone(), made_with },
+        ground: Ground::Label { id, at, on: on.clone(), made_with },
     }
 }
 
@@ -317,9 +378,8 @@ fn placed(
             let (name, read) = (rule.name.clone(), rule.when.clone());
             let source = Source {
                 by: rules.by.clone(),
-                at: rules.at,
                 strength: Strength::Estimate,
-                ground: Ground::Rule { name, rules: rules.id, read },
+                ground: Ground::Rule { name, rules: rules.id, at: rules.at, read },
             };
             Placed::Given { named, account, source }
         }
@@ -332,5 +392,30 @@ fn placed(
 
 /// The rows of these: one each, in the same order.
 pub fn rows(owed: Vec<Unsorted>, book: &Book, labels: &Settled) -> Vec<Row> {
-    owed.into_iter().map(|owed| owed.sorted(book, labels)).collect()
+    let aims = Aims::of(book);
+    owed.into_iter().map(|owed| owed.sorted(book, labels, &aims)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::words::WorktreeName;
+
+    /// The order the rows write the sources of a tag in: the time comes before how sure it is and
+    /// before the id, and the tag of the work, which has no time, before those that have one.
+    #[test]
+    fn the_sources_of_one_writer_stand_in_the_order_of_their_time() {
+        let source = |strength, ground| Source { by: Writer::known("tokenprobe"), strength, ground };
+        let label = |id, at, strength| {
+            let on = Subject::ToolCall(ToolCallId::known("t"));
+            source(strength, Ground::Label { id: LabelId(id), at: Moment(at), on, made_with: None })
+        };
+        let early = label(2, 1, Strength::Estimate);
+        let late = label(1, 2, Strength::Record);
+        let aim = Ground::Aim(One::WorkedOn(WorktreeName::known("w")));
+        let work = source(Strength::Estimate, aim);
+        let sources = BTreeSet::from([late.clone(), early.clone(), work.clone()]);
+        assert!(sources.iter().eq([&work, &early, &late]));
+        assert_eq!([work.at(), early.at()], [None, Some(Moment(1))]);
+    }
 }

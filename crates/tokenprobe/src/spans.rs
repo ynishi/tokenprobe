@@ -10,7 +10,9 @@
 //!   `tokenprobe.tags.from.` go together, one place for each thing that gave a tag: the tag, who
 //!   gave it, when, how sure it is, and as `source` all of what it rests on, the JSON text of
 //!   what the rows have in `from`. Who, when and how sure of the tag of an account are those of
-//!   the account.
+//!   the account. The tag of the work a call served is worked out when the lines are made and was
+//!   received at no time: its place for when is an empty text, the one value written that says
+//!   nothing, so that the lists stay together.
 //! - The cost is the one the provider reported and no other: `tokenprobe.cost.absent` says why it
 //!   reported none, not that nothing is known. The lines worked out from prices are on the rows
 //!   alone, where each has its ground beside it.
@@ -227,7 +229,10 @@ fn tags_from(marks: &Marks) -> [Value; 5] {
         for one in from {
             tags.push(tag.to_string());
             writers.push(one.by.to_string());
-            times.push(time_text(Timestamp::from_unix_nanos(one.at.0)));
+            let at = one
+                .at()
+                .map(|at| time_text(Timestamp::from_unix_nanos(at.0)));
+            times.push(at.unwrap_or_default());
             strengths.push(strength(one.strength).to_string());
             sources.push(source(one).to_string());
         }
