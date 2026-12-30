@@ -18,6 +18,9 @@ const FIXTURES: &str = concat!(
 fn program(ledger: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tokenprobe"));
     command.arg("--ledger").arg(ledger);
+    // The settings of whoever runs the test limit nothing here.
+    command.env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command.env("HOME", env!("CARGO_TARGET_TMPDIR"));
     command
 }
 

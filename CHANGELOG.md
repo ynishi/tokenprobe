@@ -10,6 +10,12 @@ and this project adheres to
 
 ### Added
 
+- Which fields a tool is handed can be chosen, for each destination, with a list to allow
+  and one to deny in `settings.toml` (`[export.<name>]`). `tokenprobe rows` and
+  `tokenprobe spans` take the destination with `--for`, else the one named `default`, and
+  the output names the fields that were left out. A field is left out wherever its value
+  stands, also in a tag tokenprobe made of it. `tokenprobe fields` shows what would be
+  handed over. Without settings the output is as before.
 - tokenprobe updates itself. `tokenprobe listen` and `tokenprobe mcp` look for a later
   version when they start and once a day, and `tokenprobe update` does when it is run. A
   program that the installer put in place goes over to the later version once that one is

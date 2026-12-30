@@ -1,5 +1,5 @@
-//! What the commands take from this machine: the time, ids, the place of the ledger, and how long
-//! and how often they try when others write to it too.
+//! What the commands take from this machine: the time, ids, the places of the ledger and of the
+//! settings, and how long and how often they try when others write to the ledger too.
 
 use std::env;
 use std::error::Error;
@@ -10,6 +10,8 @@ use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::{Clock, Ids};
 use tokenprobe_store::Store;
+
+use crate::settings::Settings;
 
 /// Which tokenprobe this is. `build.rs` says how it is told: a build that is no release names the
 /// commit it was built from, where that is known.
@@ -91,16 +93,41 @@ pub fn ledger_of(named: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
-/// The directory this platform keeps the data of programs in, by its variables. One that is no
-/// absolute path is as good as not set.
+/// The settings of the user, from their place on this platform. Where no place can be told it is an
+/// error and not none: there could be some, which limit what is handed over.
+pub fn settings() -> Result<Settings, Box<dyn Error>> {
+    let place = settings_of(|name| env::var_os(name).map(PathBuf::from));
+    let place = place.ok_or("no directory for the settings of programs is set; set HOME")?;
+    Ok(Settings::read(
+        &place.join("tokenprobe").join("settings.toml"),
+    )?)
+}
+
+/// The directory this platform keeps the data of programs in, by its variables.
 fn data_of(variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    directory_of(variable, "XDG_DATA_HOME", ".local/share")
+}
+
+/// The directory this platform keeps the settings of programs in, by its variables.
+fn settings_of(variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    directory_of(variable, "XDG_CONFIG_HOME", ".config")
+}
+
+/// A directory for what programs keep: where the platform has one for all of it, that one, else the
+/// one `named` says, or the one `below` the home directory. A variable that is no absolute path is as
+/// good as not set.
+fn directory_of(
+    variable: impl Fn(&str) -> Option<PathBuf>,
+    named: &str,
+    below: &str,
+) -> Option<PathBuf> {
     let at = |name: &str| variable(name).filter(|path| path.is_absolute());
     if cfg!(windows) {
         at("APPDATA")
     } else if cfg!(target_os = "macos") {
         Some(at("HOME")?.join("Library").join("Application Support"))
     } else {
-        at("XDG_DATA_HOME").or_else(|| Some(at("HOME")?.join(".local").join("share")))
+        at(named).or_else(|| Some(at("HOME")?.join(below)))
     }
 }
 
@@ -157,5 +184,23 @@ mod tests {
             Some(PathBuf::from("/me/.local/share"))
         );
         assert_eq!(of(None, Some("me")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_settings_are_where_the_user_keeps_those_of_programs() {
+        let of = |config: Option<&'static str>, home: Option<&'static str>| {
+            settings_of(move |name| match name {
+                "XDG_CONFIG_HOME" => config.map(PathBuf::from),
+                "HOME" => home.map(PathBuf::from),
+                _ => None,
+            })
+        };
+        assert_eq!(of(Some("/set"), Some("/me")), Some(PathBuf::from("/set")));
+        assert_eq!(
+            of(Some("set"), Some("/me")),
+            Some(PathBuf::from("/me/.config"))
+        );
+        assert_eq!(of(None, None), None);
     }
 }

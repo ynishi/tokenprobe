@@ -8,12 +8,14 @@ use tokenprobe_core::ports::{End, OutputFailed, RowOutput, Unended};
 
 use super::Whole;
 use super::rows::failed;
-use crate::Outcome;
-use crate::view::spans;
+use crate::view::spans::Spans;
+use crate::{Outcome, system};
 
-pub fn run(ledger: &Path) -> Outcome<()> {
+pub fn run(ledger: &Path, destination: Option<&str>) -> Outcome<()> {
+    let spans = Spans::of(system::settings()?.destination(destination)?.handed)?;
     let whole = Whole::of(ledger)?;
     let mut lines = Lines {
+        spans,
         out: BufWriter::new(io::stdout().lock()),
         without_time: 0,
     };
@@ -27,6 +29,7 @@ pub fn run(ledger: &Path) -> Outcome<()> {
 
 /// Where the spans go: standard output.
 struct Lines<'a> {
+    spans: Spans,
     out: BufWriter<StdoutLock<'a>>,
     without_time: u64,
 }
@@ -41,7 +44,7 @@ impl RowOutput for Lines<'_> {
             Row::Call(row) => row,
             Row::ToolCall(_) => return Ok(()),
         };
-        match spans::line(&row).map_err(failed)? {
+        match self.spans.line(&row).map_err(failed)? {
             Some(line) => writeln!(self.out, "{line}").map_err(failed)?,
             None => self.without_time += 1,
         }

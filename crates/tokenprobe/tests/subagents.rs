@@ -161,6 +161,9 @@ impl Shelf {
             .arg("--ledger")
             .arg(&self.ledger)
             .args(args)
+            // The settings of whoever runs the test limit nothing here.
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
             .output()
             .unwrap();
         assert!(

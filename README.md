@@ -9,7 +9,8 @@ for each call, with its labels, its tokens and the cost the provider reported,
 and another tool groups the rows and adds them up. tokenprobe adds nothing up
 and judges nothing. It reads Claude Code only.
 
-Which tool gets the rows is yours to choose. `tokenprobe rows --help` lists every
+Which tool gets the rows, and which fields of them, is yours to choose
+([below](#what-a-tool-is-handed)). `tokenprobe rows --help` lists every
 field they hold, names of branches, worktrees and repositories among them.
 
 ## Install
@@ -265,6 +266,48 @@ tokenprobe prices set agreed prices.json
 ```
 
 `show` writes a table in the form `set` reads.
+
+## What a tool is handed
+
+`rows` and `spans` hand over every field until you say otherwise. What each tool
+gets is a table of its own in `tokenprobe/settings.toml`, in the directory where
+your platform keeps the settings of programs. On Linux that is the one
+`XDG_CONFIG_HOME` names, else `.config` in your home directory; `tokenprobe fields`
+says the whole path:
+
+```toml
+[export.default]
+deny = ["worktree"]
+
+[export.dashboard]
+allow = ["call", "session", "at", "account", "cost*"]
+```
+
+| set | what is handed over |
+|---|---|
+| neither | every field |
+| `deny` | every field but those it names |
+| `allow` | the fields it names alone; an empty list is none |
+| both | the fields `allow` names, without those `deny` names |
+
+```sh
+tokenprobe fields --for dashboard
+tokenprobe rows --for dashboard
+```
+
+`fields` shows what would be handed over and which settings say so, and writes no row. Without `--for`, the
+table `default` holds, so a tool that runs `tokenprobe rows` is limited without a
+change of it.
+
+A field that is left out is so wherever its value stands: without `worktree`, the
+name is neither in `work` nor in the tag `#worktree:<name>` that tokenprobe makes of
+it. A tag that you or an agent gave is of the field `tags`, whatever it says. The
+first line of the rows names the fields that were left out (`left_out`), and so does
+each span (`tokenprobe.left_out`). A name that is no field, or a destination that has
+no table, is an error, and nothing is written. `spans` needs the field `at`.
+
+This limits what tokenprobe writes out. A program that reads the files of the ledger
+itself finds everything they hold.
 
 The documentation of the code and the known limits is the crate documentation
 (`cargo doc --open -p tokenprobe`).

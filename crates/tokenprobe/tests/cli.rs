@@ -23,7 +23,25 @@ impl Shelf {
     fn empty(test: &str) -> Shelf {
         let ledger = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}.jsonl"));
         common::cleared(&ledger);
-        Shelf { ledger }
+        let shelf = Shelf { ledger };
+        let _ = std::fs::remove_dir_all(shelf.home());
+        shelf
+    }
+
+    /// The home directory of the one who runs the commands, with settings of its own.
+    fn home(&self) -> PathBuf {
+        self.ledger.with_extension("home")
+    }
+
+    fn set(&self, settings: &str) {
+        let place = if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".config"
+        };
+        let place = self.home().join(place).join("tokenprobe");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("settings.toml"), settings).unwrap();
     }
 
     /// A ledger of the calls of a fixture.
@@ -53,6 +71,8 @@ impl Shelf {
     fn run(&self, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tokenprobe"));
         command
+            .env("HOME", self.home())
+            .env_remove("XDG_CONFIG_HOME")
             .arg("--ledger")
             .arg(&self.ledger)
             .args(args)
@@ -1937,6 +1957,87 @@ fn a_span_has_the_cache_in_its_input_and_the_labels_of_the_call() {
     for member in ["by", "at", "strength"] {
         assert_eq!(of_account[0][member], account[member], "{member}");
     }
+}
+
+/// The fields each row has, and those the first line says are left out.
+fn members(rows: &str) -> (Vec<BTreeSet<String>>, Value) {
+    let lines: Vec<Value> = rows
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let of = |line: &Value| line.as_object().unwrap().keys().cloned().collect();
+    let (first, rest) = lines.split_first().unwrap();
+    let rows = rest.iter().filter(|line| line["row"].is_string());
+    (
+        rows.map(of).collect(),
+        first["tokenprobe_rows"]["left_out"].clone(),
+    )
+}
+
+#[test]
+fn each_destination_is_handed_the_fields_the_settings_say() {
+    let shelf = Shelf::of("fields", "two_prompts");
+    let (whole, spans) = (shelf.ok(&["rows"]), shelf.ok(&["spans"]));
+    assert_eq!(members(&whole).1, Value::Null);
+    assert!(!spans.contains("left_out"));
+
+    // Settings that limit nothing change nothing, and neither does one for another destination.
+    shelf.set("[export.dashboard]\nallow = [\"call\", \"at\", \"cost*\"]\n");
+    assert_eq!(shelf.ok(&["rows"]), whole);
+    assert_eq!(shelf.ok(&["spans"]), spans);
+    let (rows, left_out) = members(&shelf.ok(&["rows", "--for", "dashboard"]));
+    let of_a_call = ["at", "call", "costs", "row"].map(str::to_string);
+    assert!(rows.contains(&BTreeSet::from(of_a_call)));
+    assert!(left_out.as_array().unwrap().contains(&json!("session")));
+    let limited = shelf.ok(&["spans", "--for", "dashboard"]);
+    assert!(limited.contains("tokenprobe.left_out"));
+    assert!(!limited.contains("gen_ai.conversation.id"));
+
+    shelf.set("[export.default]\ndeny = [\"session\"]\n");
+    let (rows, left_out) = members(&shelf.ok(&["rows"]));
+    assert!(!rows.is_empty() && rows.iter().all(|row| !row.contains("session")));
+    assert_eq!(left_out, json!(["session"]));
+    assert!(!shelf.ok(&["spans"]).contains("gen_ai.conversation.id"));
+}
+
+#[test]
+fn what_would_be_handed_over_is_shown_before_it_is() {
+    let shelf = Shelf::empty("fields_shown");
+    let of = |shown: &str, field: &str| -> String {
+        let mut lines = shown.lines().map(|line| line.split_whitespace());
+        let mut line = lines
+            .find(|line| line.clone().nth(1) == Some(field))
+            .unwrap();
+        line.next().unwrap().to_string()
+    };
+    let shown = shelf.ok(&["fields"]);
+    assert_eq!([of(&shown, "branch"), of(&shown, "at")], ["yes", "yes"]);
+    shelf.set("[export.other]\ndeny = [\"branch\"]\n");
+    assert!(shown.contains("[export."), "{shown}");
+    let shown = shelf.ok(&["fields", "--for", "other"]);
+    assert_eq!([of(&shown, "branch"), of(&shown, "at")], ["no", "yes"]);
+}
+
+/// Going on would hand over what the user meant to keep.
+#[test]
+fn settings_that_cannot_be_followed_stop_the_command_before_it_writes() {
+    let shelf = Shelf::of("fields_refused", "two_prompts");
+    let refused = |args: &[&str], why: &str| {
+        let out = shelf.run(args);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains(why), "{args:?}: {said}");
+    };
+    refused(&["rows", "--for", "dashboard"], "[export.dashboard]");
+    shelf.set("[export.default]\ndeny = [\"worktre\"]\n");
+    for command in ["rows", "spans", "fields"] {
+        refused(&[command], "`worktre` is no field");
+        refused(&[command, "--for", "defalt"], "[export.defalt]");
+    }
+    shelf.set("[export.default]\ndenied = [\"worktree\"]\n");
+    refused(&["rows"], "settings.toml");
+    shelf.set("[export.default]\ndeny = [\"at\"]\n");
+    refused(&["spans"], "`at`");
 }
 
 #[test]
