@@ -1,8 +1,15 @@
-//! Where the ledger is when nobody says.
+//! Where the ledger is when nobody says, and what is kept beside it.
 
 use std::env;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The directory beside a ledger that holds what the hooks keep: `<name of the ledger>.hook`.
+pub fn hook_of(ledger: &Path) -> PathBuf {
+    let mut name = ledger.file_name().unwrap_or_default().to_os_string();
+    name.push(".hook");
+    ledger.with_file_name(name)
+}
 
 /// The file named, or the one of this platform.
 pub fn of(named: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {

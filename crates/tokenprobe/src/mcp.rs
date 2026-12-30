@@ -12,8 +12,9 @@
 //!              bytes that are not UTF-8 ─> a parse error; the next line is read
 //! ```
 //!
-//! Before a ledger is there, the accounts are those of the provided chart, and the first call
-//! of `label` makes the ledger, empty when the label is refused.
+//! The description of the tool names the accounts `labelling::offered` gives, as `hook` does.
+//! Before a ledger is there, they are those of the provided chart, and the first call of `label`
+//! makes the ledger, empty when the label is refused.
 //!
 //! What the tool could not do is its result, marked as an error, with what to do about it; so is
 //! an argument it cannot take, named. An error of the protocol is only for a message it cannot
@@ -26,9 +27,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokenprobe_core::app::{self, Unseen};
-use tokenprobe_core::domain::chart::Chart;
+use tokenprobe_core::domain::book::Book;
 use tokenprobe_core::domain::label::{Strength, Subject};
-use tokenprobe_core::domain::provided;
 use tokenprobe_core::domain::words::{AccountName, AgentId, ToolCallId, Writer};
 
 use crate::labelling::{self, Asked};
@@ -36,8 +36,10 @@ use crate::ledger::LedgerFile;
 
 /// The versions of the protocol that are spoken, the latest first.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
+/// The name of the server.
+pub const SERVER: &str = "tokenprobe";
 /// The name of the tool.
-const LABEL: &str = "label";
+pub const LABEL: &str = "label";
 /// The member of `_meta` Claude Code puts the id of the tool call in.
 const TOOL_CALL: &str = "claudecode/toolUseId";
 /// Who a label is by when the client does not name itself.
@@ -104,7 +106,7 @@ fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
             json!({
                 "protocolVersion": known.unwrap_or(VERSIONS[0]),
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "tokenprobe", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
             })
         }
         "ping" => json!({}),
@@ -182,21 +184,15 @@ fn tool(ledger: &Path) -> Value {
     })
 }
 
-/// The accounts of the chart in use: the provided one while there is no ledger.
+/// The accounts offered of the chart in use: the provided one while there is no ledger.
 fn accounts(ledger: &Path) -> Result<Vec<String>, Box<dyn Error>> {
-    if !ledger.try_exists()? {
-        return Ok(said(&provided::chart()));
-    }
-    let (book, _) = app::book(&LedgerFile::existing(ledger)?)?;
-    Ok(said(book.charts().used()))
-}
-
-fn said(chart: &Chart) -> Vec<String> {
-    let said = labelling::active(chart).map(|account| match account.description() {
-        Some(what) => format!("{} ({what})", account.name()),
-        None => account.name().to_string(),
-    });
-    said.collect()
+    let book = if ledger.try_exists()? {
+        app::book(&LedgerFile::existing(ledger)?)?.0
+    } else {
+        Book::default()
+    };
+    let offered = labelling::offered(book.charts(), book.rules());
+    Ok(offered.into_iter().map(labelling::said).collect())
 }
 
 /// The arguments, or which one of them cannot be taken.

@@ -1,0 +1,60 @@
+//! `setup`: writes what to set, for the user to set by hand. It changes nothing.
+
+use std::error::Error;
+use std::io::{self, Write};
+
+use serde_json::{Map, Value, json};
+
+use super::wanted::{Wanted, WantedHook, add, remove, typed};
+
+/// Writes the settings.
+pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "# Set these where Claude Code is started, so that it sends its events to this machine:"
+    )?;
+    for (name, value) in &wanted.env {
+        writeln!(out, "export {name}={value}")?;
+    }
+    let line = &wanted.line;
+    writeln!(
+        out,
+        "
+# Leave this running, to receive them:
+{line} listen --port {port}
+
+# Give the agent the tool it labels its work with:
+{}
+
+# To undo it: unset the four variables, stop `listen`, and run
+{}",
+        typed(&add(&wanted.server)),
+        typed(&remove())
+    )?;
+    if cfg!(windows) {
+        writeln!(out, "\n# hooks are not offered on Windows yet")?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "
+# Hooks have the agent label every message. Add these to the settings.json of Claude Code, and
+# take them out to undo it:
+{}
+
+# `{line} setup --port {port} install` sets all of this but `listen`, after it has shown it and asked;
+# `{line} setup uninstall` takes it out.",
+        serde_json::to_string_pretty(&settings(&wanted.hooks))?
+    )?;
+    Ok(())
+}
+
+/// The hooks as the settings file holds them.
+fn settings(hooks: &[WantedHook]) -> Value {
+    let events: Map<String, Value> = hooks
+        .iter()
+        .map(|hook| (hook.event().to_string(), json!([hook.group()])))
+        .collect();
+    json!({ "hooks": events })
+}

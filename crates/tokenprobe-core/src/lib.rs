@@ -7005,6 +7005,27 @@ pub mod domain {
             pub fn state(&self) -> State {
                 self.state
             }
+
+            pub fn can_be_given(&self) -> bool {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_can_be_given();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result == (self.state == State::Active),
+                        "{}",
+                        "rsfx ensures failed: result == (self.state == State::Active)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_can_be_given(&self) -> bool {
+                match self.state {
+                    State::Active => true,
+                    State::Retired | State::MergedInto(_) => false,
+                }
+            }
         }
 
         /// One change of a chart.
@@ -7218,11 +7239,10 @@ pub mod domain {
 
             pub fn active(&self, id: AccountId) -> Result<&Account, TreeRefused> {
                 let account = self.accounts.get(&id).ok_or(TreeRefused::NoAccount(id))?;
-                match account.state {
-                    State::Active => Ok(account),
-                    State::Retired | State::MergedInto(_) => {
-                        Err(TreeRefused::NotActive(account.name.clone()))
-                    }
+                if account.can_be_given() {
+                    Ok(account)
+                } else {
+                    Err(TreeRefused::NotActive(account.name.clone()))
                 }
             }
 
@@ -7338,8 +7358,7 @@ pub mod domain {
 
             fn active_children(&self, of: AccountId) -> impl Iterator<Item = &Account> {
                 let children = self.accounts.values();
-                children
-                    .filter(move |child| child.parent == Some(of) && child.state == State::Active)
+                children.filter(move |child| child.parent == Some(of) && child.can_be_given())
             }
 
             fn is_within(&self, id: AccountId, above: AccountId) -> bool {

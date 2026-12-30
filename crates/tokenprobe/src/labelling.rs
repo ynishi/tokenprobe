@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 use std::error::Error;
 
 use tokenprobe_core::app::{self, Giving, Labelled, Unseen};
-use tokenprobe_core::domain::chart::{AccountAt, Chart};
+use tokenprobe_core::domain::chart::{AccountAt, Chart, Charts};
 use tokenprobe_core::domain::label::{Says, Strength, Subject};
+use tokenprobe_core::domain::rules::Rules;
 use tokenprobe_core::domain::tag::Tag;
-use tokenprobe_core::domain::tree::{Account, State};
+use tokenprobe_core::domain::tree::Account;
 use tokenprobe_core::domain::words::{AccountId, Writer};
 
+use crate::facts::is_never_recorded;
 use crate::ledger::LedgerFile;
 use crate::system::{NewIds, StartedAt, tried};
 
@@ -91,7 +93,43 @@ pub fn named(chart: &Chart, name: &str) -> Result<AccountId, Box<dyn Error>> {
 /// The accounts that can be given.
 pub fn active(chart: &Chart) -> impl Iterator<Item = &Account> {
     let accounts = chart.accounts().accounts().map(|(_, account)| account);
-    accounts.filter(|account| account.state() == State::Active)
+    accounts.filter(|account| account.can_be_given())
+}
+
+/// The accounts an agent is offered to label its work with, of the chart in use: those that can be
+/// given and have none under them that can, without those `rules` give the calls the client makes
+/// around the work. All that can be given when that leaves none. A label takes any that can be
+/// given, offered or not.
+pub fn offered<'a>(charts: &'a Charts, rules: &Rules) -> Vec<&'a Account> {
+    let chart = charts.used();
+    let parents: BTreeSet<AccountId> = active(chart).filter_map(Account::parent).collect();
+    let around: BTreeSet<AccountId> = rules
+        .rules
+        .iter()
+        .filter(|rule| rule.when.purpose().is_some_and(is_never_recorded))
+        .filter_map(|rule| charts.read(rules.chart, rule.account))
+        .collect();
+    let offered: Vec<&Account> = chart
+        .accounts()
+        .accounts()
+        .filter(|(id, account)| {
+            account.can_be_given() && !parents.contains(id) && !around.contains(id)
+        })
+        .map(|(_, account)| account)
+        .collect();
+    if offered.is_empty() {
+        active(chart).collect()
+    } else {
+        offered
+    }
+}
+
+/// An account as an agent reads it: its name, and what belongs to it.
+pub fn said(account: &Account) -> String {
+    match account.description() {
+        Some(what) => format!("{} ({what})", account.name()),
+        None => account.name().to_string(),
+    }
 }
 
 /// The texts as tags.
