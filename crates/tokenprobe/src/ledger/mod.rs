@@ -1,18 +1,30 @@
 //! The ledger: one file of JSON lines that is only ever added to.
 //!
 //! ```text
-//! {"v":…,"entries":[..]}\n     one write: kept whole when its line break is there
-//! {"v":…,"ent                   a write that was cut off: passed over, and gone at the next write
-//! {"v":…,"#ntries":[..]}\n     a damaged line: passed over, said, and left where it is
-//! {"v":<another>,..}\n         of a form not known: nothing is read
+//! write   entries ──by kind──┬─ kinds 0.3.0 knows ─> {"v":1,"entries":[..]}\n ─┬─> one write, one sync
+//!                            └─ the other kinds  ──> {"v":1,"entries":[..]}\n ─┘   (a line is left
+//!                                                                                  out when empty)
+//!
+//! read    line ──> {"entries":[..]} ──each──> name of a known kind ─────> read; if it cannot
+//!                        │                          │                    be: the line is damaged
+//!                        │                          └─ name not known ─> passed over, counted
+//!                        └─ no such shape ─> the line is damaged: passed over, said, left
+//!
+//! {"v":1,"ent                  a write that was cut off: passed over, and gone at the next write
 //! ```
 //!
-//! Lines are written in the seventh version of the form. The second holds what tool calls made, the
-//! third where calls were made as well, the fourth the prices of a line of cost, the fifth what
-//! tool calls worked on, the sixth the repositories of both, and the seventh the skills calls were
-//! made in. Those of the earlier ones are read too, and stay as they are. A program that knows the
-//! earlier ones only stops at a line of a later one: to it such a line would else be damaged, and
-//! the calls on it lost.
+//! Every line is written with version 1 of the form, and the version of a line that is read decides
+//! nothing. Programs of several versions use one ledger, so what is added to it is a new kind of
+//! entry. A kind that was in a release gets no new member and no new choice of a value, and its
+//! meaning never changes. A member this program does not know is ignored.
+//!
+//! The release 0.3.0 passes over a whole line with a kind it does not know, so the kinds it knows
+//! are written on a line of their own, the first of the two. A write of both that is cut off can
+//! keep that line alone; taking the same source in again adds what is not held.
+//!
+//! A damaged line is named on standard error. Its calls come back when their record is imported
+//! again. Entries of a kind not known are counted on standard error once, with how to install a
+//! newer tokenprobe.
 //!
 //! One process writes at a time, under a lock of the file; a write that does not get it within
 //! [`LOCK_WAIT`] fails. On unix the file and the directories made for it are the owner's alone;
@@ -37,12 +49,10 @@ use tokenprobe_core::app::{LedgerFailed, LedgerRead, LedgerWrite, Lines, Positio
 use tokenprobe_core::domain::book::Entry;
 
 pub use chart_dto::{file_of, of_file};
-use dto::{BatchDto, FormDto, NotAnEntry};
+use dto::{BatchDto, EntryDto, KindDto, LineDto, LineOf, NotAnEntry, kind_of};
 
 /// The version of the form of the lines written.
-const VERSION: u32 = 7;
-/// The oldest version of the form that is read.
-const FIRST_VERSION: u32 = 1;
+const VERSION: u32 = 1;
 
 /// The longest a write waits for another process to let go of the ledger.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -68,19 +78,6 @@ pub enum FileError {
     /// Another process kept the lock for longer than a write waits.
     #[error("the ledger {0} is locked by another process; run it again")]
     Locked(PathBuf),
-    /// Another version of this program wrote a line.
-    #[error(
-        "line {line} of the ledger {path} is of version {version} of the form, which this \
-         tokenprobe does not know"
-    )]
-    Form {
-        /// The line, the first being one.
-        line: usize,
-        /// The file.
-        path: PathBuf,
-        /// The version it is of.
-        version: u32,
-    },
 }
 
 /// The ledger at a path.
@@ -101,6 +98,8 @@ struct Seen {
     end: Vec<u8>,
     /// The last damaged line that was said, so that a ledger read again says only what is new.
     said: usize,
+    /// Whether entries of a kind not known were said.
+    said_unknown: bool,
 }
 
 /// How many bytes tell a file from another. The end of a line holds ids and times of its own.
@@ -206,6 +205,7 @@ impl LedgerFile {
             None => {
                 *seen = Seen {
                     said: seen.said,
+                    said_unknown: seen.said_unknown,
                     ..Seen::default()
                 };
                 let start = seen.rest(&mut file).map_err(self.io("reading"))?;
@@ -214,29 +214,44 @@ impl LedgerFile {
         };
         let whole = whole_lines(&bytes);
         let mut entries = Vec::new();
+        let mut unknown = 0;
         let mut damaged = Vec::new();
         let lines = bytes[..whole].split_inclusive(|byte| *byte == b'\n');
         for (line, number) in lines.zip(seen.lines + 1..) {
             match parse(line) {
-                Ok(batch) => entries.extend(batch),
-                Err(NotAnEntry::Version(version)) => {
-                    return Err(FileError::Form {
-                        line: number,
-                        path: self.path.clone(),
-                        version,
-                    });
+                Ok(parsed) => {
+                    entries.extend(parsed.entries);
+                    unknown += parsed.unknown;
                 }
                 Err(why) => damaged.push((number, why)),
             }
         }
         seen.over(&bytes[..whole]);
         self.say(&mut seen, &damaged);
+        self.say_unknown(&mut seen, unknown);
         Ok(Lines {
             all,
             entries,
             unreadable: damaged.len(),
+            unknown,
             position: Position(seen.bytes),
         })
+    }
+
+    /// Says once that there are entries of a kind not known.
+    fn say_unknown(&self, seen: &mut Seen, unknown: usize) {
+        if unknown == 0 || seen.said_unknown {
+            return;
+        }
+        seen.said_unknown = true;
+        // That no one reads it is no reason to stop.
+        let _ = writeln!(
+            io::stderr(),
+            "tokenprobe: the ledger {} holds entries of a kind this tokenprobe does not know \
+             ({unknown}), which a newer one wrote; they are passed over. \
+             `cargo install --locked tokenprobe` installs the latest",
+            self.path.display()
+        );
     }
 
     /// Names the damaged lines that were not named yet.
@@ -258,13 +273,22 @@ impl LedgerFile {
         if entries.is_empty() {
             return Ok(Written::Kept(after));
         }
-        let batch = BatchDto {
-            v: VERSION,
-            entries: entries.into_iter().map(Into::into).collect(),
-        };
-        let mut line =
-            serde_json::to_vec(&batch).map_err(|error| self.io("writing")(error.into()))?;
-        line.push(b'\n');
+        let entries = entries.into_iter().map(EntryDto::from);
+        let (released, added): (Vec<_>, Vec<_>) =
+            entries.partition(|entry| KindDto::from(entry).line() == LineOf::Released);
+        let mut lines = Vec::new();
+        for entries in [released, added] {
+            if entries.is_empty() {
+                continue;
+            }
+            let batch = BatchDto {
+                v: VERSION,
+                entries,
+            };
+            serde_json::to_writer(&mut lines, &batch)
+                .map_err(|error| self.io("writing")(error.into()))?;
+            lines.push(b'\n');
+        }
         let opened = OpenOptions::new().read(true).write(true).open(&self.path);
         let mut file = opened.map_err(self.io("opening"))?;
         // Held until the file is closed at the end of this function.
@@ -277,10 +301,10 @@ impl LedgerFile {
         }
         file.set_len(after.0)
             .and_then(|()| file.seek(SeekFrom::Start(after.0)))
-            .and_then(|_| file.write_all(&line))
+            .and_then(|_| file.write_all(&lines))
             .and_then(|()| file.sync_all())
             .map_err(self.io("writing"))?;
-        seen.over(&line);
+        seen.over(&lines);
         Ok(Written::Kept(Position(seen.bytes)))
     }
 }
@@ -293,14 +317,29 @@ fn whole_lines(bytes: &[u8]) -> usize {
         .map_or(0, |at| at + 1)
 }
 
-fn parse(line: &[u8]) -> Result<Vec<Entry>, NotAnEntry> {
-    // Asked first: a line of another form need not have the shape of this one.
-    let form: FormDto = serde_json::from_slice(line)?;
-    if !(FIRST_VERSION..=VERSION).contains(&form.v) {
-        return Err(NotAnEntry::Version(form.v));
+/// What a line that is not damaged holds.
+struct Parsed {
+    entries: Vec<Entry>,
+    /// How many of its entries are of a kind not known.
+    unknown: usize,
+}
+
+/// The one place that tells damage from a kind not known.
+fn parse(line: &[u8]) -> Result<Parsed, NotAnEntry> {
+    let batch: LineDto = serde_json::from_slice(line)?;
+    let mut parsed = Parsed {
+        entries: Vec::new(),
+        unknown: 0,
+    };
+    for entry in batch.entries {
+        if kind_of(entry)?.is_none() {
+            parsed.unknown += 1;
+            continue;
+        }
+        let dto: EntryDto = serde_json::from_str(entry.get())?;
+        parsed.entries.push(Entry::try_from(dto)?);
     }
-    let batch: BatchDto = serde_json::from_slice(line)?;
-    batch.entries.into_iter().map(Entry::try_from).collect()
+    Ok(parsed)
 }
 
 impl LedgerRead for LedgerFile {

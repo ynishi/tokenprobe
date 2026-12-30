@@ -7,7 +7,6 @@ use tokenprobe_core::domain::words::{BranchName, CallId, RepoName, ToolCallId, W
 use super::dto::{NotAnEntry, word};
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SiteDto {
     call: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,7 +44,6 @@ impl TryFrom<SiteDto> for MadeIn {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct WorkedDto {
     call: String,
     tool_call: String,

@@ -48,10 +48,17 @@ and this project adheres to
 
 ### Changed
 
-- The lines written to the ledger are of the seventh version of the form. Those of
-  the earlier ones are read as before. A tokenprobe of an earlier version cannot
-  open a ledger that holds a line of the seventh: first start `listen` and the sessions
-  of your agent again with the new version, then import.
+- Programs of several versions can use one ledger. A line is written with version 1
+  of the form again, and the version of a line that is read decides nothing. What
+  a newer tokenprobe adds is a new kind of entry: an older one passes over it,
+  keeps the rest of the line, and counts it in `report` and in `passed_over.unknown`
+  on the last line of the rows. A member not known is ignored.
+- One write can now be two lines: the kinds 0.3.0 knows, then the others. 0.3.0
+  reads the first and says that the second cannot be read, though nothing it knows
+  is lost. It still cannot open a ledger that holds a line of a later version of
+  the form, which builds between the releases wrote.
+- `tokenprobe chart take` refuses a file with a member it does not know, one inside
+  a change too, which was ignored before.
 
 ## [0.3.0] - 2026-12-27
 

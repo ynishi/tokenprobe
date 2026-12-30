@@ -7,7 +7,6 @@ use tokenprobe_core::domain::words::{Basis, LineId, Model, Moment, Writer};
 use super::dto::NotAnEntry;
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PriceTableDto {
     line: String,
     basis: String,
@@ -17,7 +16,6 @@ pub struct PriceTableDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PricedDto {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,7 +29,6 @@ struct PricedDto {
 
 /// USD for a million tokens, as text: a number of JSON would not hold it exactly.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RatesDto {
     input: String,
     output: String,

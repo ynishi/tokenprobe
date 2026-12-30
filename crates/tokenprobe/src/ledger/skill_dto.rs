@@ -7,7 +7,6 @@ use tokenprobe_core::domain::words::{CallId, SkillName, ToolCallId};
 use super::dto::{NotAnEntry, word};
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SkillDto {
     call: String,
     skill: String,

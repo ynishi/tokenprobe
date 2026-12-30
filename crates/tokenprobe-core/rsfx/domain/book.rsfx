@@ -89,6 +89,8 @@ impl std::error::Error for Refused {}
 pub struct PassedOver {
     /// How many of its lines could not be read.
     pub lines: usize,
+    /// How many entries are of a kind the reader does not know.
+    pub unknown: usize,
     /// Why each entry that rests on something the ledger does not hold was not taken in.
     pub entries: Vec<Refused>,
 }
@@ -144,13 +146,15 @@ impl Default for Book {
 }
 
 impl Book {
-    /// Takes in the entries that could be read back, `unreadable` lines being lost.
+    /// Takes in the entries that could be read back, `unreadable` lines being lost and `unknown`
+    /// entries being of a kind the reader does not know.
     ///
     /// Each was accepted when it was written, so one refused now rests on what was lost. A label
     /// is kept all the same: it was the last of its subject when it was given, and it reaches its
     /// calls when they are imported again. Anything else is passed over, and said to be.
-    pub fn read(&mut self, entries: Vec<Entry>, unreadable: usize) {
+    pub fn read(&mut self, entries: Vec<Entry>, unreadable: usize, unknown: usize) {
         self.passed_over.lines += unreadable;
+        self.passed_over.unknown += unknown;
         for entry in entries {
             if let Entry::Label(label) = entry {
                 self.labels.put(label);

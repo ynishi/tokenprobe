@@ -47,7 +47,6 @@ pub enum LinkDto {
 
 /// The tool call that started a subagent; no `agent` stands for the session itself.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct StarterDto {
     tool_call: String,
     agent: Option<String>,
@@ -227,5 +226,106 @@ impl TryFrom<AnswersDto> for Answers {
             AnswersDto::Copied => Answers::Copied,
             AnswersDto::Untold => Answers::Untold,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::dto::shape::{choices, written};
+    use super::*;
+
+    #[test]
+    fn a_link_has_the_shape_of_0_3_0() {
+        choices::<LinkDto>(&[
+            "started",
+            "used_in_main",
+            "used_in_agent",
+            "continues",
+            "asked",
+            "answered",
+        ]);
+        choices::<AnswersDto>(&["opening", "later", "other_agent", "copied", "untold"]);
+        let text = || "x".to_string();
+        written(
+            LinkDto::Started {
+                session: text(),
+                agent: text(),
+                by: Some(StarterDto {
+                    tool_call: text(),
+                    agent: Some(text()),
+                }),
+            },
+            json!({ "started": {
+                "session": "x", "agent": "x", "by": { "tool_call": "x", "agent": "x" },
+            }}),
+        );
+        written(
+            LinkDto::UsedInMain {
+                session: text(),
+                tool_call: text(),
+                prompt: Some(text()),
+                to: Some(text()),
+            },
+            json!({ "used_in_main": {
+                "session": "x", "tool_call": "x", "prompt": "x", "to": "x",
+            }}),
+        );
+        written(
+            LinkDto::Continues {
+                session: text(),
+                prompt: text(),
+                tool_call: text(),
+            },
+            json!({ "continues": { "session": "x", "prompt": "x", "tool_call": "x" } }),
+        );
+        written(
+            LinkDto::Asked {
+                tool_call: text(),
+                call: text(),
+                tool: Some(text()),
+            },
+            json!({ "asked": { "tool_call": "x", "call": "x", "tool": "x" } }),
+        );
+        let answers = [
+            (AnswersDto::Opening, json!("opening")),
+            (
+                AnswersDto::Later {
+                    prompt: Some(text()),
+                },
+                json!({ "later": { "prompt": "x" } }),
+            ),
+            (
+                AnswersDto::OtherAgent(text()),
+                json!({ "other_agent": "x" }),
+            ),
+            (AnswersDto::Copied, json!("copied")),
+            (AnswersDto::Untold, json!("untold")),
+        ];
+        for (answers, said) in answers {
+            written(
+                LinkDto::UsedInAgent {
+                    session: text(),
+                    tool_call: text(),
+                    agent: text(),
+                    answers,
+                },
+                json!({ "used_in_agent": {
+                    "session": "x", "tool_call": "x", "agent": "x", "answers": said,
+                }}),
+            );
+        }
+        written(
+            LinkDto::Answered {
+                session: text(),
+                agent: text(),
+                call: text(),
+                answers: AnswersDto::Copied,
+            },
+            json!({ "answered": {
+                "session": "x", "agent": "x", "call": "x", "answers": "copied",
+            }}),
+        );
     }
 }

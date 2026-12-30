@@ -98,16 +98,22 @@ fn what_is_made_for_the_ledger_is_the_owners_alone() {
     assert_eq!(mode(&ledger), 0o640);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_cannot_be_read_is_said_with_why() {
     let ledger = ledger("unreadable");
-    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    std::fs::write(&ledger, "{\"v\":99}\n").unwrap();
+    // A file where the directory of the ledger would be.
+    let made = ledger.parent().unwrap();
+    std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+    std::fs::write(made, "").unwrap();
     let description = described(&ledger);
-    assert!(description.contains("version 99"), "{description}");
+    assert!(description.contains("Not a directory"), "{description}");
     assert!(!description.contains("no account yet"), "{description}");
     let (done, said) = labelled(&ledger, json!({ "account": "fix" }));
-    assert!(!done && said.contains("version 99"), "{said}");
+    assert!(
+        !done && said.contains("making the directory of the ledger"),
+        "{said}"
+    );
 }
 
 #[test]

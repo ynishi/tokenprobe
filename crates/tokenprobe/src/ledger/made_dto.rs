@@ -7,7 +7,6 @@ use tokenprobe_core::domain::words::{CommitHash, ToolCallId};
 use super::dto::NotAnEntry;
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MadeDto {
     tool_call: String,
     commit: String,
