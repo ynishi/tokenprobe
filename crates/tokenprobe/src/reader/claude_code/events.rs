@@ -1,6 +1,7 @@
 //! The provider's log export as an [`EventBatch`]: one request body of the OTLP
-//! JSON encoding in, the facts of its call events out (ADR-4, ADR-5, ADR-21,
-//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-67, REQ-8, REQ-37, REQ-72).
+//! JSON encoding in, the facts of its call events and, of its tool results, which
+//! call asked for which tool call out (ADR-4, ADR-5, ADR-21, ADR-40, ADR-42,
+//! ADR-170, REQ-1, REQ-43, REQ-67, REQ-8, REQ-37, REQ-59, REQ-60, REQ-72).
 //! The attributes it reads and the ones it keeps are listed once, in
 //! [`super`].
 //!
@@ -18,8 +19,11 @@
 //!                      │ not an object, no attributes, `event.name` missing, not
 //!                      │ text or twice ─────────────────────────────> unreadable input
 //!                      │                                              (the record's bytes)
-//!                      ├─ a name other than the call event ──────────> other events
+//!                      ├─ another name ──────────────────────────────> other events
 //!                      │    nothing else of the record is read, whatever it holds
+//!                      ├─ the tool result event: `tool_use_id` and `request_id` alone
+//!                      │    one of them missing, not an id or twice ──> ties nothing
+//!                      │    else ────────────────────────────────────> one tool call asked
 //!                      └─ the call event
 //!                           an attribute that cannot be scanned, a key twice,
 //!                           a value missing, of another encoding,
@@ -66,8 +70,10 @@
 //! Invariants:
 //!
 //! - Every record of every body is accounted for exactly once: it gave a fact,
-//!   it was another event, it lacked the call's key, or it was unreadable, so
-//!   `records read = facts + other events + without call key + unreadable inputs`
+//!   it was another event, it lacked the call's key, it was unreadable, or it was
+//!   a tool result that told which call asked for its tool call or tied nothing,
+//!   so `records read = facts + other events + without call key + unreadable
+//!   inputs + tool calls asked + tool results that tied nothing`
 //!   for the records of a body whose envelope can be read. A body whose
 //!   envelope cannot be read is one unreadable input, and none of its records is
 //!   counted. One malformed `resourceLogs`, `resource` or `scopeLogs` entry
@@ -81,6 +87,12 @@
 //!   text, or `event.name` is missing, is not text or appears twice. For the
 //!   call event, an attribute that cannot be scanned and a key that appears
 //!   twice are refused as well.
+//! - Of a tool result the two ids are read and no other value: not the input,
+//!   not the result, not an error and not the name of the tool, which is written
+//!   here another way than in the session record for the tools of an MCP server.
+//!   One that does not give both ids ties nothing and is counted; it is neither a
+//!   call nor an unreadable input. A version of the client that sends no
+//!   `request_id` with it ties nothing this way.
 //! - One fact for each record of the call event that can be read. The adapter
 //!   chooses nothing: a call received twice, or with other values, is told apart
 //!   at the import, where sameness is decided (ADR-40).
@@ -126,17 +138,36 @@ use super::shape::{Member, kept, opens_an_object, unreadable_of};
 use crate::reader::domain::attributes::{AttributeName, AttributeValue, Attributes};
 use crate::reader::domain::cost::{Decimal, DecimalError};
 use crate::reader::domain::ids::{
-    AgentId, IdError, ModelId, PromptId, RequestId, SessionId, of_a_way,
+    AgentId, IdError, ModelId, PromptId, RequestId, SessionId, ToolCallId, of_a_way,
 };
 use crate::reader::domain::measured::{AbsentReason, Measured};
 use crate::reader::domain::observation::{Fact, ObservationKey, RunRef};
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::object::Obj;
-use crate::reader::ports::{EventBatch, IgnoredEvents, UnreadableInput, Unused};
+use crate::reader::ports::{AskedToolCall, EventBatch, IgnoredEvents, UnreadableInput, Unused};
 
 /// The kind of record that is one call.
 const CALL_EVENT: &str = "api_request";
+
+/// The kind of record that is the result of one tool call.
+const TOOL_RESULT_EVENT: &str = "tool_result";
+
+/// What the name of an event says is read of its record.
+enum Event {
+    Call,
+    ToolResult,
+    Other,
+}
+
+/// The one choice of which events are read.
+fn event_of(name: &str) -> Event {
+    match name {
+        CALL_EVENT => Event::Call,
+        TOOL_RESULT_EVENT => Event::ToolResult,
+        _ => Event::Other,
+    }
+}
 
 // ---- the keys that are read ----------------------------------------------
 
@@ -178,6 +209,7 @@ attr_keys! {
     Key {
         EventName => "event.name",
         RequestId => "request_id",
+        ToolUseId => "tool_use_id",
         SessionId => "session.id",
         Model => "model",
         PromptId => "prompt.id",
@@ -686,6 +718,10 @@ enum Kind {
     WithoutCallKey,
     /// A call, and the values of it that could not be used.
     Call(Box<Fact>, Unused),
+    /// A tool result that says which call asked for its tool call.
+    Asked(AskedToolCall),
+    /// A tool result that does not say both.
+    Untied,
     /// A record that cannot be read, and why.
     Unreadable(String),
 }
@@ -717,8 +753,11 @@ fn read_record(record: &str, version: &Result<Option<String>, String>) -> Kind {
         Err(reason) => return Kind::Unreadable(reason),
         Ok(None) if scanned.unscannable => return Kind::Unreadable(UNSCANNABLE.to_owned()),
         Ok(None) => return Kind::Unreadable(format!("`{name}` is missing")),
-        Ok(Some(kind)) if kind != CALL_EVENT => return Kind::Other,
-        Ok(Some(_)) => {}
+        Ok(Some(kind)) => match event_of(&kind) {
+            Event::Call => {}
+            Event::ToolResult => return asked_of(&scanned),
+            Event::Other => return Kind::Other,
+        },
     }
 
     // The call event: everything it holds must be readable.
@@ -737,6 +776,36 @@ fn read_record(record: &str, version: &Result<Option<String>, String>) -> Kind {
         Ok(Some((fact, unused))) => Kind::Call(Box::new(fact), unused),
         Ok(None) => Kind::WithoutCallKey,
         Err(reason) => Kind::Unreadable(reason),
+    }
+}
+
+/// The id the one attribute `key` holds: none when it is not there, is there
+/// twice, or holds what is no id.
+fn sole_id<T>(scanned: &Scanned<Key>, key: Key) -> Option<T>
+where
+    T: for<'a> TryFrom<&'a str>,
+{
+    if scanned.is_repeated(key) {
+        return None;
+    }
+    match scanned.text(key) {
+        Ok(Some(text)) => of_a_way(&text),
+        Ok(None) | Err(_) => None,
+    }
+}
+
+/// The tool call a tool result names and the call that asked for it. No other
+/// value of the record is read.
+fn asked_of(scanned: &Scanned<Key>) -> Kind {
+    let tool_call = sole_id::<ToolCallId>(scanned, Key::ToolUseId);
+    let call = sole_id::<RequestId>(scanned, Key::RequestId);
+    match (tool_call, call) {
+        (Some(tool_call), Some(call)) => Kind::Asked(AskedToolCall {
+            tool_call,
+            call,
+            tool: None,
+        }),
+        _ => Kind::Untied,
     }
 }
 
@@ -878,6 +947,8 @@ struct Found {
     other_events: u64,
     without_call_key: u64,
     unused: Unused,
+    asked: Vec<AskedToolCall>,
+    untied: u64,
 }
 
 impl Found {
@@ -893,6 +964,10 @@ impl Found {
             }
             Kind::WithoutCallKey => {
                 self.without_call_key = self.without_call_key.saturating_add(1);
+            }
+            Kind::Asked(asked) => self.asked.push(asked),
+            Kind::Untied => {
+                self.untied = self.untied.saturating_add(1);
             }
             Kind::Unreadable(reason) => {
                 self.unreadable
@@ -945,6 +1020,7 @@ pub fn decode(body: &[u8]) -> EventBatch {
         IgnoredEvents::new(found.other_events, found.without_call_key),
     )
     .with_unused(found.unused)
+    .with_asked(found.asked, found.untied)
 }
 
 #[cfg(test)]

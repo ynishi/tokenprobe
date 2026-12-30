@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798616106030,
+  "expires": null,
+  "frame": [
+    {
+      "address": "965761905d9193962c8e21395ec83a104611b228",
+      "hash": "sha256:00f5714da9d504d6318a6c9bf9983bd884d3c397deae337355fff5cd7de3c74f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa0a1fd38cb"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "40b8e6b8e677229de04911ef789b0c8d42bcbf36",
+      "hash": "sha256:2f6191fa8e1ebf52735915b0a92919a6c9682c57a08bf37ef2303097f4934ae1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c5df-c52f-7095-86a8-1435e0cd60a4",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer asked for this fix: listen drops the event that ties a label to its prompt. Tried with the client itself, and the rows have the account without an import and keep it after one.",
+  "revision": "f1bf974cd66edc7f0c6bf7900f548d46f0e03032",
+  "seen": "sha256:c5d9ff2c4a07e71f665048ca93ab6f3a571271ebf265fef933247023de95a13b",
+  "seen_address": "cc46803eb4b1b0fedadb9a7cafc021cfb7899252",
+  "subject": "01a2c5dc-1614-74b0-8670-f2f30fbda719",
+  "v": 1,
+  "verb": "approve"
+}

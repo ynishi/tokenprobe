@@ -318,9 +318,10 @@ impl TranscriptBatch {
 ///
 /// A record that is not about a call, or is about one but carries nothing that
 /// identifies it, is not unreadable: it was read and holds no fact. It is
-/// counted here so that nothing is dropped unseen. Together with the facts and
-/// the unreadable inputs of a batch, the counts account for every record the
-/// batch was made from.
+/// counted here so that nothing is dropped unseen. Together with the facts, the
+/// unreadable inputs, the tool calls asked and the tool results that tied
+/// nothing of a batch, the counts account for every record the batch was made
+/// from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IgnoredEvents {
     other_events: u64,
@@ -350,17 +351,22 @@ pub struct EventBatch {
     unreadable: Vec<UnreadableInput>,
     ignored: IgnoredEvents,
     unused: Unused,
+    asked: Vec<AskedToolCall>,
+    untied: u64,
 }
 
 impl EventBatch {
     /// A batch of the facts read, the inputs that could not be read and the
-    /// records that were about no call, with no value left unused.
+    /// records that were about no call, with no value left unused and no tool
+    /// result.
     pub fn new(facts: Vec<Fact>, unreadable: Vec<UnreadableInput>, ignored: IgnoredEvents) -> Self {
         Self {
             facts,
             unreadable,
             ignored,
             unused: Unused::default(),
+            asked: Vec::new(),
+            untied: 0,
         }
     }
 
@@ -389,6 +395,26 @@ impl EventBatch {
     /// The values of the calls that could not be used.
     pub fn unused(&self) -> Unused {
         self.unused
+    }
+
+    /// The same batch, with the tool calls its tool results say were asked for,
+    /// and how many of them tied nothing.
+    #[must_use]
+    pub fn with_asked(mut self, asked: Vec<AskedToolCall>, untied: u64) -> Self {
+        self.asked = asked;
+        self.untied = untied;
+        self
+    }
+
+    /// Which call asked for which tool call, in the order of the tool results.
+    pub fn asked(&self) -> &[AskedToolCall] {
+        &self.asked
+    }
+
+    /// The tool results that did not name both a tool call and the call that
+    /// asked for it.
+    pub fn untied(&self) -> u64 {
+        self.untied
     }
 }
 
@@ -433,7 +459,8 @@ impl Unused {
 }
 
 /// A tool call a response asked for: its id, the request id of the response and
-/// the name of the tool, when it gives one that is text.
+/// the name of the tool, when a session record gives one that is text. An event
+/// gives none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskedToolCall {
     /// The id of the tool call.

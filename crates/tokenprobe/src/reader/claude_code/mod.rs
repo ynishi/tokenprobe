@@ -12,7 +12,7 @@
 //!
 //! decode(body) ──> EventBatch                                   (see `events`)
 //!                                      │
-//!        body ──> records ──> facts | unreadable inputs | ignored events
+//!        body ──> records ──> facts | tool calls asked | unreadable inputs | ignored events
 //!
 //! ```
 //!
@@ -115,9 +115,13 @@
 //! record it reads the key of each attribute, and the value only of the
 //! attributes below; the attributes of any other kind of event, and any key not
 //! listed, are never read into a value. A record is the call event when its
-//! attribute `event.name` is `api_request`.
+//! attribute `event.name` is `api_request`, and the result of a tool call when
+//! it is `tool_result`.
 //!
-//! - The record: `timeUnixNano`, and the attributes `event.name`, `request_id`,
+//! - Of the result of a tool call: the attributes `event.name`, `tool_use_id`
+//!   and `request_id`, and no other (ADR-170). They say which call asked for the
+//!   tool call; the name of the tool is not read.
+//! - The call event: `timeUnixNano`, and the attributes `event.name`, `request_id`,
 //!   `session.id`, `model`, `prompt.id`, `agent_id`, `parent_agent_id`,
 //!   `input_tokens`, `output_tokens`, `cache_read_tokens`,
 //!   `cache_creation_tokens`, `cache_creation_5m_tokens`,

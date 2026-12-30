@@ -126,7 +126,11 @@
 //! - `spans` has the reported cost alone. The other lines of cost are on the rows.
 //! - The reported cost and the purpose of a call come with the events only; the row of a call
 //!   `listen` did not see has `null` for both.
-//! - A label an agent gives reaches the rows once the record of its session is imported.
+//! - A label an agent gives reaches the rows once an event `listen` receives or the record of its
+//!   session tells which call made the tool call that gave it. What started a subagent, and what a prompt
+//!   that a finished tool call began goes on from, the records alone say: a call that takes its
+//!   label that way has it after the import. So does every label given with a version of the
+//!   client whose tool results name no request.
 //! - Every command reads the ledger whole, so a long one makes them slower. `listen` reads it whole
 //!   when it starts and then only what is added; it holds the calls in memory meanwhile.
 //! - A damaged line of the ledger is passed over, and every command that reads it names the line.
@@ -244,7 +248,8 @@ enum Command {
     Label(LabelArgs),
     /// Serve the tool `label`, which an agent labels its own work with while it works, over the
     /// Model Context Protocol on standard input and output. What it gives reaches the rows once
-    /// the record of the session is imported.
+    /// an event `listen` receives, or the record of the session at the import, tells which call
+    /// asked for the tool call that gave it.
     Mcp,
     /// Show the state of the intake: the calls and the inputs that could not be read, and what is
     /// left without an account. No token and no cost is added up. The files that could not

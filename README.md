@@ -59,7 +59,12 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    made for the message it is working on, those of the subagents it started
    included, and not for the messages before and after. Of several accounts given
    for one message the last holds; the tags add up. A subagent that labels its work
-   labels its own calls and those of the subagents it started.
+   labels its own calls and those of the subagents it started. While `listen`
+   runs, its events say which call each label was given with, so the label is on
+   the rows without an import, for the calls of the one that gave it. What
+   started a subagent, and what a message that a finished tool call began goes on
+   from, the session records alone say: calls that take their label that way have
+   it after an import.
 
 - Read the session records into the ledger. Claude Code keeps them under
    `$HOME/.claude/projects/`, one directory for each project, named after the

@@ -107,7 +107,8 @@ struct PassedOverOf {
 }
 
 /// The last line: a reader that does not find it did not get every row. `labels_waiting` counts
-/// the labels whose tool call or subagent is not imported yet; they reach no row above.
+/// the labels whose tool call or subagent neither an event nor an import has told of yet; they
+/// reach no row above.
 /// `passed_over` counts what the ledger could not give back (`lines`, `entries`) and the entries
 /// of a kind this tokenprobe does not know (`unknown`): when one of the first two is not zero, a
 /// call or a label may be missing above.
