@@ -105,6 +105,14 @@ and this project adheres to
   does not see what this one keeps.
 - `tokenprobe listen` does not hold the ledger in memory, and takes an earlier ledger in
   while it receives.
+- `tokenprobe listen` puts what it receives into an append-only event log first, the
+  database `events.db` in the ledger, and answers then. It takes it into the calls a
+  moment later, so a delivery no longer waits for an import that writes them, and is not
+  refused for it. `rows`, `spans`, `report` and `import` take in what waits before they
+  read. `label` does so only before it names a call given with `--call` as one nothing
+  told of yet. What was answered as received outlasts the end of the process; when the
+  machine loses its power, the last few deliveries can be lost. At the stop it says what
+  it received and what it took in apart, and how many deliveries still wait.
 - `tokenprobe import` waits much longer than the other commands for a file of the ledger
   that another process holds, so that a busy disk seldom stops it.
 - `tokenprobe listen` refuses a delivery while the clock of the machine cannot be read,
