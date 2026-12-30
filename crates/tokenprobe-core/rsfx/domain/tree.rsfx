@@ -64,9 +64,19 @@ impl Account {
         &self.tags
     }
 
-    /// Whether it can be given.
+    /// Whether it can be given, and what became of it when it cannot.
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Whether a label can give it now. Everything that asks this asks it here.
+    pub fn can_be_given(&self) -> bool
+        ensures result == (self.state == State::Active)
+    {
+        match self.state {
+            State::Active => true,
+            State::Retired | State::MergedInto(_) => false,
+        }
     }
 }
 
@@ -272,11 +282,10 @@ impl Tree {
     /// The account, when it can be given.
     pub fn active(&self, id: AccountId) -> Result<&Account, TreeRefused> {
         let account = self.accounts.get(&id).ok_or(TreeRefused::NoAccount(id))?;
-        match account.state {
-            State::Active => Ok(account),
-            State::Retired | State::MergedInto(_) => {
-                Err(TreeRefused::NotActive(account.name.clone()))
-            }
+        if account.can_be_given() {
+            Ok(account)
+        } else {
+            Err(TreeRefused::NotActive(account.name.clone()))
         }
     }
 
@@ -381,7 +390,7 @@ impl Tree {
 
     fn active_children(&self, of: AccountId) -> impl Iterator<Item = &Account> {
         let children = self.accounts.values();
-        children.filter(move |child| child.parent == Some(of) && child.state == State::Active)
+        children.filter(move |child| child.parent == Some(of) && child.can_be_given())
     }
 
     /// Whether `id` is `above` or stands somewhere under it.

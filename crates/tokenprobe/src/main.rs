@@ -2,7 +2,7 @@
 //! number of tags. The rows are written for another tool to group and add up.
 //!
 //! ```text
-//! tokenprobe setup
+//! tokenprobe setup install
 //! tokenprobe import <directory of the session records> --repos <which directory is which repository>
 //! tokenprobe chart copy mine
 //! tokenprobe chart add review --under work --tag '#direct'
@@ -49,6 +49,8 @@
 //! | `repos` | which directory is which repository, as you say it |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
+//! | `hook` | what has the agent label every message |
+//! | `setup` | what Claude Code is set to, shown, put in and taken out |
 //! | `charts`, `ruling`, `pricing` | the commands of the charts, of the rules and of the prices |
 //! | `ledger`, `place` | the file, its form and where it is |
 //! | `view`, `spans`, `report` | what is written out |
@@ -67,8 +69,18 @@
 //! worktrees and of repositories alone. The names of the branch and of the worktree a call was made
 //! in are kept and written on its row. No path and no command is kept, and neither is what the file
 //! of `import --repos` says of the directories: the name you give a repository there is, and stands
-//! on the rows. The environment is read for the place of
-//! the ledger only.
+//! on the rows.
+//!
+//! `hook` reads of its input the ids of the session, the prompt and the subagent and whether an
+//! account was named, never the message, and keeps beside the ledger, in `<ledger>.hook/`, a file
+//! for each session named by its id and holding the id of a prompt; `setup uninstall` removes
+//! them. `setup install` and `setup uninstall` alone change what is Claude Code's, after they have
+//! shown it and asked.
+//!
+//! The environment is read for the place of the ledger, by `hook` for whether a person is there
+//! (`CLAUDE_CODE_SESSION_ATTENDED`), and by `setup install` and `setup uninstall` for the place of
+//! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
+//! directory). Of its MCP servers the one named `tokenprobe` alone is looked at.
 //!
 //! # Compatibility
 //!
@@ -131,8 +143,12 @@
 //!   that a finished tool call began goes on from, the records alone say: a call that takes its
 //!   label that way has it after the import. So does every label given with a version of the
 //!   client whose tool results name no request.
-//! - Every command reads the ledger whole, so a long one makes them slower. `listen` reads it whole
-//!   when it starts and then only what is added; it holds the calls in memory meanwhile.
+//! - Every command but `hook` and `setup` reads the ledger whole, so a long one makes them slower.
+//!   `listen` reads it whole when it starts and then only what is added; it holds the calls in
+//!   memory meanwhile. `hook` takes from it the lines of the charts and of the rules alone.
+//! - Hooks are not offered on Windows: `setup` writes none there, and `setup install` refuses.
+//! - Where no person is there, as in a run by a program, the agent is not held at its stop, so a
+//!   message can be left without an account. Where one is, it is held once and no more.
 //! - A damaged line of the ledger is passed over, and every command that reads it names the line.
 //!   What it held is gone: calls come back when their record is imported again; labels, charts and
 //!   rules do not. A version of a chart that follows a lost one is passed over too. `report` and the
@@ -145,6 +161,7 @@
 
 mod charts;
 mod facts;
+mod hook;
 mod labelling;
 mod ledger;
 mod links;
@@ -223,12 +240,18 @@ enum Command {
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
     },
-    /// Write what to set so that Claude Code sends its events and has the tool `label`.
+    /// Write what to set so that Claude Code sends its events, has the tool `label` and has its
+    /// agent label every message; or set it (`install`), or take it out again (`uninstall`).
     Setup {
         /// The port `listen` is given.
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
+        #[command(subcommand)]
+        action: Option<setup::Action>,
     },
+    /// Answer an event of Claude Code on standard input, so that its agent labels every message.
+    /// The settings `setup` writes run it; it is not for hand use.
+    Hook,
     /// Show, choose or change the charts of accounts. The one tokenprobe provides is used until
     /// another is chosen.
     Chart(ChartArgs),
@@ -380,11 +403,18 @@ fn is_closed(error: &io::Error) -> bool {
 }
 
 fn run(cli: Cli) -> Outcome<()> {
+    // Before anything that can fail: the hook never fails the command.
+    if matches!(cli.command, Command::Hook) {
+        hook::run(place::of(cli.ledger));
+        return Ok(());
+    }
     let ledger = &place::of(cli.ledger)?;
     match cli.command {
         Command::Import { path, repos } => import(ledger, &path, repos.as_deref()),
         Command::Listen { port } => listen::run(ledger, port),
-        Command::Setup { port } => setup::run(ledger, port),
+        Command::Setup { port, action } => setup::run(ledger, port, action),
+        // Answered above.
+        Command::Hook => Ok(()),
         Command::Chart(args) => charts::run(&LedgerFile::existing(ledger)?, args),
         Command::Group { action } => group(&LedgerFile::existing(ledger)?, action),
         Command::Rules(args) => ruling::run(&LedgerFile::existing(ledger)?, args),

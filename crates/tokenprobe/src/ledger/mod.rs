@@ -38,7 +38,7 @@ mod price_dto;
 mod site_dto;
 mod skill_dto;
 
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -46,13 +46,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tokenprobe_core::app::{LedgerFailed, LedgerRead, LedgerWrite, Lines, Position, Written};
-use tokenprobe_core::domain::book::Entry;
+use tokenprobe_core::domain::book::{Book, Entry};
 
 pub use chart_dto::{file_of, of_file};
 use dto::{BatchDto, EntryDto, KindDto, LineDto, LineOf, NotAnEntry, kind_of};
 
 /// The version of the form of the lines written.
 const VERSION: u32 = 1;
+
+/// What a line that holds a chart or the rules has in it.
+const CHART_AND_RULES: [&[u8]; 2] = [br#"{"chart":{"#, br#"{"rules":{"#];
 
 /// The longest a write waits for another process to let go of the ledger.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -236,6 +239,40 @@ impl LedgerFile {
             unknown,
             position: Position(seen.bytes),
         })
+    }
+
+    /// A book of the charts and the rules of the ledger and nothing else, for one that runs often
+    /// and asks for the accounts alone. Only the lines that name one of the two kinds are read, as
+    /// every other line is: this program writes them without a space, so none is missed.
+    pub fn charts_and_rules(&self) -> Result<Book, FileError> {
+        let bytes = fs::read(&self.path).map_err(self.io("reading"))?;
+        let whole = whole_lines(&bytes);
+        let mut entries = Vec::new();
+        let mut unknown = 0;
+        let mut damaged = Vec::new();
+        let lines = bytes[..whole].split_inclusive(|byte| *byte == b'\n');
+        for (line, number) in lines.zip(1..) {
+            let names = |mark: &&[u8]| line.windows(mark.len()).any(|at| at == *mark);
+            if !CHART_AND_RULES.iter().any(names) {
+                continue;
+            }
+            match parse(line) {
+                Ok(parsed) => {
+                    let asked = parsed.entries.into_iter();
+                    entries.extend(
+                        asked.filter(|entry| matches!(entry, Entry::Chart(_) | Entry::Rules(_))),
+                    );
+                    unknown += parsed.unknown;
+                }
+                Err(why) => damaged.push((number, why)),
+            }
+        }
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        self.say(&mut seen, &damaged);
+        self.say_unknown(&mut seen, unknown);
+        let mut book = Book::default();
+        book.read(entries, damaged.len(), unknown);
+        Ok(book)
     }
 
     /// Says once that there are entries of a kind not known.

@@ -1,46 +1,59 @@
-//! `setup`: writes what to set so that Claude Code sends its events to `listen` and has the tool
-//! `label`. It changes nothing: setting it is the user's.
+//! `setup`: what Claude Code is to be set to, so that it sends its events to `listen`, has the
+//! tool `label`, and has its agent label every message (`hook`).
+//!
+//! ```text
+//! setup ────────────> wanted ─> written out (show); nothing is changed
+//! setup install ────> wanted + what is there ─> shown, asked ─> changed (install, settings)
+//! setup uninstall ──> what was recorded ─> shown, asked ─> taken out
+//! ```
+//!
+//! | module | holds |
+//! |---|---|
+//! | `wanted` | the values to set, and which hook is tokenprobe's |
+//! | `show` | the text of `setup` |
+//! | `install` | `install` and `uninstall`, and the record of what was put in |
+//! | `settings` | the settings file of Claude Code |
+//! | `client` | the MCP server as Claude Code has it, and its command |
+
+mod client;
+mod install;
+mod settings;
+mod show;
+pub mod wanted;
 
 use std::error::Error;
-use std::io::{self, Write};
 use std::path::Path;
 
-use crate::listen::endpoint;
+use clap::Subcommand;
 
-/// Writes the settings for a ledger and a port.
-pub fn run(ledger: &Path, port: u16) -> Result<(), Box<dyn Error>> {
-    let program = std::env::current_exe()?;
-    let (program, ledger) = (word(&program)?, word(&std::path::absolute(ledger)?)?);
-    let endpoint = endpoint(port);
-    writeln!(
-        io::stdout(),
-        "# Set these where Claude Code is started, so that it sends its events to this machine:
-export CLAUDE_CODE_ENABLE_TELEMETRY=1
-export OTEL_LOGS_EXPORTER=otlp
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
-export OTEL_EXPORTER_OTLP_ENDPOINT={endpoint}
+use wanted::Wanted;
 
-# Leave this running, to receive them:
-{program} --ledger {ledger} listen --port {port}
-
-# Give the agent the tool it labels its work with:
-claude mcp add --scope user tokenprobe -- {program} --ledger {ledger} mcp
-
-# To undo it: unset the four variables, stop `listen`, and run
-claude mcp remove --scope user tokenprobe"
-    )?;
-    Ok(())
+/// What `setup` is to do beside writing what to set.
+#[derive(Subcommand)]
+pub enum Action {
+    /// Set it in Claude Code: the variables and the hooks in its `settings.json`, and the MCP
+    /// server with `claude mcp add`. All of it is shown first, and asked about.
+    Install {
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Take out what `install` put in, after showing it and asking.
+    Uninstall {
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
-/// The path as one word of a shell.
-fn word(path: &Path) -> Result<String, Box<dyn Error>> {
-    let text = path
-        .to_str()
-        .ok_or("a path is no text, so no command can name it")?;
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c);
-    if text.chars().all(is_plain) {
-        Ok(text.to_string())
-    } else {
-        Ok(format!("'{}'", text.replace('\'', r"'\''")))
+/// Writes, puts in or takes out the settings for a ledger and a port.
+pub fn run(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<dyn Error>> {
+    let program = std::env::current_exe()?;
+    let ledger = std::path::absolute(ledger)?;
+    let wanted = Wanted::of(&program, &ledger, port)?;
+    match action {
+        None => show::run(&wanted, port),
+        Some(Action::Install { yes }) => install::install(&wanted, yes),
+        Some(Action::Uninstall { yes }) => install::uninstall(&ledger, &wanted, yes),
     }
 }

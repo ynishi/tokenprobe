@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798618907300,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7f91ec84cfd32a8cdd1f92a532e5f30bcf8f278c",
+      "hash": "sha256:d9f5b6a2fc6c2bbb15d5387817bed6bf3341b99b8559eb8c7f9769ecaf7254d2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac542fb6a98"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "40b8e6b8e677229de04911ef789b0c8d42bcbf36",
+      "hash": "sha256:2f6191fa8e1ebf52735915b0a92919a6c9682c57a08bf37ef2303097f4934ae1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c60a-83d8-7667-a1f8-1d1cacd92c64",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided that it has to be a hook, and that showing the settings, putting them in and working as the hook are apart. Tried with the client itself: messages were labelled, and uninstall gave the settings back.",
+  "revision": "de19cf0b2cf5350a7f6a6bc0278dfff75c8800f0",
+  "seen": "sha256:51dea5e745488911811ca75b46f4bda1e16f179aee16f5f3afa5cc4d5d6f7010",
+  "seen_address": "d3fc5aa32b50b1654c2e15afee0b9c6be465feae",
+  "subject": "01a2c604-5e47-767e-876d-d31bf2b2b5cd",
+  "v": 1,
+  "verb": "approve"
+}

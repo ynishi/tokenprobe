@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798621930792,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7f91ec84cfd32a8cdd1f92a532e5f30bcf8f278c",
+      "hash": "sha256:d9f5b6a2fc6c2bbb15d5387817bed6bf3341b99b8559eb8c7f9769ecaf7254d2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac542fb6a98"
+    },
+    {
+      "address": "e66b1af682fbdaea08c0fc42f3648df89335afc4",
+      "hash": "sha256:9861ecce2ab68f2c33dcb3f50996f904221202d5fc048d46faf3fe989c3269a8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "40b8e6b8e677229de04911ef789b0c8d42bcbf36",
+      "hash": "sha256:2f6191fa8e1ebf52735915b0a92919a6c9682c57a08bf37ef2303097f4934ae1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c638-ab95-7619-8dce-c41bd4231460",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The review asked for the same care with the MCP server as with a variable, and for the sentence on the accounts the tool names. Both hold in the code, and were tried with the client itself.",
+  "revision": "de19cf0b2cf5350a7f6a6bc0278dfff75c8800f0",
+  "seen": "sha256:e5c144a7f981c350b63dc92bfa72eaa943e74ab17ecc19887717979f1eee55b5",
+  "seen_address": "7709e8d86340dedb12bf65d02203d75a7410544b",
+  "subject": "01a2c604-5e47-767e-876d-d31bf2b2b5cd",
+  "v": 1,
+  "verb": "approve"
+}

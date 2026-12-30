@@ -26,32 +26,56 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
 ## From nothing to labelled calls
 
-- See what to set, and set it. The command changes nothing itself:
+- See what to set. This command changes nothing:
 
    ```sh
    tokenprobe setup
    ```
 
    It writes the variables that make Claude Code send its events to your machine,
-   the command that receives them (`tokenprobe listen`), and the one that gives
-   the agent the tool it labels its work with (`tokenprobe mcp`). The events are
-   what says the cost of a call and what it was for; without them the tokens are
-   still there, from the session records.
+   the command that receives them (`tokenprobe listen`), the one that gives the
+   agent the tool it labels its work with (`tokenprobe mcp`), and the hooks that
+   have the agent use it (`tokenprobe hook`). The events are what says the cost
+   of a call and what it was for; without them the tokens are still there, from
+   the session records.
 
-- Tell the agent when to label, in the instructions it reads (the `CLAUDE.md` of
-   your project). An agent that only has the tool may not use it, and a call that
-   no label and no rule gives an account has none. For example:
+- Set it. All but `listen` can be put in for you:
+
+   ```sh
+   tokenprobe setup install
+   ```
+
+   It shows every change to the `settings.json` of Claude Code and to its MCP
+   servers, and asks before it makes them (`--yes` does not ask). A copy of the
+   file is left beside it when it is changed. A variable or an MCP server
+   `tokenprobe` that is there and is not tokenprobe's to change stops it, and
+   nothing is changed. `tokenprobe setup uninstall` takes out what was put in,
+   after showing it too, and leaves what you changed since. You can also set by
+   hand what `tokenprobe setup` writes.
+
+   With the hooks, the agent is told at every message and at the start of every
+   subagent which accounts there are and that the work has no label yet. Where a
+   person is there, an agent that would stop while the message has no account is
+   held once and asked for it; the next time it stops all the same. Of what
+   the hooks are given, `tokenprobe hook` reads no message, no result of a tool
+   and no path; beside the ledger, in `<ledger>.hook/`, it keeps the id of each
+   session and of its last prompt that was given an account, which `uninstall`
+   removes. Hooks are not offered on Windows yet.
+
+   The hooks ask for an account. Tags you want beside it are yours to ask for, in the
+   instructions the agent reads (the `CLAUDE.md` of your project). For example:
 
    ```markdown
-   Label your own work with the tokenprobe tool `label`:
+   With the tokenprobe tool `label`, also give:
 
-   - For every message you get from the user, beside your first tool call: the
-     account of the work it asks for, and the tag `#issue:<number>` when the work
-     is for an issue. A label holds for one message, so give it again when the
-     same work goes on in the next.
-   - When you have made a commit: the tag `#commit:<short hash>`.
-   - When you start a subagent for work of another kind than yours: label that
-     subagent, by its id.
+   - the tag `#issue:<number>`, when the work is for an issue;
+   - the tag `#commit:<short hash>`, when you have made a commit.
+   ```
+
+- Run the receiver of the events, and leave it running:
+
+   ```sh
+   tokenprobe listen
    ```
 
 - Work in Claude Code as you always do. The agent puts an account and tags on
