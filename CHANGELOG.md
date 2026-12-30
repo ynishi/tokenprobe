@@ -10,6 +10,15 @@ and this project adheres to
 
 ### Added
 
+- `tokenprobe hook`, run by the hooks of Claude Code, has the agent label every
+  message and every subagent with an account: it names the accounts offered, and
+  where a person is there an agent that would stop before its message has one is
+  held once. `tokenprobe setup` writes the hooks, `tokenprobe setup install` puts
+  them in with the variables and the MCP server after it has shown the changes and
+  asked, and `tokenprobe setup uninstall` takes them out. A variable or an MCP
+  server that is not tokenprobe's is neither overwritten nor taken out. Hooks are
+  not offered on Windows yet. The tool `label` names the accounts offered, and no longer every
+  account that can be given; it takes any of them as before.
 - The row of a tool call says in `made` the commit the session record says the
   tool call made: its hash as the record gives it, and how it came about.
   `tokenprobe import` says how many are new and how many could not be used.
