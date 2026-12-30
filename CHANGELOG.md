@@ -77,6 +77,9 @@ and this project adheres to
 
 ### Changed
 
+- `tokenprobe --version` says of a build that is no release that it is none: `+dev` and
+  the commit stand after the version, and `.changed` when files were changed since. The
+  MCP server and the spans name the same version.
 - The ledger is a directory of SQLite files, one for each kind of thing: charts,
   rules, labels, calls, subagents, prices and groups. That of `ledger.jsonl` is
   `ledger.store` beside it, so `--ledger` and what `setup` wrote go on to work.
@@ -126,7 +129,7 @@ and this project adheres to
 - Of an older ledger, an entry of a kind this tokenprobe does not know is passed over
   and counted, in `report` and in `passed_over.unknown` on the last line of the rows,
   and the rest of its line is used. The version of a line decides nothing.
-- `tokenprobe chart take` refuses a file with a member it does not know, one inside
+- `tokenprobe chart import` refuses a file with a member it does not know, one inside
   a change too, which was ignored before.
 - The README no longer says that nothing is sent anywhere: the rows are made to be
   handed to other tools, which can send them on. `tokenprobe rows --help` lists every
