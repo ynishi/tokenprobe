@@ -18,7 +18,13 @@
 //!   alone, where each has its ground beside it.
 //! - A value that is absent is not written, never as zero; why there is none is, where a reader would
 //!   miss it. A call without a time is no span; how many there are is said when all are written.
-//! - The ids are made from the session and the call, so the same ledger gives the same lines.
+//! - The ids are digests of the session and of the call, so the same ledger gives the same lines. A
+//!   span has to have both. Where the session is not handed over, the call stands in its place: the
+//!   spans of one session are then not told by a common id. That of the span is made of the call
+//!   whatever is handed over.
+//! - Each attribute says of which fields of the rows its value is, and is written only where all of
+//!   them are handed over. `tokenprobe.left_out` on the scope names the fields that are not.
+//! - A span has to have a time, so there are none where that of the call is not handed over.
 //! - Neither how long a call took nor when a tool call was made is known: a span starts and ends at
 //!   the time of its call, and a tool call is none.
 
@@ -29,9 +35,12 @@ use tokenprobe_claude::time::time_text;
 use tokenprobe_core::domain::call::{Paths, Run, Tokens};
 use tokenprobe_core::domain::price::Absent;
 use tokenprobe_core::domain::route::Served;
-use tokenprobe_core::domain::row::{CallRow, Marks, Placed};
+use tokenprobe_core::domain::row::{CallRow, Placed, Source};
+use tokenprobe_core::domain::tag::Tag;
 use uuid::Uuid;
 
+use super::form;
+use super::handed::{Field, Handed};
 use super::rows::{absent, source, stopped, unlabelled};
 use crate::system;
 
@@ -44,6 +53,11 @@ const CLIENT: u8 = 3;
 #[derive(Debug, thiserror::Error)]
 #[error("the tokens of the call {0} are more than a count holds")]
 pub struct TooMany(String);
+
+/// The time of the calls is not handed over.
+#[derive(Debug, thiserror::Error)]
+#[error("a span has to have a time, and the settings leave out `at`; no span is written")]
+pub struct NoTime;
 
 /// A line: what an exporter of OTLP sends.
 #[derive(Serialize)]
@@ -75,7 +89,7 @@ struct ScopeSpans<'a> {
 struct Scope<'a> {
     name: &'static str,
     version: &'static str,
-    attributes: [Attribute<'a>; 4],
+    attributes: Vec<Attribute<'a>>,
 }
 
 #[derive(Serialize)]
@@ -108,49 +122,106 @@ enum Held {
     Texts { values: Vec<Held> },
 }
 
-/// The line of a call; none for one that has no time.
-pub fn line(row: &CallRow) -> Result<Option<Value>, TooMany> {
-    let at = row.whole.at.and_then(|at| u64::try_from(at.nanos()).ok());
-    let Some(at) = at else { return Ok(None) };
-    let from = match &row.marks.placed {
-        Placed::Given { source: from, .. } => {
-            let mut texts = Vec::new();
-            flat("tokenprobe.account.from", &source(from), &mut texts);
-            texts
+/// The attributes of a scope or of a span, as far as they are handed over.
+struct Attributes<'a> {
+    handed: &'a Handed,
+    held: Vec<Attribute<'a>>,
+}
+
+impl<'a> Attributes<'a> {
+    fn of(handed: &'a Handed) -> Attributes<'a> {
+        let held = Vec::new();
+        Attributes { handed, held }
+    }
+
+    /// Adds one whose value is of these fields; with none, of no field.
+    fn add(&mut self, of: &[Field], attribute: Attribute<'a>) {
+        self.add_each(of, [attribute]);
+    }
+
+    fn add_each(&mut self, of: &[Field], attributes: impl IntoIterator<Item = Attribute<'a>>) {
+        if self.handed.hands_all(of) {
+            self.held.extend(attributes);
         }
-        Placed::Unlabelled(_) => Vec::new(),
-    };
-    let resource = Resource {
-        attributes: [text("service.name", "tokenprobe")],
-    };
-    let scope = Scope {
+    }
+}
+
+/// The spans with what is handed over, the time among it.
+pub struct Spans {
+    handed: Handed,
+}
+
+impl Spans {
+    pub fn of(handed: Handed) -> Result<Spans, NoTime> {
+        if handed.hands(Field::At) {
+            Ok(Spans { handed })
+        } else {
+            Err(NoTime)
+        }
+    }
+
+    /// The line of a call; none for one that has no time.
+    pub fn line(&self, row: &CallRow) -> Result<Option<Value>, TooMany> {
+        let handed = &self.handed;
+        let at = row.whole.at.and_then(|at| u64::try_from(at.nanos()).ok());
+        let Some(at) = at else { return Ok(None) };
+        let from = match &row.marks.placed {
+            Placed::Given { source: from, .. } => {
+                let mut texts = Vec::new();
+                flat("tokenprobe.account.from", &source(from, handed), &mut texts);
+                texts
+            }
+            Placed::Unlabelled(_) => Vec::new(),
+        };
+        let resource = Resource {
+            attributes: [text("service.name", "tokenprobe")],
+        };
+        let scope_spans = [ScopeSpans {
+            scope: scope(handed),
+            spans: [span(row, at, &from, handed)?],
+        }];
+        let resource_spans = [ResourceSpans {
+            resource,
+            scope_spans,
+        }];
+        Ok(Some(json!(TracesData { resource_spans })))
+    }
+}
+
+fn scope(handed: &Handed) -> Scope<'_> {
+    let mut attributes = Attributes::of(handed);
+    attributes.add(&[], text("tokenprobe.semconv.genai", CONVENTIONS));
+    attributes.add(
+        &[Field::Tokens],
+        text(
+            "tokenprobe.conversion.gen_ai.usage.input_tokens",
+            "input + cache_read + cache_write; the input of the ledger is without cache",
+        ),
+    );
+    attributes.add(
+        &[Field::At],
+        text(
+            "tokenprobe.span.time",
+            "start and end are the time the call was made; how long it took is not known",
+        ),
+    );
+    attributes.add(
+        &[Field::ReportedCost],
+        text(
+            "tokenprobe.cost.reported",
+            "what the provider reported, in USD; not a bill",
+        ),
+    );
+    let left_out = handed.left_out();
+    if !left_out.is_empty() {
+        let names = left_out.into_iter().map(str::to_string);
+        attributes.add(&[], texts("tokenprobe.left_out", names));
+    }
+    Scope {
         name: "tokenprobe",
         version: system::VERSION,
-        attributes: [
-            text("tokenprobe.semconv.genai", CONVENTIONS),
-            text(
-                "tokenprobe.conversion.gen_ai.usage.input_tokens",
-                "input + cache_read + cache_write; the input of the ledger is without cache",
-            ),
-            text(
-                "tokenprobe.span.time",
-                "start and end are the time the call was made; how long it took is not known",
-            ),
-            text(
-                "tokenprobe.cost.reported",
-                "what the provider reported, in USD; not a bill",
-            ),
-        ],
-    };
-    let scope_spans = [ScopeSpans {
-        scope,
-        spans: [span(row, at, &from)?],
-    }];
-    let resource_spans = [ResourceSpans {
-        resource,
-        scope_spans,
-    }];
-    Ok(Some(json!(TracesData { resource_spans })))
+        attributes: attributes.held,
+    }
 }
 
 fn text<'a>(key: &'a str, value: &str) -> Attribute<'a> {
@@ -180,56 +251,90 @@ fn id_of(label: &str, id: &str, bytes: usize) -> String {
 }
 
 /// The span of a call made at `at`. `from` is what gave its account, each text by its name.
-fn span<'a>(row: &CallRow, at: u64, from: &'a [(String, String)]) -> Result<Span<'a>, TooMany> {
+fn span<'a>(
+    row: &CallRow,
+    at: u64,
+    from: &'a [(String, String)],
+    handed: &'a Handed,
+) -> Result<Span<'a>, TooMany> {
     let whole = &row.whole;
-    let mut attributes = vec![
-        text("gen_ai.operation.name", "chat"),
-        text("gen_ai.provider.name", "anthropic"),
+    let mut attributes = Attributes::of(handed);
+    attributes.add(&[], text("gen_ai.operation.name", "chat"));
+    attributes.add(&[], text("gen_ai.provider.name", "anthropic"));
+    attributes.add(
+        &[Field::Session],
         text("gen_ai.conversation.id", whole.session.as_str()),
+    );
+    attributes.add(
+        &[Field::Call],
         text("tokenprobe.call.id", whole.id.as_str()),
-    ];
-    if let Some(model) = &whole.model {
-        attributes.push(text("gen_ai.response.model", model.as_str()));
+    );
+    // The name of the span has it too.
+    let model = whole.model.as_ref().filter(|_| handed.hands(Field::Model));
+    if let Some(model) = model {
+        attributes.add(
+            &[Field::Model],
+            text("gen_ai.response.model", model.as_str()),
+        );
     }
     match &whole.tokens {
-        Some(tokens) => {
-            attributes.extend(usage(tokens).ok_or_else(|| TooMany(whole.id.to_string()))?);
+        Some(tokens) if handed.hands(Field::Tokens) => {
+            let usage = usage(tokens).ok_or_else(|| TooMany(whole.id.to_string()))?;
+            attributes.add_each(&[Field::Tokens], usage);
         }
-        None => attributes.push(text("tokenprobe.tokens.absent", "records_differ")),
+        // No span fails for what is left out of it.
+        Some(_) => {}
+        None => attributes.add(
+            &[Field::Tokens],
+            text("tokenprobe.tokens.absent", "records_differ"),
+        ),
     }
     match &whole.run {
-        Run::Main => attributes.push(text("tokenprobe.run", "main")),
+        Run::Main => attributes.add(&[Field::Run], text("tokenprobe.run", "main")),
         Run::Agent { id, name } => {
-            attributes.push(text("tokenprobe.run", "agent"));
-            attributes.push(text("tokenprobe.run.agent_id", id.as_str()));
+            attributes.add(&[Field::Run], text("tokenprobe.run", "agent"));
+            attributes.add(&[Field::Run], text("tokenprobe.run.agent_id", id.as_str()));
             let name = name
                 .as_ref()
                 .map(|name| text("tokenprobe.run.agent_name", name.as_str()));
-            attributes.extend(name);
+            attributes.add_each(&[Field::Run], name);
         }
     }
-    attributes.push(match &row.served {
-        Served::Prompt { id, .. } => text("tokenprobe.prompt.served", id.as_str()),
-        Served::Stopped { why, .. } => text("tokenprobe.prompt.absent", stopped(*why)),
-    });
+    match &row.served {
+        Served::Prompt { id, .. } => attributes.add(
+            &[Field::Serves, Field::Prompt],
+            text("tokenprobe.prompt.served", id.as_str()),
+        ),
+        Served::Stopped { why, .. } => attributes.add(
+            &[Field::Serves],
+            text("tokenprobe.prompt.absent", stopped(*why)),
+        ),
+    }
     let purpose = whole
         .purpose
         .as_ref()
         .map(|purpose| text("tokenprobe.purpose", purpose.as_str()));
-    attributes.extend(purpose);
-    attributes.push(match row.reported() {
-        Ok(cost) => text("tokenprobe.cost.reported", cost.as_str()),
-        Err(Absent::NoEvent) => text("tokenprobe.cost.absent", "no_event"),
-        Err(why) => text("tokenprobe.cost.absent", absent(why)),
-    });
-    attributes.push(text(
-        "tokenprobe.received_by",
-        match whole.paths {
-            Paths::Both => "both",
-            Paths::EventsAlone => "events",
-            Paths::RecordsAlone => "records",
+    attributes.add_each(&[Field::Purpose], purpose);
+    attributes.add(
+        &[Field::ReportedCost],
+        match row.reported() {
+            Ok(cost) => text("tokenprobe.cost.reported", cost.as_str()),
+            // That no event told of it is of `received` too; without that it is as the rows say it.
+            Err(Absent::NoEvent) if attributes.handed.hands(Field::Received) => {
+                text("tokenprobe.cost.absent", "no_event")
+            }
+            Err(why) => text("tokenprobe.cost.absent", absent(why)),
         },
-    ));
+    );
+    let received_by = match whole.paths {
+        Paths::Both => "both",
+        Paths::EventsAlone => "events",
+        Paths::RecordsAlone => "records",
+    };
+    attributes.add(
+        &[Field::Received],
+        text("tokenprobe.received_by", received_by),
+    );
     match &row.marks.placed {
         Placed::Given {
             account,
@@ -239,36 +344,40 @@ fn span<'a>(row: &CallRow, at: u64, from: &'a [(String, String)]) -> Result<Span
         } => {
             let id = Uuid::from_u128(account.number()).to_string();
             let path = path.iter().map(|name| name.to_string());
-            attributes.push(text("tokenprobe.account.id", &id));
-            attributes.push(texts("tokenprobe.account.path", path));
-            attributes.push(text("tokenprobe.account.strength", source.strength.word()));
-            attributes.extend(from.iter().map(|(key, value)| text(key, value)));
+            let strength = source.strength.word();
+            let given = [
+                text("tokenprobe.account.id", &id),
+                texts("tokenprobe.account.path", path),
+                text("tokenprobe.account.strength", strength),
+            ];
+            attributes.add_each(&[Field::Account], given);
+            let from = from.iter().map(|(key, value)| text(key, value));
+            attributes.add_each(&[Field::Account], from);
         }
-        Placed::Unlabelled(why) => {
-            attributes.push(text("tokenprobe.account.absent", unlabelled(why)));
-        }
+        Placed::Unlabelled(why) => attributes.add(
+            &[Field::Account],
+            text("tokenprobe.account.absent", unlabelled(why)),
+        ),
     }
-    attributes.push(texts(
-        "tokenprobe.tags",
-        row.marks.tags.keys().map(|tag| tag.to_string()),
-    ));
-    attributes.extend(tags_from(&row.marks));
-    attributes.push(texts(
-        "tokenprobe.groups",
-        row.marks.groups.iter().map(|name| name.to_string()),
-    ));
-    let name = whole
-        .model
-        .as_ref()
-        .map_or("chat".to_string(), |model| format!("chat {model}"));
+    let tags = form::tags(&row.marks, handed);
+    let names = tags.iter().map(|(tag, _)| tag.to_string());
+    attributes.add(&[Field::Tags], texts("tokenprobe.tags", names));
+    attributes.add_each(&[Field::Tags], tags_from(&tags, handed));
+    let groups = row.marks.groups.iter().map(|name| name.to_string());
+    attributes.add(&[Field::Groups], texts("tokenprobe.groups", groups));
+    let trace_of = if handed.hands(Field::Session) {
+        whole.session.as_str()
+    } else {
+        whole.id.as_str()
+    };
     Ok(Span {
-        trace_id: id_of("trace", whole.session.as_str(), 16),
+        trace_id: id_of("trace", trace_of, 16),
         span_id: id_of("span", whole.id.as_str(), 8),
-        name,
+        name: model.map_or("chat".to_string(), |model| format!("chat {model}")),
         kind: CLIENT,
         start_time_unix_nano: at.to_string(),
         end_time_unix_nano: at.to_string(),
-        attributes,
+        attributes: attributes.held,
     })
 }
 
@@ -285,17 +394,17 @@ fn flat(key: &str, value: &Value, texts: &mut Vec<(String, String)>) {
     }
 }
 
-/// What gave each tag: who, when, how sure, and all of what it rests on.
-fn tags_from(marks: &Marks) -> [Attribute<'static>; 5] {
+/// What gave each tag: who, when, how sure, and all of what it rests on that is handed over.
+fn tags_from(given: &[(&Tag, Vec<&Source>)], handed: &Handed) -> [Attribute<'static>; 5] {
     let (mut tags, mut writers, mut times) = (Vec::new(), Vec::new(), Vec::new());
     let (mut strengths, mut sources) = (Vec::new(), Vec::new());
-    for (tag, from) in &marks.tags {
+    for (tag, from) in given {
         for one in from {
             tags.push(tag.to_string());
             writers.push(one.by.to_string());
             times.push(one.at.map(time_text).unwrap_or_default());
             strengths.push(one.strength.word().to_string());
-            sources.push(source(one).to_string());
+            sources.push(source(one, handed).to_string());
         }
     }
     [

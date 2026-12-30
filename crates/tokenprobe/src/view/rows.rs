@@ -19,12 +19,13 @@ use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{
     CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
 };
-use tokenprobe_core::domain::rules::{Field, When};
+use tokenprobe_core::domain::rules::{self, When};
 use tokenprobe_core::domain::words::{AccountAt, BranchName, LineId, ToolCallId};
 use tokenprobe_core::ports::End;
 use uuid::Uuid;
 
-use super::form;
+use super::form::{self, Owned};
+use super::handed::{Field, Handed};
 
 /// The words of the steps that tell a piece of work, as the rows and their first line write them.
 const WORKED_ON: &str = "worked_on";
@@ -38,9 +39,14 @@ const MAIN: &str = "main";
 #[derive(Serialize)]
 struct Header<'a> {
     version: u8,
-    chart: ChartOf<'a>,
-    cost_lines: Vec<CostLine<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chart: Option<ChartOf<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_lines: Option<Vec<CostLine<'a>>>,
     conventions: BTreeMap<&'static str, String>,
+    /// The fields the user does not hand over: what is missing below is not what is not known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<&'static str>,
 }
 
 /// The chart the accounts of the rows are of.
@@ -64,14 +70,29 @@ struct CostLine<'a> {
     at: Option<String>,
 }
 
-/// The first line: how to read the others.
-pub fn header(used: &Chart, prices: &[PriceTable<Sound>]) -> Value {
+/// The first line: how to read the others, as far as they are handed over.
+pub fn header(used: &Chart, prices: &[PriceTable<Sound>], handed: &Handed) -> Value {
+    let mut conventions = conventions();
+    conventions.retain(|name, _| is_told(name, handed));
     json!({ "tokenprobe_rows": Header {
         version: 1,
-        chart: chart(used),
-        cost_lines: cost_lines(prices),
-        conventions: conventions(),
+        chart: handed.hands(Field::Account).then(|| chart(used)),
+        cost_lines: handed.hands(Field::Costs).then(|| cost_lines(prices, handed)),
+        conventions,
+        left_out: handed.left_out(),
     } })
+}
+
+/// Whether something is handed over that a convention of this name is of.
+fn is_told(name: &str, handed: &Handed) -> bool {
+    let any = |fields: &[Field]| fields.iter().any(|field| handed.hands(*field));
+    match name {
+        "row" => true,
+        "input" => handed.hands(Field::Tokens),
+        "from" => any(&[Field::Account, Field::Tags]),
+        "time" => any(&[Field::At, Field::Account, Field::Tags, Field::Costs]),
+        name => Field::named(name).is_some_and(|field| handed.hands(field)),
+    }
 }
 
 /// What the first line says of the fields, by the name of the field; `time` is of all that hold one.
@@ -166,8 +187,8 @@ pub fn by_line(tables: &[PriceTable<Sound>]) -> impl Iterator<Item = &PriceTable
     each.into_values()
 }
 
-/// The lines of cost, each with its ground.
-fn cost_lines(tables: &[PriceTable<Sound>]) -> Vec<CostLine<'_>> {
+/// The lines of cost that are handed over, each with its ground.
+fn cost_lines<'a>(tables: &'a [PriceTable<Sound>], handed: &Handed) -> Vec<CostLine<'a>> {
     let reported = CostLine {
         line: REPORTED,
         from: "provider",
@@ -182,7 +203,10 @@ fn cost_lines(tables: &[PriceTable<Sound>]) -> Vec<CostLine<'_>> {
         by: Some(table.by().as_str()),
         at: Some(time_text(table.at())),
     });
-    std::iter::once(reported).chain(computed).collect()
+    let lines = std::iter::once(reported).chain(computed);
+    lines
+        .filter(|one| handed.hands_all(form::of_line(one.line)))
+        .collect()
 }
 
 fn chart(chart: &Chart) -> ChartOf<'_> {
@@ -225,15 +249,15 @@ pub fn end(end: &End, passed_over: &PassedOver) -> Value {
     } })
 }
 
-/// The line of a row.
-pub fn row(row: &Row) -> Value {
+/// The line of a row, with what is handed over of it.
+pub fn row(row: &Row, handed: &Handed) -> Value {
     match row {
-        Row::Call(row) => json!(call(row)),
-        Row::ToolCall(row) => json!(tool_call(row)),
+        Row::Call(row) => call(row, handed).object(handed),
+        Row::ToolCall(row) => tool_call(row, handed).object(handed),
     }
 }
 
-fn call(row: &CallRow) -> form::CallLine<'_> {
+fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
     let whole = &row.whole;
     let events_alone = whole.paths == Paths::EventsAlone;
     form::CallLine {
@@ -255,7 +279,7 @@ fn call(row: &CallRow) -> form::CallLine<'_> {
         costs: costs(&row.costs),
         reported_cost: whole.cost.as_ref().map(|cost| cost.as_str()),
         account: placed(&row.marks.placed),
-        tags: tags(&row.marks),
+        tags: tags(&row.marks, handed),
         groups: groups(&row.marks),
         received: form::Received {
             by: match whole.paths {
@@ -271,17 +295,19 @@ fn call(row: &CallRow) -> form::CallLine<'_> {
     }
 }
 
-fn costs(costs: &BTreeMap<LineId, Result<Cost, Absent>>) -> BTreeMap<&str, form::CostOf> {
+fn costs(costs: &BTreeMap<LineId, Result<Cost, Absent>>) -> BTreeMap<&str, Owned<form::CostOf>> {
     let amount = |usd| form::CostOf::Amount(form::AmountOf { usd });
     let each = costs.iter().map(|(line, cost)| {
-        let cost = match cost {
+        let held = match cost {
             Ok(Cost::Reported(cost)) => amount(cost.to_string()),
             Ok(Cost::Computed(computed)) => amount(computed.to_string()),
             Err(why) => form::CostOf::Absent(form::NoAmount {
                 absent: absent(*why),
             }),
         };
-        (line.as_str(), cost)
+        let line = line.as_str();
+        let of = form::of_line(line);
+        (line, Owned { of, held })
     });
     each.collect()
 }
@@ -313,7 +339,7 @@ fn tokens(tokens: &Tokens) -> form::TokensOf {
     }
 }
 
-fn difference(difference: &Difference) -> form::DifferenceOf<'_> {
+fn difference(difference: &Difference) -> Owned<form::DifferenceOf<'_>> {
     fn said<'a, T>(
         field: &'static str,
         said: &'a [(Path, T)],
@@ -329,7 +355,7 @@ fn difference(difference: &Difference) -> form::DifferenceOf<'_> {
         }
     }
     use form::SaidValue::{Agent, Text, Tokens};
-    match difference {
+    let held = match difference {
         Difference::Tokens(each) => said("tokens", each, |one| Tokens(tokens(one))),
         Difference::Model(each) => said("model", each, |model| Text(model.as_str())),
         Difference::Session(each) => said("session", each, |id| Text(id.as_str())),
@@ -338,10 +364,12 @@ fn difference(difference: &Difference) -> form::DifferenceOf<'_> {
             Some(id) => Agent(form::SaidAgent { agent: id.as_str() }),
         }),
         Difference::Prompt(each) => said("prompt", each, |id| Text(id.as_str())),
-    }
+    };
+    let of = form::of_difference(difference);
+    Owned { of, held }
 }
 
-fn tool_call(row: &ToolCallRow) -> form::ToolCallLine<'_> {
+fn tool_call<'a>(row: &'a ToolCallRow, handed: &Handed) -> form::ToolCallLine<'a> {
     let asked_by = row.asked_by.as_ref();
     form::ToolCallLine {
         row: "tool_call",
@@ -354,7 +382,7 @@ fn tool_call(row: &ToolCallRow) -> form::ToolCallLine<'_> {
         made: made(&row.made),
         work: work(&row.work),
         account: placed(&row.marks.placed),
-        tags: tags(&row.marks),
+        tags: tags(&row.marks, handed),
         groups: groups(&row.marks),
     }
 }
@@ -444,11 +472,11 @@ fn skill(ran: &Ran) -> form::SkillOf<'_> {
     }
 }
 
-fn tags(marks: &Marks) -> Vec<form::TagOf<'_>> {
-    let tags = marks.tags.iter();
+fn tags<'a>(marks: &'a Marks, handed: &Handed) -> Vec<form::TagOf<'a>> {
+    let tags = form::tags(marks, handed).into_iter();
     tags.map(|(tag, from)| form::TagOf {
         tag: tag.to_string(),
-        from: from.iter().map(given_by).collect(),
+        from: from.into_iter().map(given_by).collect(),
     })
     .collect()
 }
@@ -478,9 +506,9 @@ fn placed(placed: &Placed) -> form::AccountOf<'_> {
                 Why::OtherChart(id) => (Some(uuid(id.number())), None, None),
                 Why::NotObserved(rule, field) => {
                     let field = match field {
-                        Field::Model => "model",
-                        Field::Agent => "agent",
-                        Field::Purpose => "purpose",
+                        rules::Field::Model => "model",
+                        rules::Field::Agent => "agent",
+                        rules::Field::Purpose => "purpose",
                     };
                     (None, Some(rule.as_str()), Some(field))
                 }
@@ -534,33 +562,37 @@ fn way_word(way: Way) -> &'static str {
     }
 }
 
-/// An account or a tag's source, with all it rests on, as every output takes it from here.
-pub fn source(source: &Source) -> Value {
-    json!(given_by(source))
+/// An account or a tag's source, with all it rests on that is handed over, as every output takes it
+/// from here.
+pub fn source(source: &Source, handed: &Handed) -> Value {
+    given_by(source).object(handed)
 }
 
 fn given_by(source: &Source) -> form::GivenBy<'_> {
     let ground = match &source.ground {
         Ground::ByLabel {
             id, on, made_with, ..
-        } => form::Ground::Label(form::ByLabel {
+        } => form::GroundOf::Label(form::ByLabel {
             label: uuid(id.number()),
             on: on.kind(),
-            on_id: on.id(),
+            on_id: Owned {
+                of: form::of_subject(on),
+                held: on.id(),
+            },
             made_with: made_with.as_ref().map(|id| id.as_str()),
         }),
         Ground::ByRule {
             name, rules, read, ..
-        } => form::Ground::Rule(form::ByRule {
+        } => form::GroundOf::Rule(form::ByRule {
             rule: name.as_str(),
             when: asked(read),
             rules: uuid(rules.number()),
         }),
-        Ground::OfAccount { named, of } => form::Ground::Account(form::OfAccount {
+        Ground::OfAccount { named, of } => form::GroundOf::Account(form::OfAccount {
             of: Box::new(given_by(of)),
             named: given_as(named),
         }),
-        Ground::OfWork(one) => form::Ground::Work(form::OfWork {
+        Ground::OfWork(one) => form::GroundOf::Work(form::OfWork {
             work: one_work(one),
         }),
     };
@@ -618,6 +650,7 @@ mod tests {
     use tokenprobe_core::domain::provided;
     use tokenprobe_core::domain::words::{PromptId, RepoName};
 
+    use super::form::Form;
     use super::*;
 
     /// The first line explains the words the rows use for a step.
@@ -636,10 +669,12 @@ mod tests {
                 repo: None,
             }),
         ];
-        let header = header(&provided::chart().expect("a chart"), &[provided::prices()]);
+        let all = Handed::all();
+        let chart = provided::chart().expect("a chart");
+        let header = header(&chart, &[provided::prices()], &all);
         let conventions = &header["tokenprobe_rows"]["conventions"];
         for one in told {
-            let written = json!(work(&Aim::One(one)));
+            let written = work(&Aim::One(one)).written(&all).expect("the work");
             let step = written["rests_on"].as_str().expect("a step");
             for key in ["work", "from"] {
                 let said = conventions[key].as_str().expect("a text");
@@ -654,6 +689,19 @@ mod tests {
         let (rows, inside) = form::names();
         for name in conventions().into_keys().filter(|name| *name != "time") {
             assert!(rows.contains(name) || inside.contains(name), "{name}");
+        }
+    }
+
+    /// Each can be chosen, and what is explained is explained while its field is handed over.
+    #[test]
+    fn the_fields_to_choose_from_are_those_of_the_rows() {
+        let (mut rows, _) = form::names();
+        assert!(rows.remove("row"));
+        let fields: BTreeSet<_> = Field::ALL.iter().map(|field| field.name()).collect();
+        assert_eq!(fields, rows);
+        let all = Handed::all();
+        for name in conventions().into_keys() {
+            assert!(is_told(name, &all), "{name}");
         }
     }
 

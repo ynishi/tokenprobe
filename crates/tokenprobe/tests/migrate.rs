@@ -111,6 +111,9 @@ impl Shelf {
 
     fn tokenprobe(&self, command: &str) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+            // The settings of whoever runs the test limit nothing here.
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
             .arg("--ledger")
             .arg(&self.new)
             .arg(command)

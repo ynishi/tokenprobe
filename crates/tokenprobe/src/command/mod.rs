@@ -3,8 +3,11 @@
 //!
 //! `rows`, `spans` and `report` read all there is. They take in what an older ledger still has, say
 //! what of it cannot be read, and get the rows one after the other: none of them holds the rows.
+//! `rows` and `spans` ask the settings first which fields they hand over, and write nothing where
+//! those cannot be told.
 
 pub mod chart;
+pub mod fields;
 pub mod group;
 pub mod import;
 pub mod label;

@@ -265,6 +265,9 @@ fn calls(root: &Path) -> BTreeSet<String> {
         .arg("--ledger")
         .arg(root.join("ledger.jsonl"))
         .arg("rows")
+        // The settings of whoever runs the test limit nothing here.
+        .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");

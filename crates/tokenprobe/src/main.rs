@@ -52,8 +52,9 @@
 //! | `listen` | the receiver of the events |
 //! | `hook` | what has the agent label every message |
 //! | `setup` | what Claude Code is set to, shown, put in and taken out |
-//! | `view` | what the rows and the spans look like |
-//! | `system` | the time, ids, and the place of the ledger |
+//! | `view` | what the rows and the spans look like, and which fields of them are handed over |
+//! | `settings` | what the user says each tool is handed |
+//! | `system` | the time, ids, and the places of the ledger and of the settings |
 //! | `update` | the going over to a later version |
 //!
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
@@ -80,6 +81,12 @@
 //! of `import --repos` says of the directories: the name you give a repository there is, and stands
 //! on the rows.
 //!
+//! The settings of the user say which fields of the rows a tool is handed (`rows --help`), and
+//! `rows` and `spans` write no more than that. Settings that cannot be read, or that name a field or a
+//! destination there is none of, stop them before the first line. It limits what these commands write
+//! and nothing else: a program that reads the files of the ledger finds all of it, and so does one
+//! that runs `rows` for another destination.
+//!
 //! `hook` reads of its input the ids of the session, the prompt, the subagent and the tool call and
 //! whether an account was named, never the message, and keeps in the ledger which prompt a subagent
 //! was started in and where a label was given, by these ids alone. `setup install` and
@@ -103,7 +110,8 @@
 //! signed by a key that this program holds, and the file is the one of that list. `tokenprobe update
 //! --off` ends what is done by itself, and a build from source does none of it.
 //!
-//! The environment is read for the place of the ledger, by `hook` for whether a person is there
+//! The environment is read for the place of the ledger, by `rows`, `spans` and `fields` for that of
+//! the settings (`XDG_CONFIG_HOME`, else the home directory), by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
 //! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
 //! directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
@@ -183,6 +191,9 @@
 //!   it, and neither is a discount or a subscription. A model that is not on the list, as
 //!   those no longer offered are not, or a day before its first price there, has none.
 //! - `spans` has the reported cost alone. The other lines of cost are on the rows.
+//! - A name or an id you write into a tag, an account or a group yourself is of that field: denying
+//!   `branch` does not take a branch out of a tag you gave. Where `call` is denied, a span still has an
+//!   id made of that of the call: who knows the id of a call can tell its span.
 //! - The reported cost and the purpose of a call come with the events only; the row of a call
 //!   `listen` did not see has `null` for both.
 //! - Until the record of a subagent is imported, its calls are taken for work on the prompt it was
@@ -214,6 +225,7 @@ mod command;
 mod hook;
 mod listen;
 mod mcp;
+mod settings;
 mod setup;
 mod system;
 mod update;
@@ -362,11 +374,44 @@ enum Command {
     ///
     /// No text of a prompt, no command and no path of this machine is among them. What you write
     /// yourself, such as a tag, stands there as you wrote it.
+    ///
+    /// Which of the fields a tool is handed is yours to choose, for each destination, in the file
+    /// `tokenprobe/settings.toml` where this platform keeps the settings of programs
+    /// (`XDG_CONFIG_HOME` names the directory on Linux):
+    ///
+    ///     [export.default]
+    ///     deny = ["worktree"]
+    ///
+    ///     [export.dashboard]
+    ///     allow = ["call", "session", "at", "account", "cost*"]
+    ///
+    /// Without `allow` it is every field, and an empty one is none; `deny` is taken from that. A field
+    /// that is left out is so wherever its value stands, also in `work` and in the tags tokenprobe
+    /// makes of it, and the first line names it in `left_out`. `row` is always written. The command
+    /// `fields` shows what would be handed over.
     #[command(verbatim_doc_comment)]
-    Rows,
+    Rows {
+        /// The destination the rows are for, as the settings name it. Without it, `default` when they
+        /// have one, else every field is handed over.
+        #[arg(long = "for", value_name = "NAME")]
+        destination: Option<String>,
+    },
     /// Write a span of the OpenTelemetry GenAI conventions for each call, a JSON line of OTLP each,
-    /// with its labels. It writes them to standard output, for a tool that sends them on.
-    Spans,
+    /// with its labels. It writes them to standard output, for a tool that sends them on. The settings
+    /// that `rows --help` tells of say which fields they are made with; `at` has to be one.
+    Spans {
+        /// The destination the spans are for, as the settings name it. Without it, `default` when they
+        /// have one, else every field is handed over.
+        #[arg(long = "for", value_name = "NAME")]
+        destination: Option<String>,
+    },
+    /// Show for each field of the rows whether the settings hand it over, and what it is.
+    Fields {
+        /// The destination, as the settings name it. Without it, `default` when they have one, else
+        /// every field is handed over.
+        #[arg(long = "for", value_name = "NAME")]
+        destination: Option<String>,
+    },
     /// Look for a later version now, and go over to it when the installer of tokenprobe put this one
     /// here
     ///
@@ -405,7 +450,10 @@ impl Command {
     /// is named here and in the types of its actions: a new one says it before it compiles.
     fn only_writes_out(&self) -> bool {
         match self {
-            Command::Rows | Command::Spans | Command::Report => true,
+            Command::Rows { .. }
+            | Command::Spans { .. }
+            | Command::Fields { .. }
+            | Command::Report => true,
             Command::Setup { action, .. } => action.is_none(),
             Command::Chart(args) => args.only_writes_out(),
             Command::Group { action } => action.only_writes_out(),
@@ -463,8 +511,9 @@ fn run(cli: Cli) -> Outcome<()> {
             },
         ),
         Command::Report => command::report::run(ledger),
-        Command::Rows => command::rows::run(ledger),
-        Command::Spans => command::spans::run(ledger),
+        Command::Rows { destination } => command::rows::run(ledger, destination.as_deref()),
+        Command::Spans { destination } => command::spans::run(ledger, destination.as_deref()),
+        Command::Fields { destination } => command::fields::run(destination.as_deref()),
     }
 }
 
@@ -482,6 +531,9 @@ mod tests {
         for line in [
             "rows",
             "spans",
+            "rows --for a",
+            "spans --for a",
+            "fields",
             "report",
             "setup",
             "chart all",

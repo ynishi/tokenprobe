@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798654585715,
+  "expires": null,
+  "frame": [
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2c82a-ec45-77e4-85b5-e3c2fa3fc14a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer agreed on 2026-12-30 to the design of #225: fields allowed and denied for each destination, a table default, and a value left out wherever it stands; the text holds what the review found",
+  "revision": "5ac9716ce2530ce8a1bf10e5669d3106951dc85b",
+  "seen": "sha256:14469dacd2421844c7bde1d73e618a317aa92f65a762dba787d9b5c5ca932935",
+  "seen_address": "b3d65331b938f92a316343e582e7d23345f5e0f1",
+  "subject": "01a2c812-ab11-766d-968e-eab9cf875eab",
+  "v": 1,
+  "verb": "approve"
+}
