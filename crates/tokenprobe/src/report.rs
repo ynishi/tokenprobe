@@ -97,6 +97,11 @@ pub fn run(ledger: &LedgerFile) -> Outcome<()> {
     )?;
     writeln!(
         out,
+        "entries of a kind this tokenprobe does not know: {}",
+        passed_over.unknown
+    )?;
+    writeln!(
+        out,
         "entries passed over, for what they rest on is not there: {}",
         passed_over.entries.len()
     )?;

@@ -37,14 +37,12 @@ pub enum ChartDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CopiedFromDto {
     chart: Uuid,
     version: Uuid,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct WholeDto {
     id: Uuid,
     name: String,
@@ -54,7 +52,6 @@ pub struct WholeDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VersionDto {
     id: Uuid,
     after: Option<Uuid>,
@@ -65,7 +62,6 @@ pub struct VersionDto {
 
 /// The file of a chart.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileDto {
     tokenprobe_chart: u32,
     chart: WholeDto,
@@ -80,11 +76,19 @@ pub fn file_of(whole: Whole) -> Result<String, NotAnEntry> {
     Ok(serde_json::to_string_pretty(&file)?)
 }
 
-/// The chart a file holds.
+/// The chart a file holds. A member not known refuses the file: it is written by hand or by
+/// another user, and a slip would else go unnoticed.
 pub fn of_file(text: &str) -> Result<Whole, NotAnEntry> {
-    let file: FileDto = serde_json::from_str(text)?;
+    let mut ignored = Vec::new();
+    let mut json = serde_json::Deserializer::from_str(text);
+    let file: FileDto =
+        serde_ignored::deserialize(&mut json, |path| ignored.push(path.to_string()))?;
+    json.end()?;
     if file.tokenprobe_chart != VERSION {
         return Err(NotAnEntry::Version(file.tokenprobe_chart));
+    }
+    if !ignored.is_empty() {
+        return Err(NotAnEntry::Member(ignored.join(", ")));
     }
     file.chart.try_into()
 }
@@ -357,5 +361,146 @@ impl TryFrom<ChangeDto> for Change {
                 into: account(into),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::super::dto::shape::{choices, written};
+    use super::*;
+
+    const ONE: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn a_change_of_a_chart_has_the_shape_of_0_3_0() {
+        choices::<ChartDto>(&["opened", "renamed", "versioned", "taken", "used"]);
+        choices::<ChangeDto>(&[
+            "add", "describe", "rename", "move", "set_tags", "retire", "restore", "merge",
+        ]);
+        let id = || Uuid::from_u128(1);
+        let text = || "x".to_string();
+        let from = || CopiedFromDto {
+            chart: id(),
+            version: id(),
+        };
+        let from_said = json!({ "chart": ONE, "version": ONE });
+        let tags = || BTreeSet::from(["#a".to_string()]);
+        let changes = vec![
+            ChangeDto::Add {
+                account: id(),
+                name: text(),
+                parent: Some(id()),
+                tags: tags(),
+                description: Some(text()),
+                origin: Some(id()),
+            },
+            ChangeDto::Describe {
+                account: id(),
+                description: Some(text()),
+            },
+            ChangeDto::Rename {
+                account: id(),
+                name: text(),
+            },
+            ChangeDto::Move {
+                account: id(),
+                parent: Some(id()),
+            },
+            ChangeDto::SetTags {
+                account: id(),
+                tags: tags(),
+            },
+            ChangeDto::Retire { account: id() },
+            ChangeDto::Restore { account: id() },
+            ChangeDto::Merge {
+                from: id(),
+                into: id(),
+            },
+        ];
+        let changes_said = json!([
+            { "add": {
+                "account": ONE, "name": "x", "parent": ONE, "tags": ["#a"],
+                "description": "x", "origin": ONE,
+            }},
+            { "describe": { "account": ONE, "description": "x" } },
+            { "rename": { "account": ONE, "name": "x" } },
+            { "move": { "account": ONE, "parent": ONE } },
+            { "set_tags": { "account": ONE, "tags": ["#a"] } },
+            { "retire": { "account": ONE } },
+            { "restore": { "account": ONE } },
+            { "merge": { "from": ONE, "into": ONE } },
+        ]);
+        let version = |changes| VersionDto {
+            id: id(),
+            after: Some(id()),
+            by: text(),
+            at_unix_nanos: 5,
+            changes,
+        };
+        let version_said = |changes: Value| {
+            json!({
+                "id": ONE, "after": ONE, "by": "x", "at_unix_nanos": 5, "changes": changes,
+            })
+        };
+        written(
+            ChartDto::Opened {
+                id: id(),
+                name: text(),
+                copied_from: Some(from()),
+            },
+            json!({ "opened": { "id": ONE, "name": "x", "copied_from": from_said } }),
+        );
+        written(
+            ChartDto::Renamed {
+                chart: id(),
+                name: text(),
+            },
+            json!({ "renamed": { "chart": ONE, "name": "x" } }),
+        );
+        written(
+            ChartDto::Versioned {
+                chart: id(),
+                version: version(changes),
+            },
+            json!({ "versioned": { "chart": ONE, "version": version_said(changes_said) } }),
+        );
+        written(
+            ChartDto::Taken(WholeDto {
+                id: id(),
+                name: text(),
+                copied_from: Some(from()),
+                versions: vec![version(Vec::new())],
+            }),
+            json!({ "taken": {
+                "id": ONE, "name": "x", "copied_from": from_said,
+                "versions": [version_said(json!([]))],
+            }}),
+        );
+        written(ChartDto::Used(id()), json!({ "used": ONE }));
+    }
+
+    #[test]
+    fn a_file_with_a_member_not_known_is_refused_and_says_where() {
+        let file = json!({ "tokenprobe_chart": VERSION, "chart": {
+            "id": ONE, "name": "own", "versions": [{
+                "id": ONE, "after": null, "by": "me", "at_unix_nanos": 5,
+                "changes": [{ "retire": { "account": ONE } }],
+            }],
+        }});
+        assert!(of_file(&file.to_string()).is_ok());
+        for place in [
+            "",
+            "/chart",
+            "/chart/versions/0",
+            "/chart/versions/0/changes/0/retire",
+        ] {
+            let mut slipped = file.clone();
+            let at = slipped.pointer_mut(place).unwrap();
+            at.as_object_mut().unwrap().insert("slip".into(), 1.into());
+            let refused = of_file(&slipped.to_string()).err().unwrap().to_string();
+            assert!(refused.contains("slip"), "{place}: {refused}");
+        }
     }
 }

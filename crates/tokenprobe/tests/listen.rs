@@ -49,9 +49,14 @@ struct Listener {
 
 impl Listener {
     fn start(ledger: &Path) -> Listener {
+        Listener::start_with(ledger, Stdio::inherit())
+    }
+
+    fn start_with(ledger: &Path, stderr: Stdio) -> Listener {
         let mut child = program(ledger)
             .args(["listen", "--port", "0"])
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
@@ -328,6 +333,28 @@ fn it_goes_on_from_what_others_wrote_and_begins_anew_with_another_ledger() {
         said.starts_with("calls: 11 new, 4 held from the records, 5 held already, 0"),
         "{said}"
     );
+}
+
+#[test]
+fn a_kind_not_known_is_said_once_however_often_the_ledger_is_read() {
+    let ledger = ledger("unknown_kind");
+    let newer = "{\"v\":1,\"entries\":[{\"later_kind\":{}}]}\n";
+    std::fs::write(&ledger, newer).unwrap();
+    let mut listener = Listener::start_with(&ledger, Stdio::piped());
+    let mut stderr = listener.child.stderr.take().unwrap();
+    let sent = events("two_prompts_events");
+    assert_eq!(listener.events(&sent), "200");
+    let mut kept = std::fs::read_to_string(&ledger).unwrap();
+    kept.push_str(newer);
+    std::fs::write(&ledger, &kept).unwrap();
+    assert_eq!(listener.events(&sent), "200");
+    // Another ledger takes its place, so this one is read whole again.
+    std::fs::write(&ledger, newer).unwrap();
+    assert_eq!(listener.events(&sent), "200");
+    listener.stop();
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert_eq!(said.matches("does not know").count(), 1, "{said}");
 }
 
 #[test]

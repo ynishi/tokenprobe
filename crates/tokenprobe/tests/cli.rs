@@ -374,19 +374,137 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
     assert_eq!(shelf.ok(&["chart", "list"]), "again\nfirst\n");
 }
 
+/// The lines of the ledger, each as JSON.
+fn lines_of(shelf: &Shelf) -> Vec<Value> {
+    let text = std::fs::read_to_string(&shelf.ledger).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn write_lines(shelf: &Shelf, lines: &[Value]) {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&shelf.ledger, text).unwrap();
+}
+
+/// How many entries the end of the rows says are of a kind not known.
+fn unknown(shelf: &Shelf) -> u64 {
+    let rows = shelf.ok(&["rows"]);
+    let end: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    end["end"]["passed_over"]["unknown"].as_u64().unwrap()
+}
+
 #[test]
-fn a_line_of_a_form_not_known_stops_every_command() {
+fn the_version_of_a_line_decides_nothing() {
     let shelf = Shelf::of("other_form", "two_prompts");
-    let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":8,\"facts\":{}}\n";
-    std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
-    let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 8 of the form"), "{said}");
-    shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
-    assert_eq!(
-        std::fs::read(&shelf.ledger).unwrap(),
-        [whole.as_slice(), newer].concat()
+    let rows = shelf.rows();
+    let mut lines = lines_of(&shelf);
+    for version in [1, 2, 3, 4, 5, 6, 7, 99] {
+        for line in &mut lines {
+            line["v"] = version.into();
+        }
+        write_lines(&shelf, &lines);
+        assert_eq!(shelf.rows(), rows, "{version}");
+        assert_eq!(passed_over(&shelf), (0, 0), "{version}");
+    }
+
+    lines.push(serde_json::json!({ "v": 8, "facts": {} }));
+    write_lines(&shelf, &lines);
+    assert_eq!(shelf.rows(), rows);
+    assert_eq!(passed_over(&shelf), (1, 0));
+    shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
+}
+
+#[test]
+fn a_kind_and_a_member_not_known_cost_no_call() {
+    let shelf = Shelf::of("newer", "two_prompts");
+    let rows = shelf.rows();
+    let mut lines = lines_of(&shelf);
+    let entries = lines[0]["entries"].as_array_mut().unwrap();
+    for entry in entries.iter_mut() {
+        if let Some(call) = entry.get_mut("call") {
+            call["later_member"] = true.into();
+        }
+    }
+    entries.insert(0, serde_json::json!({ "later_kind": { "of": "it" } }));
+    lines.push(serde_json::json!({ "v": 1, "entries": [{ "later_kind": {} }] }));
+    write_lines(&shelf, &lines);
+
+    assert_eq!(shelf.rows(), rows);
+    assert_eq!(passed_over(&shelf), (0, 0));
+    assert_eq!(unknown(&shelf), 2);
+    let report = shelf.ok(&["report"]);
+    assert!(
+        report.contains("entries of a kind this tokenprobe does not know: 2\n"),
+        "{report}"
     );
+    let said = String::from_utf8(shelf.run(&["rows"]).stderr).unwrap();
+    assert_eq!(said.matches("does not know").count(), 1, "{said}");
+    assert!(said.contains("cargo install --locked tokenprobe"), "{said}");
+}
+
+/// Records of one response with a commit made and a place it was made in, imported.
+fn of_both_lines(test: &str) -> (Shelf, PathBuf) {
+    let (shelf, records) = records_of(test);
+    let place = r#""sessionId":"s1","gitBranch":"main","cwd":"/srv/demo","#;
+    let asked = asking("r1", &["t1"]).replace(r#""sessionId":"s1","#, place);
+    write_records(&records, &[asked, result("t1", commit("a1b2c3d"))]);
+    import(&shelf, &records);
+    (shelf, records)
+}
+
+#[test]
+fn an_import_writes_the_kinds_of_the_release_on_a_line_of_their_own() {
+    const RELEASED: [&str; 7] = ["call", "unread", "link", "chart", "rules", "group", "label"];
+    let (shelf, _) = of_both_lines("two_lines");
+    let lines = lines_of(&shelf);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, released) in lines.iter().zip([true, false]) {
+        assert_eq!(line["v"], 1);
+        let entries = line["entries"].as_array().unwrap();
+        assert!(!entries.is_empty());
+        for entry in entries {
+            let kind = entry.as_object().unwrap().keys().next().unwrap();
+            assert_eq!(RELEASED.contains(&kind.as_str()), released, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn an_import_cut_off_between_its_lines_is_made_whole_by_the_next() {
+    let (shelf, records) = of_both_lines("cut_lines");
+    let (rows, made) = (shelf.rows(), tool_row(&shelf, "t1"));
+    let whole = std::fs::read_to_string(&shelf.ledger).unwrap();
+    let first = whole.find('\n').unwrap() + 1;
+    let half = first + (whole.len() - first) / 2;
+    for cut in [half, first] {
+        std::fs::write(&shelf.ledger, &whole.as_bytes()[..cut]).unwrap();
+        let said = import(&shelf, &records);
+        assert!(said.starts_with("calls: 0 new"), "{said}");
+        assert_eq!(shelf.rows(), rows);
+        assert_eq!(tool_row(&shelf, "t1"), made);
+        let added = std::fs::read(&shelf.ledger).unwrap();
+        import(&shelf, &records);
+        assert_eq!(std::fs::read(&shelf.ledger).unwrap(), added);
+    }
+}
+
+#[test]
+fn a_label_and_prices_add_one_line_each() {
+    let shelf = Shelf::of("one_line", "two_prompts");
+    let session = text(&shelf.rows()[0]["session"]).to_string();
+    let count = || lines_of(&shelf).len();
+    let before = count();
+    shelf.ok(&["label", "--by", "me", "--session", &session, "--tag", "#a"]);
+    assert_eq!(count(), before + 1);
+    let file = shelf.ledger.with_extension("prices.json");
+    let prices = serde_json::json!({ "basis": "a test", "prices": [{
+        "model": "x", "input": "1", "output": "1", "cache_read": "1",
+        "cache_write_five_minutes": "1", "cache_write_one_hour": "1",
+    }] });
+    std::fs::write(&file, prices.to_string()).unwrap();
+    shelf.ok(&["prices", "set", "own", file.to_str().unwrap()]);
+    assert_eq!(count(), before + 2);
 }
 
 /// An empty ledger and a directory of records of this test.
@@ -565,12 +683,9 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     let (shelf, records) = records_of("made_before");
     write_records(&records, &[asking("r1", &["t1"])]);
     import(&shelf, &records);
-    // A line of the first version of the form has the shape of one that holds no commit made.
-    let before = std::fs::read_to_string(&shelf.ledger)
-        .unwrap()
-        .replace(r#"{"v":7,"#, r#"{"v":1,"#);
+    // A line written has the version of the first form, which holds no commit made.
+    let before = std::fs::read_to_string(&shelf.ledger).unwrap();
     assert!(before.starts_with(r#"{"v":1,"#), "{before}");
-    std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
 
     let lines = [asking("r1", &["t1"]), result("t1", commit("a1b2c3d"))];
@@ -583,7 +698,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     );
     let after = std::fs::read_to_string(&shelf.ledger).unwrap();
     let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":7,"#), "{added}");
+    assert!(added.starts_with(r#"{"v":1,"#), "{added}");
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
 }
@@ -1095,7 +1210,7 @@ fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
         let of_before = format!(r#"{{"v":{version},"#);
         let before = std::fs::read_to_string(&shelf.ledger)
             .unwrap()
-            .replace(r#"{"v":7,"#, &of_before);
+            .replace(r#"{"v":1,"#, &of_before);
         assert!(before.starts_with(&of_before), "{before}");
         std::fs::write(&shelf.ledger, &before).unwrap();
         assert_eq!(call_row(&shelf, "r1")["work"], Value::Null);
@@ -1110,7 +1225,7 @@ fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
         );
         let after = std::fs::read_to_string(&shelf.ledger).unwrap();
         let added = after.strip_prefix(&before).unwrap();
-        assert!(added.starts_with(r#"{"v":7,"#), "{added}");
+        assert!(added.starts_with(r#"{"v":1,"#), "{added}");
         assert_eq!(call_row(&shelf, "r1")["work"]["worktree"], "login");
     }
 }

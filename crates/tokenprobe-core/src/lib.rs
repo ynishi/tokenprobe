@@ -1202,6 +1202,8 @@ pub mod domain {
         pub struct PassedOver {
             /// How many of its lines could not be read.
             pub lines: usize,
+            /// How many entries are of a kind the reader does not know.
+            pub unknown: usize,
             /// Why each entry that rests on something the ledger does not hold was not taken in.
             pub entries: Vec<Refused>,
         }
@@ -1257,8 +1259,9 @@ pub mod domain {
         }
 
         impl Book {
-            pub fn read(&mut self, entries: Vec<Entry>, unreadable: usize) {
+            pub fn read(&mut self, entries: Vec<Entry>, unreadable: usize, unknown: usize) {
                 self.passed_over.lines += unreadable;
+                self.passed_over.unknown += unknown;
                 for entry in entries {
                     if let Entry::Label(label) = entry {
                         self.labels.put(label);
@@ -7860,7 +7863,8 @@ pub mod app {
     //! What the commands do, over the ports.
     //!
     //! A command reads the ledger once, works out every entry it would add, and writes them in one
-    //! go (the grade of `LedgerWrite`): a batch is kept whole or refused whole.
+    //! go (the grade of `LedgerWrite`): a batch is checked as a whole and refused whole. What a
+    //! write cut off can keep of it is said at `LedgerWrite::append`.
 
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -7923,6 +7927,8 @@ pub mod app {
         pub entries: Vec<Entry>,
         /// How many whole lines could not be read, and were passed over.
         pub unreadable: usize,
+        /// How many entries are of a kind the reader does not know, and were passed over.
+        pub unknown: usize,
         /// How far that is.
         pub position: Position,
     }
@@ -7938,7 +7944,10 @@ pub mod app {
     /// Writes the ledger.
 
     pub trait LedgerWrite {
-        /// Keeps all of the entries or none. No entry is no write.
+        /// Keeps the entries. Entries of one group of kinds alone are kept all or none. The adapter
+        /// may write those of two groups one after the other, and of such a write cut off the first
+        /// can be kept alone; taking the same source in again adds what is not held. No entry is no
+        /// write.
         fn append(&mut self, after: Position, entries: Vec<Entry>)
         -> Result<Written, LedgerFailed>;
     }
@@ -7992,7 +8001,7 @@ pub mod app {
         let Open { book, position } = open;
         let lines = __eff_LedgerRead.lines(position).map_err(Stopped::Ledger)?;
         let mut book = if lines.all { Book::default() } else { book };
-        book.read(lines.entries, lines.unreadable);
+        book.read(lines.entries, lines.unreadable, lines.unknown);
         Ok(Open {
             book,
             position: lines.position,
@@ -8490,6 +8499,7 @@ pub mod app {
                     all: true,
                     entries: Vec::new(),
                     unreadable: 0,
+                    unknown: 0,
                     position: Position(0),
                 })
             }

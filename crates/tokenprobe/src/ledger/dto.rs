@@ -1,8 +1,12 @@
 //! The form an entry is kept in, and the way to and from the values of the core.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use serde::de::IgnoredAny;
+use serde::de::value::{Error as Unnamed, StringDeserializer};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use strum::EnumDiscriminants;
 use tokenprobe_core::domain::book::Entry;
 use tokenprobe_core::domain::call::{CacheWriteSplit, Call, Run, Tokens};
 use tokenprobe_core::domain::chart::AccountAt;
@@ -32,9 +36,15 @@ pub enum NotAnEntry {
     /// It is not JSON of the form.
     #[error("{0}")]
     Json(#[from] serde_json::Error),
-    /// It is of another version of the form.
+    /// The file of a chart is of another version of the form.
     #[error("it is of version {0} of the form, which this tokenprobe does not know")]
     Version(u32),
+    /// The file of a chart has members this program does not know; where each stands.
+    #[error("it has members this tokenprobe does not know: {0}")]
+    Member(String),
+    /// An entry of a line is not one name with what it holds.
+    #[error("an entry that is not of one kind")]
+    NotOneKind,
     /// A value is no word.
     #[error("a word: {0}")]
     Word(#[from] NotAWord),
@@ -55,21 +65,66 @@ pub enum NotAnEntry {
     NoPlace,
 }
 
-/// The version of the form of a line, whatever else the line has.
-#[derive(Deserialize)]
-pub struct FormDto {
-    pub v: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A line that is written.
+#[derive(Serialize)]
 pub struct BatchDto {
     pub v: u32,
     pub entries: Vec<EntryDto>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// A line that is read: its entries, each as it stands, and nothing of its version.
+#[derive(Deserialize)]
+pub struct LineDto<'a> {
+    #[serde(borrow)]
+    pub entries: Vec<&'a RawValue>,
+}
+
+/// The kind an entry names; none when this program does not know it.
+pub fn kind_of(entry: &RawValue) -> Result<Option<KindDto>, NotAnEntry> {
+    let named: BTreeMap<String, IgnoredAny> = serde_json::from_str(entry.get())?;
+    let mut names = named.into_keys();
+    match (names.next(), names.next()) {
+        // A name that is none of the kinds is the one way this can fail.
+        (Some(name), None) => {
+            Ok(KindDto::deserialize(StringDeserializer::<Unnamed>::new(name)).ok())
+        }
+        _ => Err(NotAnEntry::NotOneKind),
+    }
+}
+
+/// Which of the lines of a write an entry goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineOf {
+    /// Of the kinds the release 0.3.0 knows.
+    Released,
+    /// Of the kinds added after it.
+    Added,
+}
+
+impl KindDto {
+    /// The line of a kind: 0.3.0 passes over a whole line with a kind it does not know.
+    pub fn line(self) -> LineOf {
+        match self {
+            KindDto::Call
+            | KindDto::Unread
+            | KindDto::Link
+            | KindDto::Chart
+            | KindDto::Rules
+            | KindDto::Group
+            | KindDto::Label => LineOf::Released,
+            KindDto::Made
+            | KindDto::MadeIn
+            | KindDto::MadeInSkill
+            | KindDto::WorkedOn
+            | KindDto::Prices => LineOf::Added,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, EnumDiscriminants)]
 #[serde(rename_all = "snake_case")]
+#[strum_discriminants(name(KindDto), derive(Deserialize), serde(rename_all = "snake_case"))]
+#[cfg_attr(test, strum_discriminants(derive(strum::EnumIter)))]
 pub enum EntryDto {
     Call(CallDto),
     Unread(UnreadDto),
@@ -95,7 +150,6 @@ pub enum EntryDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CallDto {
     path: PathDto,
     id: String,
@@ -122,7 +176,6 @@ pub struct CallDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct UnreadDto {
     digest: String,
     size: u64,
@@ -140,7 +193,6 @@ enum PathDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AgentDto {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +200,6 @@ struct AgentDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RuleDto {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,7 +212,6 @@ pub struct RuleDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LabelDto {
     id: Uuid,
     subject: SubjectDto,
@@ -496,5 +546,269 @@ impl TryFrom<LabelDto> for Label {
             },
             replaces: dto.replaces.map(|id| LabelId(id.as_u128())),
         })
+    }
+}
+
+/// What holds the kinds of 0.3.0 to the members and the choices they have there.
+#[cfg(test)]
+pub(super) mod shape {
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+
+    const KEEP: &str = "0.3.0 reads this kind and passes over the whole line of one that has \
+                        more: add a new kind of entry instead (ADR-168)";
+
+    /// The entry is written as 0.3.0 writes it.
+    pub fn written(value: impl Serialize, expected: Value) {
+        assert_eq!(serde_json::to_value(value).unwrap(), expected, "{KEEP}");
+    }
+
+    /// The choices of a value are those of 0.3.0.
+    pub fn choices<T: for<'de> Deserialize<'de>>(expected: &[&str]) {
+        // The refusal of a choice not known names every one there is.
+        let said = serde_json::from_str::<T>(r#"{"?":null}"#).err().unwrap();
+        let said = said.to_string();
+        let choices: Vec<&str> = said.split('`').skip(3).step_by(2).collect();
+        assert_eq!(choices, expected, "{KEEP}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use strum::IntoEnumIterator;
+
+    use super::shape::{choices, written};
+    use super::*;
+
+    const ONE: &str = "00000000-0000-0000-0000-000000000001";
+    const TWO: &str = "00000000-0000-0000-0000-000000000002";
+
+    #[test]
+    fn a_call_and_an_unread_input_have_the_shape_of_0_3_0() {
+        choices::<PathDto>(&["event", "record"]);
+        for (path, said) in [(PathDto::Event, "event"), (PathDto::Record, "record")] {
+            let call = CallDto {
+                path,
+                id: "c".into(),
+                session: "s".into(),
+                agent: Some(AgentDto {
+                    id: "a".into(),
+                    name: Some("n".into()),
+                }),
+                prompt: Some("p".into()),
+                model: Some("m".into()),
+                purpose: Some("u".into()),
+                at_unix_nanos: Some(5),
+                input: 6,
+                output: 7,
+                cache_read: 8,
+                cache_write: 9,
+                cache_write_split: Some((3, 4)),
+                reported_cost: Some("r".into()),
+            };
+            written(
+                EntryDto::Call(call),
+                json!({ "call": {
+                    "path": said, "id": "c", "session": "s", "agent": { "id": "a", "name": "n" },
+                    "prompt": "p", "model": "m", "purpose": "u", "at_unix_nanos": 5,
+                    "input": 6, "output": 7, "cache_read": 8, "cache_write": 9,
+                    "cache_write_split": [3, 4], "reported_cost": "r",
+                }}),
+            );
+        }
+        for (path, said) in [(PathDto::Event, "event"), (PathDto::Record, "record")] {
+            let unread = UnreadDto {
+                digest: "d".into(),
+                size: 2,
+                path,
+                why: "w".into(),
+                at_unix_nanos: 5,
+            };
+            written(
+                EntryDto::Unread(unread),
+                json!({ "unread": {
+                    "digest": "d", "size": 2, "path": said, "why": "w", "at_unix_nanos": 5,
+                }}),
+            );
+        }
+    }
+
+    #[test]
+    fn rules_and_a_group_have_the_shape_of_0_3_0() {
+        let rule = RuleDto {
+            name: "n".into(),
+            model: Some("m".into()),
+            agent: Some("a".into()),
+            purpose: Some("u".into()),
+            account: Uuid::from_u128(2),
+        };
+        let rules = EntryDto::Rules {
+            id: Uuid::from_u128(1),
+            by: "me".into(),
+            at_unix_nanos: 5,
+            chart: Uuid::from_u128(2),
+            rules: vec![rule],
+        };
+        written(
+            rules,
+            json!({ "rules": {
+                "id": ONE, "by": "me", "at_unix_nanos": 5, "chart": TWO,
+                "rules": [
+                    { "name": "n", "model": "m", "agent": "a", "purpose": "u", "account": TWO },
+                ],
+            }}),
+        );
+        let group = EntryDto::Group {
+            name: "g".into(),
+            tags: BTreeSet::from(["#a".to_string()]),
+        };
+        written(group, json!({ "group": { "name": "g", "tags": ["#a"] } }));
+    }
+
+    #[test]
+    fn a_label_has_the_shape_of_0_3_0() {
+        choices::<SubjectDto>(&[
+            "call",
+            "tool_call",
+            "prompt",
+            "session",
+            "agent",
+            "made_with",
+        ]);
+        choices::<SaysDto>(&["account", "no_account", "tag", "no_tag"]);
+        choices::<StrengthDto>(&["record", "estimate"]);
+        let id = || "x".to_string();
+        let subjects = [
+            (SubjectDto::Call(id()), "call"),
+            (SubjectDto::ToolCall(id()), "tool_call"),
+            (SubjectDto::Prompt(id()), "prompt"),
+            (SubjectDto::Session(id()), "session"),
+            (SubjectDto::Agent(id()), "agent"),
+            (SubjectDto::MadeWith(id()), "made_with"),
+        ];
+        let label = |subject, says, strength| {
+            EntryDto::Label(LabelDto {
+                id: Uuid::from_u128(1),
+                subject,
+                says,
+                by: "me".into(),
+                at_unix_nanos: 5,
+                strength,
+                replaces: Some(Uuid::from_u128(2)),
+            })
+        };
+        let expected = |subject: Value, says: Value, strength: &str| {
+            json!({ "label": {
+                "id": ONE, "subject": subject, "says": says, "by": "me",
+                "at_unix_nanos": 5, "strength": strength, "replaces": TWO,
+            }})
+        };
+        for (subject, name) in subjects {
+            written(
+                label(subject, SaysDto::NoAccount, StrengthDto::Record),
+                expected(json!({ name: "x" }), json!("no_account"), "record"),
+            );
+        }
+        let account = SaysDto::Account {
+            chart: Uuid::from_u128(1),
+            version: Uuid::from_u128(2),
+            account: Uuid::from_u128(1),
+        };
+        let says = [
+            (
+                account,
+                json!({ "account": { "chart": ONE, "version": TWO, "account": ONE } }),
+            ),
+            (SaysDto::Tag(id()), json!({ "tag": "x" })),
+            (SaysDto::NoTag(id()), json!({ "no_tag": "x" })),
+        ];
+        for (says, said) in says {
+            written(
+                label(SubjectDto::Call(id()), says, StrengthDto::Estimate),
+                expected(json!({ "call": "x" }), said, "estimate"),
+            );
+        }
+    }
+
+    #[test]
+    fn the_kinds_0_3_0_knows_and_no_other_are_on_its_line() {
+        let known = ["call", "unread", "link", "chart", "rules", "group", "label"];
+        let known = known.map(|name| serde_json::from_value::<KindDto>(name.into()).unwrap());
+        for kind in KindDto::iter() {
+            let released = kind.line() == LineOf::Released;
+            assert_eq!(released, known.contains(&kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_of_no_kind_or_of_two_is_no_entry() {
+        for entry in [
+            "{}",
+            r#"{"later":{},"other":{}}"#,
+            r#"{"call":{},"later":{}}"#,
+        ] {
+            let entry: &RawValue = serde_json::from_str(entry).unwrap();
+            assert!(matches!(kind_of(entry), Err(NotAnEntry::NotOneKind)));
+        }
+    }
+
+    /// Puts a member nobody knows into every object of an entry whose members are known by name.
+    fn with_a_later_member(entry: &mut Value) {
+        let (kind, held) = entry.as_object_mut().unwrap().iter_mut().next().unwrap();
+        // What these two hold names a choice first, and its members are inside.
+        let held = match kind.as_str() {
+            "link" | "chart" => held.as_object_mut().unwrap().values_mut().next().unwrap(),
+            _ => held,
+        };
+        held["later_member"] = true.into();
+    }
+
+    #[test]
+    fn each_kind_has_the_name_its_entry_is_written_under() {
+        let samples = [
+            json!({ "call": {
+                "path": "event", "id": "c", "session": "s",
+                "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+            }}),
+            json!({ "unread": {
+                "digest": "d", "size": 0, "path": "event", "why": "w", "at_unix_nanos": 0,
+            }}),
+            json!({ "link": { "continues": { "session": "s", "prompt": "p", "tool_call": "t" } } }),
+            json!({ "made": { "tool_call": "t", "commit": "c" } }),
+            json!({ "made_in": { "call": "c" } }),
+            json!({ "made_in_skill": { "call": "c", "skill": "s" } }),
+            json!({ "worked_on": { "call": "c", "tool_call": "t" } }),
+            json!({ "chart": { "opened": { "id": ONE, "name": "n" } } }),
+            json!({ "rules": {
+                "id": ONE, "by": "me", "at_unix_nanos": 0, "chart": ONE, "rules": [],
+            }}),
+            json!({ "prices": {
+                "line": "l", "basis": "b", "by": "me", "at_unix_nanos": 0, "prices": [],
+            }}),
+            json!({ "group": { "name": "g", "tags": [] } }),
+            json!({ "label": {
+                "id": ONE, "subject": { "call": "c" }, "says": "no_account", "by": "me",
+                "at_unix_nanos": 0, "strength": "record",
+            }}),
+        ];
+        let mut seen = Vec::new();
+        for sample in samples {
+            let entry: EntryDto = serde_json::from_value(sample.clone()).unwrap();
+            let kind = KindDto::from(&entry);
+            let written = serde_json::to_value(&entry).unwrap();
+            // A member not known is ignored in each of them.
+            let mut later = sample;
+            with_a_later_member(&mut later);
+            let read: EntryDto = serde_json::from_value(later).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), written);
+            let name = written.as_object().unwrap().keys().next().unwrap().clone();
+            assert_eq!(
+                serde_json::from_value::<KindDto>(name.into()).unwrap(),
+                kind
+            );
+            seen.push(kind);
+        }
+        assert!(KindDto::iter().all(|kind| seen.contains(&kind)));
     }
 }

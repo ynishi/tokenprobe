@@ -72,9 +72,18 @@
 //!
 //! # Compatibility
 //!
-//! The lines of the ledger and the first line of the rows carry the version of their form. A ledger
-//! with a line of a form this program does not know is refused, not read in part. Lines are written
-//! in the sixth version of the form, and those of the earlier ones are read as well.
+//! The lines of the ledger and the first line of the rows carry the version of their form.
+//! Programs of several versions use one ledger: the version of a line that is read decides nothing.
+//! What a newer program adds, an older one passes over and counts apart from damage (`report`, and
+//! the last line of the rows), and it uses the rest. The module `ledger` says how an addition is
+//! made so that this holds.
+//!
+//! The release 0.3.0 says of the lines with what was added after it that they cannot be read, though
+//! nothing it knows is lost. It stops at a line of a later version of the form, which builds between
+//! the releases wrote.
+//!
+//! The file that carries a chart to another ledger is refused when it has a member this program
+//! does not know.
 //!
 //! # Limitations
 //!

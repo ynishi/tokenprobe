@@ -1,7 +1,8 @@
 //! What the commands do, over the ports.
 //!
 //! A command reads the ledger once, works out every entry it would add, and writes them in one
-//! go (the grade of `LedgerWrite`): a batch is kept whole or refused whole.
+//! go (the grade of `LedgerWrite`): a batch is checked as a whole and refused whole. What a
+//! write cut off can keep of it is said at `LedgerWrite::append`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -48,6 +49,8 @@ pub struct Lines {
     pub entries: Vec<Entry>,
     /// How many whole lines could not be read, and were passed over.
     pub unreadable: usize,
+    /// How many entries are of a kind the reader does not know, and were passed over.
+    pub unknown: usize,
     /// How far that is.
     pub position: Position,
 }
@@ -63,7 +66,10 @@ pub trait LedgerRead {
 /// Writes the ledger.
 #[effect]
 pub trait LedgerWrite {
-    /// Keeps all of the entries or none. No entry is no write.
+    /// Keeps the entries. Entries of one group of kinds alone are kept all or none. The adapter
+    /// may write those of two groups one after the other, and of such a write cut off the first
+    /// can be kept alone; taking the same source in again adds what is not held. No entry is no
+    /// write.
     fn append(&mut self, after: Position, entries: Vec<Entry>) -> Result<Written, LedgerFailed>;
 }
 
@@ -123,7 +129,7 @@ fn caught_up(open: Open) -> Result<Open, Stopped>
     let Open { book, position } = open;
     let lines = LedgerRead::lines(position).map_err(Stopped::Ledger)?;
     let mut book = if lines.all { Book::default() } else { book };
-    book.read(lines.entries, lines.unreadable);
+    book.read(lines.entries, lines.unreadable, lines.unknown);
     Ok(Open { book, position: lines.position })
 }
 
@@ -501,7 +507,13 @@ mod tests {
 
     impl LedgerRead for Empty {
         fn lines(&self, _after: Position) -> Result<Lines, LedgerFailed> {
-            Ok(Lines { all: true, entries: Vec::new(), unreadable: 0, position: Position(0) })
+            Ok(Lines {
+                all: true,
+                entries: Vec::new(),
+                unreadable: 0,
+                unknown: 0,
+                position: Position(0),
+            })
         }
     }
 
