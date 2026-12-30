@@ -48,6 +48,14 @@ and this project adheres to
 
 ### Changed
 
+- A label an agent gives while `tokenprobe listen` runs is on the rows with no
+  import: `listen` keeps which call asked for each tool call, as the events of the
+  tool results say it, and says at the stop how many it tied and how many tool
+  results tied nothing. Such a tool call has a row too, with `tool` null until the
+  session record is imported. What started a subagent, and what a message that a
+  finished tool call began goes on from, the session records alone say: a call that
+  takes its label that way has it after the import. So does every label given with a
+  version of the client whose events name no request.
 - Programs of several versions can use one ledger. A line is written with version 1
   of the form again, and the version of a line that is read decides nothing. What
   a newer tokenprobe adds is a new kind of entry: an older one passes over it,
