@@ -18,7 +18,7 @@ default:
     @just --list
 
 # What must hold of the tree while the work goes on; it needs the pinned whyshelf.
-check: rust-fmt-check rust-clippy rust-test rust-doc deny spec-check spec-gate-test
+check: rust-fmt-check rust-clippy rust-test rust-doc deny spec-check spec-gate-test release-test
 
 rust-fmt-check:
     cargo fmt --all -- --check
@@ -45,6 +45,16 @@ spec-check:
 # `whyshelf`: it needs neither, nor a network.
 spec-gate-test:
     bash scripts/spec-gate-test.sh
+
+# The behaviour of what makes, signs and installs a release, with releases and
+# keys of its own: it needs no network and changes nothing of yours.
+release-test:
+    bash scripts/release-test.sh
+
+# Signs the draft that release.yml made for a tag, and publishes it. It asks
+# first. Only the maintainer runs it (CONTRIBUTING.md, "Releases").
+release-sign version key:
+    bash scripts/release-sign.sh {{quote(version)}} {{quote(key)}}
 
 # What the branch owes the specification and the issues before it is handed
 # over: each commit since the branch left origin/main names an open issue that

@@ -1,0 +1,82 @@
+# Builds the programs of a release. A tag makes a draft of them, with where they
+# were built attested; the maintainer signs and publishes it (`just release-sign`).
+# No key and no secret is here. A pull request that changes how a release is made,
+# and a manual run, build and install the programs and make no release.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - crates/tokenprobe/build.rs
+      - release/**
+      - scripts/install.sh
+      - scripts/release-*.sh
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # The oldest there is: a program runs with the C library it was built with
+          # and with every later one.
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-latest }
+          - { target: x86_64-apple-darwin, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins the version.
+      - run: rustup target add ${{ matrix.target }}
+      - run: bash scripts/release-build.sh ${{ matrix.target }} dist
+      - run: bash scripts/release-test.sh
+      # A program for the other kind of processor is built and not started.
+      - run: bash scripts/release-test.sh dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: bash scripts/release-list.sh "${TAG#v}" "$GITHUB_SHA" dist > release.txt && mv release.txt dist/
+        env:
+          TAG: ${{ github.ref_name }}
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - run: |
+          kind=()
+          case "$TAG" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$TAG" --draft --verify-tag --title "tokenprobe ${TAG#v}" \
+            --notes "What changed: https://github.com/$GH_REPO/blob/$TAG/CHANGELOG.md" "${kind[@]}" dist/*
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

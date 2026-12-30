@@ -11,6 +11,9 @@ use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::{Clock, Ids};
 use tokenprobe_store::Store;
 
+/// Which tokenprobe this is. `build.rs` says how it is told: a build that is no release names the
+/// commit it was built from, where that is known.
+pub const VERSION: &str = env!("TOKENPROBE_VERSION");
 /// How often a command is tried again when others write what it rests on at the same time: agents
 /// that label one subject, or two that change the charts.
 const TRIES: usize = 20;
