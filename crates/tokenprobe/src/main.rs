@@ -231,6 +231,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Keep the calls of the session records below a path. Doing it again adds nothing.
+    ///
+    /// While another process holds a file of the ledger it waits, and says nothing meanwhile. It
+    /// gives up after some minutes; what it took in until then stays.
     Import {
         /// A session record (`.jsonl`), or a directory: every record below it is read.
         path: PathBuf,

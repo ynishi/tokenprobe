@@ -33,7 +33,7 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
     let at = SystemClock::started()?.now();
     let source = TranscriptFiles::new(path, repos);
     let listed = source.files()?;
-    let store = system::store(ledger);
+    let store = system::store_of_import(ledger);
     store.migration().finish().map_err(Stopped::from)?;
     let (mut calls, mut subagents) = (store.calls(), store.subagents());
     let mut told = Told {

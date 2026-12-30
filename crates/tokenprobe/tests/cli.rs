@@ -1987,3 +1987,22 @@ fn an_input_that_was_not_read_is_told_by_its_line_and_by_its_digest() {
     assert!(!kept.contains(FIXTURES), "{kept}");
     assert!(!kept.contains(".jsonl"), "{kept}");
 }
+
+#[test]
+fn an_import_outlasts_another_process_that_holds_the_ledger_longer_than_a_label_waits() {
+    let shelf = Shelf::of("import_waits", "two_prompts");
+    let before = shelf.kept();
+    let calls = shelf.ledger.with_extension("store").join("call.db");
+    let other = rusqlite::Connection::open(calls).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let holding = std::thread::spawn(move || {
+        // `label` and `listen` give up after five seconds.
+        std::thread::sleep(std::time::Duration::from_secs(7));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    let since = std::time::Instant::now();
+    shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
+    assert!(since.elapsed() > std::time::Duration::from_secs(5));
+    holding.join().unwrap();
+    assert_eq!(shelf.kept(), before);
+}

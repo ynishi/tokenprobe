@@ -667,6 +667,7 @@ dependencies = [
  "axum",
  "clap",
  "listenfd",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
