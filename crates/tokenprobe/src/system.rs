@@ -17,8 +17,12 @@ pub const VERSION: &str = env!("TOKENPROBE_VERSION");
 /// How often a command is tried again when others write what it rests on at the same time: agents
 /// that label one subject, or two that change the charts.
 const TRIES: usize = 20;
-/// The longest a command waits for another process to let go of a file of the ledger.
+/// The longest a command waits for another process to let go of a file of the ledger; the hook and the
+/// import have a wait of their own.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// The longest an import waits for it. Nobody waits for an import as an agent does for a label, and
+/// one that a timer runs is not run again before the next time, so a busy disk seldom stops it.
+const IMPORT_WAIT: Duration = Duration::from_secs(120);
 
 /// Does a command, and does it again from what the others wrote when they wrote meanwhile.
 pub fn tried<T>(mut run: impl FnMut() -> Result<T, Stopped>) -> Result<T, Stopped> {
@@ -61,9 +65,15 @@ impl Ids for NewIds {
     }
 }
 
-/// The store of the ledger at a path, for every command but the hook, which waits less.
+/// The store of the ledger at a path, for every command but the hook, which waits less, and the
+/// import, which waits longer.
 pub fn store(ledger: &Path) -> Store {
     Store::of(ledger, LOCK_WAIT)
+}
+
+/// The store as the import takes the records in.
+pub fn store_of_import(ledger: &Path) -> Store {
+    Store::of(ledger, IMPORT_WAIT)
 }
 
 /// The path that names the ledger: the one given, or the one of this platform.

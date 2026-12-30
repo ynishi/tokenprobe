@@ -92,6 +92,8 @@ and this project adheres to
   does not see what this one keeps.
 - `tokenprobe listen` does not hold the ledger in memory, and takes an earlier ledger in
   while it receives.
+- `tokenprobe import` waits much longer than the other commands for a file of the ledger
+  that another process holds, so that a busy disk seldom stops it.
 - `tokenprobe listen` refuses a delivery while the clock of the machine cannot be read,
   and says so; the client can send it again. Before, its inputs that could not be read
   were kept with the time zero.
