@@ -30,6 +30,14 @@ and this project adheres to
 - `tokenprobe hook` and `tokenprobe setup install` say when `listen` is not running for
   the ledger. `listen` answers `GET /v1/who` with the name of the program and a digest
   of the place of its store.
+- `tokenprobe listen` goes over by itself to the program an update puts in its place, in
+  the same process and at the same port. It checks the new one first, with
+  `tokenprobe listen --check`, answers the requests it has, and refuses no connection
+  meanwhile. When the new one cannot take over, it goes on and says why. On Windows it
+  goes over at its next start. The `listen` that runs while this version is installed
+  is older, and has to be started again once.
+- `tokenprobe listen` uses a socket that a service manager hands to it (`LISTEN_FDS`), if
+  it is at the loopback address.
 - `tokenprobe import` reads the records of the subagents of a workflow, which it could
   not tell from others before.
 - The row of a tool call says in `made` the commit the session record says the

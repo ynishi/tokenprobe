@@ -87,13 +87,19 @@
 //! ledger.
 //!
 //! At each message `hook` connects to the port of `listen` on this machine's loopback address, and
-//! `setup install` does so once at its end, to ask which program listens and for which ledger
-//! (`GET /v1/who`). Nothing of the work is in it. `setup uninstall` ends it.
+//! `setup install` does so at its end, again for a moment while no one answers, to ask which program
+//! listens and for which ledger (`GET /v1/who`). Nothing of the work is in it. `setup uninstall` ends
+//! it.
+//!
+//! `listen` starts the program that is put at the path it was started by, so who can write there
+//! decides what runs, as at every start by that path.
 //!
 //! The environment is read for the place of the ledger, by `hook` for whether a person is there
-//! (`CLAUDE_CODE_SESSION_ATTENDED`), and by `setup install` and `setup uninstall` for the place of
+//! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
 //! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
-//! directory). Of its MCP servers the one named `tokenprobe` alone is looked at.
+//! directory), by `listen`, `hook` and `setup` for the path of the program (`PATH`), and by `listen`
+//! for a socket that is handed to it (`LISTEN_FDS` and what goes with it). Of the MCP servers of
+//! Claude Code the one named `tokenprobe` alone is looked at.
 //!
 //! # Compatibility
 //!
@@ -110,6 +116,11 @@
 //! Programs of several versions use one ledger. A newer one adds tables, and columns that may be
 //! empty, and an older one goes on beside it. A file in a form it would misread it refuses, says how
 //! to install the latest, and goes on with the others.
+//!
+//! After an update a `listen` that runs goes over to the new program by itself, with its port open,
+//! and there is nothing to start again. It goes on as the older one, and says why, when the new one
+//! cannot read the ledger or does not know its arguments. The `mcp` of an open session stays the
+//! older program until the session ends. On Windows `listen` too has to be started again.
 //!
 //! The first line of the rows carries the version of their form. The file that carries a chart to
 //! another ledger is refused when it has a member this program does not know.
@@ -231,10 +242,19 @@ enum Command {
     },
     /// Receive the events Claude Code sends while it works, until it is stopped. They say what a
     /// call was for and what it cost, which the session records do not.
+    ///
+    /// When another program is put at the path it was started by, as an update does, it goes over
+    /// to that one by itself, once that one passed `--check`. The process and the port stay the
+    /// same. On Windows it has to be started again.
     Listen {
-        /// The port of this machine to listen on; zero for any that is free.
+        /// The port of this machine to listen on; zero for any that is free. A socket handed on by
+        /// a service manager (`LISTEN_FDS`) is used in its place.
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
+        /// Only see whether it could start: read the ledger as a start does, and end. It receives
+        /// nothing, and does not look at the port. A running `listen` asks a new program so.
+        #[arg(long)]
+        check: bool,
     },
     /// Write what to set so that Claude Code sends its events, has the tool `label` and has its
     /// agent label every message; or set it (`install`), or take it out again (`uninstall`).
@@ -377,7 +397,8 @@ fn run(cli: Cli) -> Outcome<()> {
     let ledger = &ledger?;
     match cli.command {
         Command::Import { path, repos } => command::import::run(ledger, &path, repos.as_deref()),
-        Command::Listen { port } => listen::run(ledger, port),
+        Command::Listen { check: true, .. } => listen::check(ledger),
+        Command::Listen { port, check: false } => listen::run(ledger, port),
         Command::Setup { port, action } => setup::run(ledger, port, action),
         // Answered above.
         Command::Hook { .. } => Ok(()),

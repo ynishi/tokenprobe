@@ -13,10 +13,24 @@
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
+//! After an update it goes over to the new program by itself (ADR-169):
+//!
+//! ```text
+//! the socket: handed on to it, or bound; it is held to the end
+//!  ┌─> the store is read ─> a runtime and the keeper ─> receiving ─> both ended ─> the counts written
+//!  │     ├─ SIGINT | SIGTERM ─> the end
+//!  │     └─ another program is at the path of this one, and passed its check
+//!  │          ─> no more connections ─> what came is answered, within GRACE ─> both ended, as above
+//!  │               ─> put in the place of this one, in the same process and with the socket
+//!  └──────────────────────┴─ it cannot be, or another is there by now: this one goes on
+//! ```
+//!
 //! | module | holds |
 //! |---|---|
+//! | `handed` | the socket that is handed from one program to the next |
 //! | `head` | the wait for the headers of a request |
 //! | `keeper` | the one thread that has the store and the counts |
+//! | `program` | the path this program was started by, and the going over to another put there |
 //! | `who` | who listens at a port, as it is answered and asked |
 //!
 //! What always holds:
@@ -36,21 +50,38 @@
 //! - That what it says cannot be written is no reason to stop receiving.
 //! - The counts said at the stop are those of the deliveries, added up: a call on which what was
 //!   received differs counts once for each delivery that added to it, and one that an older ledger
-//!   holds counts as new while that ledger is still being taken in.
+//!   holds counts as new while that ledger is still being taken in. They are written too before
+//!   another program goes on, which begins its own.
+//! - While one program follows another the socket stays open: connections made meanwhile wait, and
+//!   the new program answers them. The process, its arguments and its port stay the same.
+//! - Before another program goes on, a request that came is answered, unless that takes longer than
+//!   [`GRACE`]. A connection that has its answer is closed, and so is one that sent nothing yet. A
+//!   sender that sends its next request on it at that very moment sees it closed with no answer: that
+//!   one was not received.
+//! - A stop that is asked for before the change is a stop, and no other program goes on. One that
+//!   comes in the short moment between the last look for it and the change itself is lost, and has to
+//!   be asked for again. A service manager ends the process by force when it waited long enough.
+//! - A socket that is handed on by a service manager is used in place of `--port`, if it is at the
+//!   loopback address of this machine; with any other `listen` does not start.
 //!
 //! [`LOCK_WAIT`]: crate::system::LOCK_WAIT
 
+#[cfg(unix)]
+mod handed;
 mod head;
 mod keeper;
+pub mod program;
 pub mod who;
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::future::poll_fn;
+use std::future::{pending, poll_fn};
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::task::Poll;
 use std::thread;
@@ -71,6 +102,7 @@ use tokio::net::TcpListener;
 
 use self::head::{Head, Heads};
 use self::keeper::{Message, Tally};
+use self::program::{Followed, Identity};
 use self::who::Who;
 use crate::system;
 
@@ -82,6 +114,31 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 const BODY_WAIT: Duration = Duration::from_secs(10);
 /// The longest the headers of a request are waited for, once they began to arrive.
 const HEAD_WAIT: Duration = Duration::from_secs(10);
+/// How long after a look the program at the path of this one is looked at again.
+const LOOK: Duration = Duration::from_secs(5);
+/// The longest another program is given for its check: it can wait for others that write.
+const CHECK_WAIT: Duration = Duration::from_secs(60);
+/// The longest the requests that came are answered before another program goes on: the headers and
+/// the body of one, then its turn behind the deliveries before it, and its own write.
+const GRACE: Duration = HEAD_WAIT
+    .saturating_add(BODY_WAIT)
+    .saturating_add(system::LOCK_WAIT.saturating_mul(2));
+
+/// How long is waited for what.
+#[derive(Clone, Copy)]
+struct Waits {
+    head: Duration,
+    look: Duration,
+    check: Duration,
+    grace: Duration,
+}
+
+const WAITS: Waits = Waits {
+    head: HEAD_WAIT,
+    look: LOOK,
+    check: CHECK_WAIT,
+    grace: GRACE,
+};
 
 /// Why a request was refused.
 #[derive(Clone, Copy)]
@@ -168,22 +225,94 @@ fn say(text: &str) {
     let _ = writeln!(io::stderr(), "tokenprobe: {text}");
 }
 
-/// Receives until it is stopped.
+/// Receives until it is stopped, or another program goes on in its place.
 pub fn run(ledger: &Path, port: u16) -> Result<(), Box<dyn Error>> {
-    let store = system::store(ledger);
+    // Before there is a thread: this changes the environment.
+    #[cfg(unix)]
+    let handed = handed::taken()?;
+    #[cfg(windows)]
+    let handed = None;
+    let stopping = Stopping::marked()?;
+    let mut followed = Followed::from_start();
     // A store that cannot be read is said now, and not with the first call.
+    let mut store = prepared(ledger)?;
+    // It is held to the end, so that no connection is refused while one program follows another.
+    let listener = match handed {
+        Some(listener) => listener,
+        None => bound(port)?,
+    };
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    say_listening(port);
+    loop {
+        let ended = received(store, &listener, port, &stopping, followed.as_mut())?;
+        match ended {
+            Ended::Stopped => return Ok(()),
+            Ended::Replaced(_) if stopping.is_asked() => return Ok(()),
+            Ended::Replaced(by) => {
+                followed = followed.and_then(|followed| followed.put_in_place(by, &listener));
+            }
+        }
+        // It is still this program: it goes on with the same socket. A ledger that cannot be read by
+        // now ends nothing: what comes is not kept, and is sent again.
+        store = system::store(ledger);
+    }
+}
+
+/// Looks whether `listen` could start for a ledger. It receives nothing, and looks at no port.
+pub fn check(ledger: &Path) -> Result<(), Box<dyn Error>> {
+    prepared(ledger)?;
+    Ok(())
+}
+
+/// The store of a ledger, once what `listen` needs of it was read.
+fn prepared(ledger: &Path) -> Result<Store, Stopped> {
+    let store = system::store(ledger);
     opened(&store)?;
+    Ok(store)
+}
+
+fn bound(port: u16) -> Result<std::net::TcpListener, String> {
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+        format!("port {port} cannot be listened on: {error}; choose another with --port")
+    })
+}
+
+fn say_listening(port: u16) {
+    let mut out = io::stdout();
+    let listening = format!("listening on {}", endpoint(port));
+    if writeln!(out, "{listening}")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        say(&listening);
+    }
+}
+
+/// Receives until it is stopped or another program is to go on, and writes what was received.
+fn received(
+    store: Store,
+    listener: &std::net::TcpListener,
+    port: u16,
+    stopping: &Stopping,
+    followed: Option<&mut Followed>,
+) -> Result<Ended, Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let place = store.path().to_path_buf();
     let (to, from) = mpsc::channel();
     let keeper = thread::spawn(move || keeper::run(store, &from));
-    let served = runtime.block_on(serve(place, to, port));
+    let shared = Arc::new(Shared {
+        keeper: to,
+        store: place,
+        port,
+    });
+    let served = runtime.block_on(serve(listener, shared, WAITS, stopping, followed));
     // This waits for the deliveries that were handed over, and leaves no one to hand over more.
     drop(runtime);
     let tally = keeper.join();
-    served?;
+    let ended = served?;
     let tally = tally.map_err(|_| "what keeps the events ended before its time")?;
     for why in Refusal::ALL {
         let count = tally.refused[why as usize];
@@ -193,7 +322,7 @@ pub fn run(ledger: &Path, port: u16) -> Result<(), Box<dyn Error>> {
     }
     // What was received is kept whether or not this is read.
     let _ = summary(&tally, &mut io::stdout().lock());
-    Ok(())
+    Ok(ended)
 }
 
 /// Opens the files the events are kept in, where they are there.
@@ -246,37 +375,78 @@ fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-async fn serve(store: PathBuf, keeper: Sender<Message>, port: u16) -> Result<(), Box<dyn Error>> {
-    let mut stop = Stop::installed()?;
-    let bound = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await;
-    let listener = bound.map_err(|error| {
-        format!("port {port} cannot be listened on: {error}; choose another with --port")
-    })?;
-    let port = listener.local_addr()?.port();
-    let mut out = io::stdout();
-    let listening = format!("listening on {}", endpoint(port));
-    if writeln!(out, "{listening}")
-        .and_then(|()| out.flush())
-        .is_err()
-    {
-        say(&listening);
-    }
-    let shared = Arc::new(Shared {
-        keeper,
-        store,
-        port,
-    });
-    let serving = tokio::spawn(receive(listener, shared, HEAD_WAIT));
-    stop.asked().await;
-    serving.abort();
-    Ok(())
+/// Why it receives no more.
+enum Ended {
+    /// It was told to stop.
+    Stopped,
+    /// Another program is at the path of this one, and passed its check: the one told apart so.
+    Replaced(Identity),
 }
 
-/// Answers what comes to `listener`, waiting `head_wait` for the headers of a request.
+/// Answers what comes to the socket until it is told to stop, or another program is to go on. For
+/// that one the requests that came are answered first; a stop cuts them off, also then.
+async fn serve(
+    listener: &std::net::TcpListener,
+    shared: Arc<Shared>,
+    waits: Waits,
+    stopping: &Stopping,
+    followed: Option<&mut Followed>,
+) -> Result<Ended, Box<dyn Error>> {
+    let mut stop = Stop::installed()?;
+    // One that came before that is told by its mark alone.
+    if stopping.is_asked() {
+        return Ok(Ended::Stopped);
+    }
+    let listener = TcpListener::from_std(listener.try_clone()?)?;
+    // A task with nothing to do: its end is the sign to take no more connections.
+    let staying = tokio::spawn(pending::<()>());
+    let leave = staying.abort_handle();
+    let leaving = async move {
+        let _ = staying.await;
+    };
+    let mut serving = tokio::spawn(receive(listener, shared, waits.head, leaving));
+    let replacement = async {
+        match followed {
+            Some(followed) => followed.replacement(waits.look, waits.check).await,
+            None => pending().await,
+        }
+    };
+    let ended = match unless_stopped(&mut stop, replacement).await {
+        None => Ended::Stopped,
+        Some(by) => {
+            leave.abort();
+            let answered = tokio::time::timeout(waits.grace, &mut serving);
+            match unless_stopped(&mut stop, answered).await {
+                None => Ended::Stopped,
+                // What is not answered in time is cut off as at a stop.
+                Some(_) => Ended::Replaced(by),
+            }
+        }
+    };
+    serving.abort();
+    Ok(ended)
+}
+
+/// What `work` comes to; none when the stop is asked for before.
+async fn unless_stopped<T>(stop: &mut Stop, work: impl Future<Output = T>) -> Option<T> {
+    let mut asked = pin!(stop.asked());
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        if asked.as_mut().poll(context).is_ready() {
+            return Poll::Ready(None);
+        }
+        work.as_mut().poll(context).map(Some)
+    })
+    .await
+}
+
+/// Answers what comes to `listener`, waiting `head_wait` for the headers of a request. Once `leaving`
+/// is over it takes no more connections, and ends when the requests it has are answered.
 async fn receive(
     listener: TcpListener,
     shared: Arc<Shared>,
     head_wait: Duration,
+    leaving: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let router = Router::new()
         .route("/v1/logs", post(logs))
@@ -290,7 +460,9 @@ async fn receive(
         shared,
         wait: head_wait,
     };
-    axum::serve(heads, router.into_make_service_with_connect_info::<Head>()).await
+    axum::serve(heads, router.into_make_service_with_connect_info::<Head>())
+        .with_graceful_shutdown(leaving)
+        .await
 }
 
 /// An answer in JSON.
@@ -409,6 +581,33 @@ async fn who(State(shared): State<Arc<Shared>>, _: Asking) -> Response {
     }
 }
 
+/// Whether a signal to stop came, at any time since the start: [`Stop`] tells of those alone that
+/// come while it is waited for.
+struct Stopping(Arc<AtomicBool>);
+
+impl Stopping {
+    /// Has every signal that stops the command leave its mark from now on. It is never taken back.
+    #[cfg(unix)]
+    fn marked() -> io::Result<Stopping> {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        let asked = Arc::new(AtomicBool::new(false));
+        for signal in [SIGTERM, SIGINT] {
+            signal_hook::flag::register(signal, Arc::clone(&asked))?;
+        }
+        Ok(Stopping(asked))
+    }
+
+    /// No other program goes on in the place of this one here, so [`Stop`] tells of all.
+    #[cfg(windows)]
+    fn marked() -> io::Result<Stopping> {
+        Ok(Stopping(Arc::new(AtomicBool::new(false))))
+    }
+
+    fn is_asked(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// The signals that stop the command.
 #[cfg(unix)]
 struct Stop([tokio::signal::unix::Signal; 2]);
@@ -491,7 +690,7 @@ mod tests {
                 store: of_shared,
                 port,
             });
-            let serving = tokio::spawn(receive(listener, shared, WAIT));
+            let serving = tokio::spawn(receive(listener, shared, WAIT, pending()));
             tokio::task::spawn_blocking(move || send(port))
                 .await
                 .unwrap();
@@ -614,5 +813,139 @@ mod tests {
             assert_eq!(status(&mut stream), "200");
         });
         assert_eq!(tally.refused, [0; Refusal::ALL.len()]);
+    }
+
+    /// Another program is put at a path that is followed.
+    #[cfg(unix)]
+    mod replaced {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        use super::*;
+
+        const SHORT: Waits = Waits {
+            head: WAIT,
+            look: Duration::from_millis(20),
+            check: Duration::from_secs(10),
+            grace: Duration::from_secs(10),
+        };
+
+        fn put(text: &str, at: &Path) {
+            let script = r#"printf '#!/bin/sh\n%s\n' "$1" > "$2.new" && chmod 755 "$2.new" && mv -f "$2.new" "$2""#;
+            // Another process writes it: a file this one holds open for writing cannot be run.
+            let made = Command::new("/bin/sh")
+                .args(["-c", script, "sh", text])
+                .arg(at)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+
+        /// Receives while the program `text` is at the path in the place of another and `send` sends
+        /// to the port, for `longest` at most. How it ended, if it did, and what `send` gave.
+        fn receiving<T: Send + 'static>(
+            test: &str,
+            text: &str,
+            waits: Waits,
+            longest: Duration,
+            asked: bool,
+            send: impl FnOnce(u16) -> T + Send + 'static,
+        ) -> (Option<Ended>, T, PathBuf) {
+            let name = format!("tokenprobe_replaced_{test}_{}", std::process::id());
+            let root = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let program = root.join("program");
+            put("exit 1", &program);
+            let mut followed = Followed::at(program.clone(), Vec::new()).unwrap();
+            put(text, &program);
+
+            let store = system::store(&root.join("ledger.jsonl"));
+            let place = store.path().to_path_buf();
+            let listener = bound(0).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (to, from) = mpsc::channel();
+            let keeper = thread::spawn(move || keeper::run(store, &from));
+            let shared = Arc::new(Shared {
+                keeper: to,
+                store: place,
+                port,
+            });
+            let sending = thread::spawn(move || send(port));
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let stopping = Stopping(Arc::new(AtomicBool::new(asked)));
+            let ended = runtime.block_on(async {
+                let serving = serve(&listener, shared, waits, &stopping, Some(&mut followed));
+                tokio::time::timeout(longest, serving).await
+            });
+            let sent = sending.join().unwrap();
+            drop(runtime);
+            keeper.join().unwrap();
+            (ended.ok().map(Result::unwrap), sent, root)
+        }
+
+        #[test]
+        fn one_that_fails_its_check_is_checked_once() {
+            let text = r#"echo checked >> "$0.log"; exit 1"#;
+            let longest = Duration::from_secs(2);
+            let (ended, (), root) = receiving("failed", text, SHORT, longest, false, |_| ());
+            assert!(ended.is_none());
+            let log = fs::read_to_string(root.join("program.log")).unwrap();
+            assert_eq!(log, "checked\n");
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn a_request_that_came_is_answered_before_another_program_goes_on() {
+            let send = |port| {
+                let mut stream = connect(port);
+                super::send(&mut stream, &headers(port, "/v1/logs", events()));
+                let (first, rest) = events().split_at(1);
+                super::send(&mut stream, first);
+                // Another program has passed its check long before.
+                sleep(LONGER);
+                super::send(&mut stream, rest);
+                status(&mut stream)
+            };
+            let longest = Duration::from_secs(20);
+            let (ended, answer, root) =
+                receiving("answered", "exit 0", SHORT, longest, false, send);
+            assert!(matches!(ended, Some(Ended::Replaced(_))));
+            assert_eq!(answer, "200");
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn a_request_that_takes_too_long_is_cut_off_for_another_program() {
+            let send = |port| {
+                let mut stream = connect(port);
+                super::send(&mut stream, &headers(port, "/v1/logs", events()));
+                let since = Instant::now();
+                let _ = stream.read(&mut [0; 1]);
+                since.elapsed()
+            };
+            let waits = Waits {
+                grace: Duration::from_secs(1),
+                ..SHORT
+            };
+            let longest = Duration::from_secs(20);
+            let (ended, waited, root) = receiving("cut_off", "exit 0", waits, longest, false, send);
+            assert!(matches!(ended, Some(Ended::Replaced(_))));
+            assert!(waited < BODY_WAIT, "{waited:?}");
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn a_stop_that_was_asked_for_before_it_receives_is_a_stop() {
+            let longest = Duration::from_secs(20);
+            let (ended, (), root) = receiving("asked", "exit 0", SHORT, longest, true, |_| ());
+            assert!(matches!(ended, Some(Ended::Stopped)));
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }

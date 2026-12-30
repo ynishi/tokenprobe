@@ -8,6 +8,9 @@
 //!                                          └─ none in time ───> Nobody  ┴─> notice
 //! ```
 //!
+//! `setup install` asks again for a while when no one answers: a `listen` that was just started does
+//! not have its port yet. `hook` asks once, since a message of the user waits for it.
+//!
 //! This is the one connection tokenprobe makes by itself. It goes to this machine's loopback address
 //! and the port of `listen`, and holds the path above, the address and nothing else. The hooks make
 //! it at each message, and it ends when they are taken out (`setup uninstall`).
@@ -17,6 +20,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +31,10 @@ pub(super) const PATH: &str = "/v1/who";
 /// The longest an answer is waited for, from the start of the connection to its end: a message of
 /// the user waits as long.
 const WAIT: Duration = Duration::from_millis(300);
+/// How long [`awaited`] asks again while no one answers.
+const START: Duration = Duration::from_secs(3);
+/// How long it waits before it asks again.
+const AGAIN: Duration = Duration::from_millis(100);
 /// The most bytes of an answer that are read: many more than that of `listen` has.
 const MOST: usize = 4096;
 /// The name of the program that answers.
@@ -77,6 +85,19 @@ pub fn ask(port: u16, store: &Path) -> Answered {
         Err(_) => Answered::Nobody,
         Ok(answer) if who_in(&answer) == Some(Who::of(store)) => Answered::Ours,
         Ok(_) => Answered::Another,
+    }
+}
+
+/// Asks who listens at this port, and again while no one does: a `listen` that was just started is
+/// waited for.
+pub fn awaited(port: u16, store: &Path) -> Answered {
+    let until = Instant::now() + START;
+    loop {
+        let answered = ask(port, store);
+        if answered != Answered::Nobody || Instant::now() + AGAIN >= until {
+            return answered;
+        }
+        thread::sleep(AGAIN);
     }
 }
 
@@ -137,7 +158,6 @@ fn who_in(answer: &[u8]) -> Option<Who> {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
-    use std::thread;
 
     use super::*;
 
@@ -181,6 +201,36 @@ mod tests {
         let unknown = "HTTP/1.1 404 Not Found\r\n\r\n".to_string();
         assert_eq!(asked_of(Some(unknown)), Answered::Another);
         assert_eq!(asked_of(None), Answered::Nobody);
+    }
+
+    /// A port no one listens at.
+    fn free() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        listener.local_addr().expect("an address").port()
+    }
+
+    #[test]
+    fn one_that_listens_a_little_later_is_waited_for() {
+        let port = free();
+        let store = Path::new("/srv/ledger.store");
+        let starting = thread::spawn(move || {
+            thread::sleep(AGAIN * 5);
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port");
+            let (mut stream, _) = listener.accept().expect("a connection");
+            let mut read = [0; 512];
+            let _ = stream.read(&mut read);
+            let ours = said(&Who::of(Path::new("/srv/ledger.store")));
+            stream.write_all(ours.as_bytes()).expect("answered");
+        });
+        assert_eq!(ask(port, store), Answered::Nobody);
+        assert_eq!(awaited(port, store), Answered::Ours);
+        starting.join().expect("it answered");
+    }
+
+    #[test]
+    fn it_is_no_one_when_none_comes() {
+        let store = Path::new("/srv/ledger.store");
+        assert_eq!(awaited(free(), store), Answered::Nobody);
     }
 
     #[test]
