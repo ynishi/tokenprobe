@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798648335270,
+  "expires": null,
+  "frame": [
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2c7cb-8e45-754f-9056-910968d77f88",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-30 that tokenprobe updates itself by default when its installer put it in place, and that it can be turned off; the text says how, with what the review found",
+  "revision": "7a9ccd4ecfe5772c6f54f5a4a384ac5cfc1b102a",
+  "seen": "sha256:a4f1cbf4d195e61eb69607c54509d06db38b732461eee786e66366b5148557a8",
+  "seen_address": "d02a9deb53e478ac1a8a05d4330120774b310073",
+  "subject": "01a2c7bc-5cb0-72c5-9d83-a7850f7849a9",
+  "v": 1,
+  "verb": "approve"
+}
