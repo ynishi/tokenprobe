@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 use tokenprobe_core::domain::call::{
     Answers, CacheWriteSplit, Call, How, Notice, Path, Ran, Run, Site, Source, Statement, Tokens,
@@ -26,8 +25,9 @@ use tokenprobe_core::domain::words::{
 use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
 
 use crate::db::File;
+use crate::fact::Fact;
 use crate::failed::Fault;
-use crate::value::{Fact, absent, list, maybe, no, text, word};
+use crate::value::{list, maybe, no, word};
 
 /// The calls of a store.
 pub struct CallStore(pub(crate) File);
@@ -49,17 +49,8 @@ impl CallRepository for CallStore {
         if calls.is_empty() && unasked.is_empty() && unread.is_empty() {
             return self.0.let_go();
         }
-        self.0.write(|db| {
-            for call in &calls {
-                keep(db, call)?;
-            }
-            for (tool_call, of) in unasked.tool_calls() {
-                for (hash, how) in each_made(of) {
-                    made_unasked(tool_call, hash, how).keep(db)?;
-                }
-            }
-            unread.iter().try_for_each(|unread| keep_unread(db, unread))
-        })
+        self.0
+            .write(|db| each_fact(&calls, &unasked, &unread, &mut |fact| fact.keep(db)))
     }
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
@@ -144,90 +135,103 @@ impl CallRepository for CallStore {
     }
 
     fn unasked(&self) -> Result<Unasked, RepositoryFailed> {
-        let unasked = self.0.read_on(|db| {
-            let mut read = db.prepare_cached("SELECT tool_call, hash, how FROM unasked")?;
-            let mut rows = read.query([])?;
-            let mut all = Unasked::default();
-            while let Some(row) = rows.next()? {
-                let (tool_call, hash, how) = commit(row, 0)?;
-                all.made(tool_call, hash, how);
-            }
-            Ok(all)
-        })?;
+        let unasked = self.0.read_on(read_unasked)?;
         Ok(unasked.unwrap_or_default())
     }
 
     fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed> {
-        let unread = self.0.read_on(|db| {
-            let mut read = db.prepare(
-                "SELECT digest, size, path, why, at_unix_nanos FROM unread ORDER BY digest",
-            )?;
-            let mut rows = read.query([])?;
-            let mut each = Vec::new();
-            while let Some(row) = rows.next()? {
-                each.push(Unread {
-                    digest: word(row.get::<_, String>(0)?, Digest::kept)?,
-                    size: row.get::<_, i64>(1)?.cast_unsigned(),
-                    path: path(&row.get::<_, String>(2)?)?,
-                    why: word(row.get::<_, String>(3)?, Reason::kept)?,
-                    at: Moment::at(row.get(4)?),
-                });
-            }
-            Ok(each)
-        })?;
+        let unread = self.0.read_on(read_unread)?;
         Ok(unread.unwrap_or_default())
     }
 }
 
-/// Keeps an input that could not be read; the same one again is held already.
-pub(crate) fn keep_unread(db: &Connection, unread: &Unread) -> Result<(), Fault> {
-    db.execute(
-        "INSERT OR IGNORE INTO unread (digest, size, path, why, at_unix_nanos)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        (
-            unread.digest.as_str(),
-            unread.size.cast_signed(),
-            unread.path.word(),
-            unread.why.as_str(),
-            unread.at.nanos(),
-        ),
-    )?;
-    Ok(())
+/// What is told of tool calls without the call that asked for them.
+pub(crate) fn read_unasked(db: &Connection) -> Result<Unasked, Fault> {
+    let mut read = db.prepare_cached("SELECT tool_call, hash, how FROM unasked")?;
+    let mut rows = read.query([])?;
+    let mut all = Unasked::default();
+    while let Some(row) = rows.next()? {
+        let (tool_call, hash, how) = commit(row, 0)?;
+        all.made(tool_call, hash, how);
+    }
+    Ok(all)
 }
 
-/// Keeps every fact of a call.
-fn keep(db: &Connection, call: &Call) -> Result<(), Fault> {
+/// The inputs that could not be read, in the order of their digests.
+pub(crate) fn read_unread(db: &Connection) -> Result<Vec<Unread>, Fault> {
+    let mut read = db.prepare_cached(
+        "SELECT digest, size, path, why, at_unix_nanos FROM unread ORDER BY digest",
+    )?;
+    let mut rows = read.query([])?;
+    let mut each = Vec::new();
+    while let Some(row) = rows.next()? {
+        each.push(Unread {
+            digest: word(row.get::<_, String>(0)?, Digest::kept)?,
+            size: row.get::<_, i64>(1)?.cast_unsigned(),
+            path: path(&row.get::<_, String>(2)?)?,
+            why: word(row.get::<_, String>(3)?, Reason::kept)?,
+            at: Moment::at(row.get(4)?),
+        });
+    }
+    Ok(each)
+}
+
+/// Keeps an input that could not be read; the same one again is held already.
+pub(crate) fn keep_unread(db: &Connection, unread: &Unread) -> Result<(), Fault> {
+    not_read(unread).keep(db)
+}
+
+/// Gives every fact of what is told of calls.
+pub(crate) fn each_fact(
+    calls: &[Call],
+    unasked: &Unasked,
+    unread: &[Unread],
+    give: &mut impl FnMut(Fact) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    for call in calls {
+        each_of(call, give)?;
+    }
+    for (tool_call, of) in unasked.tool_calls() {
+        for (hash, how) in each_made(of) {
+            give(made_unasked(tool_call, hash, how))?;
+        }
+    }
+    unread.iter().try_for_each(|unread| give(not_read(unread)))
+}
+
+/// Gives every fact of a call.
+fn each_of(call: &Call, give: &mut impl FnMut(Fact) -> Result<(), Fault>) -> Result<(), Fault> {
     let id = call.id();
     for one in call.statements() {
-        statement(id, one).keep(db)?;
+        give(statement(id, one))?;
     }
     for (of, answers) in call.every_answer() {
         for one in answers.each() {
-            answer(id, of, one).keep(db)?;
+            give(answer(id, of, one))?;
         }
     }
     for one in call.sites() {
-        site(id, one).keep(db)?;
+        give(site(id, one))?;
     }
     for ran in call.runs_of_skills() {
-        skill(id, ran).keep(db)?;
+        give(skill(id, ran))?;
     }
     for one in call.notices() {
-        notice(id, one).keep(db)?;
+        give(notice(id, one))?;
     }
     for (tool_call, of) in call.tool_calls() {
-        tool_use(id, tool_call, None).keep(db)?;
+        give(tool_use(id, tool_call, None))?;
         for tool in of.every_tool().each() {
-            tool_use(id, tool_call, Some(tool)).keep(db)?;
+            give(tool_use(id, tool_call, Some(tool)))?;
         }
         for (hash, how) in each_made(of) {
-            made(id, tool_call, hash, how).keep(db)?;
+            give(made(id, tool_call, hash, how))?;
         }
         for place in of.places() {
-            worked_on(id, tool_call, place).keep(db)?;
+            give(worked_on(id, tool_call, place))?;
         }
         for to in of.messaged() {
-            sent(id, tool_call, to).keep(db)?;
+            give(sent(id, tool_call, to))?;
         }
     }
     Ok(())
@@ -247,53 +251,38 @@ fn path(text: &str) -> Result<Path, Fault> {
     Path::of_word(text).ok_or_else(|| no("path")(&text))
 }
 
-/// A count of tokens. SQLite holds no number without a sign, so the bits are kept as they are.
-fn count(number: u64) -> Value {
-    Value::Integer(number.cast_signed())
+/// A word that may be absent, as a fact holds it.
+fn maybe_text(word: Option<impl ToString>) -> Option<String> {
+    word.map(|word| word.to_string())
 }
 
-pub(crate) fn statement(call: &CallId, said: &Statement) -> Fact<16> {
+pub(crate) fn statement(call: &CallId, said: &Statement) -> Fact {
     let (agent, name) = match &said.run {
         Run::Main => (None, None),
         Run::Agent { id, name } => (Some(id), name.as_ref()),
     };
     let split = said.tokens.cache_write_split;
-    Fact {
-        add: "INSERT OR IGNORE INTO statement (said, call, path, session, agent, agent_name, \
-              prompt, model, purpose, at_unix_nanos, reported_cost, input, output, cache_read, \
-              cache_write, five_minutes, one_hour) \
-              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-        columns: [
-            ("call", text(call)),
-            ("path", text(said.path().word())),
-            ("session", text(&said.session)),
-            ("agent", absent(agent)),
-            ("agent_name", absent(name)),
-            ("prompt", absent(said.prompt.as_ref())),
-            ("model", absent(said.model.as_ref())),
-            ("purpose", absent(said.purpose())),
-            (
-                "at_unix_nanos",
-                said.at.map_or(Value::Null, |at| Value::Integer(at.nanos())),
-            ),
-            ("reported_cost", absent(said.cost())),
-            ("input", count(said.tokens.input)),
-            ("output", count(said.tokens.output)),
-            ("cache_read", count(said.tokens.cache_read)),
-            ("cache_write", count(said.tokens.cache_write)),
-            (
-                "five_minutes",
-                split.map_or(Value::Null, |split| count(split.five_minutes)),
-            ),
-            (
-                "one_hour",
-                split.map_or(Value::Null, |split| count(split.one_hour)),
-            ),
-        ],
+    Fact::Statement {
+        call: call.to_string(),
+        path: said.path().word().to_string(),
+        session: said.session.to_string(),
+        agent: maybe_text(agent),
+        agent_name: maybe_text(name),
+        prompt: maybe_text(said.prompt.as_ref()),
+        model: maybe_text(said.model.as_ref()),
+        purpose: maybe_text(said.purpose()),
+        at_unix_nanos: said.at.map(|at| at.nanos()),
+        reported_cost: maybe_text(said.cost()),
+        input: said.tokens.input,
+        output: said.tokens.output,
+        cache_read: said.tokens.cache_read,
+        cache_write: said.tokens.cache_write,
+        five_minutes: split.map(|split| split.five_minutes),
+        one_hour: split.map(|split| split.one_hour),
     }
 }
 
-pub(crate) fn answer(call: &CallId, of: &AgentKey, answers: &Answers) -> Fact<6> {
+pub(crate) fn answer(call: &CallId, of: &AgentKey, answers: &Answers) -> Fact {
     let (kind, prompt, other) = match answers {
         Answers::Opening => ("opening", None, None),
         Answers::Later(prompt) => ("later", prompt.as_ref(), None),
@@ -301,66 +290,57 @@ pub(crate) fn answer(call: &CallId, of: &AgentKey, answers: &Answers) -> Fact<6>
         Answers::Copied => ("copied", None, None),
         Answers::Untold => ("untold", None, None),
     };
-    Fact {
-        add: "INSERT OR IGNORE INTO answer (said, call, session, agent, answers, prompt, other) \
-              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        columns: [
-            ("call", text(call)),
-            ("session", text(&of.session)),
-            ("agent", text(&of.agent)),
-            ("answers", text(kind)),
-            ("prompt", absent(prompt)),
-            ("other", absent(other)),
-        ],
+    Fact::Answer {
+        call: call.to_string(),
+        session: of.session.to_string(),
+        agent: of.agent.to_string(),
+        answers: kind.to_string(),
+        prompt: maybe_text(prompt),
+        other: maybe_text(other),
     }
 }
 
-pub(crate) fn site(call: &CallId, site: &Site) -> Fact<4> {
-    Fact {
-        add: "INSERT OR IGNORE INTO site (said, call, branch, worktree, repo) \
-              VALUES (?1, ?2, ?3, ?4, ?5)",
-        columns: [
-            ("call", text(call)),
-            ("branch", absent(site.branch.as_ref())),
-            ("worktree", absent(site.worktree.as_ref())),
-            ("repo", absent(site.repo.as_ref())),
-        ],
+pub(crate) fn site(call: &CallId, site: &Site) -> Fact {
+    Fact::Site {
+        call: call.to_string(),
+        branch: maybe_text(site.branch.as_ref()),
+        worktree: maybe_text(site.worktree.as_ref()),
+        repo: maybe_text(site.repo.as_ref()),
     }
 }
 
-pub(crate) fn skill(call: &CallId, ran: &Ran) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO skill (said, call, skill, loaded_by) VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("call", text(call)),
-            ("skill", text(&ran.name)),
-            ("loaded_by", absent(ran.by.as_ref())),
-        ],
+pub(crate) fn skill(call: &CallId, ran: &Ran) -> Fact {
+    Fact::Skill {
+        call: call.to_string(),
+        skill: ran.name.to_string(),
+        loaded_by: maybe_text(ran.by.as_ref()),
     }
 }
 
-pub(crate) fn notice(call: &CallId, notice: &Notice) -> Fact<4> {
-    Fact {
-        add: "INSERT OR IGNORE INTO notice (said, call, session, prompt, tool_call) \
-              VALUES (?1, ?2, ?3, ?4, ?5)",
-        columns: [
-            ("call", text(call)),
-            ("session", text(&notice.session)),
-            ("prompt", text(&notice.prompt)),
-            ("tool_call", text(&notice.of)),
-        ],
+pub(crate) fn notice(call: &CallId, notice: &Notice) -> Fact {
+    Fact::Notice {
+        call: call.to_string(),
+        session: notice.session.to_string(),
+        prompt: notice.prompt.to_string(),
+        tool_call: notice.of.to_string(),
     }
 }
 
-pub(crate) fn tool_use(call: &CallId, id: &ToolCallId, tool: Option<&ToolName>) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO tool_use (said, call, tool_call, tool) \
-              VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("call", text(call)),
-            ("tool_call", text(id)),
-            ("tool", absent(tool)),
-        ],
+pub(crate) fn tool_use(call: &CallId, id: &ToolCallId, tool: Option<&ToolName>) -> Fact {
+    Fact::ToolUse {
+        call: call.to_string(),
+        tool_call: id.to_string(),
+        tool: maybe_text(tool),
+    }
+}
+
+fn not_read(unread: &Unread) -> Fact {
+    Fact::Unread {
+        digest: unread.digest.to_string(),
+        size: unread.size,
+        path: unread.path.word().to_string(),
+        why: unread.why.to_string(),
+        at_unix_nanos: unread.at.nanos(),
     }
 }
 
@@ -379,56 +359,42 @@ pub(crate) fn commit(
     ))
 }
 
-pub(crate) fn made(call: &CallId, id: &ToolCallId, hash: &CommitHash, how: Option<How>) -> Fact<4> {
-    Fact {
-        add: "INSERT OR IGNORE INTO made (said, call, tool_call, hash, how) \
-              VALUES (?1, ?2, ?3, ?4, ?5)",
-        columns: [
-            ("call", text(call)),
-            ("tool_call", text(id)),
-            ("hash", text(hash)),
-            ("how", absent(how.map(How::word))),
-        ],
+pub(crate) fn made(call: &CallId, id: &ToolCallId, hash: &CommitHash, how: Option<How>) -> Fact {
+    Fact::Made {
+        call: call.to_string(),
+        tool_call: id.to_string(),
+        hash: hash.to_string(),
+        how: maybe_text(how.map(How::word)),
     }
 }
 
 /// A commit of a tool call of which it is not said which call asked for it.
-pub(crate) fn made_unasked(id: &ToolCallId, hash: &CommitHash, how: Option<How>) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO unasked (said, tool_call, hash, how) VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("tool_call", text(id)),
-            ("hash", text(hash)),
-            ("how", absent(how.map(How::word))),
-        ],
+pub(crate) fn made_unasked(id: &ToolCallId, hash: &CommitHash, how: Option<How>) -> Fact {
+    Fact::Unasked {
+        tool_call: id.to_string(),
+        hash: hash.to_string(),
+        how: maybe_text(how.map(How::word)),
     }
 }
 
-pub(crate) fn worked_on(call: &CallId, id: &ToolCallId, place: &WorkPlace) -> Fact<4> {
+pub(crate) fn worked_on(call: &CallId, id: &ToolCallId, place: &WorkPlace) -> Fact {
     let worktree = match place {
         WorkPlace::Worktree(named) => Some(&named.name),
         WorkPlace::Repo(_) => None,
     };
-    Fact {
-        add: "INSERT OR IGNORE INTO worked_on (said, call, tool_call, worktree, repo) \
-              VALUES (?1, ?2, ?3, ?4, ?5)",
-        columns: [
-            ("call", text(call)),
-            ("tool_call", text(id)),
-            ("worktree", absent(worktree)),
-            ("repo", absent(place.repo())),
-        ],
+    Fact::WorkedOn {
+        call: call.to_string(),
+        tool_call: id.to_string(),
+        worktree: maybe_text(worktree),
+        repo: maybe_text(place.repo()),
     }
 }
 
-pub(crate) fn sent(call: &CallId, id: &ToolCallId, to: &AgentId) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO sent (said, call, tool_call, agent) VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("call", text(call)),
-            ("tool_call", text(id)),
-            ("agent", text(to)),
-        ],
+pub(crate) fn sent(call: &CallId, id: &ToolCallId, to: &AgentId) -> Fact {
+    Fact::Sent {
+        call: call.to_string(),
+        tool_call: id.to_string(),
+        agent: to.to_string(),
     }
 }
 
@@ -562,7 +528,10 @@ fn says(call: &mut Call, row: &Row) -> Result<(), Fault> {
 }
 
 /// The calls of these ids that anything is told of, in the order of the ids.
-fn read<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>) -> Result<Vec<Call>, Fault> {
+pub(crate) fn read<'a>(
+    db: &Connection,
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Call>, Fault> {
     let ids = list(ids)?;
     let mut calls: BTreeMap<String, Call> = BTreeMap::new();
     for (table, tell) in TABLES {

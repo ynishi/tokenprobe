@@ -1,8 +1,9 @@
 //! The commands, one module each: what is asked on the command line, handed to a use case of the
 //! core with the repositories that one names, and what is said of it.
 //!
-//! `rows`, `spans` and `report` read all there is. They take in what an older ledger still has, say
-//! what of it cannot be read, and get the rows one after the other: none of them holds the rows.
+//! `rows`, `spans` and `report` read all there is. They take in what an older ledger still has and
+//! what `listen` received a moment ago, say what of it cannot be read, and get the rows one after the
+//! other: none of them holds the rows.
 //! `rows` and `spans` ask the settings first which fields they hand over, and write nothing where
 //! those cannot be told.
 
@@ -25,8 +26,8 @@ use tokenprobe_core::app::{self, stopped::Stopped};
 use tokenprobe_core::ports::{Aggregate, End, RowOutput};
 use tokenprobe_store::{CallStore, Store};
 
-use crate::system;
 use crate::view::rows::PassedOver;
+use crate::{system, taking};
 
 /// Every aggregate: each has a file, and each file passes over what it cannot read.
 const ALL: [Aggregate; 7] = [
@@ -51,10 +52,12 @@ struct Whole {
 }
 
 impl Whole {
-    /// Takes in what an older ledger still has, and says on standard error what cannot be read.
+    /// Takes in what an older ledger still has and what `listen` received, and says on standard error
+    /// what of it cannot be.
     fn of(ledger: &Path) -> Result<Whole, Stopped> {
         let store = system::store(ledger);
         store.migration().finish()?;
+        taking::before_reading(&store);
         let mut whole = Whole {
             calls: store.calls(),
             store,

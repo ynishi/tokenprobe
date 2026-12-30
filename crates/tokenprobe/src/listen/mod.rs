@@ -8,6 +8,7 @@
 //!                    └─ closed, and counted
 //! POST /v1/logs ─> guard ─> body, at most MAX_BODY, within BODY_WAIT ─> keeper ─> kept ─> received
 //!                    └─ refused        └─ refused                          └─ not kept: sent again
+//! what is kept, in the event log ─> taker ─> the calls, the subagents
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
 //! GET /v1/who ─> where it comes from alone is guarded ─> which program, and for which store
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
@@ -32,8 +33,9 @@
 //! |---|---|
 //! | `handed` | the socket that is handed from one program to the next |
 //! | `head` | the wait for the headers of a request |
-//! | `keeper` | the one thread that has the store and the counts |
+//! | `keeper` | the one thread that keeps what is received, in the event log, and counts it |
 //! | `program` | the path this program was started by, and the going over to another put there |
+//! | `taker` | the thread that takes it from there into the calls and the subagents |
 //! | `who` | who listens at a port, as it is answered and asked |
 //!
 //! What always holds:
@@ -43,18 +45,24 @@
 //! - A connection that sends nothing stays open. One that sends a part of the headers of a request
 //!   and no more is closed after [`HEAD_WAIT`]. What is measured are the headers that begin to
 //!   arrive while a request is waited for, not what came in behind the request before it.
-//! - A delivery is answered as received when what could be read of it is kept. A record that cannot be read
-//!   is counted and its reason written, since it would be no better when sent again.
+//! - A delivery is answered as received when what could be read of it is in the event log, which is
+//!   before it is in the calls. A command that reads those takes in what waits first. A record that
+//!   cannot be read is counted and its reason written, since it would be no better when sent again.
 //! - A delivery cut off by the stop was not answered; sent again, what was kept of it adds nothing.
 //! - Every refusal is counted by its reason. A reason is written when it first comes and, with its
 //!   count, when the command stops.
-//! - The stop ends: a write waits for the lock of a file for [`LOCK_WAIT`] at most, and a delivery
-//!   that waited that long behind others is not kept, to be sent again.
+//! - No delivery waits for a process that writes the calls, such as an import.
+//! - The stop ends: an append to the event log waits for its lock for [`LOCK_WAIT`] at most, and a
+//!   delivery that waited that long behind others is not kept, to be sent again. Then what waits in
+//!   the event log is taken in for as long at most; what was begun by then is finished, and the rest
+//!   stays there for the next start.
 //! - That what it says cannot be written is no reason to stop receiving.
-//! - The counts said at the stop are those of the deliveries, added up: a call on which what was
-//!   received differs counts once for each delivery that added to it, and one that an older ledger
-//!   holds counts as new while that ledger is still being taken in. They are written too before
-//!   another program goes on, which begins its own.
+//! - The counts said at the stop are of two kinds. Those of what was received are of the deliveries,
+//!   added up. Those of the calls that are new, held or differ, and of the tool calls that are newly
+//!   tied, are of what this `listen` took in itself: deliveries that gathered are taken in as one,
+//!   what another command took in first is not among them, and a call that an older ledger holds
+//!   counts as new while that ledger is still being taken in. They are written too before another
+//!   program goes on, which begins its own.
 //! - While one program follows another the socket stays open: connections made meanwhile wait, and
 //!   the new program answers them. The process, its arguments and its port stay the same.
 //! - Before another program goes on, a request that came is answered, unless that takes longer than
@@ -74,6 +82,7 @@ mod handed;
 mod head;
 mod keeper;
 pub mod program;
+mod taker;
 pub mod who;
 
 use std::collections::BTreeSet;
@@ -104,7 +113,7 @@ use tokenprobe_store::Store;
 use tokio::net::TcpListener;
 
 use self::head::{Head, Heads};
-use self::keeper::{Message, Tally};
+use self::keeper::{Counts, Message};
 use self::program::{Followed, Identity};
 use self::who::Who;
 use crate::{system, update};
@@ -122,7 +131,8 @@ const LOOK: Duration = Duration::from_secs(5);
 /// The longest another program is given for its check: it can wait for others that write.
 const CHECK_WAIT: Duration = Duration::from_secs(60);
 /// The longest the requests that came are answered before another program goes on: the headers and
-/// the body of one, then its turn behind the deliveries before it, and its own write.
+/// the body of one, then its turn behind the deliveries before it, and its own append to the event
+/// log. What is taken into the calls after that keeps no request waiting.
 const GRACE: Duration = HEAD_WAIT
     .saturating_add(BODY_WAIT)
     .saturating_add(system::LOCK_WAIT.saturating_mul(2));
@@ -200,7 +210,7 @@ pub fn endpoint(port: u16) -> String {
 
 /// What every request is answered with.
 struct Shared {
-    /// To the thread that has the store.
+    /// To the thread that keeps what is received.
     keeper: Sender<Message>,
     /// The place of the store.
     store: PathBuf,
@@ -270,7 +280,7 @@ pub fn check(ledger: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// The store of a ledger, once what `listen` needs of it was read.
-fn prepared(ledger: &Path) -> Result<Store, Stopped> {
+fn prepared(ledger: &Path) -> Result<Store, Box<dyn Error>> {
     let store = system::store(ledger);
     opened(&store)?;
     Ok(store)
@@ -315,30 +325,38 @@ fn received(
     let served = runtime.block_on(serve(listener, shared, WAITS, stopping, followed));
     // This waits for the deliveries that were handed over, and leaves no one to hand over more.
     drop(runtime);
-    let tally = keeper.join();
+    let counts = keeper.join();
     let ended = served?;
-    let tally = tally.map_err(|_| "what keeps the events ended before its time")?;
+    let counts = counts.map_err(|_| "what keeps the events ended before its time")?;
     for why in Refusal::ALL {
-        let count = tally.refused[why as usize];
+        let count = counts.received.refused[why as usize];
         if count > 0 {
             say(&format!("requests refused for {}: {count}", why.why()));
         }
     }
     // What was received is kept whether or not this is read.
-    let _ = summary(&tally, &mut io::stdout().lock());
+    let _ = summary(&counts, &mut io::stdout().lock());
     Ok(ended)
 }
 
-/// Opens the files the events are kept in, where they are there.
-fn opened(store: &Store) -> Result<(), Stopped> {
-    store.calls().held(&BTreeSet::new())?;
-    store.subagents().of_sessions(&BTreeSet::new())?;
+/// Connects to the databases that `listen` writes to, where they are there.
+fn opened(store: &Store) -> Result<(), Box<dyn Error>> {
+    let of_calls = store.calls().held(&BTreeSet::new());
+    of_calls.map_err(Stopped::from)?;
+    let of_subagents = store.subagents().of_sessions(&BTreeSet::new());
+    of_subagents.map_err(Stopped::from)?;
+    store.received().check()?;
     Ok(())
 }
 
-/// What was received, as it is written at the stop.
-fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
-    let calls = &tally.calls;
+/// What was taken in here and what was received, as it is written at the stop.
+fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
+    let Counts {
+        received: tally,
+        taken,
+        ended,
+    } = counts;
+    let calls = &taken.calls;
     writeln!(
         out,
         "calls: {} new, {} held from the records, {} held already, {} held from another event",
@@ -349,12 +367,24 @@ fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
         "of the calls added, those on which what was received differs: {}",
         calls.differing
     )?;
-    writeln!(out, "calls without an id, not kept: {}", tally.without_id)?;
     writeln!(
         out,
         "tool calls tied to the calls that asked for them: {} new",
-        tally.tied
+        taken.tied
     )?;
+    let waiting = ended
+        .waiting()
+        .map_or("not known".to_string(), |count| count.to_string());
+    writeln!(
+        out,
+        "deliveries received and not taken in yet, left for later: {waiting}"
+    )?;
+    writeln!(
+        out,
+        "received: {} calls told of, {} tool calls told of with the call that asked for them",
+        tally.calls, tally.tool_calls
+    )?;
+    writeln!(out, "calls without an id, not kept: {}", tally.without_id)?;
     writeln!(
         out,
         "results of tool calls that tied nothing: {}",
@@ -674,7 +704,7 @@ mod tests {
     const APART: Duration = Duration::from_millis(20);
 
     /// Receives while `send` sends to the port, and gives what was counted.
-    fn listening(test: &str, send: impl FnOnce(u16) + Send + 'static) -> Tally {
+    fn listening(test: &str, send: impl FnOnce(u16) + Send + 'static) -> keeper::Tally {
         let name = format!("tokenprobe_listen_{test}_{}.jsonl", std::process::id());
         let store = system::store(&std::env::temp_dir().join(name));
         let place = store.path().to_path_buf();
@@ -701,7 +731,7 @@ mod tests {
             serving.abort();
         });
         drop(runtime);
-        let tally = keeper.join().unwrap();
+        let tally = keeper.join().unwrap().received;
         let _ = std::fs::remove_dir_all(&place);
         tally
     }
@@ -764,7 +794,7 @@ mod tests {
         });
         assert_eq!(tally.refused[Refusal::StalledHead as usize], 1);
         assert_eq!(tally.refused.iter().sum::<u64>(), 1);
-        assert_eq!(tally.calls.new, 5);
+        assert_eq!(tally.calls, 5);
     }
 
     #[test]

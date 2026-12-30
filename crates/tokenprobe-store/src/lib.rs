@@ -4,7 +4,9 @@
 //! ```text
 //! <ledger>.store/
 //!   chart.db   rules.db   label.db   price.db   group.db   call.db   subagent.db
-//!      └── giving a label opens these two alone ──┘
+//!      └── giving a label opens these two alone ──┘          └───────┬───────┘
+//!                                                      events.db ────┘ what was received, taken in
+//!                                                                      a moment later
 //!
 //! <ledger>.jsonl    what tokenprobe kept before; read, and never changed
 //! ```
@@ -24,6 +26,14 @@
 //! be empty, and an older one goes on beside it; a file in a form it would misread it refuses, and
 //! says so.
 //!
+//! # The events
+//!
+//! `events.db` holds no aggregate. It is an append-only event log of what `listen` received, and it
+//! holds each delivery until what it tells is in the calls and the subagents. Whoever reads those
+//! takes in first what waits there: [`Store::received`] gives it, and says afterwards how far it was
+//! taken in. What it tells is a set, so two that take in the same at once change nothing. When it is
+//! damaged, what was not taken in yet is lost and no aggregate.
+//!
 //! # The ledger of JSON lines
 //!
 //! There is no command to move a ledger. Each file takes the entries of its own aggregate out of
@@ -36,12 +46,14 @@
 mod call;
 mod chart;
 mod db;
+mod fact;
 mod failed;
 mod group;
 mod label;
 mod old;
 mod place;
 mod price;
+mod received;
 mod rules;
 mod subagent;
 mod value;
@@ -60,6 +72,7 @@ pub use group::GroupStore;
 pub use label::LabelStore;
 pub use old::{Damaged, PassedOver};
 pub use price::PriceStore;
+pub use received::{Batch, Position, Received, Waiting};
 pub use rules::RulesStore;
 pub use subagent::SubagentStore;
 
@@ -216,6 +229,11 @@ impl Store {
     /// The groups.
     pub fn groups(&self) -> GroupStore {
         GroupStore(self.file(&GROUP))
+    }
+
+    /// What `listen` received and is not yet in the calls and the subagents.
+    pub fn received(&self) -> Received {
+        Received::of(&self.place.store, self.wait)
     }
 
     /// The way of the calls and the subagents out of the ledger of JSON lines.

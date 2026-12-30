@@ -221,42 +221,12 @@ impl File {
         if let Some(open) = self.open.get() {
             return Ok(open);
         }
-        self.make()?;
+        make(&self.path).map_err(|failed| self.fails(failed))?;
         let opened = open(&self.path, self.wait).map_err(|fault| self.fault(fault))?;
         if !self.formed(&opened).map_err(|fault| self.fault(fault))? {
             return Err(self.fails(StoreFailed::Newer(self.path.clone())));
         }
         Ok(self.open.get_or_init(|| opened))
-    }
-
-    /// Makes the file, for its owner alone. SQLite gives the files beside it the same rights.
-    fn make(&self) -> Result<(), RepositoryFailed> {
-        let failed = |path: &Path| {
-            let path = path.to_path_buf();
-            move |source| {
-                self.fails(StoreFailed::Io {
-                    doing: "making",
-                    path,
-                    source,
-                })
-            }
-        };
-        let mut directory = DirBuilder::new();
-        directory.recursive(true);
-        let mut file = OpenOptions::new();
-        file.append(true).create(true);
-        // Both take effect on what is made here alone.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-            directory.mode(0o700);
-            file.mode(0o600);
-        }
-        if let Some(above) = self.path.parent() {
-            directory.create(above).map_err(failed(above))?;
-        }
-        file.open(&self.path).map_err(failed(&self.path))?;
-        Ok(())
     }
 
     /// Brings the file to the form this program writes. False when it is of another meaning.
@@ -299,6 +269,35 @@ impl File {
             why: Box::new(failed),
         }
     }
+}
+
+/// Makes the file of a database, for its owner alone. SQLite gives the files beside it the same
+/// rights.
+pub(crate) fn make(path: &Path) -> Result<(), StoreFailed> {
+    let failed = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| StoreFailed::Io {
+            doing: "making",
+            path,
+            source,
+        }
+    };
+    let mut directory = DirBuilder::new();
+    directory.recursive(true);
+    let mut file = OpenOptions::new();
+    file.append(true).create(true);
+    // Both take effect on what is made here alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        directory.mode(0o700);
+        file.mode(0o600);
+    }
+    if let Some(above) = path.parent() {
+        directory.create(above).map_err(failed(above))?;
+    }
+    file.open(path).map_err(failed(path))?;
+    Ok(())
 }
 
 /// A transaction that takes the lock at its start, so that what it reads is what it writes over.

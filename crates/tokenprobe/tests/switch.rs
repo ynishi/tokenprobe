@@ -381,11 +381,12 @@ fn a_ledger_that_cannot_be_read_when_the_change_fails_does_not_end_the_old_one()
     put_program(&program);
     let running = Running::start(&program, &root);
     running.keeps("req_before");
-    let calls = root.join("ledger.store").join("call.db");
-    assert!(calls.exists());
+    let events = root.join("ledger.store").join("events.db");
+    assert!(events.exists());
+    // The two beside it go as well: SQLite would read what was received back out of them.
     let script = format!(
-        r#"echo 'this is no database' > '{}'; chmod -x "$0""#,
-        calls.display()
+        r#"rm -f '{0}' '{0}-wal' '{0}-shm'; echo 'this is no database' > '{0}'; chmod -x "$0""#,
+        events.display()
     );
     put_script(&script, &program);
     until("why is said", || {

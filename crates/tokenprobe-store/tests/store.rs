@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::*;
+use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::app::rows;
 use tokenprobe_core::domain::call::{
     Answers, CacheWriteSplit, Call, How, Notice, Path as Way, Ran, Run, Site, Source, Statement,
@@ -30,7 +31,7 @@ use tokenprobe_core::ports::{
     CallRepository, ChartRepository, End, GroupRepository, LabelRepository, OutputFailed,
     PriceRepository, RowOutput, RulesRepository, SubagentRepository, Unended, Written,
 };
-use tokenprobe_store::Store;
+use tokenprobe_store::{Position, Store};
 
 /// A call with a fact of every kind, each member with a value and, beside it, with none.
 fn full(id: &str) -> Call {
@@ -808,6 +809,225 @@ fn the_store_is_its_owners_alone() {
     for file in ["call.db", "call.db-wal", "call.db-shm"] {
         assert_eq!(mode(&store.path().join(file)), 0o600, "{file}");
     }
+}
+
+/// Something of every kind a delivery can tell, each member with a value.
+fn everything() -> Told {
+    let mut subagent = Subagent::named(key("s", "a"));
+    subagent.started_by(tool("t"));
+    subagent.is_under(Parent::Main);
+    subagent.is_under(Parent::Agent(agent("b")));
+    subagent.began_in(prompt("p"));
+    let hash = CommitHash::new("a1b2").unwrap();
+    let mut unasked = Unasked::default();
+    unasked.made(tool("alone"), hash, Some(How::New));
+    Told {
+        calls: vec![full("c")],
+        unasked,
+        subagents: vec![subagent],
+        unread: vec![Unread {
+            digest: Digest::new("d").unwrap(),
+            size: 9,
+            path: Way::Event,
+            why: Reason::new("no JSON").unwrap(),
+            at: Moment::at(7),
+        }],
+    }
+}
+
+/// That a session made a call of this id.
+fn one_call(id: &str) -> Told {
+    let mut one = Call::named(call(id));
+    one.says(says("s"));
+    Told {
+        calls: vec![one],
+        ..Told::default()
+    }
+}
+
+fn parts(told: Told) -> (Vec<Call>, Unasked, Vec<Subagent>, Vec<Unread>) {
+    (told.calls, told.unasked, told.subagents, told.unread)
+}
+
+/// Puts an event into the log as another program could.
+fn put_event(store: &Store, kind: &str, data: &str) {
+    let db = rusqlite::Connection::open(store.path().join("events.db")).unwrap();
+    db.execute(
+        "INSERT INTO events (stream, seq, epoch_ms, kind, schema_version, meta, data)
+         SELECT stream, next_seq, 0, ?1, 1, '{}', ?2 FROM stream_seq",
+        [kind, data],
+    )
+    .unwrap();
+    db.execute("UPDATE stream_seq SET next_seq = next_seq + 1", [])
+        .unwrap();
+}
+
+#[test]
+fn what_is_received_is_read_back_as_it_was_told() {
+    let ledger = ledger("received");
+    let store = store(&ledger);
+    let mut received = store.received();
+    received.append(&everything()).unwrap();
+    // Of a delivery that tells of no call, too.
+    let tied = || {
+        let mut named = Call::named(call("named"));
+        named.asked_for(tool("t"));
+        Told {
+            calls: vec![named],
+            ..Told::default()
+        }
+    };
+    let unread = || Told {
+        unread: everything().unread,
+        ..Told::default()
+    };
+    received.append(&Told::default()).unwrap();
+    let mut at = Position::default();
+    let first = received.after(at).unwrap().unwrap();
+    assert_eq!((first.unknown, first.known_to), (0, first.last));
+    assert_eq!(first.last.since(at), 1);
+    assert_eq!(parts(first.told), parts(everything()));
+    at = first.last;
+    let others: [fn() -> Told; 2] = [tied, unread];
+    for told in others {
+        received.append(&told()).unwrap();
+        let next = received.after(at).unwrap().unwrap();
+        assert_eq!(next.last.since(at), 1);
+        assert_eq!(parts(next.told), parts(told()));
+        at = next.last;
+    }
+    assert!(received.after(at).unwrap().is_none());
+}
+
+#[test]
+fn where_nothing_was_received_there_is_nothing_to_take_in_and_nothing_is_made() {
+    let ledger = ledger("nothing_received");
+    let store = store(&ledger);
+    let mut received = store.received();
+    assert!(received.waiting().unwrap().is_none());
+    assert!(received.after(Position::default()).unwrap().is_none());
+    received.took(Position::default()).unwrap();
+    assert!(!received.forget().unwrap());
+    received.check().unwrap();
+    assert!(!store.path().exists());
+}
+
+#[test]
+fn what_is_not_known_is_counted_and_keeps_nothing_after_it_back() {
+    let ledger = ledger("not_known");
+    let store = store(&ledger);
+    let mut received = store.received();
+    received.append(&one_call("one")).unwrap();
+    put_event(&store, "later", "{}");
+    let tie = |id: &str| format!(r#"{{"tool_use":{{"call":"{id}","tool_call":"t"}}}}"#);
+    for (id, later) in [
+        ("table", r#"{"later":{"call":"c"}}"#),
+        (
+            "column",
+            r#"{"site":{"call":"c","branch":"main","later":1}}"#,
+        ),
+        (
+            "word",
+            r#"{"made":{"call":"c","tool_call":"t","hash":"a1b2","how":"later"}}"#,
+        ),
+    ] {
+        put_event(
+            &store,
+            "told",
+            &format!(r#"{{"facts":[{later},{}]}}"#, tie(id)),
+        );
+    }
+    received.append(&one_call("two")).unwrap();
+
+    let batch = received.after(Position::default()).unwrap().unwrap();
+    assert_eq!(batch.unknown, 4);
+    assert_eq!(batch.known_to.since(Position::default()), 1);
+    assert_eq!(batch.last.since(Position::default()), 6);
+    let ids: Vec<&str> = batch
+        .told
+        .calls
+        .iter()
+        .map(|call| call.id().as_str())
+        .collect();
+    assert_eq!(ids, ["one", "table", "column", "word", "two"]);
+}
+
+/// An older program refuses a later form. When this fails after an update of the event log, the new
+/// form takes another name, and what waits under the old one is taken in first.
+#[test]
+fn the_form_of_the_event_log_stays_as_it_is() {
+    let ledger = ledger("event_log_form");
+    let store = store(&ledger);
+    store.received().append(&one_call("one")).unwrap();
+    let db = rusqlite::Connection::open(store.path().join("events.db")).unwrap();
+    let form: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(form, 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_put_in_the_place_of_another_is_the_one_that_is_appended_to() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ledger = ledger("event_log_replaced");
+    let store = store(&ledger);
+    let mut received = store.received();
+    received.append(&one_call("one")).unwrap();
+    for file in ["events.db", "events.db-wal", "events.db-shm"] {
+        let found = std::fs::metadata(store.path().join(file)).unwrap();
+        assert_eq!(found.permissions().mode() & 0o777, 0o600, "{file}");
+    }
+    let away = store.path().with_extension("away");
+    std::fs::rename(store.path(), &away).unwrap();
+    received.append(&one_call("two")).unwrap();
+    received.append(&one_call("three")).unwrap();
+    assert_eq!(rows(&away, "events.db", "events"), 1);
+    assert_eq!(rows(store.path(), "events.db", "events"), 2);
+}
+
+#[test]
+fn events_that_were_taken_in_are_removed_once_there_are_enough_and_no_others() {
+    let ledger = ledger("event_log_removed");
+    let store = store(&ledger);
+    let mut received = store.received();
+    let told = one_call("one");
+    for _ in 0..1001 {
+        received.append(&told).unwrap();
+    }
+    let waiting = received.waiting().unwrap().unwrap();
+    assert!(!received.forget().unwrap());
+    assert_eq!(rows(store.path(), "events.db", "events"), 1001);
+    received.took(waiting.last).unwrap();
+    received.append(&told).unwrap();
+    assert!(!received.forget().unwrap());
+    assert_eq!(rows(store.path(), "events.db", "events"), 1);
+    let waiting = received.waiting().unwrap().unwrap();
+    assert_eq!(waiting.last.since(waiting.checkpoint), 1);
+}
+
+#[test]
+fn a_damaged_event_log_is_said_with_what_to_do_and_costs_no_aggregate() {
+    let ledger = ledger("event_log_damaged");
+    let store = store(&ledger);
+    take(&store, vec![full("c")]);
+    let mut received = store.received();
+    received.append(&one_call("one")).unwrap();
+    // One that is still open would write over what is put there.
+    received.close();
+    let file = store.path().join("events.db");
+    std::fs::write(file, "no database at all".repeat(99)).unwrap();
+    for failed in [
+        store.received().check().unwrap_err(),
+        store.received().append(&one_call("two")).unwrap_err(),
+    ] {
+        let failed = failed.to_string();
+        for said in ["events.db is damaged", "-wal", "-shm", "import", "purpose"] {
+            assert!(failed.contains(said), "{said}: {failed}");
+        }
+    }
+    assert_eq!(held(&store, "c"), [full("c")]);
 }
 
 fn rows(store: &Path, file: &str, table: &str) -> i64 {

@@ -8,8 +8,9 @@ use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId, Too
 use tokenprobe_core::ports::{RepositoryFailed, SubagentRepository};
 
 use crate::db::File;
+use crate::fact::Fact;
 use crate::failed::Fault;
-use crate::value::{Fact, absent, list, maybe, text, word};
+use crate::value::{list, maybe, word};
 
 /// The subagents of a store.
 pub struct SubagentStore(pub(crate) File);
@@ -19,8 +20,12 @@ impl SubagentRepository for SubagentStore {
         if subagents.is_empty() {
             return self.0.let_go();
         }
-        self.0
-            .write(|db| subagents.iter().try_for_each(|subagent| keep(db, subagent)))
+        self.0.write(|db| {
+            let mut keep = |fact: Fact| fact.keep(db);
+            subagents
+                .iter()
+                .try_for_each(|subagent| each_fact(subagent, &mut keep))
+        })
     }
 
     fn of_sessions(
@@ -32,66 +37,56 @@ impl SubagentRepository for SubagentStore {
     }
 }
 
-/// Keeps every fact of a subagent, also two that differ.
-fn keep(db: &Connection, subagent: &Subagent) -> Result<(), Fault> {
+/// Gives every fact of a subagent, also two that differ.
+pub(crate) fn each_fact(
+    subagent: &Subagent,
+    give: &mut impl FnMut(Fact) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let key = subagent.key();
-    named(key).keep(db)?;
+    give(named(key))?;
     for tool_call in subagent.every_starter().each() {
-        started_by(key, tool_call).keep(db)?;
+        give(started_by(key, tool_call))?;
     }
     for parent in subagent.every_parent().each() {
-        is_under(key, parent).keep(db)?;
+        give(is_under(key, parent))?;
     }
     for prompt in subagent.every_beginning().each() {
-        began_in(key, prompt).keep(db)?;
+        give(began_in(key, prompt))?;
     }
     Ok(())
 }
 
-pub(crate) fn named(key: &AgentKey) -> Fact<2> {
-    Fact {
-        add: "INSERT OR IGNORE INTO subagent (said, session, agent) VALUES (?1, ?2, ?3)",
-        columns: [("session", text(&key.session)), ("agent", text(&key.agent))],
+pub(crate) fn named(key: &AgentKey) -> Fact {
+    Fact::Subagent {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
     }
 }
 
-pub(crate) fn started_by(key: &AgentKey, tool_call: &ToolCallId) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO started_by (said, session, agent, tool_call) \
-              VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("session", text(&key.session)),
-            ("agent", text(&key.agent)),
-            ("tool_call", text(tool_call)),
-        ],
+pub(crate) fn started_by(key: &AgentKey, tool_call: &ToolCallId) -> Fact {
+    Fact::StartedBy {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        tool_call: tool_call.to_string(),
     }
 }
 
-pub(crate) fn is_under(key: &AgentKey, parent: &Parent) -> Fact<3> {
-    let parent = match parent {
-        Parent::Main => None,
-        Parent::Agent(id) => Some(id),
-    };
-    Fact {
-        add: "INSERT OR IGNORE INTO is_under (said, session, agent, parent) \
-              VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("session", text(&key.session)),
-            ("agent", text(&key.agent)),
-            ("parent", absent(parent)),
-        ],
+pub(crate) fn is_under(key: &AgentKey, parent: &Parent) -> Fact {
+    Fact::IsUnder {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        parent: match parent {
+            Parent::Main => None,
+            Parent::Agent(id) => Some(id.to_string()),
+        },
     }
 }
 
-pub(crate) fn began_in(key: &AgentKey, prompt: &PromptId) -> Fact<3> {
-    Fact {
-        add: "INSERT OR IGNORE INTO began_in (said, session, agent, prompt) \
-              VALUES (?1, ?2, ?3, ?4)",
-        columns: [
-            ("session", text(&key.session)),
-            ("agent", text(&key.agent)),
-            ("prompt", text(prompt)),
-        ],
+pub(crate) fn began_in(key: &AgentKey, prompt: &PromptId) -> Fact {
+    Fact::BeganIn {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        prompt: prompt.to_string(),
     }
 }
 
@@ -116,7 +111,11 @@ const TABLES: [(&str, Tell); 4] = [
     }),
 ];
 
-fn read(db: &Connection, sessions: &BTreeSet<SessionId>) -> Result<Vec<Subagent>, Fault> {
+/// The subagents of these sessions, in the order of their keys.
+pub(crate) fn read(
+    db: &Connection,
+    sessions: &BTreeSet<SessionId>,
+) -> Result<Vec<Subagent>, Fault> {
     let sessions = list(sessions.iter().map(SessionId::as_str))?;
     let mut subagents: BTreeMap<AgentKey, Subagent> = BTreeMap::new();
     for (table, tell) in TABLES {

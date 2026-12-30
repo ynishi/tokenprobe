@@ -68,57 +68,58 @@ pub(crate) fn list<'a>(texts: impl Iterator<Item = &'a str>) -> Result<String, F
     Ok(serde_json::to_string(&texts.collect::<Vec<_>>())?)
 }
 
-/// One fact: a row that is held once, however often it is told.
-pub(crate) struct Fact<const N: usize> {
-    /// A statement that adds the row, `said` first and the columns in their order.
-    pub add: &'static str,
-    /// Each column, by its name.
-    pub columns: [(&'static str, Value); N],
+/// The columns of a row in their order, each by its name.
+pub(crate) type Columns = Vec<(&'static str, Value)>;
+
+/// Adds a row to a table that names its rows by `said`, the digest of what they say, when it is not
+/// held.
+pub(crate) fn keep_said(db: &Connection, table: &str, columns: Columns) -> Result<(), Fault> {
+    let digest = ("said", Value::Blob(said(&columns)));
+    insert(db, table, std::iter::once(digest).chain(columns).collect())
 }
 
-impl<const N: usize> Fact<N> {
-    /// Adds the row when it is not held.
-    pub fn keep(self, db: &Connection) -> Result<(), Fault> {
-        let said = Value::Blob(self.said());
-        let values = self.columns.into_iter().map(|(_, value)| value);
-        let mut add = db.prepare_cached(self.add)?;
-        add.execute(rusqlite::params_from_iter(
-            std::iter::once(said).chain(values),
-        ))?;
-        Ok(())
-    }
+/// Adds a row to a table when it is not held.
+pub(crate) fn insert(db: &Connection, table: &str, columns: Columns) -> Result<(), Fault> {
+    let (names, values): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
+    let places = vec!["?"; names.len()].join(", ");
+    let names = names.join(", ");
+    let mut add = db.prepare_cached(&format!(
+        "INSERT OR IGNORE INTO {table} ({names}) VALUES ({places})"
+    ))?;
+    add.execute(rusqlite::params_from_iter(values))?;
+    Ok(())
+}
 
-    /// The digest of the columns that have a value, each with its name: a column added later, and
-    /// empty, changes no digest that is held.
-    fn said(&self) -> Vec<u8> {
-        let mut said = Sha256::new();
-        let mut put = |bytes: &[u8]| {
-            said.update((bytes.len() as u64).to_be_bytes());
-            said.update(bytes);
-        };
-        for (name, value) in &self.columns {
-            match value {
-                Value::Null => continue,
-                Value::Integer(number) => {
-                    put(name.as_bytes());
-                    put(&number.to_be_bytes());
-                }
-                Value::Real(number) => {
-                    put(name.as_bytes());
-                    put(&number.to_be_bytes());
-                }
-                Value::Text(text) => {
-                    put(name.as_bytes());
-                    put(text.as_bytes());
-                }
-                Value::Blob(bytes) => {
-                    put(name.as_bytes());
-                    put(bytes);
-                }
+/// The digest of the columns that have a value, each with its name: a column added later, and
+/// empty, changes no digest that is held.
+pub(crate) fn said(columns: &[(&'static str, Value)]) -> Vec<u8> {
+    let mut said = Sha256::new();
+    let mut put = |bytes: &[u8]| {
+        said.update((bytes.len() as u64).to_be_bytes());
+        said.update(bytes);
+    };
+    for (name, value) in columns {
+        match value {
+            Value::Null => continue,
+            Value::Integer(number) => {
+                put(name.as_bytes());
+                put(&number.to_be_bytes());
+            }
+            Value::Real(number) => {
+                put(name.as_bytes());
+                put(&number.to_be_bytes());
+            }
+            Value::Text(text) => {
+                put(name.as_bytes());
+                put(text.as_bytes());
+            }
+            Value::Blob(bytes) => {
+                put(name.as_bytes());
+                put(bytes);
             }
         }
-        said.finalize().to_vec()
     }
+    said.finalize().to_vec()
 }
 
 /// A text as a value.
