@@ -216,7 +216,7 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 #[derive(Parser)]
 #[command(
     name = "tokenprobe",
-    version,
+    version = system::VERSION,
     about = "Label every call with one account and any tags, and write the rows"
 )]
 struct Cli {

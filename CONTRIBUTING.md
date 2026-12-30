@@ -303,3 +303,34 @@ workflow fails a pull request whose body has no such section with text in it.
 The check sees that the record is there, not that the review was good; the
 record is what a reader has to judge the review by (ADR-35 under `books/adr`
 says why no approval is asked for).
+
+## Releases
+
+The maintainer makes a release; nothing here makes one by itself. The version
+in `Cargo.toml` and `CHANGELOG.md` are changed by a pull request like any other,
+and the crates are published as before
+([ADR-37](books/adr/ADR-37.md)). The programs come after that:
+
+1. Push the tag `v<version>`. `release.yml` builds the programs for Linux and
+   macOS, writes `release.txt` (the version, the commit and the digest of each
+   file), has GitHub attest where they were built, and makes a **draft**.
+2. `just release-sign <version> <private key>`, in the checkout the tag was made
+   in. It looks whether the draft is of the commit that this checkout has the tag
+   at, and was built by that workflow from that tag, signs
+   `release.txt`, asks, and publishes. Nothing is published before it.
+
+`scripts/install.sh` installs what was signed and nothing else.
+`just release-test` tries all of it with keys and releases of its own, and a
+pull request that changes how a release is made builds every program, and
+installs those the machines of GitHub are of the kind for: all but that for a
+Mac with an Intel processor.
+
+Turn on the immutable releases of GitHub for the repository, so that no file of
+a published release can be changed.
+
+The keys that sign are Ed25519 keys of OpenSSH, made with a passphrase
+(`ssh-keygen -t ed25519`) and kept off every server, this repository's secrets
+among them. Their public halves are lines of `release/allowed_signers`, and the
+same lines stand in `scripts/install.sh`. **There is none yet**: until the first
+is added, a draft cannot be published this way, and the installer says so and
+stops. Add two, and keep the second apart, for the day the first is lost.

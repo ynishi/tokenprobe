@@ -151,7 +151,7 @@ fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
             json!({
                 "protocolVersion": known.unwrap_or(VERSIONS[0]),
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": SERVER, "version": system::VERSION },
             })
         }
         "ping" => json!({}),

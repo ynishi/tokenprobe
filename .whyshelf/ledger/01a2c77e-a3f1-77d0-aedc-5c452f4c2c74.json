@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798643294688,
+  "expires": null,
+  "frame": [
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    }
+  ],
+  "id": "01a2c77e-a3f1-77d0-aedc-5c452f4c2c74",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-30 that the flow of a release is written as designed, signed by the maintainer's own hand, and that the keys are made later; the text holds what the review found",
+  "revision": "72be1a942f827b6512eca1565a0ade8b8df7f33a",
+  "seen": "sha256:65f9f056296e085bc78666340b387ecfa06cb0be94e287052c3a761371f17009",
+  "seen_address": "8ba307370ef5fc81c0f1e1db9795dfcd434eeeec",
+  "subject": "01a2c76f-24a3-709c-8326-212253314bf3",
+  "v": 1,
+  "verb": "approve"
+}

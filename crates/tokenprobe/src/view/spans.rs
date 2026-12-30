@@ -33,6 +33,7 @@ use tokenprobe_core::domain::row::{CallRow, Marks, Placed};
 use uuid::Uuid;
 
 use super::rows::{absent, source, stopped, unlabelled};
+use crate::system;
 
 /// The version of the conventions that is followed.
 const CONVENTIONS: &str = "0.1.0";
@@ -124,7 +125,7 @@ pub fn line(row: &CallRow) -> Result<Option<Value>, TooMany> {
     };
     let scope = Scope {
         name: "tokenprobe",
-        version: env!("CARGO_PKG_VERSION"),
+        version: system::VERSION,
         attributes: [
             text("tokenprobe.semconv.genai", CONVENTIONS),
             text(
