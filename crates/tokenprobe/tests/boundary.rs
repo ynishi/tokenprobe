@@ -2,7 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-const NAMES: [&str; 3] = ["gitOperation", "toolUseResult", "gitBranch"];
+const NAMES: [&str; 4] = [
+    "gitOperation",
+    "toolUseResult",
+    "gitBranch",
+    "attributionSkill",
+];
 
 fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(below).unwrap() {

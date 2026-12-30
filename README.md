@@ -93,7 +93,15 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
    The row of a call has the `branch` and the `worktree` the session record says
    it was made in: names, and never a path. The branch can be the one the session
-   was on before, so where both are there the worktree is the surer one.
+   was on before, so where both are there the worktree is the surer one. `repo` is
+   the repository of that directory, when you name it at the import (`--repos`).
+
+   `skill` is the skill a call was made in, with the tool call that loaded it
+   (`loaded_by`), and `run` names the subagent, with the tool call that started it
+   (`started_by`). The row of a tool call says which call asked for it, so you can
+   go up from each call and add up what one use of a skill or one subagent spent,
+   with all that is below it. A skill you begin yourself has no such tool call: its
+   calls are those of the prompt.
 
    What a call was for is in `work`, on the rows of calls and of tool calls, and
    as a tag that tokenprobe gives: `#worktree:<name>`, or `#branch:<name>` where

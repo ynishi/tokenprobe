@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokenprobe_core::app::Sorted;
 use tokenprobe_core::domain::aim::{Aim, NO_WORK, Name, One, RestsOn, Told};
 use tokenprobe_core::domain::book::Book;
-use tokenprobe_core::domain::call::{Run, Tokens};
+use tokenprobe_core::domain::call::{Call, Run, Tokens};
 use tokenprobe_core::domain::chart::{AccountAt, Chart};
 use tokenprobe_core::domain::label::{Strength, Subject};
 use tokenprobe_core::domain::made::{Commit, How};
@@ -16,6 +16,7 @@ use tokenprobe_core::domain::received::{Difference, Path, Paths};
 use tokenprobe_core::domain::route::{Served, Stop};
 use tokenprobe_core::domain::row::{CallRow, Ground, Marks, Placed, Row, Source, ToolCallRow, Why};
 use tokenprobe_core::domain::rules::{Field, When};
+use tokenprobe_core::domain::skill::Ran;
 use tokenprobe_core::domain::tree::State;
 use tokenprobe_core::domain::words::ChartId;
 use uuid::Uuid;
@@ -38,6 +39,9 @@ pub fn header(book: &Book) -> Value {
             ),
             "branch": "of a call, the one its record names, which can be the one the session was on before; null when no record names one or two name others",
             "worktree": "of a call, the name of the directory of the worktree it was made in, without the path; null when it was in none that is known, or two records name others",
+            "repo": "of a call, the repository of the directory it was made in, by the name the user gave it at the import; null when the user named none that holds the directory, or two records name others. It is where the call was made, and `work` says what it was for",
+            "run": "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call",
+            "skill": "of a call, the skill its record says it was made in; null when it names none or two records name others. A record can stop naming the skill while its work goes on. `loaded_by` is the tool call that loaded it, which tells one use of a skill from another; it is null when a person began the skill, when the record does not lead to it, and on the calls of a subagent that was started in the skill: the way to it is `started_by` of `run`",
             "input": "without cache",
             "tokens": "null when the records of a call differ and no event tells of it; `received.differences` has what each said",
             "costs": "of a call, what it cost on each line of `cost_lines`: `usd`, exact and as text, or `absent`, why the line has none, which is not zero. No line is filled from another, they are not to be added to each other, and none is a bill",
@@ -128,9 +132,11 @@ fn call(row: &CallRow, book: &Book) -> Value {
         "session": call.session.as_str(),
         "prompt": call.prompt.as_ref().map(|id| id.as_str()),
         "serves": served(&row.served),
-        "run": run(&call.run),
+        "run": run(call, book),
+        "skill": row.skill.as_ref().map(skill),
         "branch": row.site.branch.as_ref().map(|name| name.as_str()),
         "worktree": row.site.worktree.as_ref().map(|name| name.as_str()),
+        "repo": row.site.repo.as_ref().map(|name| name.as_str()),
         "work": work(&row.work),
         "model": call.model.as_ref().map(|model| model.as_str()),
         "purpose": call.purpose.as_ref().map(|purpose| purpose.as_str()),
@@ -227,7 +233,7 @@ fn tool_call(row: &ToolCallRow, book: &Book) -> Value {
         "asked_by": asked_by.map(|(call, _)| call.id.as_str()),
         "session": asked_by.map(|(call, _)| call.session.as_str()),
         "serves": asked_by.map(|(_, prompt)| served(prompt)),
-        "run": asked_by.map(|(call, _)| run(&call.run)),
+        "run": asked_by.map(|(call, _)| run(call, book)),
         "made": made(&row.made),
         "work": work(&row.work),
         "account": placed(&row.marks.placed, book),
@@ -338,13 +344,23 @@ fn how_word(how: How) -> &'static str {
     }
 }
 
-fn run(run: &Run) -> Value {
-    match run {
+/// The run the call is of, with the tool call that started it.
+fn run(call: &Call, book: &Book) -> Value {
+    match &call.run {
         Run::Main => json!("main"),
-        Run::Agent { id, name } => {
-            json!({ "agent": id.as_str(), "name": name.as_ref().map(|name| name.as_str()) })
-        }
+        Run::Agent { id, name } => json!({
+            "agent": id.as_str(),
+            "name": name.as_ref().map(|name| name.as_str()),
+            "started_by": book.routes().started_by(call).map(|id| id.as_str()),
+        }),
     }
+}
+
+fn skill(ran: &Ran) -> Value {
+    json!({
+        "name": ran.name.as_str(),
+        "loaded_by": ran.by.as_ref().map(|id| id.as_str()),
+    })
 }
 
 fn tags(marks: &Marks) -> Vec<Value> {

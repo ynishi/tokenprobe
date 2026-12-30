@@ -18,6 +18,7 @@ use crate::domain::provided;
 use crate::domain::received::{Came, Held, Path, Received, Unread, Whole};
 use crate::domain::rules::{Rule, Rules, Said};
 use crate::domain::site::{MadeIn, Sites, WorkedOn, Works};
+use crate::domain::skill::{MadeInSkill, Skills};
 use crate::domain::words::{AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId};
 
 /// One thing the ledger holds.
@@ -33,6 +34,8 @@ pub enum Entry {
     Made(Made),
     /// Where a call was made.
     MadeIn(MadeIn),
+    /// The skill a call was made in.
+    MadeInSkill(MadeInSkill),
     /// A place a tool call worked on.
     WorkedOn(WorkedOn),
     /// Of the charts of accounts.
@@ -103,6 +106,7 @@ pub struct Book {
     routes: Routes,
     makings: Makings,
     sites: Sites,
+    skills: Skills,
     works: Works,
     charts: Charts,
     /// The provided ones, until others are put in place.
@@ -127,6 +131,7 @@ impl Default for Book {
             routes: Routes::default(),
             makings: Makings::default(),
             sites: Sites::default(),
+            skills: Skills::default(),
             works: Works::default(),
             charts: Charts::default(),
             rules: provided::rules(),
@@ -198,6 +203,7 @@ impl Book {
             // Held whether or not the call that asked for the tool call is.
             Entry::Made(made) => self.makings.take(made),
             Entry::MadeIn(made) => self.sites.take(made),
+            Entry::MadeInSkill(made) => self.skills.take(made),
             Entry::WorkedOn(worked) => self.works.take(worked),
             Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
             Entry::Rules(rules) => {
@@ -348,6 +354,11 @@ impl Book {
     /// What tool calls worked on.
     pub fn works(&self) -> &Works {
         &self.works
+    }
+
+    /// The skills calls were made in.
+    pub fn skills(&self) -> &Skills {
+        &self.skills
     }
 
     /// The charts.

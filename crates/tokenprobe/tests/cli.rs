@@ -378,10 +378,10 @@ fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() 
 fn a_line_of_a_form_not_known_stops_every_command() {
     let shelf = Shelf::of("other_form", "two_prompts");
     let whole = std::fs::read(&shelf.ledger).unwrap();
-    let newer = b"{\"v\":7,\"facts\":{}}\n";
+    let newer = b"{\"v\":8,\"facts\":{}}\n";
     std::fs::write(&shelf.ledger, [whole.as_slice(), newer].concat()).unwrap();
     let said = shelf.refused(&["rows"]);
-    assert!(said.contains("is of version 7 of the form"), "{said}");
+    assert!(said.contains("is of version 8 of the form"), "{said}");
     shelf.refused(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert_eq!(
         std::fs::read(&shelf.ledger).unwrap(),
@@ -568,7 +568,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     // A line of the first version of the form has the shape of one that holds no commit made.
     let before = std::fs::read_to_string(&shelf.ledger)
         .unwrap()
-        .replace(r#"{"v":6,"#, r#"{"v":1,"#);
+        .replace(r#"{"v":7,"#, r#"{"v":1,"#);
     assert!(before.starts_with(r#"{"v":1,"#), "{before}");
     std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
@@ -583,7 +583,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
     );
     let after = std::fs::read_to_string(&shelf.ledger).unwrap();
     let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":6,"#), "{added}");
+    assert!(added.starts_with(r#"{"v":7,"#), "{added}");
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
 }
@@ -874,6 +874,116 @@ fn the_rows_say_what_a_call_served_and_hold_no_path_and_no_command() {
     assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
 }
 
+#[test]
+fn the_row_of_a_call_says_its_skill_what_started_its_run_and_the_repository_it_was_made_in() {
+    let (shelf, records) = records_of("skill");
+    let user = |uuid: &str, parent: &str, tool_call: &str| {
+        serde_json::json!({
+            "type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
+            "promptId": "p1",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": tool_call, "content": BRANCH },
+            ] },
+        })
+        .to_string()
+    };
+    let placed = |line: String, uuid: &str, parent: &str, skill: &str| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        line["uuid"] = Value::from(uuid);
+        line["parentUuid"] = Value::from(parent);
+        line["attributionSkill"] = Value::from(skill);
+        line["cwd"] = Value::from(format!("/srv/{PLACE}/here/src"));
+        line.to_string()
+    };
+    let load = r#"{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"draft"}}"#;
+    let start = r#"{"type":"tool_use","id":"t2","name":"Agent"}"#;
+    let bare = [response("r1", None, load), response("r2", None, start)];
+    write_records(&records, &bare);
+    import(&shelf, &records);
+    let row = call_row(&shelf, "r2");
+    assert_eq!(
+        (row.get("skill"), row.get("repo")),
+        (Some(&Value::Null), Some(&Value::Null))
+    );
+
+    let lines = [
+        user("u0", "none", "t0"),
+        response("r1", None, load).replace(r#""parentUuid":null"#, r#""parentUuid":"u0""#),
+        user("u1", "u-r1", "t1"),
+        placed(response("r2", None, start), "a2", "u1", "draft"),
+        // One response on two lines that name two skills.
+        placed(response("r3", None, ""), "a3", "a2", "draft"),
+        placed(response("r3", None, ""), "a4", "a3", "review"),
+    ];
+    write_records(&records, &lines);
+    let below = records.join("s1/subagents");
+    std::fs::create_dir_all(&below).unwrap();
+    let of_agent = response("r4", Some("a1"), &used_of("t3"));
+    std::fs::write(
+        below.join("agent-a1.jsonl"),
+        placed(of_agent, "b1", "b0", "draft") + "\n",
+    )
+    .unwrap();
+    let meta = r#"{"agentType":"helper","toolUseId":"t2"}"#;
+    std::fs::write(below.join("agent-a1.meta.json"), meta).unwrap();
+    let here = format!("/srv/{PLACE}/here");
+    let repos = repos_of(&records, &[("acme/here", &here)]);
+    let again = || shelf.ok(&["import", records.to_str().unwrap(), "--repos", &repos]);
+    let said = again();
+    assert!(
+        said.contains("skills calls were made in: 4 new\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("names of skills that could not be used: 0\n"),
+        "{said}"
+    );
+
+    let row = call_row(&shelf, "r2");
+    let draft = |loaded_by: Value| serde_json::json!({ "name": "draft", "loaded_by": loaded_by });
+    assert_eq!(row["skill"], draft("t1".into()));
+    assert_eq!(
+        (&row["run"], &row["repo"]),
+        (&"main".into(), &"acme/here".into())
+    );
+    assert_eq!(call_row(&shelf, "r1")["skill"], Value::Null);
+    assert_eq!(call_row(&shelf, "r3")["skill"], Value::Null);
+    let run = serde_json::json!({ "agent": "a1", "name": "helper", "started_by": "t2" });
+    let row = call_row(&shelf, "r4");
+    assert_eq!((&row["skill"], &row["run"]), (&draft(Value::Null), &run));
+    assert_eq!(tool_row(&shelf, "t3")["run"], run);
+    assert_eq!(tool_row(&shelf, "t2")["asked_by"], "r2");
+
+    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let held = String::from_utf8_lossy(&bytes);
+    assert!(!held.contains(PLACE) && !held.contains(BRANCH), "{held}");
+    again();
+    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+}
+
+#[test]
+fn a_name_of_a_skill_that_cannot_be_used_is_counted_and_the_call_is_kept() {
+    let (shelf, records) = records_of("skill_refused");
+    let named = |request: &str, skill: Value| {
+        let mut line: Value = serde_json::from_str(&response(request, None, "")).unwrap();
+        line["attributionSkill"] = skill;
+        line.to_string()
+    };
+    let lines = [named("r1", 7.into()), named("r2", "a".repeat(257).into())];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 2 new"), "{said}");
+    assert!(
+        said.contains("names of skills that could not be used: 2\n"),
+        "{said}"
+    );
+}
+
+/// The block that asks for a tool call.
+fn used_of(tool_call: &str) -> String {
+    format!(r#"{{"type":"tool_use","id":"{tool_call}","name":"Bash"}}"#)
+}
+
 /// Which directory is which repository, in a file beside the records.
 fn repos_of(records: &Path, all: &[(&str, &str)]) -> String {
     let all: Vec<Value> = all
@@ -977,7 +1087,7 @@ fn a_file_of_repositories_that_cannot_be_used_stops_the_import() {
 
 #[test]
 fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
-    for version in 1..=5 {
+    for version in 1..=6 {
         let (shelf, records) = records_of(&format!("worked_before_{version}"));
         write_records(&records, &[asking("r1", &["t1"])]);
         import(&shelf, &records);
@@ -985,7 +1095,7 @@ fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
         let of_before = format!(r#"{{"v":{version},"#);
         let before = std::fs::read_to_string(&shelf.ledger)
             .unwrap()
-            .replace(r#"{"v":6,"#, &of_before);
+            .replace(r#"{"v":7,"#, &of_before);
         assert!(before.starts_with(&of_before), "{before}");
         std::fs::write(&shelf.ledger, &before).unwrap();
         assert_eq!(call_row(&shelf, "r1")["work"], Value::Null);
@@ -1000,7 +1110,7 @@ fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
         );
         let after = std::fs::read_to_string(&shelf.ledger).unwrap();
         let added = after.strip_prefix(&before).unwrap();
-        assert!(added.starts_with(r#"{"v":6,"#), "{added}");
+        assert!(added.starts_with(r#"{"v":7,"#), "{added}");
         assert_eq!(call_row(&shelf, "r1")["work"]["worktree"], "login");
     }
 }

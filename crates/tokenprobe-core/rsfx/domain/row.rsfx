@@ -40,6 +40,7 @@ use crate::domain::received::Whole;
 use crate::domain::route::Served;
 use crate::domain::rules::{Field, Said, When};
 use crate::domain::site::Site;
+use crate::domain::skill::Ran;
 use crate::domain::tag::Tag;
 use crate::domain::words::{
     AccountId, AgentId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
@@ -178,6 +179,8 @@ pub struct CallRow {
     pub served: Served,
     /// Where it was made, as far as the records say.
     pub site: Site,
+    /// The skill it was made in, as far as the records say.
+    pub skill: Option<Ran>,
     /// The piece of work it served.
     pub work: Aim,
     /// What it cost, on every line.
@@ -245,8 +248,9 @@ impl Unsorted {
                 let work = aims.of_call(&whole.call.id, &served);
                 let marks = marks(Vec::new(), Some((&whole.call, &served)), &work, book, labels);
                 let site = book.sites().of(&whole.call.id);
+                let skill = book.skills().of(&whole.call.id);
                 let costs = book.prices().costs(&whole);
-                Row::Call(CallRow { whole, served, site, work, costs, marks })
+                Row::Call(CallRow { whole, served, site, skill, work, costs, marks })
             }
             Owed::ToolCall(id, tool, asked_by) => {
                 let asked_by = asked_by.map(|call| {

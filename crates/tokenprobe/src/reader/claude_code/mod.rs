@@ -66,6 +66,9 @@
 //!   `inference_geo`, `output_tokens_details.thinking_tokens` and
 //!   `server_tool_use.web_search_requests` and `.web_fetch_requests`.
 //! - A line with a `requestId`: `gitBranch` and `cwd`, where it was received.
+//!   A response also: `attributionSkill`, the skill it was received in. Of the
+//!   `input` of the tool `Skill` the name of the skill it loads, `skill`, by which
+//!   the tool call that loaded the skill of a response is found (ADR-167).
 //! - The meta file beside a subagent's record: `parentAgentId`, `agentType`,
 //!   the type the agent was started as (such as `Explore`), and `toolUseId`, the
 //!   tool call that started the run (REQ-9).
