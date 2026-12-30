@@ -10,6 +10,13 @@ and this project adheres to
 
 ### Added
 
+- tokenprobe updates itself. `tokenprobe listen` and `tokenprobe mcp` look for a later
+  version when they start and once a day, and `tokenprobe update` does when it is run. A
+  program that the installer put in place goes over to the later version once that one is
+  found to be signed, to start and to read the ledger; of one that `cargo` installed the
+  later version is named; for a build from source nothing is looked for. The connection
+  is to the releases on GitHub, and the request names tokenprobe and its version alone.
+  `tokenprobe update --off` turns off what is done by itself. Not on Windows.
 - `tokenprobe hook`, run by the hooks of Claude Code, has the agent label every
   message and every subagent with an account: it names the accounts offered, and
   where a person is there an agent that would stop before its message has one is
