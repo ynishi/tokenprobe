@@ -26,7 +26,7 @@
 //! ```
 //!
 //! While it receives, a thread of its own looks for such an update once a day
-//! ([`update`](crate::update)).
+//! ([`update`]).
 //!
 //! | module | holds |
 //! |---|---|
