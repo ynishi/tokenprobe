@@ -59,6 +59,9 @@ and this project adheres to
   the form, which builds between the releases wrote.
 - `tokenprobe chart take` refuses a file with a member it does not know, one inside
   a change too, which was ignored before.
+- The README no longer says that nothing is sent anywhere: the rows are made to be
+  handed to other tools, which can send them on. `tokenprobe rows --help` lists every
+  field they hold. What is kept in the ledger is the same as before.
 
 ## [0.3.0] - 2026-12-27
 

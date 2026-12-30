@@ -1,0 +1,119 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798612435469,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "bb9e73ee4615158047149ad087f21ac7e30c0f4d",
+      "hash": "sha256:dc5ab1710374477a458720a36ede197750eb6b6c54b3da0ac857b04ac76cdcdb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02"
+    },
+    {
+      "address": "25e5d1023d7ca2f8bd3fbc72d1fcd585d8d575ad",
+      "hash": "sha256:463b4687d70e7d6f910a9821989ad7f963e8e38fc33f07b5cf3d7fe8446a9e74",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "54"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0dfcf4b8d8"
+    },
+    {
+      "address": "40b8e6b8e677229de04911ef789b0c8d42bcbf36",
+      "hash": "sha256:2f6191fa8e1ebf52735915b0a92919a6c9682c57a08bf37ef2303097f4934ae1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2c5a7-c2f8-75e7-82a8-f74e68bd83ca",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Only what named the replaced requirement changed (#221): the link and the reference go to the one in its place, or to the one that says the same",
+  "revision": "194b8ef79469f13ecd74180f97530ef2ec1edbd8",
+  "seen": "sha256:24c79543ef4b2aeef21f51b31bd65595af1b322c1d77b3614e8fe79af7df94b5",
+  "seen_address": "63b2cb293094734281d5849eb7d25183a6380974",
+  "subject": "01a2b492-f175-71ef-8f91-335eaf9d14d4",
+  "v": 1,
+  "verb": "approve"
+}

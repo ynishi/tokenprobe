@@ -7,7 +7,10 @@ your machine, and treats each model call as one line of it. A call gets one
 account of a chart you manage, and any number of tags. What comes out is a row
 for each call, with its labels, its tokens and the cost the provider reported,
 and another tool groups the rows and adds them up. tokenprobe adds nothing up
-and judges nothing. Nothing is sent anywhere. It reads Claude Code only.
+and judges nothing. It reads Claude Code only.
+
+Which tool gets the rows is yours to choose. `tokenprobe rows --help` lists every
+field they hold, names of branches, worktrees and repositories among them.
 
 ## Install
 
@@ -153,7 +156,10 @@ says what gave it its account. Where no label gives one, the rules do
 of agent or what the call was for. A call that nothing covers says so and is in
 no account.
 
-A row holds no prompt text and no path of your machine.
+A row holds no text of a prompt, no command and no path of your machine: none of
+these is kept in the ledger. Of what goes into a tool and comes out of it, ids,
+hashes of commits, and names such as that of a worktree or a skill are kept, and
+not the text. What you write yourself, such as a tag or the name of an account, stands there as you wrote it.
 
 ## Cost
 

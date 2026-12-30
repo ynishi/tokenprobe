@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798613289202,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5b824442b63a7586f07485f3e2554cc5d4f77920",
+      "hash": "sha256:b9de4a4036c32566831821808904d9c36da4e1cafd223941e8c949a5f1b9c3a5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa36d93c4e1"
+    },
+    {
+      "address": "6778f707a9d3ccbc9c4d89b253179aaef8eadb2b",
+      "hash": "sha256:bd05862c3625c1389ec1ca923564a7375f5aac46f7ebb58442d226673899393c",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "67"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2bd78-4ab9-73d9-8b40-85bb3589c6d3"
+    }
+  ],
+  "id": "01a2c5b4-c9db-74b2-b5c1-382c3e74ac7d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The promise that nothing is sent anywhere is taken out, as #221 asks and REQ-72 decides; what these decide stays",
+  "revision": "194b8ef79469f13ecd74180f97530ef2ec1edbd8",
+  "seen": "sha256:6daaea9582649075ce06f604216103a8f293cf3c7f815a5fab135c6b4c66f967",
+  "seen_address": "b88bcd9a2a7f1ead2c13f5b37a558e7270c95e04",
+  "subject": "01a2bd78-4ab9-73d9-8b40-85bc7bc8e58b",
+  "v": 1,
+  "verb": "approve"
+}
