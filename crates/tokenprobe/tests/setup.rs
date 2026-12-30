@@ -745,6 +745,25 @@ fn a_link_stays_a_link_and_the_permissions_stay() {
     assert_eq!(mode & 0o777, 0o640);
 }
 
+/// The link goes on to name the program after an update; what it leads to now may not.
+#[test]
+fn a_program_started_by_a_link_is_named_by_the_link() {
+    let place = Place::new("started_by_link");
+    let link = place.root.join("bin/tokenprobe");
+    symlink(PROGRAM, &link).unwrap();
+    let out = Command::new(&link)
+        .arg("--ledger")
+        .arg(place.root.join("ledger.jsonl"))
+        .arg("setup")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    let named = format!("{} --ledger ", link.display());
+    assert!(said.contains(&named), "{named}: {said}");
+    assert!(!said.contains(PROGRAM), "{said}");
+}
+
 #[test]
 fn what_is_shown_is_what_is_installed() {
     let place = Place::new("shown");

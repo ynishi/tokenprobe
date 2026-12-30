@@ -361,7 +361,7 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
 
 /// Says after an install what to run, when nothing receives the events for this store.
 pub fn say_listen(wanted: &Wanted, port: u16, store: &Path) -> Result<(), Box<dyn Error>> {
-    if let Some(text) = who::notice(who::ask(port, store), port, &wanted.line) {
+    if let Some(text) = who::notice(who::awaited(port, store), port, &wanted.line) {
         writeln!(io::stdout(), "\nOne thing is left to do: {text}")?;
     }
     Ok(())

@@ -60,9 +60,10 @@ pub fn run(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<d
     }
 }
 
-/// What is wanted for this program, a ledger and a port.
+/// What is wanted for this program, a ledger and a port. The program is named by the path it was
+/// started by, a link as it is, so that what is set goes on to name it after an update.
 pub fn wanted(ledger: &Path, port: u16) -> Result<Wanted, Box<dyn Error>> {
-    let program = std::env::current_exe()?;
+    let program = listen::program::started()?;
     let ledger = std::path::absolute(ledger)?;
     Ok(Wanted::of(
         &program,

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798636626784,
+  "expires": null,
+  "frame": [
+    {
+      "address": "965761905d9193962c8e21395ec83a104611b228",
+      "hash": "sha256:00f5714da9d504d6318a6c9bf9983bd884d3c397deae337355fff5cd7de3c74f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa0a1fd38cb"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    }
+  ],
+  "id": "01a2c718-e45a-748e-be69-f16f7e69e962",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-30 that listen goes over to the new program by itself; the text holds what the review of the design and the building of it found",
+  "revision": "16aad0fe0aa4e14091f08f7856e732ea8002a044",
+  "seen": "sha256:a8d271a118395ed8b889bff7af7927b42e4ae9528600e7dbe20b8c795f37087f",
+  "seen_address": "705fd058af8ba320b20f464e0da38ac9d2926960",
+  "subject": "01a2c5c1-85d5-7731-9c28-89301922cbf5",
+  "v": 1,
+  "verb": "approve"
+}
