@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798598762018,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "a97db973738b7d5e2542bfa36b0c26ba9ddbdb28",
+      "hash": "sha256:1f527c3dd71090630e742c2d199578459f0f80e2fa40dcc7c17488a767b46b3b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "71"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c4b8-88e7-700d-9ee4-7b706fc4740d"
+    }
+  ],
+  "id": "01a2c4d7-22d3-7152-8d7b-3559fa58a9d7",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Decision of the maintainer, 2026-12-30: the row of a call says its skill, what began the skill and the subagent, and its repository; approved after an independent review whose findings were put right",
+  "revision": "1a800ea39c178210d14fbc0d5fddd11be2ec7096",
+  "seen": "sha256:d2cb6c2ebb8f2bd832cf31978ce12308e27c302db7c457057181a932c8ea3790",
+  "seen_address": "26412da93cf4fda9c759af2123cfe6f4d30dd4a5",
+  "subject": "01a2c4b8-88e7-700d-9ee4-7b716480b95e",
+  "v": 1,
+  "verb": "approve"
+}
