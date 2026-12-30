@@ -1,0 +1,204 @@
+//! Who listens at a port: what `listen` answers to [`PATH`], and the asking of it by `hook` and by
+//! `setup install`, so that a user learns that nothing receives the events.
+//!
+//! ```text
+//! listen   GET /v1/who ─> the name of the program, the digest of the place of its store
+//! hook, setup install ─> ask, within WAIT ─┬─ the same store ─> Ours: nothing to say
+//!                                          ├─ another answer ─> Another ┐
+//!                                          └─ none in time ───> Nobody  ┴─> notice
+//! ```
+//!
+//! This is the one connection tokenprobe makes by itself. It goes to this machine's loopback address
+//! and the port of `listen`, and holds the path above, the address and nothing else. The hooks make
+//! it at each message, and it ends when they are taken out (`setup uninstall`).
+//!
+//! The place of the store is told by its digest, since a path names the user.
+
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+/// Where it is asked.
+pub(super) const PATH: &str = "/v1/who";
+/// The longest an answer is waited for, from the start of the connection to its end: a message of
+/// the user waits as long.
+const WAIT: Duration = Duration::from_millis(300);
+/// The most bytes of an answer that are read: many more than that of `listen` has.
+const MOST: usize = 4096;
+/// The name of the program that answers.
+const PROGRAM: &str = "tokenprobe";
+
+/// What `listen` says of itself.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Who {
+    program: String,
+    /// The digest of the place of the store it keeps the events in.
+    store: String,
+}
+
+impl Who {
+    /// The one that keeps in this store.
+    pub(super) fn of(store: &Path) -> Who {
+        let place = place_of(store);
+        let digest = Sha256::digest(place.as_os_str().as_encoded_bytes());
+        Who {
+            program: PROGRAM.to_string(),
+            store: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        }
+    }
+}
+
+/// The place whichever way it is named: over its links when it is there.
+fn place_of(store: &Path) -> PathBuf {
+    let absolute = || std::path::absolute(store).ok();
+    let place = store.canonicalize().ok().or_else(absolute);
+    place.unwrap_or_else(|| store.to_path_buf())
+}
+
+/// Who answers at a port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// `listen`, for the same store.
+    Ours,
+    /// Something else, or `listen` for another store.
+    Another,
+    /// No one, or not in time.
+    Nobody,
+}
+
+/// Asks who listens at this port.
+pub fn ask(port: u16, store: &Path) -> Answered {
+    match answer_at(port) {
+        // That it is not reached, for whatever reason, is what is told.
+        Err(_) => Answered::Nobody,
+        Ok(answer) if who_in(&answer) == Some(Who::of(store)) => Answered::Ours,
+        Ok(_) => Answered::Another,
+    }
+}
+
+/// What to tell the user of an answer: what is lost meanwhile, and what to run. None when all is
+/// well. `line` is the program and its ledger, as a shell takes them.
+pub fn notice(answered: Answered, port: u16, line: &str) -> Option<String> {
+    let lost = "What the work costs and what each call is for come with the events alone, and \
+                those sent meanwhile do not come again.";
+    let start = format!("{line} listen --port {port}");
+    match answered {
+        Answered::Ours => None,
+        Answered::Nobody => Some(format!(
+            "`listen` does not answer at port {port}, so nothing receives the events. {lost} \
+             Start it, and leave it running: {start}"
+        )),
+        Answered::Another => Some(format!(
+            "what answers at port {port} is not `listen` for this ledger, so this ledger does not \
+             receive the events. {lost} Stop that one, then start this, and leave it running: \
+             {start}"
+        )),
+    }
+}
+
+/// The whole answer, as it comes.
+fn answer_at(port: u16) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + WAIT;
+    let left = || match until.saturating_duration_since(Instant::now()) {
+        Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        left => Ok(left),
+    };
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, left()?)?;
+    stream.set_write_timeout(Some(left()?))?;
+    let asked = format!("GET {PATH} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(asked.as_bytes())?;
+    let mut answer = Vec::new();
+    let mut part = [0; 512];
+    while answer.len() < MOST {
+        stream.set_read_timeout(Some(left()?))?;
+        match stream.read(&mut part)? {
+            0 => break,
+            read => answer.extend_from_slice(&part[..read]),
+        }
+    }
+    Ok(answer)
+}
+
+/// Who an answer of HTTP names; none when it is no answer of `listen`.
+fn who_in(answer: &[u8]) -> Option<Who> {
+    let text = std::str::from_utf8(answer).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let status = head.split(' ').nth(1)?;
+    (status == "200")
+        .then(|| serde_json::from_str(body).ok())
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::thread;
+
+    use super::*;
+
+    /// What is made of one connection that is answered with this.
+    fn asked_of(answer: Option<String>) -> Answered {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let answering = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a connection");
+            let mut read = [0; 512];
+            let _ = stream.read(&mut read);
+            match answer {
+                Some(answer) => {
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+                None => thread::sleep(WAIT * 2),
+            }
+        });
+        let answered = ask(port, Path::new("/srv/ledger.store"));
+        answering.join().expect("it answered");
+        answered
+    }
+
+    fn said(who: &Who) -> String {
+        let body = serde_json::to_string(who).expect("JSON");
+        format!("HTTP/1.1 200 OK\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn it_is_ours_only_with_the_name_and_the_store() {
+        let ours = Who::of(Path::new("/srv/ledger.store"));
+        assert_eq!(asked_of(Some(said(&ours))), Answered::Ours);
+        let other = Who::of(Path::new("/srv/other.store"));
+        assert_eq!(asked_of(Some(said(&other))), Answered::Another);
+        let named = Who {
+            program: "another".to_string(),
+            ..Who::of(Path::new("/srv/ledger.store"))
+        };
+        assert_eq!(asked_of(Some(said(&named))), Answered::Another);
+        // As an earlier version answers, which does not know the path.
+        let unknown = "HTTP/1.1 404 Not Found\r\n\r\n".to_string();
+        assert_eq!(asked_of(Some(unknown)), Answered::Another);
+        assert_eq!(asked_of(None), Answered::Nobody);
+    }
+
+    #[test]
+    fn a_notice_names_the_loss_and_the_command_and_there_is_none_for_our_own() {
+        assert_eq!(notice(Answered::Ours, 1, "tokenprobe"), None);
+        for answered in [Answered::Another, Answered::Nobody] {
+            let said = notice(answered, 1, "tokenprobe --ledger /srv/l").expect("a notice");
+            assert!(said.contains("do not come again"), "{said}");
+            assert!(
+                said.ends_with(": tokenprobe --ledger /srv/l listen --port 1"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_is_told_by_its_digest_alone() {
+        let who = serde_json::to_string(&Who::of(Path::new("/srv/secret.store"))).expect("JSON");
+        assert!(!who.contains("secret") && !who.contains("srv"), "{who}");
+    }
+}

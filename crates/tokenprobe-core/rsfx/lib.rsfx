@@ -1,23 +1,27 @@
-//! The core of tokenprobe, written in rsfx: every call is one row, with its tokens, one account
-//! and any number of tags, the piece of work it served, and what each of them rests on. Nothing is
-//! added up here.
+//! The core of tokenprobe: small aggregates that name each other by id, the use cases on them, and
+//! the rows read from them.
 //!
 //! ```text
-//! Call ────────┐
-//! Chart ───────┤
-//! Rules ───────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
-//! Label ───────┤
-//! Made ────────┤
-//! MadeIn ──────┤
-//! MadeInSkill ─┤
-//! WorkedOn ────┤
-//! Group ───────┘
+//! write   Chart   Rules   LabelSet   Call   Subagent   PriceTable   Group     each kept by itself
+//!           └───────┴────────┴─────────┴───────┴───────────┴─────────┘
+//! read                              rows (no aggregate names it)
+//!
+//! domain <── ports <── app            a use case names in `with` the repositories it touches
 //! ```
 //!
-//! `domain` is pure (`#[allow_effects()]`). `app` reaches the outside through the ports only.
-//! The Rust under `src/` is generated from the files under `rsfx/`; change those.
+//! `domain` is pure. `ports` has one repository for each aggregate. The Rust under `src/` is
+//! generated from the files under `rsfx/`; change those.
 
 #[allow_effects()]
+#[deps()]
+#[no_swallow]
+#[no_wildcard_match]
 pub mod domain;
 
+#[deps(domain)]
+pub mod ports;
+
+#[deps(domain, ports)]
+#[no_swallow]
+#[no_wildcard_match]
 pub mod app;

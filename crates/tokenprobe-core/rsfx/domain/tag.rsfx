@@ -1,16 +1,8 @@
-//! A tag: a word put on anything, to gather rows by afterwards. A user puts one, and what it means
-//! is the user's. tokenprobe puts some too, on a call and a tool call, for what they were used for
-//! and for which repository, and says the meaning of these alone (see [`aim`](crate::domain::aim)). Nothing turns on what
-//! one says.
-//!
-//! ```text
-//! #refactor        a word
-//! #commit:a1b2     a kind and an id of that kind
-//! ```
+//! A tag: a word (`#refactor`) or a kind with an id (`#commit:a1b2`).
 
 use std::fmt;
 
-use crate::domain::words::MOST_BYTES;
+use super::words::MOST_BYTES;
 
 /// A tag, held without the `#` it is written with.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -18,20 +10,13 @@ pub struct Tag(String);
 
 /// Why a text is not a tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotATag {
-    /// Nothing stands after the `#`, before the `:` or after it.
-    Empty,
-    /// It is longer than a tag may be.
-    TooLong,
-    /// It holds a space, a control character, or a `#` or `,` inside.
-    Character(char),
-}
+pub enum NotATag { Empty, TooLong, Character(char) }
 
 impl fmt::Display for NotATag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NotATag::Empty => f.write_str("a tag is #word or #kind:id, with no part empty"),
-            NotATag::TooLong => f.write_str("a tag has at most 256 bytes"),
+            NotATag::TooLong => write!(f, "a tag has at most {MOST_BYTES} bytes"),
             NotATag::Character(found) => write!(f, "a tag cannot hold {found:?}"),
         }
     }
@@ -39,9 +24,18 @@ impl fmt::Display for NotATag {
 
 impl std::error::Error for NotATag {}
 
+/// The tag as it is written, with its `#`.
+impl fmt::Display for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
 impl Tag {
     /// The text as a tag; the `#` in front can be left out.
-    pub fn new(text: &str) -> Result<Tag, NotATag> {
+    pub fn new(text: &str) -> Result<Tag, NotATag>
+        ensures result.as_ref().map_or(true, |tag| !tag.0.is_empty() && !tag.0.contains(['#', ',', ' ']))
+    {
         let bare = text.strip_prefix('#').unwrap_or(text);
         if bare.len() > MOST_BYTES {
             return Err(NotATag::TooLong);
@@ -57,20 +51,24 @@ impl Tag {
         if whole { Ok(Tag(bare.to_string())) } else { Err(NotATag::Empty) }
     }
 
-    /// The kind, of a tag that has one: `commit` of `#commit:a1b2`.
-    pub fn kind(&self) -> Option<&str> {
+    /// The kind, of a tag that has one.
+    pub fn kind(&self) -> Option<&str>
+        ensures result.is_some() == self.0.contains(':')
+    {
         self.0.split_once(':').map(|(kind, _)| kind)
     }
 
     /// The text without the `#`.
+    #[no_contract = "the text as it was checked"]
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
 
-impl fmt::Display for Tag {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}", self.0)
+    /// A tag of the core itself, which a test checks.
+    pub(crate) fn known(text: &'static str) -> Tag
+        requires Tag::new(text).is_ok_and(|tag| tag.0 == text)
+    {
+        Tag(text.to_string())
     }
 }
 
@@ -89,5 +87,6 @@ mod tests {
         }
         assert_eq!(Tag::new("two words"), Err(NotATag::Character(' ')));
         assert_eq!(Tag::new("##a"), Err(NotATag::Character('#')));
+        assert_eq!(Tag::new(&"a".repeat(MOST_BYTES + 1)), Err(NotATag::TooLong));
     }
 }

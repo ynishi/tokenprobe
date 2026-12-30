@@ -1,177 +1,115 @@
-//! Charts of accounts: each a chain of versions, and the one the ledger uses.
-//!
-//! ```text
-//! chart ── version ── version ── version        its owner alone adds one
-//!             │ copied from
-//! copy ───────┴ version ── version              accounts with ids of their own
-//! ```
+//! A chart of accounts: a chain of versions of one tree. The root is [`Chart`].
 //!
 //! What always holds:
 //!
 //! - A version follows the last one, and is never changed.
-//! - A chart is changed in the ledger it was made in. Anywhere else it is used as it is, or copied.
-//! - A label names the chart, the version and the account it was given under. It is read as the
-//!   account that one has become: through renames, moves and merges, and through copies.
+//! - The parents of accounts make no cycle, and the parent of an active account is active.
+//! - No two accounts have one name. An account is never removed: it is retired, or merged.
+//! - A chart is changed where it was made. Anywhere else it is used as it is, or copied.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::provided;
-use crate::domain::tree::{Account, Change, Tree, TreeRefused};
-use crate::domain::words::{AccountId, ChartId, ChartName, Moment, VersionId, Writer};
+use super::tag::Tag;
+use super::unkept::Unkept;
+use super::words::{
+    AccountAt, AccountId, AccountName, ChartId, ChartName, Description, Moment, VersionId, Writer,
+};
+
+/// The names of places that are not an account; no account can have one.
+pub const NOT_ACCOUNTS: [&str; 2] = ["unlabelled", "not_observed"];
+
+/// Whether an account can be given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State { Active, Retired, MergedInto(AccountId) }
+
+/// An account: an entity of its chart, the same through every rename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    name: AccountName,
+    description: Option<Description>,
+    origin: Option<AccountId>,
+    parent: Option<AccountId>,
+    tags: BTreeSet<Tag>,
+    state: State,
+}
+
+/// The accounts under one version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tree {
+    accounts: BTreeMap<AccountId, Account>,
+}
+
+/// One change of a chart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Add {
+        account: AccountId,
+        name: AccountName,
+        parent: Option<AccountId>,
+        tags: BTreeSet<Tag>,
+        description: Option<Description>,
+        origin: Option<AccountId>,
+    },
+    Describe { account: AccountId, description: Option<Description> },
+    Rename { account: AccountId, name: AccountName },
+    Move { account: AccountId, parent: Option<AccountId> },
+    SetTags { account: AccountId, tags: BTreeSet<Tag> },
+    Retire(AccountId),
+    Restore(AccountId),
+    Merge { from: AccountId, into: AccountId },
+}
+
+/// Who made a version, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed { pub id: VersionId, pub by: Writer, pub at: Moment }
+
+/// One version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    signed: Signed,
+    after: Option<VersionId>,
+    changes: Vec<Change>,
+}
 
 /// Who changes a chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Owner {
-    /// tokenprobe itself: it comes with it.
-    Provided,
-    /// This ledger, in which it was made.
-    Here,
-    /// Another ledger, from which it was taken in.
-    Elsewhere,
-}
+pub enum Owner { Provided, Here, Elsewhere }
 
-/// One version of a chart.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version {
-    /// Its id.
-    pub id: VersionId,
-    /// The version it follows; the first follows none.
-    pub after: Option<VersionId>,
-    /// Who made it.
-    pub by: Writer,
-    /// When it was made.
-    pub at: Moment,
-    /// What it changes, in this order.
-    pub changes: Vec<Change>,
-}
-
-/// The version of another chart that a chart was copied from.
+/// The version of another chart that a chart was copied from: ids, and no chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CopiedFrom {
-    /// The chart.
-    pub chart: ChartId,
-    /// Its version.
-    pub version: VersionId,
-}
+pub struct CopiedFrom { pub chart: ChartId, pub version: VersionId }
 
-/// An account, as a label names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct AccountAt {
-    /// The chart.
-    pub chart: ChartId,
-    /// The version it was given under.
-    pub version: VersionId,
-    /// The account.
-    pub account: AccountId,
-}
-
-/// A chart with all of its versions, to carry it from one ledger to another.
+/// A chart as it is kept, or carried to another ledger. It is no chart until it is read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Whole {
-    /// Its id.
+pub struct Carried {
     pub id: ChartId,
-    /// Its name.
     pub name: ChartName,
-    /// What it was copied from.
     pub copied_from: Option<CopiedFrom>,
-    /// Its versions, the first first.
-    pub versions: Vec<Version>,
+    pub versions: Vec<(Signed, Vec<Change>)>,
 }
 
-/// What the ledger keeps of charts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChartEntry {
-    /// A chart of this ledger is made, with no version yet.
-    Opened {
-        /// Its id, not used before.
-        id: ChartId,
-        /// Its name.
-        name: ChartName,
-        /// What it is a copy of.
-        copied_from: Option<CopiedFrom>,
-    },
-    /// A chart of this ledger has another name. It is no version: its accounts are the same.
-    Renamed {
-        /// The chart.
-        chart: ChartId,
-        /// The name from now on.
-        name: ChartName,
-    },
-    /// A chart of this ledger has a version more.
-    Versioned {
-        /// The chart.
-        chart: ChartId,
-        /// The version.
-        version: Version,
-    },
-    /// A chart of another ledger is taken in, or taken in again with more versions.
-    Taken(Whole),
-    /// The calls are labelled with this chart from now on.
-    Used(ChartId),
-}
-
-/// Why something about a chart is refused.
+/// Why something about a chart is refused. Nothing of it is applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChartRefused {
-    /// A change of its accounts.
-    Tree(TreeRefused),
-    /// The ledger holds no such chart.
-    NoChart(ChartId),
-    /// The ledger holds a chart of this id.
-    ChartHeld(ChartName),
-    /// The chart is another's to change.
+    NoAccount(AccountId),
+    NoSuchName { chart: ChartName, name: String, known: Vec<AccountName> },
+    IdTaken(AccountId),
+    NameTaken(AccountName),
+    NameReserved(AccountName),
+    NotActive(AccountName),
+    NotRetired(AccountName),
+    Cycle(AccountName),
+    HasChildren(AccountName),
+    MergeInside(AccountName),
     NotOwner(ChartName),
-    /// The chart has no such version.
-    NoVersion(ChartName, VersionId),
-    /// The version does not follow the last one.
-    NotLast(ChartName),
-    /// The version has the id of another.
+    ChartHeld(ChartName),
     VersionHeld(ChartName),
-    /// The versions taken in do not go on from those held.
     Parted(ChartName),
-    /// The account is of a chart that is not the one in use.
-    NotUsed(ChartId),
-    /// The chart has no account to copy.
-    Empty(ChartName),
+    NoVersionYet(ChartName),
+    TooFewIds,
 }
 
-impl From<TreeRefused> for ChartRefused {
-    fn from(refused: TreeRefused) -> ChartRefused {
-        ChartRefused::Tree(refused)
-    }
-}
-
-impl fmt::Display for ChartRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ChartRefused::Tree(refused) => refused.fmt(f),
-            ChartRefused::NoChart(id) => write!(f, "the ledger has no chart {:032x}", id.0),
-            ChartRefused::ChartHeld(name) => write!(f, "the ledger has the chart {name} already"),
-            ChartRefused::NotOwner(name) => {
-                write!(f, "the chart {name} is not this ledger's to change; copy it, and change the copy")
-            }
-            ChartRefused::NoVersion(name, id) => {
-                write!(f, "the chart {name} has no version {:032x}", id.0)
-            }
-            ChartRefused::NotLast(name) => {
-                write!(f, "the version does not follow the last one of the chart {name}")
-            }
-            ChartRefused::VersionHeld(name) => {
-                write!(f, "the chart {name} has a version of this id already")
-            }
-            ChartRefused::Parted(name) => {
-                write!(f, "the versions of the chart {name} do not go on from the ones the ledger holds")
-            }
-            ChartRefused::NotUsed(id) => write!(f, "the chart {:032x} is not the one in use", id.0),
-            ChartRefused::Empty(name) => write!(f, "the chart {name} has no account to copy"),
-        }
-    }
-}
-
-impl std::error::Error for ChartRefused {}
-
-/// A chart.
+/// The root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chart {
     id: ChartId,
@@ -180,312 +118,816 @@ pub struct Chart {
     copied_from: Option<CopiedFrom>,
     /// Each version with the accounts as they were under it.
     versions: Vec<(Version, Tree)>,
+    /// Under the last version; no account before the first.
     now: Tree,
 }
 
-impl Chart {
-    /// A chart with no version yet.
-    pub fn new(id: ChartId, name: ChartName, owner: Owner, copied_from: Option<CopiedFrom>) -> Chart {
-        Chart { id, name, owner, copied_from, versions: Vec::new(), now: Tree::default() }
-    }
+/// An account that could be given when it was asked: of the chart in use, under its last version,
+/// and active. A chart alone makes one, so neither a label nor a rule can name another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Givable(AccountAt);
 
-    /// Its id.
-    pub fn id(&self) -> ChartId {
-        self.id
-    }
+/// The chart rows and labels use. Made of a chart, so one that is not there cannot be chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InUse(ChartId);
 
-    /// Its name.
-    pub fn name(&self) -> &ChartName {
-        &self.name
-    }
+/// The ids a copy needs, made outside.
+#[derive(Clone, Debug)]
+pub struct CopyIds { pub chart: ChartId, pub accounts: Vec<AccountId> }
 
-    /// Who changes it.
-    pub fn owner(&self) -> Owner {
-        self.owner
-    }
+impl Account {
+    #[no_contract = "a field as it is"]
+    pub fn name(&self) -> &AccountName { &self.name }
+    #[no_contract = "a field as it is"]
+    pub fn description(&self) -> Option<&Description> { self.description.as_ref() }
+    #[no_contract = "a field as it is"]
+    pub fn parent(&self) -> Option<AccountId> { self.parent }
+    #[no_contract = "a field as it is"]
+    pub fn tags(&self) -> &BTreeSet<Tag> { &self.tags }
+    #[no_contract = "a field as it is"]
+    pub fn state(&self) -> State { self.state }
 
-    /// Its accounts as they are now.
-    pub fn accounts(&self) -> &Tree {
-        &self.now
-    }
-
-    /// Its last version.
-    pub fn last(&self) -> Option<VersionId> {
-        self.versions.last().map(|(version, _)| version.id)
-    }
-
-    /// Its accounts as they were under a version.
-    pub fn under(&self, version: VersionId) -> Option<&Tree> {
-        let mut found = self.versions.iter().filter(|(held, _)| held.id == version);
-        found.next().map(|(_, accounts)| accounts)
-    }
-
-    /// The account, as a label given now names it.
-    pub fn named_now(&self, account: AccountId) -> Option<AccountAt> {
-        Some(AccountAt { chart: self.id, version: self.last()?, account })
-    }
-
-    /// Adds one version. A version is kept whole or refused whole. The versions held are not
-    /// copied, so that a chart of many is read in no more than a copy of its accounts for each.
-    pub fn add(&mut self, version: Version) -> Result<(), ChartRefused> {
-        if version.after != self.last() {
-            return Err(ChartRefused::NotLast(self.name.clone()));
+    /// Whether a label can give it now. Everything that asks this asks it here.
+    pub fn can_be_given(&self) -> bool
+        ensures result == (self.state == State::Active)
+    {
+        match self.state {
+            State::Active => true,
+            State::Retired | State::MergedInto(_) => false,
         }
-        if self.under(version.id).is_some() {
-            return Err(ChartRefused::VersionHeld(self.name.clone()));
+    }
+}
+
+impl Tree {
+    /// Every account, by id.
+    pub fn accounts(&self) -> impl Iterator<Item = (AccountId, &Account)>
+        requires self.is_sound()
+    {
+        self.accounts.iter().map(|(id, account)| (*id, account))
+    }
+
+    /// The account of this id.
+    pub fn account(&self, id: AccountId) -> Option<&Account>
+        ensures result.is_some() == self.accounts.contains_key(&id)
+    {
+        self.accounts.get(&id)
+    }
+
+    /// The account a label that names `id` is read as: merges are followed to their end.
+    pub fn read(&self, id: AccountId) -> Option<(AccountId, &Account)>
+        ensures result.is_none_or(|(_, account)| !matches!(account.state, State::MergedInto(_)))
+        ensures result.is_some() == self.accounts.contains_key(&id)
+    {
+        self.followed(id)
+    }
+
+    /// The same of any tree, also of one whose merges lead nowhere.
+    fn followed(&self, id: AccountId) -> Option<(AccountId, &Account)> {
+        let mut at = id;
+        // Each merge leads to an account not come by yet, so there are at most as many steps.
+        for _ in 0..self.accounts.len() {
+            let account = self.accounts.get(&at)?;
+            match account.state {
+                State::MergedInto(into) => at = into,
+                State::Active | State::Retired => return Some((at, account)),
+            }
         }
-        let mut now = self.now.clone();
-        for change in &version.changes {
-            now.apply(change)?;
+        None
+    }
+
+    /// The account that is a copy of this one of another chart.
+    pub fn copy_of(&self, origin: AccountId) -> Option<AccountId>
+        ensures result.is_none_or(|own| self.accounts[&own].origin == Some(origin))
+    {
+        let mut found = self.accounts.iter().filter(|(_, account)| account.origin == Some(origin));
+        found.next().map(|(id, _)| *id)
+    }
+
+    /// The names from the top of the tree to the account.
+    pub fn path(&self, id: AccountId) -> Vec<&AccountName>
+        ensures result.is_empty() != self.accounts.contains_key(&id)
+        ensures result.len() <= self.accounts.len()
+    {
+        let mut names = Vec::new();
+        let mut at = Some(id);
+        for _ in 0..self.accounts.len() {
+            let Some(account) = at.and_then(|id| self.accounts.get(&id)) else { break };
+            names.push(&account.name);
+            at = account.parent;
         }
-        self.versions.push((version, now.clone()));
-        self.now = now;
+        names.reverse();
+        names
+    }
+
+    /// The account of this name.
+    fn named(&self, name: &str) -> Option<AccountId> {
+        let mut found = self.accounts.iter().filter(|(_, account)| account.name.as_str() == name);
+        found.next().map(|(id, _)| *id)
+    }
+
+    /// The account, when it can be given.
+    fn active(&self, id: AccountId) -> Result<&Account, ChartRefused> {
+        let account = self.accounts.get(&id).ok_or(ChartRefused::NoAccount(id))?;
+        if account.can_be_given() { Ok(account) } else { Err(ChartRefused::NotActive(account.name.clone())) }
+    }
+
+    /// The tree with these changes, or why one is refused. The one way a tree is changed: there is
+    /// no `&mut`, so a refused change cannot leave half of itself.
+    fn changed(&self, changes: &[Change]) -> Result<Tree, ChartRefused>
+        requires self.is_sound()
+        ensures result.as_ref().map_or(true, Tree::is_sound)
+        ensures result.as_ref().map_or(true, |next| self.accounts.keys().all(|id| next.accounts.contains_key(id)))
+        covers result.is_ok() && !changes.is_empty()
+        covers result.is_err()
+    {
+        changes.iter().try_fold(self.clone(), Tree::after)
+    }
+
+    /// The tree after one change. It takes the tree, so a refused one is let go with it.
+    fn after(mut self, change: &Change) -> Result<Tree, ChartRefused> {
+        match change {
+            Change::Add { account, name, parent, tags, description, origin } => {
+                if self.accounts.contains_key(account) {
+                    return Err(ChartRefused::IdTaken(*account));
+                }
+                self.free(name, *account)?;
+                if let Some(parent) = parent {
+                    self.active(*parent)?;
+                }
+                let added = Account {
+                    name: name.clone(),
+                    description: description.clone(),
+                    origin: *origin,
+                    parent: *parent,
+                    tags: tags.clone(),
+                    state: State::Active,
+                };
+                self.accounts.insert(*account, added);
+            }
+            Change::Describe { account, description } => {
+                self.changing(*account)?.description = description.clone();
+            }
+            Change::Rename { account, name } => {
+                self.active(*account)?;
+                self.free(name, *account)?;
+                self.changing(*account)?.name = name.clone();
+            }
+            Change::Move { account, parent } => {
+                let name = self.active(*account)?.name.clone();
+                if let Some(parent) = parent {
+                    self.active(*parent)?;
+                    if self.is_within(*parent, *account) {
+                        return Err(ChartRefused::Cycle(name));
+                    }
+                }
+                self.changing(*account)?.parent = *parent;
+            }
+            Change::SetTags { account, tags } => {
+                self.changing(*account)?.tags = tags.clone();
+            }
+            Change::Retire(account) => {
+                let name = self.active(*account)?.name.clone();
+                if self.has_active_children(*account) {
+                    return Err(ChartRefused::HasChildren(name));
+                }
+                self.changing(*account)?.state = State::Retired;
+            }
+            Change::Restore(account) => {
+                let retired = self.accounts.get(account).ok_or(ChartRefused::NoAccount(*account))?;
+                if retired.state != State::Retired {
+                    return Err(ChartRefused::NotRetired(retired.name.clone()));
+                }
+                if let Some(parent) = retired.parent {
+                    self.active(parent)?;
+                }
+                if let Some(retired) = self.accounts.get_mut(account) {
+                    retired.state = State::Active;
+                }
+            }
+            Change::Merge { from, into } => {
+                let name = self.active(*from)?.name.clone();
+                self.active(*into)?;
+                if self.is_within(*into, *from) {
+                    return Err(ChartRefused::MergeInside(name));
+                }
+                for account in self.accounts.values_mut() {
+                    if account.parent == Some(*from) {
+                        account.parent = Some(*into);
+                    }
+                }
+                self.changing(*from)?.state = State::MergedInto(*into);
+            }
+        }
+        Ok(self)
+    }
+
+    /// The account, to change it: one that cannot be given is not changed.
+    fn changing(&mut self, id: AccountId) -> Result<&mut Account, ChartRefused> {
+        self.active(id)?;
+        self.accounts.get_mut(&id).ok_or(ChartRefused::NoAccount(id))
+    }
+
+    fn free(&self, name: &AccountName, by: AccountId) -> Result<(), ChartRefused> {
+        if NOT_ACCOUNTS.contains(&name.as_str()) {
+            return Err(ChartRefused::NameReserved(name.clone()));
+        }
+        if self.named(name.as_str()).is_some_and(|other| other != by) {
+            return Err(ChartRefused::NameTaken(name.clone()));
+        }
         Ok(())
     }
 
-    /// The chart with all of its versions.
-    pub fn whole(&self) -> Whole {
-        Whole {
+    fn has_active_children(&self, of: AccountId) -> bool {
+        self.accounts.values().any(|child| child.parent == Some(of) && child.can_be_given())
+    }
+
+    /// Whether `id` is `above` or stands somewhere under it.
+    fn is_within(&self, id: AccountId, above: AccountId) -> bool {
+        let mut at = Some(id);
+        for _ in 0..=self.accounts.len() {
+            match at {
+                Some(found) if found == above => return true,
+                Some(found) => at = self.accounts.get(&found).and_then(|account| account.parent),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// The accounts a copy has: all but the merged ones, each after the one it is under.
+    fn kept(&self) -> Vec<AccountId> {
+        let kept = self.accounts.iter();
+        let kept = kept.filter(|(_, account)| !matches!(account.state, State::MergedInto(_)));
+        let mut kept: Vec<(usize, AccountId)> =
+            kept.map(|(id, _)| (self.path(*id).len(), *id)).collect();
+        kept.sort();
+        kept.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// The changes that make a copy of the tree, `own` being the ids in the copy: one for each
+    /// account that is kept, in that order.
+    fn copied(&self, own: &[AccountId]) -> Result<Vec<Change>, ChartRefused> {
+        let kept = self.kept();
+        if kept.len() != own.len() {
+            return Err(ChartRefused::TooFewIds);
+        }
+        let new: BTreeMap<AccountId, AccountId> = kept.iter().copied().zip(own.iter().copied()).collect();
+        let mut changes = Vec::new();
+        let mut retired = Vec::new();
+        for (id, own) in kept.iter().zip(own) {
+            let account = self.accounts.get(id).ok_or(ChartRefused::NoAccount(*id))?;
+            let parent = match account.parent {
+                Some(parent) => Some(*new.get(&parent).ok_or(ChartRefused::NoAccount(parent))?),
+                None => None,
+            };
+            changes.push(Change::Add {
+                account: *own,
+                name: account.name.clone(),
+                parent,
+                tags: account.tags.clone(),
+                description: account.description.clone(),
+                origin: Some(*id),
+            });
+            if account.state == State::Retired {
+                retired.push(Change::Retire(*own));
+            }
+        }
+        // Those under another first: one with active accounts under it is not retired.
+        retired.reverse();
+        changes.extend(retired);
+        Ok(changes)
+    }
+
+    /// Whether everything the module says always holds of accounts does.
+    pub fn is_sound(&self) -> bool
+        ensures result || !self.accounts.is_empty()
+    {
+        let names: BTreeSet<&AccountName> = self.accounts.values().map(|account| &account.name).collect();
+        names.len() == self.accounts.len()
+            && self.accounts.iter().all(|(id, account)| {
+                let under_active = account.parent.is_none_or(|parent| {
+                    self.accounts.get(&parent).is_some_and(Account::can_be_given)
+                });
+                let no_cycle = account.parent.is_none_or(|parent| !self.is_within(parent, *id));
+                no_cycle && (!account.can_be_given() || under_active) && self.followed(*id).is_some()
+            })
+    }
+}
+
+impl Chart {
+    /// A chart with no account, made here.
+    pub fn open(id: ChartId, name: ChartName) -> Unkept<Chart>
+        ensures result.look().owner == Owner::Here && result.look().versions.is_empty()
+    {
+        Unkept::decided(Chart {
+            id,
+            name,
+            owner: Owner::Here,
+            copied_from: None,
+            versions: Vec::new(),
+            now: Tree::default(),
+        })
+    }
+
+    /// A chart as it was kept or carried. Every version is checked again.
+    pub fn read(carried: Carried, owner: Owner) -> Result<Chart, ChartRefused>
+        ensures result.as_ref().map_or(true, |chart| chart.now.is_sound())
+        ensures result.as_ref().map_or(true, |chart| chart.versions.len() == old(carried.versions.len()))
+    {
+        let Carried { id, name, copied_from, versions } = carried;
+        let bare = Chart { id, name, owner, copied_from, versions: Vec::new(), now: Tree::default() };
+        versions.into_iter().try_fold(bare, |chart, (signed, changes)| chart.with(signed, changes))
+    }
+
+    /// The chart to keep or to carry.
+    pub fn carried(&self) -> Carried
+        ensures result.id == self.id && result.versions.len() == self.versions.len()
+    {
+        let version = |(version, _): &(Version, Tree)| (version.signed.clone(), version.changes.clone());
+        Carried {
             id: self.id,
             name: self.name.clone(),
             copied_from: self.copied_from,
-            versions: self.versions.iter().map(|(version, _)| version.clone()).collect(),
+            versions: self.versions.iter().map(version).collect(),
+        }
+    }
+
+    /// The chart with one version more, whoever owns it. The versions held are not copied, so a
+    /// chart of many is read in no more than a copy of its accounts for each.
+    fn with(mut self, signed: Signed, changes: Vec<Change>) -> Result<Chart, ChartRefused> {
+        if self.under(signed.id).is_some() {
+            return Err(ChartRefused::VersionHeld(self.name));
+        }
+        let now = self.now.changed(&changes)?;
+        let after = self.last();
+        self.versions.push((Version { signed, after, changes }, now.clone()));
+        Ok(Chart { now, ..self })
+    }
+
+    /// The chart, when it is this one's to change.
+    fn own(self) -> Result<Chart, ChartRefused> {
+        match self.owner {
+            Owner::Here => Ok(self),
+            Owner::Provided | Owner::Elsewhere => Err(ChartRefused::NotOwner(self.name)),
+        }
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn id(&self) -> ChartId { self.id }
+    #[no_contract = "a field as it is"]
+    pub fn name(&self) -> &ChartName { &self.name }
+    #[no_contract = "a field as it is"]
+    pub fn owner(&self) -> Owner { self.owner }
+    #[no_contract = "a field as it is"]
+    pub fn copied_from(&self) -> Option<CopiedFrom> { self.copied_from }
+    #[no_contract = "a field as it is"]
+    pub fn accounts(&self) -> &Tree { &self.now }
+
+    /// Its last version.
+    pub fn last(&self) -> Option<VersionId>
+        ensures result.is_none() == self.versions.is_empty()
+    {
+        self.versions.last().map(|(version, _)| version.signed.id)
+    }
+
+    /// Its accounts as they were under a version.
+    pub fn under(&self, version: VersionId) -> Option<&Tree>
+        ensures result.is_some() == self.versions.iter().any(|(held, _)| held.signed.id == version)
+    {
+        self.versions.iter().find(|(held, _)| held.signed.id == version).map(|(_, tree)| tree)
+    }
+
+    /// The chart with one version more. A version is kept whole or refused whole.
+    pub fn change(self, signed: Signed, changes: Vec<Change>) -> Result<Unkept<Chart>, ChartRefused>
+        requires !changes.is_empty()
+        ensures result.as_ref().map_or(true, |next| next.look().last() == Some(old(signed.id)))
+        ensures result.as_ref().map_or(true, |next| next.look().versions.len() == old(self.versions.len()) + 1)
+        ensures result.is_err() || old(self.owner) == Owner::Here
+        covers result.is_ok()
+    {
+        self.own()?.with(signed, changes).map(Unkept::decided)
+    }
+
+    /// The chart under another name; none when it has that name. It is no version.
+    pub fn rename(self, name: ChartName) -> Result<Option<Unkept<Chart>>, ChartRefused>
+        ensures result.is_err() || old(self.owner) == Owner::Here
+    {
+        let own = self.own()?;
+        Ok((own.name != name).then(|| Unkept::decided(Chart { name, ..own })))
+    }
+
+    /// A copy, whose accounts have ids of their own and name those they were copied from. A
+    /// number of ids that is not that of the accounts to copy is refused, and none left out.
+    pub fn copy(&self, ids: CopyIds, name: ChartName, signed: Signed) -> Result<Unkept<Chart>, ChartRefused>
+        ensures result.as_ref().map_or(true, |copy| copy.look().owner == Owner::Here)
+        ensures result.as_ref().map_or(true, |copy| copy.look().copied_from.map(|from| Some(from.version)) == Some(self.last()))
+        ensures result.as_ref().map_or(true, |copy| copy.look().now.accounts.len() == self.to_copy())
+    {
+        let Some(version) = self.last() else {
+            return Err(ChartRefused::NoVersionYet(self.name.clone()));
+        };
+        let changes = self.now.copied(&ids.accounts)?;
+        let copied_from = Some(CopiedFrom { chart: self.id, version });
+        let carried = Carried { id: ids.chart, name, copied_from, versions: vec![(signed, changes)] };
+        Chart::read(carried, Owner::Here).map(Unkept::decided)
+    }
+
+    /// How many accounts a copy has: all but the merged ones.
+    pub fn to_copy(&self) -> usize
+        ensures result <= self.now.accounts.len()
+    {
+        self.now.kept().len()
+    }
+
+    /// Takes a chart of another ledger in, over the one of its id that is held; none when it has
+    /// no version more and the same name. One that does not go on from what is held is refused.
+    pub fn take_in(held: Option<Chart>, carried: Carried) -> Result<Option<Unkept<Chart>>, ChartRefused>
+        ensures result.is_err() || old(held.as_ref().is_none_or(|held| held.owner == Owner::Elsewhere))
+    {
+        if let Some(held) = held {
+            if held.owner != Owner::Elsewhere {
+                return Err(ChartRefused::ChartHeld(held.name));
+            }
+            let known = held.versions.iter().map(|(version, _)| (&version.signed, &version.changes));
+            let taken = carried.versions.iter().map(|(signed, changes)| (signed, changes));
+            let goes_on = held.versions.len() <= carried.versions.len()
+                && known.zip(taken).all(|(known, taken)| known == taken);
+            if !goes_on || held.copied_from != carried.copied_from {
+                return Err(ChartRefused::Parted(held.name));
+            }
+            if held.versions.len() == carried.versions.len() && held.name == carried.name {
+                return Ok(None);
+            }
+        }
+        Chart::read(carried, Owner::Elsewhere).map(|chart| Some(Unkept::decided(chart)))
+    }
+
+    /// The account of this id, to give now.
+    pub fn give(&self, account: AccountId) -> Result<Givable, ChartRefused>
+        ensures result.as_ref().map_or(true, |given| given.0.chart == self.id && Some(given.0.version) == self.last())
+        ensures result.is_ok() == (self.last().is_some() && self.now.account(account).is_some_and(Account::can_be_given))
+    {
+        let version = self.last().ok_or_else(|| ChartRefused::NoVersionYet(self.name.clone()))?;
+        self.now.active(account)?;
+        Ok(Givable(AccountAt { chart: self.id, version, account }))
+    }
+
+    /// The account of this name, to give now. What it refuses names those that can be given.
+    pub fn give_named(&self, name: &str) -> Result<Givable, ChartRefused>
+        ensures result.as_ref().map_or(true, |given| self.now.account(given.0.account).is_some_and(|account| account.name.as_str() == name))
+    {
+        self.give(self.account_named(name)?)
+    }
+
+    /// The account of this name, also one that is given no more. What it refuses names those that can
+    /// be given.
+    pub fn account_named(&self, name: &str) -> Result<AccountId, ChartRefused>
+        ensures result.as_ref().map_or(true, |id| self.now.account(*id).is_some_and(|account| account.name.as_str() == name))
+    {
+        self.now.named(name).ok_or_else(|| {
+            let given = self.now.accounts.values().filter(|account| account.can_be_given());
+            let known = given.map(|account| account.name.clone()).collect();
+            ChartRefused::NoSuchName { chart: self.name.clone(), name: name.to_string(), known }
+        })
+    }
+
+    /// The accounts an agent is offered: those that can be given and have none under them that can,
+    /// without those of `around`; all that can be given when that leaves none.
+    pub fn offered(&self, around: &BTreeSet<AccountId>) -> Vec<&Account>
+        ensures result.iter().all(|account| account.can_be_given())
+        ensures !result.is_empty() || !self.now.accounts.values().any(Account::can_be_given)
+    {
+        let active = || self.now.accounts.iter().filter(|(_, account)| account.can_be_given());
+        let parents: BTreeSet<AccountId> = active().filter_map(|(_, account)| account.parent).collect();
+        let offered: Vec<&Account> = active()
+            .filter(|(id, _)| !parents.contains(id) && !around.contains(id))
+            .map(|(_, account)| account)
+            .collect();
+        if offered.is_empty() { active().map(|(_, account)| account).collect() } else { offered }
+    }
+
+    /// The choice of this chart.
+    pub fn choose(&self) -> Unkept<InUse>
+        ensures result.look().0 == self.id
+    {
+        Unkept::decided(InUse(self.id))
+    }
+}
+
+impl Givable {
+    #[no_contract = "the ids as the chart gave them"]
+    pub fn at(self) -> AccountAt { self.0 }
+}
+
+impl InUse {
+    #[no_contract = "the id as it was chosen"]
+    pub fn chart(self) -> ChartId { self.0 }
+    /// The choice as it was kept.
+    #[no_contract = "a chart is never removed, so a choice that was kept still names one"]
+    pub fn kept(chart: ChartId) -> InUse { InUse(chart) }
+}
+
+impl std::fmt::Display for ChartRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChartRefused::NoAccount(id) => write!(f, "the chart has no account {:032x}", id.number()),
+            ChartRefused::NoSuchName { chart, name, known } => {
+                let known: Vec<&str> = known.iter().map(AccountName::as_str).collect();
+                write!(f, "the chart {chart} has no account named {name}; it has: {}", known.join(", "))
+            }
+            ChartRefused::IdTaken(id) => write!(f, "the id {:032x} is taken", id.number()),
+            ChartRefused::NameTaken(name) => write!(f, "another account is named {name}"),
+            ChartRefused::NameReserved(name) => {
+                write!(f, "{name} is the name of a place that is not an account")
+            }
+            ChartRefused::NotActive(name) => write!(f, "the account {name} is not active"),
+            ChartRefused::NotRetired(name) => write!(f, "the account {name} is not retired"),
+            ChartRefused::Cycle(name) => write!(f, "the account {name} would stand under itself"),
+            ChartRefused::HasChildren(name) => {
+                write!(f, "the account {name} has active accounts under it; move or retire them first")
+            }
+            ChartRefused::MergeInside(name) => {
+                write!(f, "the account {name} cannot be merged into itself or an account under it")
+            }
+            ChartRefused::NotOwner(name) => {
+                write!(f, "the chart {name} was not made here, so it is not changed here; copy it, and change the copy")
+            }
+            ChartRefused::ChartHeld(name) => write!(f, "the chart {name} is held already"),
+            ChartRefused::VersionHeld(name) => {
+                write!(f, "the chart {name} has a version of this id already")
+            }
+            ChartRefused::Parted(name) => {
+                write!(f, "the versions of the chart {name} do not go on from the ones that are held")
+            }
+            ChartRefused::NoVersionYet(name) => write!(f, "the chart {name} has no version yet"),
+            ChartRefused::TooFewIds => {
+                f.write_str("the ids for the copy are not as many as the accounts to copy")
+            }
         }
     }
 }
 
-/// The charts of a ledger: the provided one, and those made or taken in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Charts {
-    provided: Chart,
-    others: BTreeMap<ChartId, Chart>,
-    /// The one chosen last.
-    used: Option<ChartId>,
+impl std::error::Error for ChartRefused {}
+
+#[cfg(test)]
+fn signed(id: u128) -> Signed {
+    Signed { id: VersionId::of(id), by: Writer::known("me"), at: Moment::at(0) }
 }
 
-impl Default for Charts {
-    fn default() -> Charts {
-        Charts { provided: provided::chart(), others: BTreeMap::new(), used: None }
+/// A chart made by changes read out of a number, each a version, the refused ones passed over; and
+/// the ids that were ever added to it.
+#[cfg(test)]
+#[allow_swallow = "a change that is refused is passed over, to go on with the next"]
+fn grown(from: u64) -> (Chart, BTreeSet<AccountId>) {
+    let mut chart = Chart::open(ChartId::of(1), ChartName::known("c")).keep();
+    let mut added = BTreeSet::new();
+    let mut state = from;
+    for at in 0..60 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let step = mixed ^ (mixed >> 27);
+        let one = AccountId::of(u128::from(step / 7 % 6));
+        let other = AccountId::of(u128::from(step / 42 % 6));
+        let parent = (step / 252).is_multiple_of(2).then_some(other);
+        let Ok(name) = AccountName::new(&format!("n{}", step / 504 % 8)) else { continue };
+        let change = match step % 7 {
+            0 => Change::Rename { account: one, name },
+            1 => Change::Move { account: one, parent },
+            2 => Change::Retire(one),
+            3 => Change::Restore(one),
+            4 => Change::Merge { from: one, into: other },
+            _ => Change::Add {
+                account: AccountId::of(at % 6),
+                name,
+                parent,
+                tags: BTreeSet::new(),
+                description: None,
+                origin: None,
+            },
+        };
+        if let Ok(next) = chart.clone().change(signed(at), vec![change.clone()]) {
+            chart = next.keep();
+            if let Change::Add { account, .. } = change {
+                added.insert(account);
+            }
+        }
     }
+    (chart, added)
 }
 
-impl Charts {
-    /// Every chart.
-    pub fn all(&self) -> impl Iterator<Item = &Chart> {
-        std::iter::once(&self.provided).chain(self.others.values())
-    }
+/// Whatever changes are asked for, in whatever order, the chart keeps its rules, and one that is
+/// kept or carried is read as it was.
+#[cfg(test)]
+#[property(cases = 3000, seed = 11)]
+fn prop_a_chart_stays_sound(from: u64) -> bool
+    with {}
+    ensures result
+{
+    let (chart, _) = grown(from);
+    chart.accounts().is_sound() && Chart::read(chart.carried(), Owner::Here) == Ok(chart)
+}
 
-    /// The chart of this id.
-    pub fn get(&self, id: ChartId) -> Option<&Chart> {
-        if id == self.provided.id { Some(&self.provided) } else { self.others.get(&id) }
-    }
+/// No account is ever lost, and a label that names one is read as one that is not merged.
+#[cfg(test)]
+#[property(cases = 3000, seed = 12)]
+fn prop_an_account_is_never_lost(from: u64) -> bool
+    with {}
+    ensures result
+{
+    let (chart, added) = grown(from);
+    added.iter().all(|id| {
+        chart.accounts().read(*id).is_some_and(|(_, read)| !matches!(read.state(), State::MergedInto(_)))
+    })
+}
 
-    fn held(&self, id: ChartId) -> Result<&Chart, ChartRefused> {
-        self.get(id).ok_or(ChartRefused::NoChart(id))
-    }
-
-    /// The chart, when it is this ledger's to change.
-    fn own(&self, id: ChartId) -> Result<&Chart, ChartRefused> {
-        let held = self.held(id)?;
-        if held.owner == Owner::Here { Ok(held) } else { Err(ChartRefused::NotOwner(held.name.clone())) }
-    }
-
-    /// The chart calls are labelled with: the one chosen last, or the provided one.
-    pub fn used(&self) -> &Chart {
-        self.used.and_then(|id| self.get(id)).unwrap_or(&self.provided)
-    }
-
-    /// Takes one entry in. What is refused changes nothing.
-    pub fn take(&mut self, entry: ChartEntry) -> Result<(), ChartRefused> {
-        match entry {
-            ChartEntry::Opened { id, name, copied_from } => {
-                if let Some(held) = self.get(id) {
-                    return Err(ChartRefused::ChartHeld(held.name.clone()));
-                }
-                if let Some(from) = copied_from {
-                    let source = self.held(from.chart)?;
-                    if source.under(from.version).is_none() {
-                        return Err(ChartRefused::NoVersion(source.name.clone(), from.version));
-                    }
-                }
-                self.others.insert(id, Chart::new(id, name, Owner::Here, copied_from));
-            }
-            ChartEntry::Renamed { chart, name } => {
-                let next = Chart { name, ..self.own(chart)?.clone() };
-                self.others.insert(chart, next);
-            }
-            ChartEntry::Versioned { chart, version } => {
-                self.own(chart)?;
-                if let Some(held) = self.others.get_mut(&chart) {
-                    held.add(version)?;
-                }
-            }
-            ChartEntry::Taken(whole) => {
-                if let Some(held) = self.get(whole.id) {
-                    if held.owner != Owner::Elsewhere {
-                        return Err(ChartRefused::ChartHeld(held.name.clone()));
-                    }
-                    let known = held.versions.iter().map(|(version, _)| version);
-                    let goes_on = held.versions.len() <= whole.versions.len()
-                        && known.zip(&whole.versions).all(|(known, taken)| known == taken);
-                    if !goes_on || held.copied_from != whole.copied_from {
-                        return Err(ChartRefused::Parted(held.name.clone()));
-                    }
-                }
-                let mut chart = Chart::new(whole.id, whole.name, Owner::Elsewhere, whole.copied_from);
-                for version in whole.versions {
-                    chart.add(version)?;
-                }
-                self.others.insert(chart.id, chart);
-            }
-            ChartEntry::Used(id) => {
-                self.held(id)?;
-                self.used = Some(id);
-            }
+/// A copy is sound, and every account a label may name is read as one the copy has a copy of.
+#[cfg(test)]
+#[property(cases = 3000, seed = 13)]
+fn prop_a_copy_loses_no_account(from: u64) -> bool
+    with {}
+    ensures result
+{
+    let (chart, added) = grown(from);
+    let accounts = (100..).take(chart.to_copy()).map(AccountId::of).collect();
+    let ids = CopyIds { chart: ChartId::of(2), accounts };
+    match chart.copy(ids, ChartName::known("copy"), signed(100)) {
+        Ok(copy) => {
+            let copy = copy.keep();
+            copy.accounts().is_sound()
+                && added.iter().all(|id| {
+                    chart.accounts().read(*id).is_some_and(|(read, account)| {
+                        let own = copy.accounts().copy_of(read).and_then(|own| copy.accounts().account(own));
+                        own.is_some_and(|own| own.name == account.name && own.state == account.state)
+                    })
+                })
         }
-        Ok(())
-    }
-
-    /// Whether an account can be given: it is of the chart in use, and active in it now.
-    pub fn can_be_given(&self, at: &AccountAt) -> Result<(), ChartRefused> {
-        let used = self.used();
-        if at.chart != used.id {
-            return Err(ChartRefused::NotUsed(at.chart));
-        }
-        if used.under(at.version).is_none() {
-            return Err(ChartRefused::NoVersion(used.name.clone(), at.version));
-        }
-        used.now.active(at.account)?;
-        Ok(())
-    }
-
-    /// The account as it was when it was given.
-    pub fn as_given(&self, at: &AccountAt) -> Option<&Account> {
-        self.get(at.chart)?.under(at.version)?.account(at.account)
-    }
-
-    /// The account of the chart in use that this one of `chart` is read as: the one it was merged
-    /// into, and its copy when the chart in use is a copy of `chart`, or a copy of a copy. None
-    /// when the chart in use has none for it.
-    pub fn read(&self, chart: ChartId, account: AccountId) -> Option<AccountId> {
-        self.read_in(self.used(), chart, account)
-    }
-
-    /// The same, of `used` in place of the chart in use.
-    pub fn read_in(&self, used: &Chart, chart: ChartId, account: AccountId) -> Option<AccountId> {
-        // From the chart in use up to `chart`: each copy with what it was copied from.
-        let mut way = Vec::new();
-        let mut at = used;
-        while at.id != chart {
-            // A chart that was taken in can say it was copied from a copy of itself.
-            if way.len() > self.others.len() {
-                return None;
-            }
-            let from = at.copied_from?;
-            way.push((at, from));
-            at = self.get(from.chart)?;
-        }
-        let mut account = account;
-        for (copy, from) in way.into_iter().rev() {
-            let (read, _) = self.get(from.chart)?.under(from.version)?.read(account)?;
-            account = copy.now.copy_of(read)?;
-        }
-        used.now.read(account).map(|(id, _)| id)
+        Err(refused) => chart.last().is_none() && matches!(refused, ChartRefused::NoVersionYet(_)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::words::AccountName;
-    use std::collections::BTreeSet;
 
-    fn version(id: u128, after: Option<u128>, changes: Vec<Change>) -> Version {
-        let (by, at) = (Writer::new("me").unwrap(), Moment(0));
-        Version { id: VersionId(id), after: after.map(VersionId), by, at, changes }
+    fn id(number: u128) -> AccountId {
+        AccountId::of(number)
     }
 
-    fn add(id: u128, name: &str, origin: Option<u128>) -> Change {
+    fn name(text: &str) -> AccountName {
+        AccountName::new(text).unwrap()
+    }
+
+    fn add(number: u128, text: &str, parent: Option<u128>) -> Change {
         Change::Add {
-            account: AccountId(id),
-            name: AccountName::new(name).unwrap(),
-            parent: None,
+            account: id(number),
+            name: name(text),
+            parent: parent.map(id),
             tags: BTreeSet::new(),
             description: None,
-            origin: origin.map(AccountId),
+            origin: None,
         }
     }
 
-    fn opened(id: u128, from: Option<(u128, u128)>) -> ChartEntry {
-        let copied_from =
-            from.map(|(chart, at)| CopiedFrom { chart: ChartId(chart), version: VersionId(at) });
-        ChartEntry::Opened { id: ChartId(id), name: ChartName::new("c").unwrap(), copied_from }
+    fn opened() -> Chart {
+        Chart::open(ChartId::of(1), ChartName::known("c")).keep()
     }
 
-    fn versioned(chart: u128, version: Version) -> ChartEntry {
-        ChartEntry::Versioned { chart: ChartId(chart), version }
+    fn chart(changes: Vec<Change>) -> Chart {
+        opened().change(signed(10), changes).unwrap().keep()
     }
 
-    fn charts(entries: Vec<ChartEntry>) -> Charts {
-        let mut charts = Charts::default();
-        entries.into_iter().for_each(|entry| charts.take(entry).unwrap());
-        charts
+    /// Why the changes are refused.
+    fn refused(chart: &Chart, changes: Vec<Change>) -> ChartRefused {
+        chart.clone().change(signed(11), changes).map(Unkept::keep).unwrap_err()
+    }
+
+    /// `rsfx test` tries the properties with many more; this keeps them in `cargo test`.
+    #[test]
+    fn the_properties_hold_for_the_first_numbers() {
+        assert!((0..200).all(|from| {
+            prop_a_chart_stays_sound(from)
+                && prop_an_account_is_never_lost(from)
+                && prop_a_copy_loses_no_account(from)
+        }));
     }
 
     #[test]
-    fn an_account_is_read_through_a_copy_of_a_copy() {
-        let merge = Change::Merge { from: AccountId(11), into: AccountId(12) };
-        let made = charts(vec![
-            opened(1, None),
-            versioned(1, version(10, None, vec![add(11, "a", None), add(12, "b", None)])),
-            versioned(1, version(13, Some(10), vec![merge])),
-            opened(2, Some((1, 13))),
-            versioned(2, version(20, None, vec![add(22, "b", Some(12))])),
-            // Added after it was copied: the copy has none for it.
-            versioned(1, version(14, Some(13), vec![add(15, "late", None)])),
-            opened(3, Some((2, 20))),
-            versioned(3, version(30, None, vec![add(32, "b", Some(22))])),
-            ChartEntry::Used(ChartId(3)),
-        ]);
-        let read = |chart, account| made.read(ChartId(chart), AccountId(account));
-        assert_eq!(read(1, 11), Some(AccountId(32)));
-        assert_eq!(read(2, 22), Some(AccountId(32)));
-        assert_eq!(read(1, 15), None);
-        let own = Charts::default();
-        assert_eq!(own.read(ChartId(1), AccountId(11)), None);
+    fn a_merged_account_is_read_as_the_last_it_leads_to() {
+        let merge = |from, into| Change::Merge { from: id(from), into: id(into) };
+        let made = chart(vec![add(1, "a", None), add(2, "b", None), add(3, "c", None), merge(1, 2), merge(2, 3)]);
+        assert_eq!(made.accounts().read(id(1)).unwrap().0, id(3));
     }
 
     #[test]
-    fn a_version_follows_the_last_and_a_chart_taken_in_is_not_changed_here() {
-        let mut made = charts(vec![opened(1, None), versioned(1, version(10, None, vec![]))]);
-        let name = || ChartName::new("c").unwrap();
-        let late = versioned(1, version(11, None, vec![]));
-        assert_eq!(made.take(late), Err(ChartRefused::NotLast(name())));
-        let again = versioned(1, version(10, Some(10), vec![]));
-        assert_eq!(made.take(again), Err(ChartRefused::VersionHeld(name())));
+    fn what_would_break_the_tree_is_refused() {
+        let made = chart(vec![add(1, "work", None), add(2, "fix", Some(1))]);
+        let refused = |change| refused(&made, vec![change]);
+        let under = Change::Move { account: id(1), parent: Some(id(2)) };
+        assert_eq!(refused(under), ChartRefused::Cycle(name("work")));
+        assert_eq!(refused(Change::Retire(id(1))), ChartRefused::HasChildren(name("work")));
+        let inside = Change::Merge { from: id(1), into: id(2) };
+        assert_eq!(refused(inside), ChartRefused::MergeInside(name("work")));
+        assert_eq!(refused(add(3, "fix", None)), ChartRefused::NameTaken(name("fix")));
+        assert_eq!(refused(add(2, "other", None)), ChartRefused::IdTaken(id(2)));
+        assert_eq!(refused(Change::Restore(id(2))), ChartRefused::NotRetired(name("fix")));
+        assert_eq!(refused(Change::Retire(id(9))), ChartRefused::NoAccount(id(9)));
+        let reserved = add(3, "unlabelled", None);
+        assert_eq!(refused(reserved), ChartRefused::NameReserved(name("unlabelled")));
+    }
 
-        let whole = |versions| {
-            ChartEntry::Taken(Whole { id: ChartId(5), name: name(), copied_from: None, versions })
+    #[test]
+    fn a_version_is_kept_whole_or_refused_whole() {
+        let made = chart(vec![add(1, "work", None)]);
+        let before = made.clone();
+        let late = vec![add(2, "fix", None), Change::Retire(id(9))];
+        assert_eq!(refused(&made, late), ChartRefused::NoAccount(id(9)));
+        assert_eq!(made, before);
+        let again = made.change(signed(10), vec![add(2, "fix", None)]).map(Unkept::keep);
+        assert_eq!(again, Err(ChartRefused::VersionHeld(ChartName::known("c"))));
+    }
+
+    #[test]
+    fn a_path_runs_from_the_top() {
+        let made = chart(vec![add(1, "work", None), add(2, "fix", Some(1))]);
+        assert_eq!(made.accounts().path(id(2)), [&name("work"), &name("fix")]);
+        assert!(made.accounts().path(id(3)).is_empty());
+    }
+
+    #[test]
+    fn a_label_is_given_an_active_account_of_a_chart_with_a_version() {
+        let made = chart(vec![add(1, "work", None), add(2, "old", None), Change::Retire(id(2))]);
+        let given = AccountAt { chart: ChartId::of(1), version: VersionId::of(10), account: id(1) };
+        assert_eq!(made.give(id(1)).map(Givable::at), Ok(given));
+        assert_eq!(made.give_named("work").map(Givable::at), Ok(given));
+        assert_eq!(made.give_named("old"), Err(ChartRefused::NotActive(name("old"))));
+        assert_eq!(made.account_named("old"), Ok(id(2)));
+        assert_eq!(made.give(id(3)), Err(ChartRefused::NoAccount(id(3))));
+        let unknown = made.give_named("wrok").unwrap_err();
+        assert_eq!(unknown.to_string(), "the chart c has no account named wrok; it has: work");
+        assert_eq!(opened().give(id(1)), Err(ChartRefused::NoVersionYet(ChartName::known("c"))));
+    }
+
+    #[test]
+    fn an_agent_is_offered_the_accounts_with_none_under_them() {
+        let made = chart(vec![add(1, "work", None), add(2, "fix", Some(1)), add(3, "title", None)]);
+        let offered = |around: &[u128]| -> Vec<String> {
+            let around = around.iter().copied().map(id).collect();
+            made.offered(&around).iter().map(|account| account.name().to_string()).collect()
         };
-        let first = || version(50, None, vec![add(51, "a", None)]);
-        let second = || version(52, Some(50), vec![]);
-        made.take(whole(vec![first()])).unwrap();
-        made.take(whole(vec![first(), second()])).unwrap();
-        let parted = Err(ChartRefused::Parted(name()));
-        assert_eq!(made.take(whole(vec![first()])), parted);
-        assert_eq!(made.take(whole(vec![version(53, None, vec![]), second()])), parted);
-        let change = versioned(5, version(54, Some(52), vec![]));
-        assert_eq!(made.take(change), Err(ChartRefused::NotOwner(name())));
+        assert_eq!(offered(&[]), ["fix", "title"]);
+        assert_eq!(offered(&[3]), ["fix"]);
+        assert_eq!(offered(&[2, 3]), ["work", "fix", "title"]);
     }
 
     #[test]
-    fn charts_that_say_they_are_copies_of_one_another_end() {
-        let whole = |id, from| {
-            let copied_from = Some(CopiedFrom { chart: ChartId(from), version: VersionId(0) });
-            let name = ChartName::new("c").unwrap();
-            ChartEntry::Taken(Whole { id: ChartId(id), name, copied_from, versions: vec![] })
+    fn a_copy_needs_one_id_for_each_account() {
+        let made = chart(vec![add(1, "work", None), add(2, "fix", Some(1))]);
+        for accounts in [vec![id(21)], vec![id(21), id(22), id(23)]] {
+            let ids = CopyIds { chart: ChartId::of(2), accounts };
+            let copy = made.copy(ids, ChartName::known("d"), signed(20)).map(Unkept::keep);
+            assert_eq!(copy, Err(ChartRefused::TooFewIds));
+        }
+    }
+
+    #[test]
+    fn a_chart_is_changed_and_named_where_it_was_made_alone() {
+        let made = chart(vec![add(1, "work", None)]);
+        let named = |chart: &Chart, name| {
+            chart.clone().rename(ChartName::known(name)).map(|named| named.map(Unkept::keep))
         };
-        let made = charts(vec![whole(1, 2), whole(2, 1), ChartEntry::Used(ChartId(1))]);
-        assert_eq!(made.read(ChartId(9), AccountId(1)), None);
+        assert_eq!(named(&made, "c"), Ok(None));
+        assert_eq!(named(&made, "d").unwrap().unwrap().name().as_str(), "d");
+        for owner in [Owner::Provided, Owner::Elsewhere] {
+            let other = Chart::read(made.carried(), owner).unwrap();
+            let not_owner = ChartRefused::NotOwner(ChartName::known("c"));
+            assert_eq!(refused(&other, vec![add(2, "fix", None)]), not_owner);
+            assert_eq!(named(&other, "d"), Err(not_owner));
+        }
+    }
+
+    #[test]
+    fn a_chart_taken_in_goes_on_from_the_one_that_is_held() {
+        let carried = |versions| Carried {
+            id: ChartId::of(5),
+            name: ChartName::known("c"),
+            copied_from: None,
+            versions,
+        };
+        let first = || (signed(50), vec![add(51, "a", None)]);
+        let second = || (signed(52), vec![add(53, "b", None)]);
+        let take = |held: Option<&Chart>, versions| {
+            Chart::take_in(held.cloned(), carried(versions)).map(|taken| taken.map(Unkept::keep))
+        };
+        let held = take(None, vec![first()]).unwrap().unwrap();
+        assert_eq!(held.owner(), Owner::Elsewhere);
+        assert_eq!(take(Some(&held), vec![first()]), Ok(None));
+        let more = take(Some(&held), vec![first(), second()]).unwrap().unwrap();
+        assert_eq!(more.last(), Some(VersionId::of(52)));
+        let parted = Err(ChartRefused::Parted(ChartName::known("c")));
+        assert_eq!(take(Some(&more), vec![first()]), parted);
+        assert_eq!(take(Some(&more), vec![second(), first()]), parted);
+        let own = Chart::read(carried(vec![first()]), Owner::Here).unwrap();
+        let is_held = Err(ChartRefused::ChartHeld(ChartName::known("c")));
+        assert_eq!(take(Some(&own), vec![first(), second()]), is_held);
     }
 }

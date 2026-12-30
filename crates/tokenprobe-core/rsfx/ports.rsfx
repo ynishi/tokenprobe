@@ -1,0 +1,249 @@
+//! What the core asks of the outside: one repository for each aggregate, the time, ids, and where
+//! the rows go.
+//!
+//! A repository keeps what an aggregate decided (`Unkept`) and nothing else, and judges nothing. What
+//! two processes decided at once is told by these rules:
+//!
+//! ```text
+//! Chart, Rules        kept only when none wrote since the revision that was read
+//! LabelSet            kept only when each label still follows the last of its slot
+//! Call, Subagent      a union: nothing is compared, and nothing is refused
+//! PriceTable, Group   the later one is in place of the one before
+//! ```
+
+use std::collections::BTreeSet;
+use std::marker::PhantomData;
+
+use crate::domain::call::{Call, Unasked, Unread};
+use crate::domain::chart::{Chart, InUse};
+use crate::domain::group::Group;
+use crate::domain::label::{Batch, LabelSet, Placed, Subject};
+use crate::domain::price::{PriceTable, Sound};
+use crate::domain::row::{Desk, Unwritten};
+use crate::domain::rules::Rules;
+use crate::domain::scope::Family;
+use crate::domain::subagent::Subagent;
+use crate::domain::unkept::Unkept;
+use crate::domain::words::{CallId, ChartId, Moment, SessionId, ToolCallId};
+
+/// Which aggregate a repository is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aggregate {
+    /// The charts.
+    Chart,
+    /// The rules.
+    Rules,
+    /// The labels.
+    Label,
+    /// The calls.
+    Call,
+    /// The subagents.
+    Subagent,
+    /// The price tables.
+    Price,
+    /// The groups.
+    Group,
+}
+
+/// A repository could not read or keep, as its adapter says it.
+#[derive(Debug)]
+pub struct RepositoryFailed {
+    /// Of which aggregate.
+    pub of: Aggregate,
+    /// Why.
+    pub why: Box<dyn std::error::Error + Send + Sync>,
+}
+
+/// How a repository stood when it was read. That of one aggregate cannot be handed to the
+/// repository of another.
+#[derive(Debug)]
+pub struct Revision<A> {
+    at: u64,
+    of: PhantomData<A>,
+}
+
+impl<A> Revision<A> {
+    /// For the adapter of a repository.
+    pub fn read_at(at: u64) -> Revision<A>
+        with {}
+        ensures result.at == at
+    {
+        Revision { at, of: PhantomData }
+    }
+
+    /// For the adapter of a repository.
+    pub fn at(&self) -> u64
+        with {}
+    {
+        self.at
+    }
+}
+
+/// What came of a write that compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// All of it is kept.
+    Kept,
+    /// Another process wrote what it rests on; nothing is kept.
+    Moved,
+}
+
+/// The charts, each by its id. The shipped one is not among them.
+#[effect]
+pub trait ChartRepository {
+    /// How it stands now: asked before what a write rests on is read.
+    fn revision(&self) -> Result<Revision<Chart>, RepositoryFailed>;
+    /// The chart that was chosen last, when one was.
+    fn in_use(&self) -> Result<Option<InUse>, RepositoryFailed>;
+    /// One chart.
+    fn chart(&self, id: ChartId) -> Result<Option<Chart>, RepositoryFailed>;
+    /// Every chart, in the order of their ids.
+    fn all(&self) -> Result<Vec<Chart>, RepositoryFailed>;
+    /// Keeps a chart, a choice, or both together.
+    fn keep(&mut self, after: Revision<Chart>, chart: Option<Unkept<Chart>>, chosen: Option<Unkept<InUse>>) -> Result<Written, RepositoryFailed>;
+}
+
+/// The rules in place.
+#[effect]
+pub trait RulesRepository {
+    /// How it stands now: asked before what a write rests on is read.
+    fn revision(&self) -> Result<Revision<Rules>, RepositoryFailed>;
+    /// The version in place; none until one is put there.
+    fn in_place(&self) -> Result<Option<Rules>, RepositoryFailed>;
+    /// Puts a version in place.
+    fn put(&mut self, after: Revision<Rules>, rules: Unkept<Rules>) -> Result<Written, RepositoryFailed>;
+}
+
+/// The labels, by subject.
+#[effect]
+pub trait LabelRepository {
+    /// The labels of these subjects: one set for each, empty when it has none.
+    fn of(&self, on: &BTreeSet<Subject>) -> Result<Vec<LabelSet>, RepositoryFailed>;
+    /// The sets of the tool calls the hook says were made in one of these.
+    fn placed_in(&self, places: &BTreeSet<Placed>) -> Result<Vec<LabelSet>, RepositoryFailed>;
+    /// The sets of the tool calls that gave a label at this moment or later and of which the hook
+    /// says nothing. How many gave one before costs nothing.
+    fn unplaced_since(&self, at: Moment) -> Result<Vec<LabelSet>, RepositoryFailed>;
+    /// Every subject that has a label.
+    fn all(&self) -> Result<Vec<LabelSet>, RepositoryFailed>;
+    /// Keeps the labels of a batch, or none of them.
+    fn add(&mut self, batch: Unkept<Batch>) -> Result<Written, RepositoryFailed>;
+    /// Takes in what the hook says a tool call that gave a label was made in.
+    fn place(&mut self, tool_call: ToolCallId, made_in: Placed) -> Result<(), RepositoryFailed>;
+}
+
+/// The calls, each a union of what was told of it.
+///
+/// Everything one repository is asked is answered from one state: how the calls stood at its first
+/// question, until it takes something in. What is asked piece by piece then fits together, whatever
+/// another process writes meanwhile, and none is kept from writing.
+#[effect]
+pub trait CallRepository {
+    /// Those of these that are held.
+    fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed>;
+    /// Joins these to what is held, all or none.
+    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>) -> Result<(), RepositoryFailed>;
+    /// Every session a call is told in.
+    fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
+    /// The calls no path told of: a tool call alone names them.
+    fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed>;
+    /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
+    /// of the calls that asked for the tool call it is about; and the sessions of all calls that are
+    /// said to have asked for one tool call, with those of the calls that no path told of.
+    fn shared(&self) -> Result<Vec<Family>, RepositoryFailed>;
+    /// The calls told in these sessions.
+    fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Call>, RepositoryFailed>;
+    /// What is told of tool calls beside a call that asked for them. The call can be held.
+    fn unasked(&self) -> Result<Unasked, RepositoryFailed>;
+    /// The inputs that could not be read, each once.
+    fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed>;
+}
+
+/// The subagents, each a union of what was told of its start. Everything one repository is asked is
+/// answered from one state, as [`CallRepository`] says.
+#[effect]
+pub trait SubagentRepository {
+    /// Joins these to what is held, all or none.
+    fn take(&mut self, subagents: Vec<Subagent>) -> Result<(), RepositoryFailed>;
+    /// The subagents of these sessions.
+    fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Subagent>, RepositoryFailed>;
+}
+
+/// The registered price tables, one for each line. The shipped list is not among them.
+#[effect]
+pub trait PriceRepository {
+    /// Every table, in the order of their lines.
+    fn all(&self) -> Result<Vec<PriceTable<Sound>>, RepositoryFailed>;
+    /// Puts a table in place of the one of its line.
+    fn put(&mut self, table: Unkept<PriceTable<Sound>>) -> Result<(), RepositoryFailed>;
+}
+
+/// The groups, one for each name.
+#[effect]
+pub trait GroupRepository {
+    /// Every group, in the order of their names.
+    fn all(&self) -> Result<Vec<Group>, RepositoryFailed>;
+    /// Puts a group in place of the one of its name.
+    fn put(&mut self, group: Unkept<Group>) -> Result<(), RepositoryFailed>;
+}
+
+/// Tells the time.
+#[effect]
+pub trait Clock {
+    /// Now.
+    fn now(&self) -> Moment;
+}
+
+/// Makes ids.
+#[effect]
+pub trait Ids {
+    /// An id never made before.
+    fn next(&mut self) -> u128;
+}
+
+/// Where the rows go could not take one.
+#[derive(Debug)]
+pub struct OutputFailed(pub Box<dyn std::error::Error + Send + Sync>);
+
+/// What the rows end with. A reader that does not find it did not get every row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct End {
+    /// The rows of calls.
+    pub calls: u64,
+    /// The rows of tool calls.
+    pub tool_calls: u64,
+    /// The labels that reached no row yet.
+    pub labels_waiting: usize,
+}
+
+/// That rows were begun and not ended. The output alone makes one, and ending the rows uses it up,
+/// so rows that were cut short cannot be handed back as whole.
+#[linear(ghost, or_error)]
+pub struct Unended(());
+
+impl Unended {
+    /// For the output, when it wrote the head.
+    pub fn begun() -> Unended
+        with {}
+    {
+        Unended(())
+    }
+
+    /// For the output, when it writes the end.
+    pub fn end(self)
+        with {}
+    {
+        let Unended(()) = self;
+    }
+}
+
+/// Where the rows go, one after the other.
+#[effect]
+pub trait RowOutput {
+    /// Before the first row, with what every row is made with.
+    fn begin(&mut self, desk: &Desk) -> Result<Unended, OutputFailed>;
+    /// One row.
+    fn row(&mut self, row: Unwritten) -> Result<(), OutputFailed>;
+    /// After the last row.
+    fn end(&mut self, begun: Unended, end: End) -> Result<(), OutputFailed>;
+}

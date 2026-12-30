@@ -1,0 +1,4 @@
+CREATE TABLE tag_group (
+    name TEXT PRIMARY KEY,
+    tags TEXT NOT NULL
+) STRICT, WITHOUT ROWID;

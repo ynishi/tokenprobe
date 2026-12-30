@@ -1,426 +1,926 @@
-//! The rows: each call, and each tool call, with its account, its tags and the groups they are
-//! gathered in.
+//! The rows: each call, and each tool call, with its account, its tags and what each rests on.
 //!
 //! ```text
 //! account   the nearest hand: call, its subagent and those above, prompt, session; then the
 //!           rules; else why there is none
-//! tags      all of them: of each of these and of its account, and those of the work it served and
-//!           its repository, which tokenprobe gives (see `aim`)
-//!
-//! A tool call has its own label nearer than all of these, which are those of its call.
+//! tags      all of them: of each of these, of its account, and of the work it served
 //! ```
 //!
-//! The row of a tool call also holds the commits a record says it made. They are facts and not
-//! labels: they give no account and no tag. None says that no record names one, not that none was
-//! made. A tool call known by a commit alone has a row, which says that its call is not known.
-//!
-//! Each account and tag of a row carries what it rests on in one type, [`Source`]: who gave it,
-//! when, how sure it is on the row, and one of four grounds:
-//!
-//! ```text
-//! a label               its id, what it was put on and, when an agent gave it for the work it
-//!                       was doing, the tool call it was given with
-//! a rule                its name, the version of the rules, the fields it read and their values
-//! the account of a row  the account as it was given, and what that account itself rests on
-//! the work of a row     the step that told it and its name; it has no time, being worked out
-//!                       when the rows are made
-//! ```
+//! A tool call has its own label nearer than all of these, which are those of its call. The commits
+//! it made are facts and not labels: they give no account and no tag. None says that no record names
+//! one, not that none was made.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::aim::{Aim, Aims, One};
-use crate::domain::book::Book;
-use crate::domain::call::Call;
-use crate::domain::chart::AccountAt;
-use crate::domain::label::{Label, Settled, Strength, Subject};
-use crate::domain::made::Commit;
-use crate::domain::price::Costs;
-use crate::domain::received::Whole;
-use crate::domain::route::Served;
-use crate::domain::rules::{Field, Said, When};
-use crate::domain::site::Site;
-use crate::domain::skill::Ran;
-use crate::domain::tag::Tag;
-use crate::domain::words::{
-    AccountId, AgentId, ChartId, GroupName, LabelId, Moment, RuleName, RulesId, ToolCallId,
-    ToolName, Writer,
+use super::aim::{Aim, Aims, One};
+use super::call::{Commit, Paths, Ran, Run, Site, Whole};
+use super::evidence::Strength;
+use super::group::Group;
+use super::label::{Label, Subject};
+use super::price::{Absent, Amount, PriceTable, Sound, Spent, REPORTED};
+use super::provided;
+use super::reading::Reading;
+use super::route::{carried, lineage, served, started_by, Served};
+use super::rules::{Field, Observed, OfRun, When};
+use super::ruling::{Gives, Ruling, Verdict};
+use super::scope::{Scope, Settled};
+use super::standing::Standing;
+use super::tag::Tag;
+use super::words::{
+    AccountAt, AccountId, AccountName, CallId, ChartId, GroupName, LabelId, LineId, Moment, PromptId, ReportedCost,
+    RuleName, RulesId, ToolCallId, ToolName, Writer,
 };
 
-/// What gave an account or a tag of a row, and what that rests on.
-///
-/// Those of one tag stand in the order of who gave it, when, how sure it is and the ground.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    /// Who gave it: the writer of the label, who put the rules in place, or `tokenprobe` for the
-    /// work of a row.
-    pub by: Writer,
-    /// How sure it is on this row: no surer than the way it came by.
-    pub strength: Strength,
-    /// What it rests on.
-    pub ground: Ground,
+/// Everything the rows are made with that is not a call: read once, and small however long the
+/// ledger is.
+#[derive(Clone, Debug)]
+pub struct Desk {
+    pub reading: Reading,
+    pub ruling: Ruling,
+    pub prices: Vec<PriceTable<Sound>>,
+    pub groups: Vec<Group>,
 }
 
-impl Source {
-    /// When the label or the rules were received, that of an account for a tag of it; none for the
-    /// work of a row, which is worked out when the rows are made and was received at no time.
-    pub fn at(&self) -> Option<Moment> {
-        match &self.ground {
-            Ground::Label { at, .. } | Ground::Rule { at, .. } => Some(*at),
-            Ground::Account { of, .. } => of.at(),
-            Ground::Aim(_) => None,
-        }
-    }
-}
-
-impl Ord for Source {
-    fn cmp(&self, other: &Source) -> Ordering {
-        let before_ground = (&self.by, self.at(), self.strength);
-        before_ground
-            .cmp(&(&other.by, other.at(), other.strength))
-            .then_with(|| self.ground.cmp(&other.ground))
-    }
-}
-
-impl PartialOrd for Source {
-    fn partial_cmp(&self, other: &Source) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// What a [`Source`] rests on.
+/// What a source rests on.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ground {
-    /// A label.
-    Label {
-        /// Its id.
-        id: LabelId,
-        /// When it was received.
-        at: Moment,
-        /// What it was put on: of one given for the work its writer was doing, what that was
-        /// found to be.
-        on: Subject,
-        /// The tool call it was given with, by whose record that work was found. None when the
-        /// subject was named.
-        made_with: Option<ToolCallId>,
-    },
-    /// A row of the rules.
-    Rule {
-        /// Its name.
-        name: RuleName,
-        /// The version of the rules.
-        rules: RulesId,
-        /// When that version was received.
-        at: Moment,
-        /// What it asked, which is also what it read of the call: it holds only when they are the
-        /// same.
-        read: When,
-    },
-    /// The account of the row, which has the tag.
-    Account {
-        /// The account as it was given.
-        named: AccountAt,
-        /// What that account itself rests on; the tag was received when that was.
-        of: Box<Source>,
-    },
-    /// The work the row served, as tokenprobe works it out from the records.
-    Aim(One),
+    ByLabel { id: LabelId, at: Moment, on: Subject, made_with: Option<ToolCallId> },
+    ByRule { name: RuleName, rules: RulesId, at: Moment, read: When },
+    OfAccount { named: AccountAt, of: Box<Source> },
+    OfWork(One),
 }
+
+/// What gave an account or a tag of a row. They stand in the order of who, when, how sure, what.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Source { pub by: Writer, pub at: Option<Moment>, pub strength: Strength, pub ground: Ground }
 
 /// Why a row has no account.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// No hand and no rule gave one.
-    NotCovered,
-    /// This rule asks for a field that was not observed.
-    NotObserved(RuleName, Field),
-    /// It was given an account of this chart, for which the chart in use has none.
-    OtherChart(ChartId),
-    /// The account of this rule, which the user put in place, is given no more.
-    Retired(RuleName),
-    /// It is a tool call, and the call that asked for it is not known.
-    NoCall,
-}
+pub enum Why { NotCovered, NotObserved(RuleName, Field), OtherChart(ChartId), Retired(RuleName), NoCall }
 
-/// The account of a row.
+/// The account of a row, with all that is written of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Placed {
-    /// It has one.
-    Given {
-        /// The account as it was given.
-        named: AccountAt,
-        /// The account of the chart in use it is read as: another when that one was merged, or
-        /// when the chart in use is a copy.
-        account: AccountId,
-        /// What gave it, with how sure it is.
-        source: Source,
-    },
-    /// It has none.
+    Given { named: AccountAt, account: AccountId, path: Vec<AccountName>, retired: bool, source: Source },
     Unlabelled(Why),
 }
 
 /// The labels of a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Marks {
-    /// Its account.
     pub placed: Placed,
-    /// Its tags, each with everything that gave it.
     pub tags: BTreeMap<Tag, BTreeSet<Source>>,
-    /// The groups that gather one of its tags.
     pub groups: BTreeSet<GroupName>,
 }
 
+/// An amount on a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cost { Reported(ReportedCost), Computed(Amount) }
+
 /// The row of a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct CallRow {
-    /// The call, as everything received of it makes it.
     pub whole: Whole,
-    /// The prompt it served, through its subagents: a label on that prompt reaches it.
+    /// As its line names it.
+    pub carried: Option<PromptId>,
     pub served: Served,
-    /// Where it was made, as far as the records say.
+    /// The tool call that started the subagent it is of.
+    pub started_by: Option<ToolCallId>,
     pub site: Site,
-    /// The skill it was made in, as far as the records say.
     pub skill: Option<Ran>,
-    /// The piece of work it served.
     pub work: Aim,
-    /// What it cost, on every line.
-    pub costs: Costs,
-    /// Its labels.
+    pub costs: BTreeMap<LineId, Result<Cost, Absent>>,
     pub marks: Marks,
 }
 
-/// The row of a tool call. It has no tokens: they are on the row of the call that asked for it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The row of a tool call: its tokens are on the row of its call.
+#[derive(Clone, Debug)]
 pub struct ToolCallRow {
-    /// Its id.
     pub id: ToolCallId,
-    /// The tool, when the record names it.
     pub tool: Option<ToolName>,
-    /// The call that asked for it, with the prompt that served; none when the ledger does not hold
-    /// the call, or the records name two.
-    pub asked_by: Option<(Call, Served)>,
-    /// The commits it made, in the order of their hashes; none when no record names one.
+    pub asked_by: Option<(Whole, Served, Option<ToolCallId>)>,
     pub made: Vec<Commit>,
-    /// The piece of work it served.
     pub work: Aim,
-    /// Its labels: its own, then those of that call.
     pub marks: Marks,
 }
 
-/// A row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    /// Of a call.
-    Call(CallRow),
-    /// Of a tool call.
-    ToolCall(ToolCallRow),
+/// A row. It is whole: whoever writes it asks no aggregate.
+#[derive(Clone, Debug)]
+pub enum Row { Call(Box<CallRow>), ToolCall(Box<ToolCallRow>) }
+
+/// A row that is not written yet. It is linear: a use case that makes rows and drops one does not
+/// compile.
+#[linear(or_error)]
+pub struct Unwritten { row: Row }
+
+impl Unwritten {
+    /// To look at, before it is written.
+    #[no_contract = "a field as it is"]
+    pub fn look(&self) -> &Row { &self.row }
+
+    /// For what writes the rows.
+    #[no_contract = "a field as it is"]
+    pub fn write(self) -> Row {
+        let Unwritten { row } = self;
+        row
+    }
 }
 
-enum Owed {
-    Call(Whole),
-    ToolCall(ToolCallId, Option<ToolName>, Option<Call>),
-}
+/// What is owed a row.
+enum Due { OfCall(Box<Settled>), OfToolCall(ToolCallId) }
 
-/// A call or a tool call that has no row yet. It is linear: a function that takes one and drops
-/// it does not compile, so none is left out of the rows.
+/// A call or a tool call that has no row yet. It is linear, so none is left out of the rows.
 #[linear]
-pub struct Unsorted {
-    owed: Owed,
+pub struct Owed { due: Due }
+
+/// Every call that a path told of, then every tool call, each owed a row.
+pub fn owed(scope: &Scope) -> Vec<Owed>
+    ensures result.len() == scope.calls().count() + scope.tool_calls().count()
+{
+    let calls = scope.calls().map(|settled| Owed { due: Due::OfCall(Box::new(settled.clone())) });
+    let tool_calls = scope.tool_calls().map(|id| Owed { due: Due::OfToolCall(id.clone()) });
+    calls.chain(tool_calls).collect()
 }
 
-impl Unsorted {
-    /// A call that is owed a row.
-    pub fn call(whole: Whole) -> Unsorted {
-        Unsorted { owed: Owed::Call(whole) }
+/// The rows of a scope: one for each that is owed one, in the same order.
+pub fn rows(owed: Vec<Owed>, scope: &Scope, standing: &Standing<'_>, desk: &Desk) -> Vec<Unwritten>
+    ensures result.len() == old(owed.len())
+{
+    let of_call = |settled: &Settled| (settled.whole.id.clone(), served(scope, &settled.whole));
+    let ways: BTreeMap<CallId, Served> = scope.calls().map(of_call).collect();
+    let aims = Aims::of(scope, &ways);
+    let making = Making { scope, ways: &ways, aims: &aims, standing, desk };
+    let row = |owed: Owed| {
+        let Owed { due } = owed;
+        let row = match due {
+            Due::OfCall(settled) => making.call_row(*settled),
+            Due::OfToolCall(id) => making.tool_call_row(id),
+        };
+        Unwritten { row }
+    };
+    owed.into_iter().map(row).collect()
+}
+
+/// What the rows of a scope are made from, worked out once.
+struct Making<'a> {
+    scope: &'a Scope,
+    ways: &'a BTreeMap<CallId, Served>,
+    aims: &'a Aims,
+    standing: &'a Standing<'a>,
+    desk: &'a Desk,
+}
+
+impl Making<'_> {
+    fn call_row(&self, settled: Settled) -> Row {
+        let served = self.served(&settled);
+        let work = self.aims.of_call(&settled.call, &served);
+        let marks = self.marks(Vec::new(), Some((&settled, &served)), &work);
+        let Settled { call, whole } = settled;
+        Row::Call(Box::new(CallRow {
+            carried: carried(&whole).cloned(),
+            started_by: started_by(self.scope, &whole).cloned(),
+            site: call.site(),
+            skill: call.skill(),
+            costs: costs(&whole, &self.desk.prices),
+            whole,
+            served,
+            work,
+            marks,
+        }))
     }
 
-    /// A tool call that is owed a row, with the call that asked for it.
-    pub fn tool_call(id: ToolCallId, tool: Option<ToolName>, asked_by: Option<Call>) -> Unsorted {
-        Unsorted { owed: Owed::ToolCall(id, tool, asked_by) }
+    fn tool_call_row(&self, id: ToolCallId) -> Row {
+        // That no call, or more than one, is told to have asked for it is `Why::NoCall`.
+        let call = if let Ok(call) = self.scope.asked_by(&id) { self.scope.call(call) } else { None };
+        let asked_by = call.map(|settled| (settled, self.served(settled)));
+        let of = asked_by.as_ref().map(|(settled, served)| (*settled, served));
+        let work = self.aims.of_tool_call(&id, of.map(|(settled, served)| (&settled.call, served)));
+        let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
+        let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
+        let asked_by = asked_by.map(|(settled, served)| {
+            let started_by = started_by(self.scope, &settled.whole).cloned();
+            (settled.whole.clone(), served, started_by)
+        });
+        Row::ToolCall(Box::new(ToolCallRow { id, tool, asked_by, made, work, marks }))
     }
 
-    /// Its row. `aims` is made of the same book.
-    pub fn sorted(self, book: &Book, labels: &Settled, aims: &Aims<'_>) -> Row {
-        let Unsorted { owed } = self;
-        match owed {
-            Owed::Call(whole) => {
-                let served = book.served(&whole.call);
-                let work = aims.of_call(&whole.call.id, &served);
-                let marks = marks(Vec::new(), Some((&whole.call, &served)), &work, book, labels);
-                let site = book.sites().of(&whole.call.id);
-                let skill = book.skills().of(&whole.call.id);
-                let costs = book.prices().costs(&whole);
-                Row::Call(CallRow { whole, served, site, skill, work, costs, marks })
+    /// The prompt the call served, as it was worked out for all of them.
+    fn served(&self, settled: &Settled) -> Served {
+        self.ways.get(&settled.whole.id).cloned().unwrap_or_else(|| served(self.scope, &settled.whole))
+    }
+
+    /// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
+    /// of the work when one is told. The work gives no account.
+    fn marks(&self, own: Vec<Subject>, of: Option<(&Settled, &Served)>, work: &Aim) -> Marks {
+        let mut on = own;
+        if let Some((settled, served)) = of {
+            on.extend(subjects(self.scope, settled, served));
+        }
+        let served = of.map(|(_, served)| served);
+        let placed = self.placed(&on, of);
+        let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
+        for subject in &on {
+            for (tag, label) in self.standing.tags(subject) {
+                tags.entry(tag.clone()).or_default().insert(by_label(label, subject, served));
             }
-            Owed::ToolCall(id, tool, asked_by) => {
-                let asked_by = asked_by.map(|call| {
-                    let served = book.served(&call);
-                    (call, served)
+        }
+        if let Placed::Given { named, source, .. } = &placed {
+            let own = self.desk.reading.as_given(named).map(|account| account.tags());
+            for tag in own.into_iter().flatten() {
+                let ground = Ground::OfAccount { named: *named, of: Box::new(source.clone()) };
+                tags.entry(tag.clone()).or_default().insert(Source { ground, ..source.clone() });
+            }
+        }
+        if let Aim::One(one) = work {
+            for tag in one.tags() {
+                tags.entry(tag).or_default().insert(Source {
+                    by: provided::writer(),
+                    // It is worked out when the rows are made, and was received at no time.
+                    at: None,
+                    strength: one.strength(),
+                    ground: Ground::OfWork(one.clone()),
                 });
-                let of = asked_by.as_ref().map(|(call, served)| (call, served));
-                let work = aims.of_tool_call(&id, of.map(|(call, served)| (&call.id, served)));
-                let own = vec![Subject::ToolCall(id.clone())];
-                let marks = marks(own, of, &work, book, labels);
-                let made = book.makings().by(&id);
-                Row::ToolCall(ToolCallRow { id, tool, asked_by, made, work, marks })
             }
         }
+        let names: BTreeSet<&Tag> = tags.keys().collect();
+        let groups = self.desk.groups.iter().filter(|group| group.gathers(&names));
+        let groups = groups.map(|group| group.name().clone()).collect();
+        Marks { placed, tags, groups }
+    }
+
+    /// The account of the nearest label, else that of the rules.
+    fn placed(&self, on: &[Subject], of: Option<(&Settled, &Served)>) -> Placed {
+        for subject in on {
+            if let Some((named, label)) = self.standing.account(subject) {
+                // The nearest label decides, also when the chart in use cannot tell its account: one
+                // farther off would say something it was given over.
+                let source = by_label(label, subject, of.map(|(_, served)| served));
+                return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
+            }
+        }
+        let Some((settled, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
+        let ruling = &self.desk.ruling;
+        let placed = ruling.placed();
+        let whole = &settled.whole;
+        let run = match &whole.run {
+            Run::Main => OfRun::Main,
+            Run::Agent { name, .. } => OfRun::Agent(name.as_ref()),
+        };
+        let seen = Observed { model: whole.model.as_ref(), run, purpose: whole.purpose.as_ref() };
+        let why = match ruling.says(&seen) {
+            Verdict::Gives(one) => match one.gives {
+                Gives::This(named) => {
+                    let (name, read) = (one.rule.name().clone(), one.rule.when().clone());
+                    let ground = Ground::ByRule { name, rules: placed.id(), at: placed.at(), read };
+                    let (by, at) = (placed.by().clone(), Some(placed.at()));
+                    let source = Source { by, at, strength: Strength::Estimate, ground };
+                    return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
+                }
+                Gives::OtherChart => Why::OtherChart(placed.chart()),
+                Gives::Retired => Why::Retired(one.rule.name().clone()),
+            },
+            Verdict::NotObserved(one, field) => Why::NotObserved(one.rule.name().clone(), field),
+            Verdict::Nothing => Why::NotCovered,
+        };
+        Placed::Unlabelled(why)
+    }
+
+    /// The account as the chart in use reads it; none when it has none for it.
+    fn given(&self, named: AccountAt, source: Source) -> Option<Placed> {
+        let reading = &self.desk.reading;
+        let account = reading.read(named.chart, named.account)?;
+        let accounts = reading.used().accounts();
+        let retired = !accounts.account(account)?.can_be_given();
+        let path = accounts.path(account).into_iter().cloned().collect();
+        Some(Placed::Given { named, account, path, retired, source })
     }
 }
 
-/// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
-/// of the work when one is told. The work gives no account.
-fn marks(
-    own: Vec<Subject>,
-    of: Option<(&Call, &Served)>,
-    work: &Aim,
-    book: &Book,
-    labels: &Settled,
-) -> Marks {
-    let mut subjects = own;
-    if let Some((call, served)) = of {
-        subjects.extend(self::subjects(call, served, book.routes().lineage(call)));
+/// What a label of the call can be put on, the nearest first.
+fn subjects(scope: &Scope, settled: &Settled, served: &Served) -> Vec<Subject> {
+    let mut subjects = vec![Subject::Call(settled.whole.id.clone())];
+    subjects.extend(lineage(scope, &settled.call, &settled.whole).into_iter().map(Subject::Agent));
+    if let Served::Prompt { id, continued, .. } = served {
+        subjects.extend(continued.iter().chain([id]).cloned().map(Subject::Prompt));
     }
-    let placed = placed(of, &subjects, book, labels);
-    let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
-    for subject in &subjects {
-        for (tag, label) in labels.tags(subject) {
-            tags.entry(tag.clone()).or_default().insert(from_label(label, subject, of));
-        }
-    }
-    if let Placed::Given { named, source, .. } = &placed {
-        let own = book.charts().as_given(named).map(|account| account.tags());
-        for tag in own.into_iter().flatten() {
-            tags.entry(tag.clone()).or_default().insert(Source {
-                by: source.by.clone(),
-                strength: source.strength,
-                ground: Ground::Account { named: *named, of: Box::new(source.clone()) },
-            });
-        }
-    }
-    if let Aim::One(one) = work {
-        for tag in one.tags() {
-            tags.entry(tag).or_default().insert(Source {
-                by: Writer::known("tokenprobe"),
-                strength: one.strength(),
-                ground: Ground::Aim(one.clone()),
-            });
-        }
-    }
-    let gathered = book.groups().filter(|group| group.tags.iter().any(|tag| tags.contains_key(tag)));
-    let groups = gathered.map(|group| group.name.clone()).collect();
-    Marks { placed, tags, groups }
-}
-
-/// What a label of the call can be put on, the nearest first. `line` is the subagent that made it
-/// and those that started that one.
-fn subjects(call: &Call, served: &Served, line: Vec<AgentId>) -> Vec<Subject> {
-    let mut subjects = vec![Subject::Call(call.id.clone())];
-    subjects.extend(line.into_iter().map(Subject::Agent));
-    if let Served::Prompt { continued, .. } = served {
-        subjects.extend(continued.iter().cloned().map(Subject::Prompt));
-    }
-    subjects.extend(served.prompt().cloned().map(Subject::Prompt));
-    subjects.push(Subject::Session(call.session.clone()));
+    subjects.push(Subject::Session(settled.whole.session.clone()));
     subjects
 }
 
 /// The label as the source of a row, as sure there as it is and no surer than the way it came by.
 /// `on` is what it holds on: a label given with a tool call keeps that as its own subject.
-fn from_label(label: &Label, on: &Subject, of: Option<(&Call, &Served)>) -> Source {
-    let way = match (on, of) {
-        (Subject::Prompt(prompt), Some((_, served))) => served.way_to(prompt),
-        _ => Strength::Record,
+fn by_label(label: &Label, on: &Subject, served: Option<&Served>) -> Source {
+    let evidence = label.evidence();
+    // The records alone lead to everything a label can be on but a prompt.
+    let way = if let (Subject::Prompt(prompt), Some(served)) = (on, served) {
+        served.way_to(prompt)
+    } else {
+        Strength::Record
     };
-    let made_with = match &label.subject {
-        Subject::MadeWith(tool) => Some(tool.clone()),
+    let made_with = match label.subject() {
+        Subject::MadeWith(tool_call) => Some(tool_call.clone()),
         Subject::Call(_)
         | Subject::ToolCall(_)
         | Subject::Agent(_)
         | Subject::Prompt(_)
         | Subject::Session(_) => None,
     };
-    let (id, at) = (label.id, label.evidence.at);
     Source {
-        by: label.evidence.by.clone(),
-        strength: label.evidence.strength.max(way),
-        ground: Ground::Label { id, at, on: on.clone(), made_with },
+        by: evidence.by.clone(),
+        at: Some(evidence.at),
+        strength: evidence.strength.along(way),
+        ground: Ground::ByLabel { id: label.id(), at: evidence.at, on: on.clone(), made_with },
     }
 }
 
-fn placed(
-    of: Option<(&Call, &Served)>,
-    subjects: &[Subject],
-    book: &Book,
-    labels: &Settled,
-) -> Placed {
-    for subject in subjects {
-        if let Some((named, label)) = labels.account(subject) {
-            // The nearest label decides, also when the chart in use cannot tell its account: one
-            // farther off would say something it was given over.
-            let Some(account) = book.charts().read(named.chart, named.account) else {
-                return Placed::Unlabelled(Why::OtherChart(named.chart));
-            };
-            let source = from_label(label, subject, of);
-            return Placed::Given { named, account, source };
-        }
-    }
-    let Some((call, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
-    let rules = book.rules();
-    match book.ruled(call) {
-        Said::Gives(rule) => {
-            // The rules are asked anew each time, so what they give is of the chart as it is now.
-            let account = book.charts().read(rules.chart, rule.account);
-            let named = account.and_then(|account| book.charts().used().named_now(account));
-            let (Some(account), Some(named)) = (account, named) else {
-                return Placed::Unlabelled(Why::OtherChart(rules.chart));
-            };
-            // A provided rule with such an account is passed over before this.
-            if book.charts().used().accounts().active(account).is_err() {
-                return Placed::Unlabelled(Why::Retired(rule.name.clone()));
-            }
-            let (name, read) = (rule.name.clone(), rule.when.clone());
-            let source = Source {
-                by: rules.by.clone(),
-                strength: Strength::Estimate,
-                ground: Ground::Rule { name, rules: rules.id, at: rules.at, read },
-            };
-            Placed::Given { named, account, source }
-        }
-        Said::NotObserved(rule, field) => {
-            Placed::Unlabelled(Why::NotObserved(rule.name.clone(), field))
-        }
-        Said::Nothing => Placed::Unlabelled(Why::NotCovered),
-    }
+/// What the call cost: every line, each from its own ground alone.
+fn costs(whole: &Whole, prices: &[PriceTable<Sound>]) -> BTreeMap<LineId, Result<Cost, Absent>>
+    ensures result.len() <= prices.len() + 1
+    ensures result.get(&LineId::known(REPORTED)).is_some_and(|cost| cost.is_ok() == whole.cost.is_some())
+{
+    let spent = Spent { model: whole.model.as_ref(), tokens: whole.tokens.as_ref(), at: whole.at };
+    let reported = reported(whole).cloned().map(Cost::Reported);
+    let computed = prices.iter().map(|table| (table.line().clone(), table.amount(&spent).map(Cost::Computed)));
+    computed.chain([(LineId::known(REPORTED), reported)]).collect()
 }
 
-/// The rows of these: one each, in the same order.
-pub fn rows(owed: Vec<Unsorted>, book: &Book, labels: &Settled) -> Vec<Row> {
-    let aims = Aims::of(book);
-    owed.into_iter().map(|owed| owed.sorted(book, labels, &aims)).collect()
+/// What the provider reported that the call cost, or why it reported nothing.
+fn reported(whole: &Whole) -> Result<&ReportedCost, Absent>
+    ensures result.is_ok() == whole.cost.is_some()
+{
+    whole.cost.as_ref().ok_or(match whole.paths {
+        Paths::RecordsAlone => Absent::NoEvent,
+        Paths::Both | Paths::EventsAlone => Absent::NotReported,
+    })
+}
+
+impl CallRow {
+    /// The line of what the provider reported, by itself.
+    #[no_contract = "`reported` has the contract"]
+    pub fn reported(&self) -> Result<&ReportedCost, Absent> { reported(&self.whole) }
+}
+
+#[cfg(test)]
+use super::call::{Answers, Call, How, Path, Source as From, Statement, Tokens, Unasked};
+#[cfg(test)]
+use super::chart::{Carried, Change, Chart, Owner, Signed};
+#[cfg(test)]
+use super::evidence::Evidence;
+#[cfg(test)]
+use super::label::{Asked, LabelSet, Placed as PlacedIn};
+#[cfg(test)]
+use super::rules::{Placing, Rules, Wanted};
+#[cfg(test)]
+use super::scope::{families, Family, Records};
+#[cfg(test)]
+use super::standing::{Given, Waiting};
+#[cfg(test)]
+use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId};
+
+/// The set of what was asked for at a moment that is the id of the label, and what the hook says the
+/// tool call was made in.
+#[cfg(test)]
+fn set_of(id: u8, subject: Subject, asked: Asked, placed: Option<PlacedIn>) -> LabelSet {
+    let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(id)), strength: Strength::Record };
+    let mut set = LabelSet::of(subject, Vec::new(), placed.into_iter().collect());
+    set.give(LabelId::of(u128::from(id)), asked, evidence);
+    set
+}
+
+/// The chart, the rules and the prices tokenprobe ships.
+#[cfg(test)]
+fn shipped_desk() -> Option<Desk> {
+    let chart = match provided::chart() {
+        Ok(chart) => chart,
+        Err(refused) => panic!("{refused:?}"),
+    };
+    let reading = Reading::of(chart);
+    let ruling = Ruling::of(provided::rules(), &provided::rules(), &reading);
+    Some(Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new() })
+}
+
+/// The rows of a scope as texts, and what they leave waiting.
+#[cfg(test)]
+fn texts(calls: Vec<Call>, unasked: Unasked, given: &Given, desk: &Desk, waiting: &mut Waiting) -> Vec<String> {
+    let scope = Scope::of(calls, unasked, Vec::new());
+    let standing = Standing::of(given, &scope);
+    waiting.without(&standing);
+    rows(owed(&scope), &scope, &standing, desk).into_iter().map(|row| format!("{:?}", row.write())).collect()
+}
+
+/// The rows made family by family are those of all the calls together, and as many labels wait: also
+/// when several calls name one tool call, some of them told of by no path.
+#[cfg(test)]
+#[property(cases = 500, seed = 1)]
+fn prop_the_families_make_the_rows_of_the_whole(told: Vec<(u8, u8, u8)>) -> bool
+    with {}
+    ensures result
+    covers told.len() >= 4
+{
+    const SESSIONS: [&str; 4] = ["s", "t", "u", "v"];
+    const PROMPTS: [&str; 4] = ["in_s", "in_t", "in_u", "in_v"];
+    const CALLS: [&str; 5] = ["a", "b", "c", "d", "e"];
+    const TOOLS: [&str; 5] = ["of_a", "of_b", "of_c", "of_d", "of_e"];
+    let of = |(session, call, kind): &(u8, u8, u8)| {
+        let (session, call) = (usize::from(session % 4), usize::from(call % 5));
+        let mut told = Call::named(CallId::known(CALLS[call]));
+        if kind % 3 != 0 {
+            // Its own tool call, or that of another call.
+            told.asked_for(ToolCallId::known(TOOLS[(call + usize::from(kind / 6)) % 5]));
+        }
+        if kind % 3 != 1 {
+            told.says(Statement {
+                from: if kind % 2 == 0 { From::Event { purpose: None, cost: None } } else { From::Record },
+                session: SessionId::known(SESSIONS[session]),
+                run: Run::Main,
+                prompt: Some(PromptId::known(PROMPTS[session])),
+                model: Some(Model::known("m")),
+                at: None,
+                tokens: Tokens { input: 1, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None },
+            });
+        }
+        told
+    };
+    let calls: Vec<Call> = told.iter().map(of).collect();
+    let subjects = [
+        Subject::Prompt(PromptId::known("in_s")),
+        Subject::Session(SessionId::known("t")),
+        Subject::MadeWith(ToolCallId::known("of_a")),
+        Subject::ToolCall(ToolCallId::known("of_b")),
+        Subject::Call(CallId::known("c")),
+    ];
+    let Ok(tag) = Tag::new("given") else { return false };
+    let sets = (0..).zip(subjects).map(|(id, subject)| set_of(id, subject, Asked::Tag(tag.clone()), None));
+    let given = Given::of(sets.collect());
+    let Some(desk) = shipped_desk() else { return false };
+    // Records that hold the results of tool calls alone.
+    let mut unasked = Unasked::default();
+    for (session, call, _) in told.iter().filter(|(_, _, kind)| kind % 4 == 3) {
+        let hash = CommitHash::known(["a1b2", "c3d4"][usize::from(session % 2)]);
+        unasked.made(ToolCallId::known(TOOLS[usize::from(call % 5)]), hash, Some(How::New));
+    }
+
+    // As the repositories give them: each call joined, all there is, and what each id ties.
+    let mut joined: BTreeMap<CallId, Call> = BTreeMap::new();
+    for call in &calls {
+        joined.entry(call.id().clone()).or_insert_with(|| Call::named(call.id().clone())).join(call.clone());
+    }
+    let place = |of: &mut Family, call: &Call| {
+        of.sessions.extend(call.statements().map(|said| said.session.clone()));
+        if !call.is_told() {
+            of.only_named.insert(call.id().clone());
+        }
+    };
+    let (mut all, mut of_tool_calls) = (Family::default(), BTreeMap::<ToolCallId, Family>::new());
+    let mut shared = Vec::new();
+    for call in joined.values() {
+        place(&mut all, call);
+        let mut own = Family::default();
+        place(&mut own, call);
+        shared.push(own);
+        call.tool_calls().keys().for_each(|id| place(of_tool_calls.entry(id.clone()).or_default(), call));
+    }
+    shared.extend(of_tool_calls.into_values());
+    let mut apart = Waiting::of(&given);
+    let mut by_family = Vec::new();
+    let mut left = unasked.clone();
+    for family in families(all, &shared) {
+        let is_of = |call: &&Call| {
+            let mut own = Family::default();
+            place(&mut own, call);
+            !own.is_disjoint(&family)
+        };
+        let of_family: Vec<Call> = joined.values().filter(is_of).cloned().collect();
+        let ours = if family.sessions.is_empty() { std::mem::take(&mut left) } else { left.asked_by(&of_family) };
+        by_family.extend(texts(of_family, ours, &given, &desk, &mut apart));
+    }
+    let mut together = Waiting::of(&given);
+    let mut whole = texts(calls, unasked, &given, &desk, &mut together);
+    by_family.sort();
+    whole.sort();
+    by_family == whole && apart.labels() == together.labels()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::site::WorkPlace;
-    use crate::domain::words::RepoName;
+
+    fn agent(id: &'static str) -> AgentId {
+        AgentId::known(id)
+    }
+
+    fn prompt(id: &'static str) -> PromptId {
+        PromptId::known(id)
+    }
+
+    fn tool(id: &'static str) -> ToolCallId {
+        ToolCallId::known(id)
+    }
+
+    fn tag(text: &str) -> Tag {
+        Tag::new(text).unwrap()
+    }
+
+    fn on_call(id: &'static str) -> Subject {
+        Subject::Call(CallId::known(id))
+    }
+
+    fn at(account: u128) -> AccountAt {
+        AccountAt { chart: ChartId::of(1), version: VersionId::of(10), account: AccountId::of(account) }
+    }
+
+    fn tagged(set: u8, subject: Subject, text: &str) -> LabelSet {
+        set_of(set, subject, Asked::Tag(tag(text)), None)
+    }
+
+    /// The account of the chart in use, to give.
+    fn given(account: u128) -> Asked {
+        Asked::Give(chart(1, vec![]).give(AccountId::of(account)).unwrap())
+    }
+
+    /// A chart of this ledger with two accounts, `x` with the tag `#one`, then these versions.
+    fn chart(id: u128, more: Vec<(u128, Vec<Change>)>) -> Chart {
+        let add = |number, name, text| Change::Add {
+            account: AccountId::of(number),
+            name: AccountName::known(name),
+            parent: None,
+            tags: BTreeSet::from([tag(text)]),
+            description: None,
+            origin: None,
+        };
+        let signed = |id| Signed { id: VersionId::of(id), by: Writer::known("me"), at: Moment::at(0) };
+        let first = (10, vec![add(11, "x", "one"), add(12, "y", "two")]);
+        let versions = [first].into_iter().chain(more).map(|(id, changes)| (signed(id), changes)).collect();
+        let carried = Carried { id: ChartId::of(id), name: ChartName::known("own"), copied_from: None, versions };
+        Chart::read(carried, Owner::Here).unwrap()
+    }
+
+    /// That chart in use, with the rules that give these accounts by the model.
+    fn desk(more: Vec<(u128, Vec<Change>)>, wanted: Vec<(&'static str, When, u128)>) -> Desk {
+        let placing = |id| Placing { id: RulesId::of(id), by: Writer::known("ruler"), at: Moment::at(7) };
+        let wanted = wanted.into_iter().map(|(name, when, account)| {
+            Wanted { name: RuleName::known(name), when, account: AccountId::of(account) }
+        });
+        let rules = Rules::kept(placing(5), ChartId::of(1), wanted.collect());
+        let shipped = Rules::kept(placing(6), ChartId::of(1), Vec::new());
+        let reading = Reading::of(chart(1, more));
+        let ruling = Ruling::of(rules, &shipped, &reading);
+        Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new() }
+    }
+
+    fn of_model() -> When {
+        When::new(Some(Model::known("m")), None, None).unwrap()
+    }
+
+    fn all(records: &Records, sets: &[LabelSet], desk: &Desk) -> Vec<Row> {
+        let (scope, given) = (records.scope(), Given::of(sets.to_vec()));
+        let standing = Standing::of(&given, &scope);
+        rows(owed(&scope), &scope, &standing, desk).into_iter().map(Unwritten::write).collect()
+    }
+
+    fn row_with(records: &Records, sets: &[LabelSet], desk: &Desk, of: &str) -> CallRow {
+        let found = all(records, sets, desk).into_iter().find_map(|row| match row {
+            Row::Call(row) if row.whole.id.as_str() == of => Some(*row),
+            Row::Call(_) | Row::ToolCall(_) => None,
+        });
+        found.unwrap()
+    }
+
+    fn row(records: &Records, sets: &[LabelSet], of: &str) -> CallRow {
+        row_with(records, sets, &desk(vec![], vec![]), of)
+    }
+
+    fn tool_row(records: &Records, sets: &[LabelSet], of: &str) -> ToolCallRow {
+        let found = all(records, sets, &desk(vec![], vec![])).into_iter().find_map(|row| match row {
+            Row::ToolCall(row) if row.id.as_str() == of => Some(*row),
+            Row::Call(_) | Row::ToolCall(_) => None,
+        });
+        found.unwrap()
+    }
+
+    fn tags(marks: &Marks) -> Vec<&str> {
+        marks.tags.keys().map(Tag::as_str).collect()
+    }
+
+    fn waiting(records: &Records, sets: &[LabelSet]) -> usize {
+        let given = Given::of(sets.to_vec());
+        let mut waiting = Waiting::of(&given);
+        waiting.without(&Standing::of(&given, &records.scope()));
+        waiting.labels()
+    }
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_two_sessions_that_share_a_call_or_none() {
+        for kind in 0..3 {
+            for other in 0..3 {
+                for call in 0..2 {
+                    assert!(prop_the_families_make_the_rows_of_the_whole(vec![(0, 0, kind), (1, call, other), (1, 2, 2)]));
+                }
+            }
+        }
+        // Two calls name one tool call: both told, or one of them named by it alone.
+        for kind in 0..3 {
+            for other in 24..30 {
+                assert!(prop_the_families_make_the_rows_of_the_whole(vec![(0, 0, kind), (0, 0, 1), (1, 1, other)]));
+            }
+        }
+    }
 
     /// The order the rows write the sources of a tag in: the time comes before how sure it is and
     /// before the id, and the tag of the work, which has no time, before those that have one.
     #[test]
     fn the_sources_of_one_writer_stand_in_the_order_of_their_time() {
-        let source = |strength, ground| Source { by: Writer::known("tokenprobe"), strength, ground };
-        let label = |id, at, strength| {
-            let on = Subject::ToolCall(ToolCallId::known("t"));
-            source(strength, Ground::Label { id: LabelId(id), at: Moment(at), on, made_with: None })
+        let source = |at, strength, ground| Source { by: Writer::known("w"), at, strength, ground };
+        let label = |id, nanos, strength| {
+            let (id, at, on) = (LabelId::of(id), Moment::at(nanos), Subject::ToolCall(tool("t")));
+            source(Some(at), strength, Ground::ByLabel { id, at, on, made_with: None })
         };
         let early = label(2, 1, Strength::Estimate);
         let late = label(1, 2, Strength::Record);
-        let aim = Ground::Aim(One::WorkedOn(WorkPlace::Repo(RepoName::known("r"))));
-        let work = source(Strength::Estimate, aim);
+        let records = Records::new().call("c", None, None).worked_at("c", "t", (Some("r"), None));
+        let Aim::One(one) = row(&records, &[], "c").work else { panic!("no work") };
+        let work = source(None, Strength::Estimate, Ground::OfWork(one));
         let sources = BTreeSet::from([late.clone(), early.clone(), work.clone()]);
         assert!(sources.iter().eq([&work, &early, &late]));
-        assert_eq!([work.at(), early.at()], [None, Some(Moment(1))]);
+    }
+
+    /// ADR-149: a copied response is followed as a call of the run that started the subagent, and
+    /// the order in which records are imported changes nothing.
+    #[test]
+    fn a_copy_a_subagent_holds_is_the_call_of_the_run_that_started_it_in_either_order() {
+        let copy = Records::new()
+            .call("c", Some("a"), Some("late"))
+            .answered("c", "a", Answers::Copied)
+            .asked("c", "t2")
+            .started("a", "t1")
+            .call("starts", None, Some("p"))
+            .asked("starts", "t1");
+        let sets = [tagged(1, Subject::Agent(agent("a")), "sub"), tagged(2, Subject::MadeWith(tool("t2")), "made")];
+        // The record of the subagent alone: the label of the subagent does not reach it still.
+        assert_eq!(tags(&row(&copy, &sets[..1], "c").marks), Vec::<&str>::new());
+        let both = copy.call("c", None, Some("p"));
+        for records in [both.turned(), both] {
+            let row = row(&records, &sets, "c");
+            assert_eq!(row.whole.run, Run::Main);
+            assert_eq!(row.served.prompt(), Some(&prompt("p")));
+            assert_eq!(tags(&row.marks), ["made"]);
+        }
+    }
+
+    /// REQ-59: the nearest hand gives the account, and a row has the tags of all of them.
+    #[test]
+    fn the_nearest_label_gives_the_account_and_every_one_its_tags() {
+        let records = Records::new()
+            .call("main", None, Some("p"))
+            .asked("main", "t1")
+            .call("c", Some("a"), Some("late"))
+            .answered("c", "a", Answers::Opening)
+            .started("a", "t1")
+            .asked("c", "t2");
+        let on = [
+            Subject::Session(SessionId::known("s")),
+            Subject::Prompt(prompt("p")),
+            Subject::Agent(agent("a")),
+            on_call("c"),
+            Subject::ToolCall(tool("t2")),
+        ];
+        let gives = |(id, subject): (u8, &Subject)| {
+            let mut set = set_of(id, subject.clone(), given(if id % 2 == 0 { 11 } else { 12 }), None);
+            let asked = Asked::Tag(tag(["s", "p", "a", "c", "t"][usize::from(id)]));
+            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(0), strength: Strength::Record };
+            set.give(LabelId::of(u128::from(id) + 100), asked, evidence);
+            set
+        };
+        let sets: Vec<LabelSet> = (0..).zip(&on).map(gives).collect();
+        for near in 1..=on.len() {
+            let marks = tool_row(&records, &sets[..near], "t2").marks;
+            let Placed::Given { source, .. } = marks.placed else { panic!("no account") };
+            assert!(matches!(source.ground, Ground::ByLabel { on: found, .. } if found == on[near - 1]));
+        }
+        assert_eq!(tags(&tool_row(&records, &sets, "t2").marks), ["a", "c", "one", "p", "s", "t"]);
+        assert_eq!(tags(&row(&records, &sets, "c").marks), ["a", "c", "p", "s", "two"]);
+    }
+
+    /// REQ-46: the strength is written beside the label, of a tag as of an account.
+    #[test]
+    fn a_tag_that_came_by_a_continued_prompt_is_an_estimate() {
+        let records = Records::new()
+            .call("c1", None, Some("p1"))
+            .call("c2", None, Some("p2"))
+            .asked("c1", "t1")
+            .noticed("c2", "p2", "t1");
+        let sets = [tagged(1, Subject::Prompt(prompt("p1")), "t")];
+        let strength = |of| row(&records, &sets, of).marks.tags[&tag("t")].first().unwrap().strength;
+        assert_eq!((strength("c1"), strength("c2")), (Strength::Record, Strength::Estimate));
+    }
+
+    /// REQ-59: before its record is imported, a subagent has the account and the tags of the prompt it
+    /// began in, as an estimate.
+    #[test]
+    fn a_subagent_with_no_record_yet_takes_the_labels_of_the_prompt_it_began_in() {
+        let records = Records::new()
+            .told(Path::Event, "c", Some("a"), Some("late"))
+            .began("a", "p");
+        let sets = [set_of(1, Subject::Prompt(prompt("p")), given(11), None)];
+        let row = row(&records, &sets, "c");
+        assert_eq!((row.carried, row.started_by), (Some(prompt("late")), None));
+        let Placed::Given { source, .. } = &row.marks.placed else { panic!("no account") };
+        assert_eq!(source.strength, Strength::Estimate);
+        assert_eq!(tags(&row.marks), ["one"]);
+        assert_eq!(waiting(&records, &sets), 0);
+    }
+
+    /// ADR-155: a rule the user put in place is not passed over; the row says that the chart has
+    /// no account for it.
+    #[test]
+    fn a_rule_whose_account_was_retired_gives_none() {
+        let records = Records::new().call("c", None, Some("p"));
+        let retire = vec![(13, vec![Change::Retire(AccountId::of(11))])];
+        let row = row_with(&records, &[], &desk(retire, vec![("r", of_model(), 11)]), "c");
+        assert_eq!(row.marks.placed, Placed::Unlabelled(Why::Retired(RuleName::known("r"))));
+    }
+
+    #[test]
+    fn a_row_says_why_it_has_no_account() {
+        let records = Records::new().call("c", None, None).tell("named_alone", |told| {
+            told.asked_for(tool("t"));
+        });
+        assert_eq!(row(&records, &[], "c").marks.placed, Placed::Unlabelled(Why::NotCovered));
+        assert_eq!(tool_row(&records, &[], "t").marks.placed, Placed::Unlabelled(Why::NoCall));
+        let when = When::new(None, None, Some(Purpose::known("title"))).unwrap();
+        let unseen = row_with(&records, &[], &desk(vec![], vec![("r", when, 11)]), "c");
+        let why = Why::NotObserved(RuleName::known("r"), Field::Purpose);
+        assert_eq!(unseen.marks.placed, Placed::Unlabelled(why));
+        // The nearest label decides, also when the chart in use has no account for it.
+        let other = Asked::Give(chart(9, vec![]).give(AccountId::of(11)).unwrap());
+        let session = Subject::Session(SessionId::known("s"));
+        let sets = [set_of(1, on_call("c"), other, None), set_of(2, session, given(11), None)];
+        let placed = row(&records, &sets, "c").marks.placed;
+        assert_eq!(placed, Placed::Unlabelled(Why::OtherChart(ChartId::of(9))));
+    }
+
+    #[test]
+    fn a_label_of_a_merged_account_names_the_one_that_was_given() {
+        let records = Records::new().call("c", None, Some("p"));
+        let sets = [set_of(1, on_call("c"), given(11), None)];
+        let merge = Change::Merge { from: AccountId::of(11), into: AccountId::of(12) };
+        let row = row_with(&records, &sets, &desk(vec![(13, vec![merge])], vec![]), "c");
+        let Placed::Given { named, account, path, retired, source } = row.marks.placed else { panic!("no account") };
+        assert_eq!((named, account, retired), (at(11), AccountId::of(12), false));
+        assert_eq!(path, [AccountName::known("y")]);
+        // REQ-61: its tag says who gave the account, when, and what it rests on.
+        let ground = Ground::OfAccount { named, of: Box::new(source.clone()) };
+        let expected = Source { ground, ..source };
+        assert_eq!(row.marks.tags[&tag("one")], BTreeSet::from([expected]));
+        let retire = vec![(13, vec![Change::Retire(AccountId::of(11))])];
+        let row = row_with(&records, &sets, &desk(retire, vec![]), "c");
+        assert!(matches!(row.marks.placed, Placed::Given { retired: true, .. }));
+    }
+
+    /// REQ-53: the tag of an account a rule gave rests on that rule.
+    #[test]
+    fn a_tag_of_an_account_a_rule_gave_rests_on_the_rule() {
+        let records = Records::new().call("c", None, Some("p"));
+        let row = row_with(&records, &[], &desk(vec![], vec![("r", of_model(), 11)]), "c");
+        let from = row.marks.tags[&tag("one")].first().unwrap();
+        let Ground::OfAccount { of, .. } = &from.ground else { panic!("{from:?}") };
+        let (name, moment) = (RuleName::known("r"), Moment::at(7));
+        let ground = Ground::ByRule { name, rules: RulesId::of(5), at: moment, read: of_model() };
+        let rule = Source { by: Writer::known("ruler"), at: Some(moment), strength: Strength::Estimate, ground };
+        assert_eq!(**of, rule);
+        assert_eq!((&from.by, from.at, from.strength), (&rule.by, rule.at, rule.strength));
+    }
+
+    /// REQ-53: a label given with a tool call names it; one whose subject was named does not.
+    #[test]
+    fn a_label_given_for_the_work_being_done_rests_on_its_tool_call() {
+        let records = Records::new().call("c", None, Some("p")).asked("c", "t1");
+        let sets = [
+            tagged(1, Subject::MadeWith(tool("t1")), "found"),
+            tagged(2, Subject::Prompt(prompt("p")), "named"),
+        ];
+        let tags = row(&records, &sets, "c").marks.tags;
+        let made_with = |text| match &tags[&tag(text)].first().unwrap().ground {
+            Ground::ByLabel { made_with, on, .. } => (made_with.clone(), on.clone()),
+            other @ (Ground::ByRule { .. } | Ground::OfAccount { .. } | Ground::OfWork(_)) => panic!("{other:?}"),
+        };
+        let on = Subject::Prompt(prompt("p"));
+        assert_eq!((made_with("found"), made_with("named")), ((Some(tool("t1")), on.clone()), (None, on)));
+    }
+
+    /// The call that asked for the tool call, or else the hook, says what a label given with it is on.
+    #[test]
+    fn a_label_given_with_a_tool_call_waits_while_none_or_two_places_are_told() {
+        let has = |records: &Records, placed| {
+            let sets = [set_of(1, Subject::MadeWith(tool("t")), Asked::Tag(tag("x")), placed)];
+            (tags(&row(records, &sets, "c").marks) == ["x"], waiting(records, &sets))
+        };
+        let in_p = || Some(PlacedIn::InPrompt(prompt("p")));
+        let hook_alone = Records::new().call("c", None, Some("p"));
+        assert_eq!(has(&hook_alone, None), (false, 1));
+        assert_eq!(has(&hook_alone, in_p()), (true, 0));
+        let both = hook_alone.asked("c", "t");
+        assert_eq!(has(&both, None), (true, 0));
+        assert_eq!(has(&both, in_p()), (true, 0));
+        assert_eq!(has(&both, Some(PlacedIn::InPrompt(prompt("other")))), (false, 1));
+        assert_eq!(has(&both, Some(PlacedIn::InAgent(agent("a")))), (false, 1));
+    }
+
+    /// Two ways to one subject: the later label holds, in whatever order the sets are read.
+    #[test]
+    fn of_two_sets_on_one_subject_the_later_label_holds() {
+        let records = Records::new().call("c", None, Some("p")).asked("c", "t");
+        let of = |found: u8, named: u8| {
+            let mut sets = [
+                set_of(found, Subject::MadeWith(tool("t")), given(11), None),
+                set_of(named, Subject::Prompt(prompt("p")), given(12), None),
+            ];
+            let there = row(&records, &sets, "c").marks;
+            sets.reverse();
+            assert_eq!(row(&records, &sets, "c").marks, there);
+            assert_eq!(waiting(&records, &sets), 0);
+            match there.placed {
+                Placed::Given { named, .. } => named.account.number(),
+                Placed::Unlabelled(why) => panic!("{why:?}"),
+            }
+        };
+        assert_eq!((of(1, 2), of(2, 1)), (12, 11));
+        let sets = [
+            set_of(1, Subject::Prompt(prompt("p")), given(11), None),
+            set_of(2, Subject::MadeWith(tool("t")), Asked::TakeBack, None),
+        ];
+        assert_eq!(row(&records, &sets, "c").marks.placed, Placed::Unlabelled(Why::NotCovered));
+    }
+
+    /// ADR-153: a label given before the import is kept and counted as waiting.
+    #[test]
+    fn a_label_of_a_subject_not_seen_yet_waits() {
+        let sets = [tagged(1, Subject::Agent(agent("a")), "t"), tagged(2, on_call("mistyped"), "t")];
+        assert_eq!(waiting(&Records::new(), &sets), 2);
+        let records = Records::new().call("c", Some("a"), Some("p"));
+        assert_eq!(waiting(&records, &sets), 1);
+        assert_eq!(tags(&row(&records, &sets, "c").marks), ["t"]);
+    }
+
+    /// REQ-69: a tool call has the commits it made, and those are no tags.
+    #[test]
+    fn a_tool_call_has_its_commits_also_when_its_call_is_not_held() {
+        let records = Records::new().tell("not_held", |told| {
+            told.asked_for(tool("t")).made(CommitHash::known("a1b2"), None);
+        });
+        let row = tool_row(&records, &[], "t");
+        assert_eq!(row.made, [Commit { hash: CommitHash::known("a1b2"), how: None }]);
+        assert!(row.asked_by.is_none() && row.marks.tags.is_empty());
+        assert_eq!(all(&records, &[], &desk(vec![], vec![])).len(), 1);
+    }
+
+    /// ADR-162: also when no record says which call asked for it; it takes labels of its own.
+    #[test]
+    fn a_tool_call_known_by_its_commit_alone_has_a_row_that_takes_labels() {
+        let records = Records::new().made_alone("t", "a1b2", Some(How::New));
+        let sets = [tagged(1, Subject::ToolCall(tool("t")), "mine")];
+        let row = tool_row(&records, &sets, "t");
+        assert_eq!(row.made, [Commit { hash: CommitHash::known("a1b2"), how: Some(How::New) }]);
+        assert!(row.asked_by.is_none());
+        assert_eq!((row.marks.placed.clone(), tags(&row.marks)), (Placed::Unlabelled(Why::NoCall), vec!["mine"]));
+        assert_eq!(waiting(&records, &sets), 0);
+        // Its call is told later: the commit is of that call's tool call, and there is one row of it.
+        let records = records.call("c", None, Some("p")).asked("c", "t");
+        let row = tool_row(&records, &sets, "t");
+        assert_eq!((row.made.len(), row.asked_by.unwrap().0.id), (1, CallId::known("c")));
+        assert_eq!(all(&records, &sets, &desk(vec![], vec![])).len(), 2);
+    }
+
+    /// REQ-70, REQ-63: a label of a user stands beside, the account is not touched, and a group
+    /// gathers the tag.
+    #[test]
+    fn the_tag_of_the_work_stands_beside_that_of_a_user_and_gives_no_account() {
+        let bare = Records::new().call("c", None, None);
+        let before = row(&bare, &[], "c").marks.placed;
+        let records = bare.worked_at("c", "t1", (None, Some("w")));
+        let mut desk = desk(vec![], vec![]);
+        let work = tag("worktree:w");
+        desk.groups.push(Group::kept(GroupName::known("g"), BTreeSet::from([work.clone()])));
+        desk.groups.push(Group::kept(GroupName::known("none"), BTreeSet::new()));
+        let sets = [tagged(1, on_call("c"), "worktree:w")];
+        let marks = row_with(&records, &sets, &desk, "c").marks;
+        assert_eq!(marks.groups, BTreeSet::from([GroupName::known("g")]));
+        assert_eq!(marks.placed, before);
+        let from = &marks.tags[&work];
+        assert_eq!(from.len(), 2);
+        let given = from.iter().find(|source| matches!(source.ground, Ground::OfWork(_))).unwrap();
+        assert_eq!((&given.by, given.at, given.strength), (&provided::writer(), None, Strength::Estimate));
+    }
+
+    #[test]
+    fn a_call_has_every_line_of_cost_and_says_why_one_has_no_amount() {
+        let row = row(&Records::new().call("c", None, None), &[], "c");
+        let list = provided::prices().line().clone();
+        assert_eq!(row.costs.len(), 2);
+        assert_eq!(row.costs[&LineId::known(REPORTED)], Err(Absent::NoEvent));
+        assert_eq!(row.costs[&list], Err(Absent::ModelNotInTable));
+        let told = self::row(&Records::new().told(Path::Event, "c", None, None), &[], "c");
+        assert_eq!(told.costs[&LineId::known(REPORTED)], Err(Absent::NotReported));
     }
 }

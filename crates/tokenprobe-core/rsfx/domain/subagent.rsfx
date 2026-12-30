@@ -1,0 +1,143 @@
+//! A subagent: what is told of its start. The root is [`Subagent`]. It is told of before any call of
+//! it is, by the hook, and by a record that names no tool call, so it belongs to no call.
+//!
+//! What always holds:
+//!
+//! - Joining is a union, and nothing is refused.
+//! - What two say differently of its start is not chosen between.
+//! - What is not told is not held: a record that names no starting tool call disputes none.
+
+use super::told::{Told, Unsure};
+use super::words::{AgentId, AgentKey, PromptId, ToolCallId};
+#[cfg(test)]
+use super::words::SessionId;
+
+/// The run that started it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Parent { Main, Agent(AgentId) }
+
+/// The root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subagent {
+    key: AgentKey,
+    by: Told<ToolCallId>,
+    under: Told<Parent>,
+    began: Told<PromptId>,
+}
+
+impl Subagent {
+    /// One of which nothing is told but that it is there.
+    pub fn named(key: AgentKey) -> Subagent
+        ensures result.by.agreed().is_none() && result.under.agreed().is_none() && result.began.agreed().is_none()
+    {
+        Subagent { key, by: Told::default(), under: Told::default(), began: Told::default() }
+    }
+
+    /// A record names the tool call that started it.
+    pub fn started_by(&mut self, tool_call: ToolCallId)
+        ensures self.starter() != Err(Unsure::NotSeen)
+    { self.by.say(tool_call); }
+
+    /// An event names the run that started it.
+    pub fn is_under(&mut self, parent: Parent)
+        ensures self.parent() != Err(Unsure::NotSeen)
+    { self.under.say(parent); }
+
+    /// The hook names the prompt the session was in when it started.
+    pub fn began_in(&mut self, prompt: PromptId)
+        ensures self.beginning() != Err(Unsure::NotSeen)
+    { self.began.say(prompt); }
+
+    /// Takes in all another source told of it.
+    pub fn join(&mut self, other: Subagent)
+        requires self.key == other.key
+        ensures self.key == old(self.key.clone())
+        ensures self.starter().is_ok() || old(self.starter().is_err() || other.starter() != Err(Unsure::NotSeen))
+    {
+        self.by.join(other.by);
+        self.under.join(other.under);
+        self.began.join(other.began);
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn key(&self) -> &AgentKey { &self.key }
+    #[no_contract = "`Told::one` has the contract"]
+    pub fn starter(&self) -> Result<&ToolCallId, Unsure> { self.by.one() }
+    #[no_contract = "`Told::one` has the contract"]
+    pub fn parent(&self) -> Result<&Parent, Unsure> { self.under.one() }
+    /// The prompt the session was in at the start. It is the one the subagent serves only when the
+    /// session itself started it: ask `route`.
+    #[no_contract = "`Told::one` has the contract"]
+    pub fn beginning(&self) -> Result<&PromptId, Unsure> { self.began.one() }
+
+    /// Every tool call that is said to have started it, for the repository: also two that differ.
+    #[no_contract = "the values as they are held"]
+    pub fn every_starter(&self) -> &Told<ToolCallId> { &self.by }
+    /// Every run it is said to be under, for the repository.
+    #[no_contract = "the values as they are held"]
+    pub fn every_parent(&self) -> &Told<Parent> { &self.under }
+    /// Every prompt it is said to have begun in, for the repository.
+    #[no_contract = "the values as they are held"]
+    pub fn every_beginning(&self) -> &Told<PromptId> { &self.began }
+}
+
+/// The subagent as these facts tell it: which kind of fact, and which of few values.
+#[cfg(test)]
+fn told_by(facts: &[(u8, u8)]) -> Subagent {
+    let key = AgentKey { session: SessionId::known("s"), agent: AgentId::known("a") };
+    let mut subagent = Subagent::named(key);
+    for (kind, value) in facts {
+        let name = if value % 2 == 0 { "one" } else { "two" };
+        match kind % 4 {
+            0 => subagent.started_by(ToolCallId::known(name)),
+            1 => subagent.is_under(Parent::Agent(AgentId::known(name))),
+            2 => subagent.is_under(Parent::Main),
+            _ => subagent.began_in(PromptId::known(name)),
+        }
+    }
+    subagent
+}
+
+/// Two sources joined in either order are one subagent, and a source read again adds nothing.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_joining_subagents_is_a_union(facts: Vec<(u8, u8)>, cut: u8) -> bool
+    with {}
+    ensures result
+    covers facts.len() >= 3
+{
+    let (one, other) = facts.split_at(usize::from(cut) % (facts.len() + 1));
+    let (mut there, mut back) = (told_by(one), told_by(other));
+    there.join(told_by(other));
+    back.join(told_by(one));
+    let mut again = there.clone();
+    again.join(told_by(one));
+    there == back && again == there && there == told_by(&facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_two_facts() {
+        let facts: Vec<(u8, u8)> = (0..8).map(|n| (n / 2, n % 2)).collect();
+        for one in &facts {
+            for two in &facts {
+                assert!((0..3).all(|cut| prop_joining_subagents_is_a_union(vec![*one, *two], cut)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_that_does_not_name_the_start_disputes_none_that_does() {
+        let mut named = told_by(&[(0, 0)]);
+        named.join(told_by(&[(3, 0)]));
+        assert_eq!(named.starter(), Ok(&ToolCallId::known("one")));
+        assert_eq!(named.parent(), Err(Unsure::NotSeen));
+        named.join(told_by(&[(0, 1)]));
+        assert_eq!(named.starter(), Err(Unsure::Disputed));
+        assert_eq!(named.beginning(), Ok(&PromptId::known("one")));
+    }
+}

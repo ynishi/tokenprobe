@@ -1,18 +1,21 @@
-//! The rules that give a call its account when no hand did. They read fields that are not content.
+//! The rules that give a call its account when no hand did. The root is [`Rules`], one version.
+//!
+//! What always holds:
+//!
+//! - A rule asks for one thing at least.
+//! - Every account of a version could be given, in the chart in use, when it was put in place.
 
-use crate::domain::call::{Call, Run};
-use crate::domain::words::{
-    AccountId, AgentName, ChartId, Model, Moment, Purpose, RuleName, RulesId, Writer,
-};
+use super::chart::{Chart, ChartRefused};
+#[cfg(test)]
+use super::chart::{Change, Signed};
+use super::unkept::Unkept;
+use super::words::{AccountId, AgentName, ChartId, Model, Moment, Purpose, RuleName, RulesId, Writer};
+#[cfg(test)]
+use super::words::{AccountName, ChartName, VersionId};
 
-/// What a rule asks of a call; what is absent is not asked. It asks one thing at least: one that
-/// asked nothing would hold for every call.
+/// What a rule asks of a call; what is absent is not asked.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct When {
-    model: Option<Model>,
-    agent: Option<AgentName>,
-    purpose: Option<Purpose>,
-}
+pub struct When { model: Option<Model>, agent: Option<AgentName>, purpose: Option<Purpose> }
 
 /// A rule asks nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,76 +29,60 @@ impl std::fmt::Display for NothingAsked {
 
 impl std::error::Error for NothingAsked {}
 
-/// One row of the rules.
+/// A row of the rules as a user writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rule {
-    /// Its name, which the rows it labels carry.
-    pub name: RuleName,
-    /// What it asks.
-    pub when: When,
-    /// The account it gives.
-    pub account: AccountId,
+pub struct Wanted { pub name: RuleName, pub when: When, pub account: AccountId }
+
+/// One rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule { name: RuleName, when: When, account: AccountId }
+
+/// The root: one version, in the order the rules are asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rules { id: RulesId, by: Writer, at: Moment, chart: ChartId, rules: Vec<Rule> }
+
+/// The account of this rule cannot be given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleRefused { pub rule: RuleName, pub why: ChartRefused }
+
+/// Who puts a version in place, and when.
+#[derive(Clone, Debug)]
+pub struct Placing { pub id: RulesId, pub by: Writer, pub at: Moment }
+
+/// What was observed of a call that a rule can ask. The rules know no call.
+#[derive(Clone, Copy, Debug)]
+pub struct Observed<'a> {
+    pub model: Option<&'a Model>,
+    pub run: OfRun<'a>,
+    pub purpose: Option<&'a Purpose>,
 }
 
-/// One version of the rules, in the order they are asked; the first that holds gives the account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rules {
-    /// The id of this version.
-    pub id: RulesId,
-    /// Who put it in place.
-    pub by: Writer,
-    /// When.
-    pub at: Moment,
-    /// The chart their accounts are of.
-    pub chart: ChartId,
-    /// The rows.
-    pub rules: Vec<Rule>,
-}
+/// The run, as far as a rule asks: that a session itself is no subagent was observed.
+#[derive(Clone, Copy, Debug)]
+pub enum OfRun<'a> { Main, Agent(Option<&'a AgentName>) }
 
-/// A field a rule asked for and the ledger never saw.
+/// A field a rule asked for and nothing told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
-    /// The model.
-    Model,
-    /// The type of the subagent.
-    Agent,
-    /// What the call was for.
-    Purpose,
-}
+pub enum Field { Model, Agent, Purpose }
 
-/// What the rules say of a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Said<'a> {
-    /// This rule gives the account.
-    Gives(&'a Rule),
-    /// This rule could hold, but a field it asks for was not observed.
-    NotObserved(&'a Rule, Field),
-    /// No rule holds.
-    Nothing,
-}
+/// Whether a rule holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds { Yes, No, Unseen(Field) }
 
-enum Holds {
-    Yes,
-    No,
-    Unseen(Field),
-}
-
-fn holds<T: PartialEq>(asked: &Option<T>, seen: Option<&T>, field: Field) -> Holds {
+/// Whether one thing a rule may ask is what was seen.
+fn is_seen<T: PartialEq>(asked: Option<&T>, seen: Option<&T>, field: Field) -> Holds {
     match (asked, seen) {
         (None, _) => Holds::Yes,
         (Some(_), None) => Holds::Unseen(field),
-        (Some(asked), Some(seen)) if asked == seen => Holds::Yes,
-        (Some(_), Some(_)) => Holds::No,
+        (Some(asked), Some(seen)) => if asked == seen { Holds::Yes } else { Holds::No },
     }
 }
 
 impl When {
     /// These, when any is asked.
-    pub fn new(
-        model: Option<Model>,
-        agent: Option<AgentName>,
-        purpose: Option<Purpose>,
-    ) -> Result<When, NothingAsked> {
+    pub fn new(model: Option<Model>, agent: Option<AgentName>, purpose: Option<Purpose>) -> Result<When, NothingAsked>
+        ensures result.is_ok() == old(model.is_some() || agent.is_some() || purpose.is_some())
+    {
         if model.is_none() && agent.is_none() && purpose.is_none() {
             return Err(NothingAsked);
         }
@@ -103,67 +90,105 @@ impl When {
     }
 
     /// The calls of a subagent of this type.
-    pub fn of_agent(agent: AgentName) -> When {
+    #[no_contract = "it asks one thing, as the argument says"]
+    pub(crate) fn of_agent(agent: AgentName) -> When {
         When { model: None, agent: Some(agent), purpose: None }
     }
 
     /// The calls the provider says were for this.
-    pub fn of_purpose(purpose: Purpose) -> When {
+    #[no_contract = "it asks one thing, as the argument says"]
+    pub(crate) fn of_purpose(purpose: Purpose) -> When {
         When { model: None, agent: None, purpose: Some(purpose) }
     }
 
-    /// The model asked for.
-    pub fn model(&self) -> Option<&Model> {
-        self.model.as_ref()
-    }
+    #[no_contract = "a field as it is"]
+    pub fn model(&self) -> Option<&Model> { self.model.as_ref() }
+    #[no_contract = "a field as it is"]
+    pub fn agent(&self) -> Option<&AgentName> { self.agent.as_ref() }
+    #[no_contract = "a field as it is"]
+    pub fn purpose(&self) -> Option<&Purpose> { self.purpose.as_ref() }
 
-    /// The type of the subagent asked for.
-    pub fn agent(&self) -> Option<&AgentName> {
-        self.agent.as_ref()
-    }
-
-    /// The purpose asked for.
-    pub fn purpose(&self) -> Option<&Purpose> {
-        self.purpose.as_ref()
-    }
-
-    fn holds(&self, call: &Call) -> Holds {
-        let agent = match (&self.agent, &call.run) {
+    /// Whether it holds of what was observed. What is seen to differ decides before what was not
+    /// seen.
+    pub fn holds(&self, seen: &Observed<'_>) -> Holds
+        ensures result != Holds::Yes || self.model.is_none() || seen.model == self.model.as_ref()
+        ensures result != Holds::Yes || self.purpose.is_none() || seen.purpose == self.purpose.as_ref()
+    {
+        let agent = match (&self.agent, seen.run) {
+            (None, _) => Holds::Yes,
             // The session itself is no subagent: that was observed.
-            (Some(_), Run::Main) => Holds::No,
-            (asked, Run::Main) => holds(asked, None, Field::Agent),
-            (asked, Run::Agent { name, .. }) => holds(asked, name.as_ref(), Field::Agent),
+            (Some(_), OfRun::Main) => Holds::No,
+            (Some(asked), OfRun::Agent(name)) => is_seen(Some(asked), name, Field::Agent),
         };
         let parts = [
-            holds(&self.model, call.model.as_ref(), Field::Model),
+            is_seen(self.model.as_ref(), seen.model, Field::Model),
             agent,
-            holds(&self.purpose, call.purpose.as_ref(), Field::Purpose),
+            is_seen(self.purpose.as_ref(), seen.purpose, Field::Purpose),
         ];
-        let mut unseen = None;
+        let mut holds = Holds::Yes;
         for part in parts {
             match part {
                 Holds::No => return Holds::No,
-                Holds::Unseen(field) => unseen = unseen.or(Some(field)),
+                Holds::Unseen(field) => {
+                    if holds == Holds::Yes {
+                        holds = Holds::Unseen(field);
+                    }
+                }
                 Holds::Yes => {}
             }
         }
-        unseen.map_or(Holds::Yes, Holds::Unseen)
+        holds
     }
 }
 
+impl Rule {
+    #[no_contract = "a field as it is"]
+    pub fn name(&self) -> &RuleName { &self.name }
+    #[no_contract = "a field as it is"]
+    pub fn when(&self) -> &When { &self.when }
+    #[no_contract = "a field as it is"]
+    pub fn account(&self) -> AccountId { self.account }
+}
+
 impl Rules {
-    /// What the rules say of the call, those that are not `asked` passed over. A rule that may hold stops the search: the ones after it
-    /// would give an account the first might have given otherwise.
-    pub fn of(&self, call: &Call, asked: impl Fn(&Rule) -> bool) -> Said<'_> {
-        for rule in self.rules.iter().filter(|rule| asked(rule)) {
-            match rule.when.holds(call) {
-                Holds::Yes => return Said::Gives(rule),
-                Holds::Unseen(field) => return Said::NotObserved(rule, field),
-                Holds::No => {}
-            }
+    /// Puts these in place of the ones held; none when they are the same. `used` is the chart in
+    /// use: its accounts alone are given, and one that cannot be is refused with the whole version.
+    pub fn place(held: &Rules, used: &Chart, wanted: Vec<Wanted>, placing: Placing) -> Result<Option<Unkept<Rules>>, RuleRefused>
+        ensures result.as_ref().map_or(true, |placed| placed.as_ref().is_none_or(|placed| placed.look().chart == used.id()))
+        ensures result.as_ref().map_or(true, |placed| placed.as_ref().is_none_or(|placed| placed.look().rules.iter().all(|rule| used.give(rule.account).is_ok())))
+        ensures !matches!(result, Ok(None)) || held.chart == used.id()
+    {
+        let same = |(held, wanted): (&Rule, &Wanted)| {
+            held.name == wanted.name && held.when == wanted.when && held.account == wanted.account
+        };
+        if held.chart == used.id() && held.rules.len() == wanted.len() && held.rules.iter().zip(&wanted).all(same) {
+            return Ok(None);
         }
-        Said::Nothing
+        for Wanted { name, account, .. } in &wanted {
+            used.give(*account).map_err(|why| RuleRefused { rule: name.clone(), why })?;
+        }
+        Ok(Some(Unkept::decided(Rules::kept(placing, used.id(), wanted))))
     }
+
+    /// A version as it was kept: it was checked when it was put in place.
+    pub fn kept(placing: Placing, chart: ChartId, wanted: Vec<Wanted>) -> Rules
+        ensures result.rules.len() == old(wanted.len())
+    {
+        let rule = |Wanted { name, when, account }| Rule { name, when, account };
+        let Placing { id, by, at } = placing;
+        Rules { id, by, at, chart, rules: wanted.into_iter().map(rule).collect() }
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn id(&self) -> RulesId { self.id }
+    #[no_contract = "a field as it is"]
+    pub fn by(&self) -> &Writer { &self.by }
+    #[no_contract = "a field as it is"]
+    pub fn at(&self) -> Moment { self.at }
+    #[no_contract = "a field as it is"]
+    pub fn chart(&self) -> ChartId { self.chart }
+    #[no_contract = "a field as it is"]
+    pub fn rules(&self) -> &[Rule] { &self.rules }
 }
 
 #[cfg(test)]
@@ -176,5 +201,63 @@ mod tests {
         assert_eq!(When::new(None, None, None), Err(NothingAsked));
         let model = Model::new("m").unwrap();
         assert_eq!(When::new(Some(model.clone()), None, None).unwrap().model(), Some(&model));
+    }
+
+    #[test]
+    fn what_differs_decides_before_what_was_not_seen() {
+        let (model, other) = (Model::known("m"), Model::known("n"));
+        let (agent, purpose) = (AgentName::known("Explore"), Purpose::known("compact"));
+        let when = When::new(Some(model.clone()), Some(agent.clone()), Some(purpose.clone())).unwrap();
+        let of_it = OfRun::Agent(Some(&agent));
+        let holds = |model, run, purpose| when.holds(&Observed { model, run, purpose });
+        assert_eq!(holds(Some(&model), of_it, Some(&purpose)), Holds::Yes);
+        assert_eq!(holds(None, OfRun::Agent(None), None), Holds::Unseen(Field::Model));
+        assert_eq!(holds(Some(&model), OfRun::Agent(None), None), Holds::Unseen(Field::Agent));
+        assert_eq!(holds(Some(&model), of_it, None), Holds::Unseen(Field::Purpose));
+        assert_eq!(holds(Some(&other), of_it, None), Holds::No);
+        // The session itself is no subagent, which is seen.
+        assert_eq!(holds(None, OfRun::Main, None), Holds::No);
+        let of_purpose = When::of_purpose(purpose.clone());
+        let in_main = Observed { model: None, run: OfRun::Main, purpose: Some(&purpose) };
+        assert_eq!(of_purpose.holds(&in_main), Holds::Yes);
+    }
+
+    fn chart(id: u128) -> Chart {
+        let signed = Signed { id: VersionId::of(id), by: Writer::known("me"), at: Moment::at(0) };
+        let add = |account, name| Change::Add {
+            account: AccountId::of(account),
+            name: AccountName::known(name),
+            parent: None,
+            tags: Default::default(),
+            description: None,
+            origin: None,
+        };
+        let changes = vec![add(1, "fix"), add(2, "old"), Change::Retire(AccountId::of(2))];
+        let chart = Chart::open(ChartId::of(id), ChartName::known("c")).keep();
+        chart.change(signed, changes).unwrap().keep()
+    }
+
+    #[test]
+    fn rules_are_placed_whole_once_and_with_accounts_of_the_chart_in_use() {
+        let placing = |id| Placing { id: RulesId::of(id), by: Writer::known("me"), at: Moment::at(0) };
+        let asks = |account| Wanted {
+            name: RuleName::known("r"),
+            when: When::of_agent(AgentName::known("Plan")),
+            account: AccountId::of(account),
+        };
+        let used = chart(1);
+        let place = |held: &Rules, used: &Chart, wanted| {
+            Rules::place(held, used, wanted, placing(2)).map(|placed| placed.map(Unkept::keep))
+        };
+        let none = Rules::kept(placing(1), used.id(), Vec::new());
+        assert_eq!(place(&none, &used, Vec::new()), Ok(None));
+        let placed = place(&none, &used, vec![asks(1)]).unwrap().unwrap();
+        assert_eq!((placed.id(), placed.chart(), placed.rules().len()), (RulesId::of(2), used.id(), 1));
+        assert_eq!(place(&placed, &used, vec![asks(1)]), Ok(None));
+        // The same rules on another chart are others.
+        let other = chart(5);
+        assert_eq!(place(&placed, &other, vec![asks(1)]).unwrap().unwrap().chart(), other.id());
+        let refused = place(&placed, &used, vec![asks(1), asks(2)]).unwrap_err();
+        assert_eq!(refused.why, ChartRefused::NotActive(AccountName::known("old")));
     }
 }

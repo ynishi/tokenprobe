@@ -1,0 +1,48 @@
+//! The use cases. What each touches stands in its `with`: giving a label reads the charts and the
+//! labels of its subjects, and no call, however long the ledger is.
+//!
+//! ```text
+//!                 Chart  Rules  Label  Call  Subagent  Price  Group
+//! label::give     read          write
+//! label::offered  read   read
+//! chart           write
+//! rules           read   write
+//! price, group                                         write  write
+//! intake                               write write
+//! rows            read   read   read   read  read      read   read
+//! ```
+
+pub mod stopped;
+
+#[allow_effects(ChartRepository, RulesRepository, mut LabelRepository, Clock, mut Ids)]
+#[deps(domain, ports, stopped, reading)]
+pub mod label;
+
+#[allow_effects(mut ChartRepository, Clock, mut Ids)]
+#[deps(domain, ports, stopped, reading)]
+pub mod chart;
+
+#[allow_effects(ChartRepository, mut RulesRepository, Clock, mut Ids)]
+#[deps(domain, ports, stopped, reading)]
+pub mod rules;
+
+#[allow_effects(mut PriceRepository)]
+#[deps(domain, ports, stopped)]
+pub mod price;
+
+#[allow_effects(mut GroupRepository)]
+#[deps(domain, ports, stopped)]
+pub mod group;
+
+#[allow_effects(mut CallRepository, mut SubagentRepository)]
+#[deps(domain, ports, stopped)]
+pub mod intake;
+
+/// The charts and the rules as the others read them.
+#[allow_effects(ChartRepository, RulesRepository)]
+#[deps(domain, ports, stopped)]
+pub mod reading;
+
+#[allow_effects(ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, mut RowOutput)]
+#[deps(domain, ports, stopped, reading)]
+pub mod rows;

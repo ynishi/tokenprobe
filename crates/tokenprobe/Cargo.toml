@@ -18,16 +18,15 @@ path = "src/main.rs"
 [dependencies]
 axum.workspace = true
 clap = { workspace = true, features = ["env"] }
-jsonc-parser.workspace = true
 serde.workspace = true
-serde_ignored.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-strum.workspace = true
 thiserror.workspace = true
+tokenprobe-claude.workspace = true
 tokenprobe-core.workspace = true
+tokenprobe-store.workspace = true
 tokio.workspace = true
-uuid = { workspace = true, features = ["v7", "std", "serde"] }
+uuid = { workspace = true, features = ["v7", "std"] }
 
 [dev-dependencies]
 serde_json.workspace = true

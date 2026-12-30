@@ -1,0 +1,49 @@
+//! The chart in use with those it was copied from, and the rules in place.
+
+use crate::domain::chart::Chart;
+use crate::domain::provided;
+use crate::domain::reading::Reading;
+use crate::domain::ruling::Ruling;
+use crate::domain::words::ChartId;
+use crate::ports::{ChartRepository, RulesRepository};
+
+use super::stopped::Stopped;
+
+/// The chart of this id: the shipped one, or one that is held.
+pub fn chart(id: ChartId) -> Result<Chart, Stopped>
+    with { ChartRepository }
+    ensures result.as_ref().map_or(true, |chart| chart.id() == id)
+{
+    if id == provided::CHART {
+        return Ok(provided::chart()?);
+    }
+    ChartRepository::chart(id)?.ok_or(Stopped::NoChart(id))
+}
+
+/// The chart in use: the one chosen last, or the shipped one.
+pub fn used() -> Result<Chart, Stopped>
+    with { ChartRepository }
+{
+    let chosen = ChartRepository::in_use()?;
+    chart(chosen.unwrap_or(provided::in_use()).chart())
+}
+
+/// The chart in use with every chart its accounts are read through.
+pub fn reading() -> Result<Reading, Stopped>
+    with { ChartRepository }
+    ensures result.as_ref().map_or(true, |reading| reading.wants().is_none())
+{
+    let mut reading = Reading::of(used()?);
+    while let Some(wanted) = reading.wants() {
+        reading = reading.with(chart(wanted)?);
+    }
+    Ok(reading)
+}
+
+/// The rules in place, as this reading of the charts gives their accounts.
+pub fn ruling(reading: &Reading) -> Result<Ruling, Stopped>
+    with { RulesRepository }
+{
+    let placed = RulesRepository::in_place()?;
+    Ok(Ruling::of(placed.unwrap_or_else(provided::rules), &provided::rules(), reading))
+}

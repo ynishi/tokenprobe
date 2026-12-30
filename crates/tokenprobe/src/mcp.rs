@@ -2,9 +2,9 @@
 //! Protocol on standard input and output.
 //!
 //! The agent does not know the id of the prompt it is in. The client sends the id of the tool
-//! call, the label is kept on that, and the event of its result that `listen` receives, or the
-//! import of the record, finds what it was made in: the prompt, when the session itself made it;
-//! the subagent, when one did.
+//! call, the label is kept on that, and what it was made in is found when the rows are made: the
+//! prompt, when the session itself made it; the subagent, when one did. The hook says it at once,
+//! and so do an event of its result that `listen` receives and the record at the import.
 //!
 //! ```text
 //! a line in ─> initialize | ping | tools/list | tools/call ─> a line out
@@ -12,34 +12,34 @@
 //!              bytes that are not UTF-8 ─> a parse error; the next line is read
 //! ```
 //!
-//! The description of the tool names the accounts `labelling::offered` gives, as `hook` does.
-//! Before a ledger is there, they are those of the provided chart, and the first call of `label`
-//! makes the ledger, empty when the label is refused.
+//! The description of the tool names the accounts the core offers an agent, as `hook` does. Before
+//! a ledger is there, they are those of the provided chart; the first label makes its files.
+//! Neither asks anything of the calls, so a long ledger makes no label wait.
 //!
 //! What the tool could not do is its result, marked as an error, with what to do about it; so is
 //! an argument it cannot take, named. An error of the protocol is only for a message it cannot
 //! take.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokenprobe_core::app::{self, Unseen};
-use tokenprobe_core::domain::book::Book;
-use tokenprobe_core::domain::label::{Strength, Subject};
+use serde_json::{Map, Value, json};
+use tokenprobe_claude::provider;
+use tokenprobe_claude::settings::wanted::{LABEL, SERVER};
+use tokenprobe_core::app;
+use tokenprobe_core::app::label::{AccountAsked, Wanted};
+use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::words::{AccountName, AgentId, ToolCallId, Writer};
 
-use crate::labelling::{self, Asked};
-use crate::ledger::LedgerFile;
+use crate::command::label::{give, said, said_of, tags};
+use crate::system;
 
 /// The versions of the protocol that are spoken, the latest first.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
-/// The name of the server.
-pub const SERVER: &str = "tokenprobe";
-/// The name of the tool.
-pub const LABEL: &str = "label";
 /// The member of `_meta` Claude Code puts the id of the tool call in.
 const TOOL_CALL: &str = "claudecode/toolUseId";
 /// Who a label is by when the client does not name itself.
@@ -50,14 +50,59 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// The arguments of the tool.
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-struct Arguments {
-    account: Option<String>,
-    tags: Vec<String>,
-    no_tags: Vec<String>,
-    agent: Option<String>,
+/// What an argument can hold, with how the schema says it. Any of them can be left out.
+trait Holds {
+    fn schema() -> Value;
+}
+
+impl Holds for Option<String> {
+    fn schema() -> Value {
+        json!({ "type": "string" })
+    }
+}
+
+impl Holds for Vec<String> {
+    fn schema() -> Value {
+        json!({ "type": "array", "items": { "type": "string" } })
+    }
+}
+
+/// Declares the arguments: what is read of them and the schema the agent is told are both made of
+/// this, so neither has one the other lacks.
+macro_rules! arguments {
+    ($($name:ident: $holds:ty = $what:expr,)*) => {
+        /// The arguments of the tool.
+        #[derive(Default, Deserialize)]
+        #[serde(deny_unknown_fields, default)]
+        struct Arguments {
+            $($name: $holds,)*
+        }
+
+        impl Arguments {
+            /// The JSON Schema of them.
+            fn schema() -> Value {
+                let mut properties = Map::new();
+                $(
+                    let mut property = <$holds>::schema();
+                    property["description"] = json!($what);
+                    properties.insert(stringify!($name).to_string(), property);
+                )*
+                json!({
+                    "type": "object",
+                    "properties": properties,
+                    "additionalProperties": false,
+                })
+            }
+        }
+    };
+}
+
+arguments! {
+    account: Option<String> = "The kind of work: one of the accounts.",
+    tags: Vec<String> = "What to gather it by, such as #issue:12, #commit:a1b2 or #refactor.",
+    no_tags: Vec<String> = "Tags a person or an agent gave before that do not hold. One that \
+                            tokenprobe gave stays; the rows tell it by what it rests on (`from`).",
+    agent: Option<String> = "The id of a subagent you started, to label its work and not your own.",
 }
 
 /// Answers each message until the input ends. The ledger is opened for each, so one that is made
@@ -156,43 +201,16 @@ fn tool(ledger: &Path) -> Value {
              whole prompt you are in and the subagents you start; called by a subagent, it \
              covers that subagent. Call it beside your first other tool calls. {accounts}"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "account": {
-                    "type": "string",
-                    "description": "The kind of work: one of the accounts.",
-                },
-                "tags": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "What to gather it by, such as #issue:12, #commit:a1b2 or #refactor.",
-                },
-                "no_tags": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Tags a person or an agent gave before that do not hold. One that \
-                                    tokenprobe gave stays; the rows tell it by what it rests on (`from`).",
-                },
-                "agent": {
-                    "type": "string",
-                    "description": "The id of a subagent you started, to label its work and not your own.",
-                },
-            },
-            "additionalProperties": false,
-        },
+        "inputSchema": Arguments::schema(),
     })
 }
 
 /// The accounts offered of the chart in use: the provided one while there is no ledger.
 fn accounts(ledger: &Path) -> Result<Vec<String>, Box<dyn Error>> {
-    let book = if ledger.try_exists()? {
-        app::book(&LedgerFile::existing(ledger)?)?.0
-    } else {
-        Book::default()
-    };
-    let offered = labelling::offered(book.charts(), book.rules());
-    Ok(offered.into_iter().map(labelling::said).collect())
+    let store = system::store(ledger);
+    let never_recorded = provider::never_recorded();
+    let offered = app::label::offered(&never_recorded, &store.charts(), &store.rules())?;
+    Ok(offered.iter().map(said).collect())
 }
 
 /// The arguments, or which one of them cannot be taken.
@@ -231,31 +249,73 @@ fn label(
     if let Some(account) = &arguments.account {
         AccountName::kept(account).map_err(|error| format!("account: {error}"))?;
     }
-    let tags = labelling::tags(&arguments.tags).map_err(|error| format!("tags: {error}"))?;
-    let no_tags =
-        labelling::tags(&arguments.no_tags).map_err(|error| format!("no_tags: {error}"))?;
-    if let Some(tag) = tags.intersection(&no_tags).next() {
+    let given = tags(&arguments.tags).map_err(|error| format!("tags: {error}"))?;
+    let taken = tags(&arguments.no_tags).map_err(|error| format!("no_tags: {error}"))?;
+    if let Some(tag) = given.intersection(&taken).next() {
         return Err(format!("tags and no_tags both name {tag}; give it in one of them").into());
     }
-    let asked = Asked {
-        account: arguments.account,
-        no_account: false,
-        tags: arguments.tags,
-        no_tags: arguments.no_tags,
+    let wanted = Wanted {
+        on: BTreeSet::from([subject]),
+        account: match arguments.account {
+            Some(name) => AccountAsked::Name(name),
+            None => AccountAsked::Nothing,
+        },
+        tags: given,
+        no_tags: taken,
     };
     let by = Writer::new(writer).or_else(|_| Writer::new(UNNAMED))?;
-    let ledger = LedgerFile::made(ledger)?;
-    // A subagent is labelled while it works, before a call of it is held.
-    let given = labelling::give(
-        &ledger,
-        &[subject],
-        &asked,
-        &by,
-        Strength::Record,
-        Unseen::Waits,
-    )?;
-    Ok(format!(
-        "labels: {} new, {} held already",
-        given.new, given.already
-    ))
+    let store = system::store(ledger);
+    Ok(said_of(give(&store, &wanted, &by, Strength::Record)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema as the agents have had it: what they send is made after this.
+    #[test]
+    fn the_schema_is_the_one_the_agents_know() {
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "The kind of work: one of the accounts.",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "What to gather it by, such as #issue:12, #commit:a1b2 or #refactor.",
+                },
+                "no_tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Tags a person or an agent gave before that do not hold. One that tokenprobe gave stays; the rows tell it by what it rests on (`from`).",
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "The id of a subagent you started, to label its work and not your own.",
+                },
+            },
+            "additionalProperties": false,
+        });
+        assert_eq!(Arguments::schema(), expected);
+        let tool = tool(&std::env::temp_dir().join("tokenprobe_no_ledger.jsonl"));
+        assert_eq!(tool["inputSchema"], expected);
+    }
+
+    /// What the schema offers is taken as it says.
+    #[test]
+    fn every_argument_of_the_schema_is_read() {
+        let schema = Arguments::schema();
+        for (name, property) in schema["properties"].as_object().expect("members") {
+            let value = match property["type"].as_str() {
+                Some("string") => json!("a"),
+                Some("array") => json!(["a"]),
+                other => panic!("{name}: {other:?}"),
+            };
+            let given = Value::Object(Map::from_iter([(name.clone(), value)]));
+            assert!(parsed(given).is_ok(), "{name}");
+        }
+    }
 }

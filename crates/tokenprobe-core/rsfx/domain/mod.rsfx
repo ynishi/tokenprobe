@@ -1,21 +1,91 @@
 //! The rules of labelling. Nothing here reads a file, a clock or a random source: ids and times
 //! are handed in.
+//!
+//! ```text
+//! values      words   tag   told   evidence   unkept
+//! aggregates  chart <── rules        label ──> chart (what it can give)
+//!             call   subagent        price ──> call (its tokens)       group
+//! read side   reading  ruling  scope  route  aim  standing  row        no aggregate names one
+//! ```
+//!
+//! What a module may name is said here, and anything else is E0402. `rsfx` looks at the word after
+//! `super::` or `crate::` of an import or a body, so a module is named by `super::` and only in a
+//! `use`: a test refuses either word anywhere else.
 
-pub mod aim;
-pub mod book;
-pub mod call;
-pub mod chart;
-pub mod group;
-pub mod label;
-pub mod made;
-pub mod price;
-pub mod provided;
-pub mod received;
-pub mod route;
-pub mod row;
-pub mod rules;
-pub mod site;
-pub mod skill;
-pub mod tag;
-pub mod tree;
+// ---- values ----
+#[deps()]
 pub mod words;
+#[deps(words)]
+#[require_contracts]
+pub mod tag;
+#[deps()]
+#[require_contracts]
+pub mod told;
+#[deps()]
+#[require_contracts]
+pub mod unkept;
+#[deps(words)]
+#[require_contracts]
+pub mod evidence;
+
+// ---- the aggregates: one module, one root ----
+#[deps(words, tag, unkept)]
+#[owns(Chart, Version, Tree, Account)]
+#[require_contracts]
+pub mod chart;
+#[deps(words, chart, unkept)]
+#[owns(Rules, Rule)]
+#[require_contracts]
+pub mod rules;
+#[deps(words, tag, told, evidence, chart, unkept)]
+#[owns(LabelSet, Label)]
+#[require_contracts]
+pub mod label;
+#[deps(words, told)]
+#[owns(Call, ToolUse)]
+#[require_contracts]
+pub mod call;
+#[deps(words, told)]
+#[require_contracts]
+pub mod subagent;
+#[deps(words, call, unkept)]
+#[require_contracts]
+pub mod price;
+#[deps(words, tag, unkept)]
+#[require_contracts]
+pub mod group;
+
+// ---- what tokenprobe ships: made of the aggregates, named by none ----
+#[deps(words, tag, chart, rules, price)]
+pub mod provided;
+
+// ---- the read side ----
+/// The accounts of the charts a label can name, as the chart in use reads them.
+#[deps(words, chart)]
+#[require_contracts]
+pub mod reading;
+/// What the rules in place say, as the chart in use reads their accounts.
+#[deps(words, chart, rules, reading)]
+#[require_contracts]
+pub mod ruling;
+/// The calls and subagents of sessions that hang together, found by id.
+#[deps(words, told, label, call, subagent)]
+#[require_contracts]
+pub mod scope;
+/// The prompt a call served. It alone may read what a line of a subagent says of a prompt.
+#[deps(words, evidence, label, call, subagent, scope)]
+#[seal_fields(super::call::Whole::carried_prompt)]
+#[require_contracts]
+pub mod route;
+/// The piece of work a row served.
+#[deps(words, tag, evidence, call, scope, route)]
+#[require_contracts]
+pub mod aim;
+/// The labels that hold, each on what it reaches.
+#[deps(words, tag, label, scope, route)]
+#[require_contracts]
+pub mod standing;
+/// The rows.
+#[deps(words, tag, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing)]
+#[require_contracts]
+pub mod row;

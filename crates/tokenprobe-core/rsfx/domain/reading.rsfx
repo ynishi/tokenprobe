@@ -1,0 +1,200 @@
+//! A label names the chart, the version and the account it was given under. It is read as the
+//! account that one has become: through renames, moves and merges, and through copies.
+
+use super::chart::{Account, Chart};
+use super::words::{AccountAt, AccountId, ChartId};
+
+/// The chart in use, then each chart that one was copied from.
+#[derive(Clone, Debug)]
+pub struct Reading { used: Chart, above: Vec<Chart> }
+
+impl Reading {
+    /// Of the chart in use alone.
+    pub fn of(used: Chart) -> Reading
+        ensures result.above.is_empty()
+    { Reading { used, above: Vec::new() } }
+
+    /// The chart it still needs: the one the last was copied from. None at the end, and where
+    /// charts say they are copies of one another.
+    pub fn wants(&self) -> Option<ChartId>
+        ensures result.is_none_or(|id| id != self.used.id() && self.above.iter().all(|chart| chart.id() != id))
+    {
+        let last = self.above.last().unwrap_or(&self.used);
+        let from = last.copied_from()?.chart;
+        let held = from == self.used.id() || self.above.iter().any(|chart| chart.id() == from);
+        (!held).then_some(from)
+    }
+
+    /// With the chart it wanted.
+    pub fn with(self, above: Chart) -> Reading
+        requires self.wants() == Some(above.id())
+        ensures result.above.len() == old(self.above.len()) + 1
+    {
+        let Reading { used, above: mut all } = self;
+        all.push(above);
+        Reading { used, above: all }
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn used(&self) -> &Chart { &self.used }
+
+    /// The account of the chart in use that this one of `chart` is read as; none when it has none
+    /// for it.
+    pub fn read(&self, chart: ChartId, account: AccountId) -> Option<AccountId>
+        ensures result.is_none_or(|own| self.used.accounts().account(own).is_some())
+        covers result.is_some() && chart != self.used.id()
+    {
+        // Each copy with the chart it was made of, from the chart in use up to `chart`.
+        let copies = std::iter::once(&self.used).chain(&self.above);
+        let way: Vec<(&Chart, &Chart)> =
+            copies.zip(&self.above).take_while(|(copy, _)| copy.id() != chart).collect();
+        let top = way.last().map_or(&self.used, |(_, source)| *source);
+        if top.id() != chart {
+            return None;
+        }
+        let mut account = account;
+        for (copy, source) in way.into_iter().rev() {
+            let (read, _) = source.under(copy.copied_from()?.version)?.read(account)?;
+            account = copy.accounts().copy_of(read)?;
+        }
+        self.used.accounts().read(account).map(|(own, _)| own)
+    }
+
+    /// The account as it was when it was given.
+    pub fn as_given(&self, at: &AccountAt) -> Option<&Account>
+        ensures result.is_none() || at.chart == self.used.id() || self.above.iter().any(|chart| chart.id() == at.chart)
+    {
+        let mut charts = std::iter::once(&self.used).chain(&self.above);
+        charts.find(|chart| chart.id() == at.chart)?.under(at.version)?.account(at.account)
+    }
+}
+
+#[cfg(test)]
+use std::collections::BTreeSet;
+
+#[cfg(test)]
+use super::chart::{Carried, Change, CopiedFrom, Owner, Signed};
+#[cfg(test)]
+use super::words::{AccountName, ChartName, Moment, VersionId, Writer};
+
+/// Adds an account with no tag, a copy of `origin` when one is given.
+#[cfg(test)]
+#[no_contract = "made for tests"]
+pub(super) fn added(id: u128, name: &'static str, origin: Option<u128>) -> Change {
+    Change::Add {
+        account: AccountId::of(id),
+        name: AccountName::known(name),
+        parent: None,
+        tags: BTreeSet::new(),
+        description: None,
+        origin: origin.map(AccountId::of),
+    }
+}
+
+/// A chart of this ledger with these versions, each with its id. `from` is the chart and the version
+/// it is a copy of.
+#[cfg(test)]
+#[no_contract = "made for tests"]
+pub(super) fn chart_of(id: u128, from: Option<(u128, u128)>, versions: Vec<(u128, Vec<Change>)>) -> Option<Chart> {
+    let signed = |id| Signed { id: VersionId::of(id), by: Writer::known("me"), at: Moment::at(0) };
+    let copied = |(chart, version)| CopiedFrom { chart: ChartId::of(chart), version: VersionId::of(version) };
+    let carried = Carried {
+        id: ChartId::of(id),
+        name: ChartName::known("own"),
+        copied_from: from.map(copied),
+        versions: versions.into_iter().map(|(id, changes)| (signed(id), changes)).collect(),
+    };
+    match Chart::read(carried, Owner::Here) {
+        Ok(chart) => Some(chart),
+        Err(refused) => panic!("{refused:?}"),
+    }
+}
+
+/// Whichever account of the first chart is merged into the other, a copy of a copy made after reads
+/// both as the one that was left.
+#[cfg(test)]
+#[property(cases = 100, seed = 1)]
+fn prop_a_copy_of_a_copy_reads_what_was_merged(first: bool, given: bool) -> bool
+    with {}
+    ensures result
+    covers first != given
+{
+    let (from, into) = if first { (11, 12) } else { (12, 11) };
+    let merge = Change::Merge { from: AccountId::of(from), into: AccountId::of(into) };
+    let top = chart_of(1, None, vec![(10, vec![added(11, "a", None), added(12, "b", None)]), (13, vec![merge])]);
+    let copy = chart_of(2, Some((1, 13)), vec![(20, vec![added(22, "c", Some(into))])]);
+    let last = chart_of(3, Some((2, 20)), vec![(30, vec![added(32, "c", Some(22))])]);
+    let (Some(top), Some(copy), Some(last)) = (top, copy, last) else { return false };
+    let reading = Reading::of(last).with(copy).with(top);
+    let account = AccountId::of(if given { 11 } else { 12 });
+    reading.wants().is_none() && reading.read(ChartId::of(1), account) == Some(AccountId::of(32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(reading: &Reading, chart: u128, account: u128) -> Option<u128> {
+        reading.read(ChartId::of(chart), AccountId::of(account)).map(AccountId::number)
+    }
+
+    fn chart(id: u128, from: Option<(u128, u128)>, versions: Vec<(u128, Vec<Change>)>) -> Chart {
+        chart_of(id, from, versions).unwrap()
+    }
+
+    fn merge() -> Change {
+        Change::Merge { from: AccountId::of(11), into: AccountId::of(12) }
+    }
+
+    /// `rsfx test` tries the property; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_case() {
+        for (first, given) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(prop_a_copy_of_a_copy_reads_what_was_merged(first, given));
+        }
+    }
+
+    #[test]
+    fn an_account_is_read_through_a_copy_of_a_copy() {
+        let first = chart(1, None, vec![
+            (10, vec![added(11, "a", None), added(12, "b", None)]),
+            (13, vec![merge()]),
+            // Added after it was copied: the copy has none for it.
+            (14, vec![added(15, "late", None)]),
+        ]);
+        let copy = chart(2, Some((1, 13)), vec![(20, vec![added(22, "b", Some(12))])]);
+        let copy_of_copy = chart(3, Some((2, 20)), vec![(30, vec![added(32, "b", Some(22))])]);
+        let reading = Reading::of(copy_of_copy);
+        assert_eq!(reading.wants(), Some(ChartId::of(2)));
+        assert_eq!(read(&reading, 1, 11), None, "the charts above are not there yet");
+        let reading = reading.with(copy).with(first);
+        assert_eq!(reading.wants(), None);
+        assert_eq!(read(&reading, 1, 11), Some(32));
+        assert_eq!(read(&reading, 2, 22), Some(32));
+        assert_eq!(read(&reading, 3, 32), Some(32));
+        assert_eq!(read(&reading, 1, 15), None);
+        assert_eq!(read(&reading, 9, 11), None);
+    }
+
+    #[test]
+    fn a_merged_account_is_read_as_the_one_it_became_and_told_as_it_was_given() {
+        let accounts = vec![added(11, "a", None), added(12, "b", None)];
+        let reading = Reading::of(chart(1, None, vec![(10, accounts), (13, vec![merge()])]));
+        assert_eq!(read(&reading, 1, 11), Some(12));
+        let at = |chart, version| AccountAt {
+            chart: ChartId::of(chart),
+            version: VersionId::of(version),
+            account: AccountId::of(11),
+        };
+        let given = reading.as_given(&at(1, 10)).unwrap();
+        assert!(given.can_be_given() && given.name().as_str() == "a");
+        assert!(reading.as_given(&at(2, 10)).is_none() && reading.as_given(&at(1, 9)).is_none());
+    }
+
+    #[test]
+    fn charts_that_say_they_are_copies_of_one_another_end() {
+        let reading = Reading::of(chart(1, Some((2, 0)), vec![])).with(chart(2, Some((1, 0)), vec![]));
+        assert_eq!(reading.wants(), None);
+        assert_eq!((read(&reading, 9, 1), read(&reading, 2, 1)), (None, None));
+    }
+}

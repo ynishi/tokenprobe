@@ -1,0 +1,53 @@
+//! What a label, or a way to one, rests on.
+
+use super::words::{Moment, Writer};
+
+/// How sure something is, the surer first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strength {
+    /// It was taken while the work happened.
+    Record,
+    /// It was given, or worked out, afterwards.
+    Estimate,
+}
+
+impl Strength {
+    /// As sure as the less sure of the two: a label is no surer than the way it came by.
+    pub fn along(self, way: Strength) -> Strength
+        ensures result >= self && result >= way
+        ensures result == self || result == way
+    {
+        self.max(way)
+    }
+
+    /// Its word, wherever it is written.
+    #[no_contract = "a word for each"]
+    pub fn word(self) -> &'static str {
+        match self {
+            Strength::Record => "record",
+            Strength::Estimate => "estimate",
+        }
+    }
+
+    /// The strength of a word.
+    pub fn of_word(word: &str) -> Option<Strength>
+        ensures result.is_none_or(|strength| strength.word() == word)
+    { [Strength::Record, Strength::Estimate].into_iter().find(|strength| strength.word() == word) }
+}
+
+/// What every label carries: it cannot be made without it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Evidence { pub by: Writer, pub at: Moment, pub strength: Strength }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_read_back_as_the_strength_it_was_written_for() {
+        for strength in [Strength::Record, Strength::Estimate] {
+            assert_eq!(Strength::of_word(strength.word()), Some(strength));
+        }
+        assert_eq!(Strength::of_word("sure"), None);
+    }
+}

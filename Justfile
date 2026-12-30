@@ -12,7 +12,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 whyshelf_version := "0.5.0"
 
 # The rsfx the Rust of the core is generated with (`rsfx-gen`).
-rsfx_version := "0.1.0"
+rsfx_version := "0.3.0"
 
 default:
     @just --list

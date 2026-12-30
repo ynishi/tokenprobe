@@ -34,29 +34,37 @@
 //!
 //! ```text
 //! session records ─ import ─┐
-//! events ────────── listen ─┼─> core ─> the ledger, one file
-//! an agent ──────── mcp ────┤              │
-//! you ───────────── label ──┘              v
-//!                   charts, groups, rules ─> rows | spans | report
+//! events ────────── listen ─┼─> the calls, the subagents ──┐
+//! the client ────── hook ───┘                              │
+//! an agent ──────── mcp ────┐                              ├─> rows | spans | report
+//! you ───────────── label ──┴─> the labels ────────────────┤
+//!          chart, rules, group, prices ─> each its own ────┘
 //!
-//! tokenprobe ──depends on──> tokenprobe-core
+//! tokenprobe ──┬─> tokenprobe-claude ─┐
+//!              ├─> tokenprobe-store ──┼─> tokenprobe-core
+//!              └──────────────────────┘
 //! ```
 //!
 //! | module | holds |
 //! |---|---|
-//! | `reader` | what Claude Code writes and sends, read into facts |
-//! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `skills`, `facts` | what was read, as values of the core |
-//! | `repos` | which directory is which repository, as you say it |
+//! | `command` | the commands, one module each |
+//! | `mcp` | labels, as an agent gives them |
 //! | `listen` | the receiver of the events |
-//! | `mcp`, `labelling` | labels, as an agent and as you give them |
 //! | `hook` | what has the agent label every message |
 //! | `setup` | what Claude Code is set to, shown, put in and taken out |
-//! | `charts`, `ruling`, `pricing` | the commands of the charts, of the rules and of the prices |
-//! | `ledger`, `place` | the file, its form and where it is |
-//! | `view`, `spans`, `report` | what is written out |
+//! | `view` | what the rows and the spans look like |
+//! | `system` | the time, ids, and the place of the ledger |
 //!
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
-//! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network.
+//! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network. What
+//! Claude Code writes, sends and reads is known to `tokenprobe-claude` alone, and how the ledger is
+//! kept to `tokenprobe-store` alone; neither knows the other.
+//!
+//! The ledger is a directory with a file for each kind of thing: charts, rules, labels, calls,
+//! subagents, prices and groups. Each is read, written, locked and damaged by itself. Giving a label
+//! opens the charts and the labels and no more, so it takes as long with a long ledger as with a
+//! short one, and does not wait for an import. The rows are made for the sessions that hang together,
+//! one such family after the other, and are written as they are made.
 //!
 //! # Security
 //!
@@ -71,11 +79,16 @@
 //! of `import --repos` says of the directories: the name you give a repository there is, and stands
 //! on the rows.
 //!
-//! `hook` reads of its input the ids of the session, the prompt and the subagent and whether an
-//! account was named, never the message, and keeps beside the ledger, in `<ledger>.hook/`, a file
-//! for each session named by its id and holding the id of a prompt; `setup uninstall` removes
-//! them. `setup install` and `setup uninstall` alone change what is Claude Code's, after they have
-//! shown it and asked.
+//! `hook` reads of its input the ids of the session, the prompt, the subagent and the tool call and
+//! whether an account was named, never the message, and keeps in the ledger which prompt a subagent
+//! was started in and where a label was given, by these ids alone. `setup install` and
+//! `setup uninstall` alone change what is Claude Code's, after they have shown it and asked. What
+//! they let the agent do without asking is to label: the tool, and the command `label` for this
+//! ledger.
+//!
+//! At each message `hook` connects to the port of `listen` on this machine's loopback address, and
+//! `setup install` does so once at its end, to ask which program listens and for which ledger
+//! (`GET /v1/who`). Nothing of the work is in it. `setup uninstall` ends it.
 //!
 //! The environment is read for the place of the ledger, by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), and by `setup install` and `setup uninstall` for the place of
@@ -84,18 +97,22 @@
 //!
 //! # Compatibility
 //!
-//! The lines of the ledger and the first line of the rows carry the version of their form.
-//! Programs of several versions use one ledger: the version of a line that is read decides nothing.
-//! What a newer program adds, an older one passes over and counts apart from damage (`report`, and
-//! the last line of the rows), and it uses the rest. The module `ledger` says how an addition is
-//! made so that this holds.
+//! `--ledger` names the ledger as it always did. That of `ledger.jsonl` is in `ledger.store` beside
+//! it, so what was set up with such a path goes on to work.
 //!
-//! The release 0.3.0 says of the lines with what was added after it that they cannot be read, though
-//! nothing it knows is lost. It stops at a line of a later version of the form, which builds between
-//! the releases wrote.
+//! Up to 0.3.0 the ledger was that one file of JSON lines. There is no command to move it: each file
+//! of the ledger takes its own part of it in when it is first used, and what an older program that
+//! still runs adds there is taken in the next time. The file itself is never changed and never
+//! removed. An older program does not see what this one keeps. Taking in the calls of a long one
+//! takes a while; `import`, `rows`, `spans` and `report` finish it before they go on, and a label
+//! does not wait for it.
 //!
-//! The file that carries a chart to another ledger is refused when it has a member this program
-//! does not know.
+//! Programs of several versions use one ledger. A newer one adds tables, and columns that may be
+//! empty, and an older one goes on beside it. A file in a form it would misread it refuses, says how
+//! to install the latest, and goes on with the others.
+//!
+//! The first line of the rows carries the version of their form. The file that carries a chart to
+//! another ledger is refused when it has a member this program does not know.
 //!
 //! # Limitations
 //!
@@ -127,6 +144,9 @@
 //! - `label --no-tag` takes back the tags a person or an agent gave, and not those tokenprobe gives
 //!   of the work a call served and of its repository. These are told from them by what they rest on
 //!   (`from`).
+//! - A label on an id that nothing told of is kept and waits, also when the id is a slip. `label`
+//!   names the calls (`--call`) it is so of, unless the label is a record (`--record`); of the other
+//!   ids, `report` and the last line of the rows count the labels that wait.
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
@@ -138,71 +158,47 @@
 //! - `spans` has the reported cost alone. The other lines of cost are on the rows.
 //! - The reported cost and the purpose of a call come with the events only; the row of a call
 //!   `listen` did not see has `null` for both.
-//! - A label an agent gives reaches the rows once an event `listen` receives or the record of its
-//!   session tells which call made the tool call that gave it. What started a subagent, and what a prompt
-//!   that a finished tool call began goes on from, the records alone say: a call that takes its
-//!   label that way has it after the import. So does every label given with a version of the
-//!   client whose tool results name no request.
-//! - Every command but `hook` and `setup` reads the ledger whole, so a long one makes them slower.
-//!   `listen` reads it whole when it starts and then only what is added; it holds the calls in
-//!   memory meanwhile. `hook` takes from it the lines of the charts and of the rules alone.
+//! - Until the record of a subagent is imported, its calls are taken for work on the prompt it was
+//!   started in, as the hook tells it, and `way` on their rows says so. One that answers a later
+//!   message of the session is then under the wrong prompt until the import. Without the hook they
+//!   have no prompt before the import. What a prompt that a finished tool call began goes on from,
+//!   the records alone say.
+//! - `rows`, `spans` and `report` read all there is, so a long ledger makes them slower.
 //! - Hooks are not offered on Windows: `setup` writes none there, and `setup install` refuses.
 //! - Where no person is there, as in a run by a program, the agent is not held at its stop, so a
 //!   message can be left without an account. Where one is, it is held once and no more.
-//! - A damaged line of the ledger is passed over, and every command that reads it names the line.
-//!   What it held is gone: calls come back when their record is imported again; labels, charts and
-//!   rules do not. A version of a chart that follows a lost one is passed over too. `report` and the
-//!   last line of the rows count both.
+//! - A file of the ledger that is damaged stops the commands that need it, which say what it held
+//!   and what to do; the others go on. Calls come back when their record is imported again; labels,
+//!   charts and rules do not.
+//! - What of an older ledger of JSON lines cannot be read is passed over, and `rows`, `spans` and
+//!   `report` name the line. A version of a chart that follows a lost one is passed over too.
 //! - `report` shows what the ledger keeps. The files and directories that could not be read, the
 //!   files that were gone, the lines still being written and what was passed over, such as a
 //!   response without an id, are said by the `import` that met them only.
 //! - So are the file and the line of a record that could not be read, on standard error: the ledger
 //!   keeps no path.
 
-mod charts;
-mod facts;
+mod command;
 mod hook;
-mod labelling;
-mod ledger;
-mod links;
 mod listen;
-mod made;
 mod mcp;
-mod place;
-mod pricing;
-mod reader;
-mod report;
-mod repos;
-mod ruling;
 mod setup;
-mod sites;
-mod skills;
-mod spans;
 mod system;
-mod tool_calls;
-mod transcripts;
 mod view;
 
 use std::error::Error;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use tokenprobe_core::app::{self, Brought, Clock, Open, Unseen};
-use tokenprobe_core::domain::group::Group;
-use tokenprobe_core::domain::label::{Strength, Subject};
-use tokenprobe_core::domain::words::{
-    AgentId, CallId, GroupName, NotAWord, PromptId, SessionId, ToolCallId, Writer,
-};
+use clap::{Parser, Subcommand};
+use tokenprobe_core::app::stopped::Stopped;
 
-use charts::ChartArgs;
-use labelling::{Asked, tags};
-use ledger::LedgerFile;
-use pricing::PricesArgs;
-use reader::claude_code::TranscriptFiles;
-use ruling::RulesArgs;
-use system::StartedAt;
+use command::chart::ChartArgs;
+use command::group::GroupAction;
+use command::label::LabelArgs;
+use command::prices::PricesArgs;
+use command::rules::RulesArgs;
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -213,8 +209,8 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
     about = "Label every call with one account and any tags, and write the rows"
 )]
 struct Cli {
-    /// The ledger file. Without it, `tokenprobe/ledger.jsonl` where this platform keeps the data
-    /// of programs.
+    /// The ledger. Without it, `tokenprobe/ledger.jsonl` where this platform keeps the data of
+    /// programs. It is kept in the directory `ledger.store` beside that path.
     #[arg(long, env = "TOKENPROBE_LEDGER", value_name = "FILE")]
     ledger: Option<PathBuf>,
     #[command(subcommand)]
@@ -251,7 +247,11 @@ enum Command {
     },
     /// Answer an event of Claude Code on standard input, so that its agent labels every message.
     /// The settings `setup` writes run it; it is not for hand use.
-    Hook,
+    Hook {
+        /// The port `listen` is given, to say when it does not run.
+        #[arg(long, default_value_t = listen::PORT)]
+        port: u16,
+    },
     /// Show, choose or change the charts of accounts. The one tokenprobe provides is used until
     /// another is chosen.
     Chart(ChartArgs),
@@ -271,24 +271,26 @@ enum Command {
     Label(LabelArgs),
     /// Serve the tool `label`, which an agent labels its own work with while it works, over the
     /// Model Context Protocol on standard input and output. What it gives reaches the rows once
-    /// an event `listen` receives, or the record of the session at the import, tells which call
-    /// asked for the tool call that gave it.
+    /// the hook, an event `listen` receives, or the record of the session at the import, tells
+    /// where the tool call that gave it was made.
     Mcp,
     /// Show the state of the intake: the calls and the inputs that could not be read, and what is
     /// left without an account. No token and no cost is added up. The files that could not
     /// be read or were gone, the lines still being written and what was passed over are said by
     /// `import` only, when it runs.
     Report,
-    /// Write a JSON line for each call, with its tokens and its labels, then one for each tool call
+    /// Write a JSON line for each call, with its tokens and its labels, and one for each tool call
     ///
-    /// The first line says how to read the others, and the last how many there are. Give them to the
-    /// tools you choose. These are all the fields:
+    /// The first line says how to read the others, and the last how many there are. The calls of
+    /// the sessions that hang together stand together, with their tool calls after them. Give the
+    /// lines to the tools you choose. These are all the fields:
     ///
     /// - row, call, tool_call, session, prompt: what the row is of, by the ids the provider gave
     /// - at, model, purpose: when the call was made, with which model, and what for
-    /// - serves: the `prompt` it was made for, `through` which subagents, the prompts that one is
-    ///   `continued` from, and the `strength` of that; or why it is not told (`stopped`), and `at`
-    ///   which subagent
+    /// - serves: the `prompt` it was made for, the `way` that led to it (the `records`, or the `start`
+    ///   of the subagent while no record of its calls is read), `through` which subagents, the
+    ///   prompts that one is `continued` from, and the `strength` of that; or why it is not told
+    ///   (`stopped`), and `at` which subagent
     /// - run: main, or the subagent: its id (`agent`), its `name`, and the tool call it was
     ///   `started_by`
     /// - asked_by, tool: the call that asked for the tool call, and the name of the tool
@@ -322,62 +324,13 @@ enum Command {
     Spans,
 }
 
-#[derive(Subcommand)]
-enum GroupAction {
-    /// Every group.
-    List,
-    /// Say all the tags a group gathers.
-    Set { name: String, tags: Vec<String> },
-}
-
-#[derive(Args)]
-struct LabelArgs {
-    /// Who gives the label.
-    #[arg(long, value_name = "WRITER")]
-    by: String,
-    /// A call, by its id. It can be given several times.
-    #[arg(long = "call", value_name = "ID")]
-    calls: Vec<String>,
-    /// A tool call alone: neither the call that asked for it nor a subagent it started.
-    #[arg(long = "tool-call", value_name = "ID")]
-    tool_calls: Vec<String>,
-    /// The calls of a prompt, by its id. It can be given several times.
-    #[arg(long = "prompt", value_name = "ID")]
-    prompts: Vec<String>,
-    /// The calls of a session, by its id. It can be given several times.
-    #[arg(long = "session", value_name = "ID")]
-    sessions: Vec<String>,
-    /// A subagent: its calls, and those of the subagents it started.
-    #[arg(long = "agent", value_name = "ID")]
-    agents: Vec<String>,
-    /// The account to give, by its name in the chart in use.
-    #[arg(long, value_name = "ACCOUNT", conflicts_with = "no_account")]
-    account: Option<String>,
-    /// Take back the account given to it.
-    #[arg(long)]
-    no_account: bool,
-    /// A tag to give. It can be given several times.
-    #[arg(long = "tag", value_name = "TAG")]
-    tags: Vec<String>,
-    /// Take back a tag a person or an agent gave to it. One that tokenprobe gave stays; the rows
-    /// tell it by what it rests on (`from`).
-    #[arg(long = "no-tag", value_name = "TAG")]
-    no_tags: Vec<String>,
-    /// The label is given while the work happens. Without it, it is an estimate.
-    #[arg(long)]
-    record: bool,
-}
-
 fn main() -> ExitCode {
-    let matches = Cli::command().get_matches();
-    let output_only = is_for_its_output(&matches);
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let cli = Cli::parse();
+    let output_only = cli.command.only_writes_out();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         // The reader of the output has what it wanted (`| head`).
-        Err(error) if output_only && error.downcast_ref::<io::Error>().is_some_and(is_closed) => {
-            ExitCode::SUCCESS
-        }
+        Err(error) if output_only && is_closed(error.as_ref()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tokenprobe: {error}");
             ExitCode::FAILURE
@@ -385,278 +338,102 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether the command does nothing but write out: `rows`, `spans`, `report` and the listings.
-fn is_for_its_output(matches: &ArgMatches) -> bool {
-    match matches.subcommand() {
-        Some(("rows" | "spans" | "report", _)) => true,
-        Some(("group" | "rules", action)) => action.subcommand_name() == Some("list"),
-        Some(("prices", action)) => matches!(action.subcommand_name(), Some("list" | "show")),
-        Some(("chart", action)) => {
-            matches!(action.subcommand_name(), Some("all" | "list" | "export"))
+impl Command {
+    /// Whether the command does nothing but write out, so that it is done when no one reads on. Each
+    /// is named here and in the types of its actions: a new one says it before it compiles.
+    fn only_writes_out(&self) -> bool {
+        match self {
+            Command::Rows | Command::Spans | Command::Report => true,
+            Command::Setup { action, .. } => action.is_none(),
+            Command::Chart(args) => args.only_writes_out(),
+            Command::Group { action } => action.only_writes_out(),
+            Command::Rules(args) => args.only_writes_out(),
+            Command::Prices(args) => args.only_writes_out(),
+            Command::Import { .. }
+            | Command::Listen { .. }
+            | Command::Hook { .. }
+            | Command::Label(_)
+            | Command::Mcp => false,
         }
-        _ => false,
     }
 }
 
-fn is_closed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::BrokenPipe
+/// Whether a command stopped because no one reads what it writes.
+fn is_closed(error: &(dyn Error + 'static)) -> bool {
+    let error = match error.downcast_ref::<Stopped>() {
+        Some(Stopped::Output(failed)) => failed.0.downcast_ref::<io::Error>(),
+        _ => error.downcast_ref::<io::Error>(),
+    };
+    error.is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
 }
 
 fn run(cli: Cli) -> Outcome<()> {
+    let ledger = system::ledger_of(cli.ledger);
     // Before anything that can fail: the hook never fails the command.
-    if matches!(cli.command, Command::Hook) {
-        hook::run(place::of(cli.ledger));
+    if let Command::Hook { port } = cli.command {
+        hook::run(ledger, port);
         return Ok(());
     }
-    let ledger = &place::of(cli.ledger)?;
+    let ledger = &ledger?;
     match cli.command {
-        Command::Import { path, repos } => import(ledger, &path, repos.as_deref()),
+        Command::Import { path, repos } => command::import::run(ledger, &path, repos.as_deref()),
         Command::Listen { port } => listen::run(ledger, port),
         Command::Setup { port, action } => setup::run(ledger, port, action),
         // Answered above.
-        Command::Hook => Ok(()),
-        Command::Chart(args) => charts::run(&LedgerFile::existing(ledger)?, args),
-        Command::Group { action } => group(&LedgerFile::existing(ledger)?, action),
-        Command::Rules(args) => ruling::run(&LedgerFile::existing(ledger)?, args),
-        Command::Prices(args) => pricing::run(&LedgerFile::existing(ledger)?, args),
-        Command::Label(args) => label(&LedgerFile::existing(ledger)?, &args),
+        Command::Hook { .. } => Ok(()),
+        Command::Chart(args) => command::chart::run(ledger, args),
+        Command::Group { action } => command::group::run(ledger, action),
+        Command::Rules(args) => command::rules::run(ledger, args),
+        Command::Prices(args) => command::prices::run(ledger, args),
+        Command::Label(args) => command::label::run(ledger, args),
         Command::Mcp => Ok(mcp::serve(ledger, io::stdin().lock(), io::stdout().lock())?),
-        Command::Report => report::run(&LedgerFile::existing(ledger)?),
-        Command::Rows => rows(&LedgerFile::existing(ledger)?),
-        Command::Spans => write_spans(&LedgerFile::existing(ledger)?),
+        Command::Report => command::report::run(ledger),
+        Command::Rows => command::rows::run(ledger),
+        Command::Spans => command::spans::run(ledger),
     }
 }
 
-fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
-    let repos = repos.map(repos::read).transpose()?.unwrap_or_default();
-    let at = StartedAt::read().ok_or("the clock of this machine cannot be read")?;
-    let transcripts::Read {
-        found,
-        unread_at,
-        links,
-        made,
-        sites,
-        skills,
-        worked,
-        unfinished,
-        without_id,
-        error_responses,
-        gone,
-        blocks_passed_over,
-        unused,
-        unopened,
-    } = transcripts::read(&TranscriptFiles::new(path).naming(repos), at.now())?;
-    let ledger = LedgerFile::made(ledger)?;
-    let brought = Brought {
-        calls: found.calls,
-        links,
-        made,
-        sites,
-        skills,
-        worked,
-        unread: found.unread.clone(),
-    };
-    let (imported, _) = system::tried(|| {
-        app::import(
-            Open::default(),
-            brought.clone(),
-            &ledger,
-            &mut ledger.clone(),
-        )
-    })?;
-    let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "calls: {} new, {} held from the events, {} held already, {} held from another record",
-        imported.new, imported.joined, imported.same, imported.again
-    )?;
-    writeln!(
-        out,
-        "of the calls added, those on which what was received differs: {}",
-        imported.differing
-    )?;
-    writeln!(out, "links between calls: {} new", imported.links)?;
-    writeln!(out, "commits that tool calls made: {} new", imported.made)?;
-    writeln!(out, "places calls were made in: {} new", imported.sites)?;
-    writeln!(out, "skills calls were made in: {} new", imported.skills)?;
-    writeln!(
-        out,
-        "places that tool calls worked on: {} new",
-        imported.worked
-    )?;
-    writeln!(
-        out,
-        "lines still being written, left for the next import: {unfinished}"
-    )?;
-    writeln!(
-        out,
-        "records that could not be read: {}",
-        found.unread.len()
-    )?;
-    for input in &found.unread {
-        writeln!(out, "  {}", input.why)?;
-    }
-    for (place, why) in &unread_at {
-        eprintln!(
-            "tokenprobe: {}, line {}, could not be read: {why}",
-            place.path.display(),
-            place.line
-        );
-    }
-    for (what, count) in [
-        (
-            "response lines without an id or a usage, no call",
-            without_id,
-        ),
-        (
-            "lines that answer a failed request, no call",
-            error_responses,
-        ),
-        ("files gone before they were read", gone),
-        (
-            "blocks of responses passed over, their form not known",
-            blocks_passed_over,
-        ),
-        ("subagent names that could not be used", unused.agent_names),
-        (
-            "message addressees that could not be used",
-            unused.addressees,
-        ),
-        ("calls whose way to a prompt could not be used", unused.ways),
-        ("commits that could not be used", unused.commits),
-        (
-            "names of branches and worktrees that could not be used",
-            unused.sites,
-        ),
-        ("names of skills that could not be used", unused.skills),
-    ] {
-        writeln!(out, "{what}: {count}")?;
-    }
-    writeln!(out, "files and directories not read: {}", unopened.len())?;
-    for failed in &unopened {
-        eprintln!(
-            "tokenprobe: {} was not read: {}",
-            failed.path.display(),
-            failed.reason
-        );
-    }
-    if !unopened.is_empty() {
-        return Err("some files or directories were not read; the rest was imported".into());
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub(crate) fn spaced<T: ToString>(items: impl Iterator<Item = T>) -> String {
-    items
-        .map(|item| item.to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn group(ledger: &LedgerFile, action: GroupAction) -> Outcome<()> {
-    match action {
-        GroupAction::List => {
-            let (book, _) = app::book(ledger)?;
-            let mut out = io::stdout().lock();
-            for group in book.groups() {
-                writeln!(out, "{}: {}", group.name, spaced(group.tags.iter()))?;
-            }
-            Ok(())
+    #[test]
+    fn a_command_says_whether_it_only_writes_out() {
+        let of = |line: &str| {
+            let words = ["tokenprobe"].into_iter().chain(line.split(' '));
+            let cli = Cli::try_parse_from(words).expect("a command");
+            cli.command.only_writes_out()
+        };
+        for line in [
+            "rows",
+            "spans",
+            "report",
+            "setup",
+            "chart all",
+            "chart list",
+            "chart export",
+            "group list",
+            "rules list",
+            "prices list",
+            "prices show list",
+        ] {
+            assert!(of(line), "{line}");
         }
-        GroupAction::Set { name, tags: texts } => {
-            let group = Group {
-                name: named("the name of the group", GroupName::new(&name))?,
-                tags: tags(&texts).map_err(|why| format!("a tag of the group: {why}"))?,
-            };
-            let kept = system::tried(|| app::group(group.clone(), ledger, &mut ledger.clone()));
-            Ok(kept?)
+        for line in [
+            "import a",
+            "listen",
+            "setup install",
+            "setup uninstall",
+            "hook",
+            "mcp",
+            "label --by me --call r1 --account fix",
+            "chart copy mine",
+            "chart add review",
+            "group set a #b",
+            "rules set a",
+            "prices set a b",
+        ] {
+            assert!(!of(line), "{line}");
         }
     }
-}
-
-/// The word an argument gives, or why it gives none, with the name of the argument.
-fn named<T>(argument: &str, word: Result<T, NotAWord>) -> Outcome<T> {
-    word.map_err(|why| format!("{argument}: {why}").into())
-}
-
-/// Refuses to give a tag and take it back at once.
-fn not_both(given: &[String], taken: &[String]) -> Outcome<()> {
-    let given = tags(given).map_err(|why| format!("--tag: {why}"))?;
-    let taken = tags(taken).map_err(|why| format!("--no-tag: {why}"))?;
-    match given.intersection(&taken).next() {
-        None => Ok(()),
-        Some(tag) => Err(format!(
-            "the tag {tag} is both given with --tag and taken back with --no-tag; nothing was kept"
-        )
-        .into()),
-    }
-}
-
-fn label(ledger: &LedgerFile, args: &LabelArgs) -> Outcome<()> {
-    not_both(&args.tags, &args.no_tags)?;
-    let mut subjects = Vec::new();
-    for id in &args.calls {
-        subjects.push(Subject::Call(named("--call", CallId::new(id))?));
-    }
-    for id in &args.tool_calls {
-        subjects.push(Subject::ToolCall(named(
-            "--tool-call",
-            ToolCallId::new(id),
-        )?));
-    }
-    for id in &args.agents {
-        subjects.push(Subject::Agent(named("--agent", AgentId::new(id))?));
-    }
-    for id in &args.prompts {
-        subjects.push(Subject::Prompt(named("--prompt", PromptId::new(id))?));
-    }
-    for id in &args.sessions {
-        subjects.push(Subject::Session(named("--session", SessionId::new(id))?));
-    }
-    let asked = Asked {
-        account: args.account.clone(),
-        no_account: args.no_account,
-        tags: args.tags.clone(),
-        no_tags: args.no_tags.clone(),
-    };
-    let strength = if args.record {
-        Strength::Record
-    } else {
-        Strength::Estimate
-    };
-    let by = named("--by", Writer::new(&args.by))?;
-    let given = labelling::give(ledger, &subjects, &asked, &by, strength, Unseen::Refused)?;
-    writeln!(
-        io::stdout(),
-        "labels: {} new, {} held already",
-        given.new,
-        given.already
-    )?;
-    Ok(())
-}
-
-fn rows(ledger: &LedgerFile) -> Outcome<()> {
-    let sorted = app::sorted(ledger)?;
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    writeln!(out, "{}", view::header(&sorted.book))?;
-    for row in &sorted.rows {
-        writeln!(out, "{}", view::row(row, &sorted.book))?;
-    }
-    writeln!(out, "{}", view::end(&sorted))?;
-    out.flush()?;
-    Ok(())
-}
-
-fn write_spans(ledger: &LedgerFile) -> Outcome<()> {
-    let spans = spans::spans(&app::sorted(ledger)?)?;
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    for line in &spans.lines {
-        writeln!(out, "{line}")?;
-    }
-    out.flush()?;
-    if spans.without_time > 0 {
-        let count = spans.without_time;
-        eprintln!("tokenprobe: calls that have no time and are no span: {count}");
-    }
-    Ok(())
 }

@@ -1,0 +1,572 @@
+//! The calls and subagents of sessions that hang together, with what finds them by id. It is made,
+//! read and let go; nothing of it is kept.
+//!
+//! Two sessions hang together when one call is told in both, when a notice in the one is about a tool
+//! call of the other, and when a call of each is said to have asked for the same tool call. A call no
+//! path told of is in no session, and hangs together with those that name a tool call it names. Every
+//! other way from a call to its prompt stays inside of its session, so the rows of a scope need no
+//! other call.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::call::{Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace};
+use super::label::Subject;
+use super::subagent::{Parent, Subagent};
+use super::told::{Told, Unsure};
+use super::words::{AgentKey, CallId, CommitHash, PromptId, SessionId, ToolCallId, ToolName};
+
+/// A call with what it comes to, worked out once.
+#[derive(Clone, Debug)]
+pub struct Settled { pub call: Call, pub whole: Whole }
+
+/// The root of the read side for these sessions.
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    calls: BTreeMap<CallId, Settled>,
+    /// Calls that are named by a tool call alone: they have no row, and their tool calls have.
+    only_named: BTreeMap<CallId, Call>,
+    /// What is told of tool calls beside the call that asked for them, known or not.
+    unasked: Unasked,
+    subagents: BTreeMap<AgentKey, Subagent>,
+    asked: BTreeMap<ToolCallId, Told<CallId>>,
+    /// The tool calls whose notice began each prompt.
+    begun: BTreeMap<(SessionId, PromptId), Told<ToolCallId>>,
+    /// The tool calls that sent each subagent a message.
+    messages: BTreeMap<AgentKey, BTreeSet<ToolCallId>>,
+}
+
+/// What was told, or the reason of the one who asks for each way there is none.
+pub(super) fn told_or<T, W>(told: Result<T, Unsure>, not_seen: W, disputed: W) -> Result<T, W>
+    ensures result.is_ok() == old(told.is_ok())
+{
+    told.map_err(|unsure| match unsure {
+        Unsure::NotSeen => not_seen,
+        Unsure::Disputed => disputed,
+    })
+}
+
+/// Sessions, and calls that are in none since a tool call alone names them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Family { pub sessions: BTreeSet<SessionId>, pub only_named: BTreeSet<CallId> }
+
+impl Family {
+    /// Whether the two have nothing in common.
+    #[no_contract = "the two sets as they are"]
+    pub fn is_disjoint(&self, other: &Family) -> bool {
+        self.sessions.is_disjoint(&other.sessions) && self.only_named.is_disjoint(&other.only_named)
+    }
+
+    /// Whether the other has all of it.
+    #[no_contract = "the two sets as they are"]
+    pub fn is_within(&self, other: &Family) -> bool {
+        self.sessions.is_subset(&other.sessions) && self.only_named.is_subset(&other.only_named)
+    }
+
+    /// All of these together.
+    fn joined(families: Vec<Family>) -> Family {
+        families.into_iter().fold(Family::default(), |mut all, one| {
+            all.sessions.extend(one.sessions);
+            all.only_named.extend(one.only_named);
+            all
+        })
+    }
+}
+
+/// What hangs together of all there is, each session and each call in one family. `shared` has what
+/// one id ties. They stand in the order of their sessions. The calls that hang together with no
+/// session are the last one, which is there also when it is empty.
+pub fn families(all: Family, shared: &[Family]) -> Vec<Family>
+    requires shared.iter().all(|one| one.is_within(&all))
+    ensures result.iter().map(|family| family.sessions.len()).sum::<usize>() == old(all.sessions.len())
+    ensures result.iter().map(|family| family.only_named.len()).sum::<usize>() == old(all.only_named.len())
+    ensures shared.iter().all(|one| result.iter().any(|family| one.is_within(family)))
+    ensures result.iter().position(|family| family.sessions.is_empty()) == Some(result.len() - 1)
+    covers result.iter().any(|family| family.sessions.len() > 1)
+{
+    let sessions = all.sessions.into_iter().map(|id| Family { sessions: BTreeSet::from([id]), ..Family::default() });
+    let calls = all.only_named.into_iter().map(|id| Family { only_named: BTreeSet::from([id]), ..Family::default() });
+    let mut families: Vec<Family> = sessions.chain(calls).collect();
+    for together in shared {
+        let (apart, touched): (Vec<_>, Vec<_>) = families.into_iter().partition(|family| family.is_disjoint(together));
+        families = apart;
+        families.push(Family::joined(touched));
+    }
+    let (in_none, mut families): (Vec<_>, Vec<_>) =
+        families.into_iter().partition(|family| family.sessions.is_empty());
+    families.sort();
+    families.push(Family::joined(in_none));
+    families
+}
+
+/// The order the shared ids are told in changes nothing.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_the_families_are_the_same_in_any_order(pairs: Vec<(u8, u8)>) -> bool
+    with {}
+    ensures result
+    covers pairs.len() >= 3
+{
+    const IDS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+    // Most of them are sessions, and the others are calls.
+    let of = |ids: &[u8]| {
+        let mut one = Family::default();
+        for id in ids.iter().map(|id| usize::from(id % 6)) {
+            if id < 4 {
+                one.sessions.insert(SessionId::known(IDS[id]));
+            } else {
+                one.only_named.insert(CallId::known(IDS[id]));
+            }
+        }
+        one
+    };
+    let all = of(&[0, 1, 2, 3, 4, 5]);
+    let shared: Vec<Family> = pairs.iter().map(|(one, other)| of(&[*one, *other])).collect();
+    let back: Vec<Family> = shared.iter().rev().chain(&shared).cloned().collect();
+    let there = families(all.clone(), &shared);
+    shared.iter().all(|one| there.iter().any(|family| one.is_within(family))) && there == families(all, &back)
+}
+
+impl Scope {
+    /// Each call and each subagent once, everything told of it joined.
+    pub fn of(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>) -> Scope
+        ensures result.calls.len() + result.only_named.len() == old(calls.iter().map(Call::id).collect::<BTreeSet<_>>().len())
+        ensures result.subagents.len() <= old(subagents.len())
+    {
+        let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
+        for call in calls {
+            match each.get_mut(call.id()) {
+                Some(held) => {
+                    held.join(call);
+                }
+                None => {
+                    each.insert(call.id().clone(), call);
+                }
+            }
+        }
+        let mut scope = Scope { unasked, ..Scope::default() };
+        for subagent in subagents {
+            match scope.subagents.get_mut(subagent.key()) {
+                Some(held) => held.join(subagent),
+                None => {
+                    scope.subagents.insert(subagent.key().clone(), subagent);
+                }
+            }
+        }
+        for (id, call) in each {
+            scope.takes_ways(&call);
+            match call.whole() {
+                Some(whole) => {
+                    scope.calls.insert(id, Settled { call, whole });
+                }
+                None => {
+                    scope.only_named.insert(id, call);
+                }
+            }
+        }
+        scope
+    }
+
+    /// Takes in what the call says that is found by another id than its own.
+    fn takes_ways(&mut self, call: &Call) {
+        let sessions: BTreeSet<&SessionId> = call.statements().map(|said| &said.session).collect();
+        for (tool_call, used) in call.tool_calls() {
+            self.asked.entry(tool_call.clone()).or_default().say(call.id().clone());
+            // A copy of the response in another session tells of the subagents of that one.
+            for (session, agent) in sessions.iter().flat_map(|session| used.messaged().iter().map(move |to| (session, to))) {
+                let key = AgentKey { session: (*session).clone(), agent: agent.clone() };
+                self.messages.entry(key).or_default().insert(tool_call.clone());
+            }
+        }
+        for notice in call.notices() {
+            let begun = (notice.session.clone(), notice.prompt.clone());
+            self.begun.entry(begun).or_default().say(notice.of.clone());
+        }
+    }
+
+    /// The calls that have a row.
+    #[no_contract = "the values as they are held"]
+    pub fn calls(&self) -> impl Iterator<Item = &Settled> { self.calls.values() }
+
+    /// The call of this id.
+    pub fn call(&self, id: &CallId) -> Option<&Settled>
+        ensures result.is_none_or(|settled| settled.call.id() == id)
+    { self.calls.get(id) }
+
+    /// Every tool call, each once, also one of which no call is known to have asked for it.
+    #[no_contract = "the values as they are held"]
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallId> {
+        let each: BTreeSet<&ToolCallId> = self.asked.keys().chain(self.unasked.tool_calls().keys()).collect();
+        each.into_iter()
+    }
+
+    /// The call that asked for the tool call; that two are named is told from that none is.
+    pub fn asked_by(&self, tool_call: &ToolCallId) -> Result<&CallId, Unsure>
+        ensures result.is_ok() == self.asked.get(tool_call).is_some_and(|told| told.one().is_ok())
+    { self.asked.get(tool_call).map_or(Err(Unsure::NotSeen), Told::one) }
+
+    /// The tool call whose notice began the prompt.
+    pub fn begun_by(&self, session: &SessionId, prompt: &PromptId) -> Result<&ToolCallId, Unsure>
+        ensures result.is_ok() || self.begun.get(&(session.clone(), prompt.clone())).is_none_or(|told| told.one().is_err())
+    { self.begun.get(&(session.clone(), prompt.clone())).map_or(Err(Unsure::NotSeen), Told::one) }
+
+    /// The subagent.
+    pub fn subagent(&self, key: &AgentKey) -> Option<&Subagent>
+        ensures result.is_none_or(|agent| agent.key() == key)
+    { self.subagents.get(key) }
+
+    /// The tool calls that sent it a message.
+    pub fn messages_to(&self, key: &AgentKey) -> impl Iterator<Item = &ToolCallId>
+        requires !key.agent.as_str().is_empty()
+    { self.messages.get(key).into_iter().flatten() }
+
+    /// What each call that asked for the tool call says of it, also one that has no row, and what is
+    /// told of it beside them.
+    fn uses(&self, tool_call: &ToolCallId) -> impl Iterator<Item = &ToolUse> {
+        let calls = self.asked.get(tool_call).into_iter().flat_map(Told::each);
+        let held = calls.filter_map(|id| self.calls.get(id).map(|settled| &settled.call).or_else(|| self.only_named.get(id)));
+        held.filter_map(|call| call.tool_calls().get(tool_call)).chain(self.unasked.tool_calls().get(tool_call))
+    }
+
+    /// The tool of the tool call; none when no record names it, or two name two.
+    pub(super) fn tool_of(&self, tool_call: &ToolCallId) -> Option<&ToolName>
+        ensures result.is_none() || self.asked.contains_key(tool_call)
+    {
+        let named: Told<&ToolName> = self.uses(tool_call).filter_map(ToolUse::tool).collect();
+        named.agreed().copied()
+    }
+
+    /// The commits the tool call made, one for each hash, in the order of the hashes.
+    pub(super) fn made_by(&self, tool_call: &ToolCallId) -> Vec<Commit>
+        ensures result.windows(2).all(|two| two[0].hash < two[1].hash)
+    {
+        let mut made: BTreeMap<CommitHash, Told<How>> = BTreeMap::new();
+        for commit in self.uses(tool_call).flat_map(ToolUse::commits) {
+            let said = made.entry(commit.hash).or_default();
+            commit.how.into_iter().for_each(|how| said.say(how));
+        }
+        made.into_iter().map(|(hash, how)| Commit { hash, how: how.agreed().copied() }).collect()
+    }
+
+    /// The places the tool call worked on.
+    pub(super) fn worked_on_by(&self, tool_call: &ToolCallId) -> BTreeSet<WorkPlace>
+        ensures result.is_empty() || self.asked.contains_key(tool_call)
+    { self.uses(tool_call).flat_map(ToolUse::places).cloned().collect() }
+
+    /// Everything of it a label can be on: what the labels that were given are looked up by.
+    pub fn subjects(&self) -> BTreeSet<Subject>
+        ensures result.len() >= self.calls.len()
+    {
+        let mut subjects = BTreeSet::new();
+        for id in self.tool_calls() {
+            subjects.extend([Subject::ToolCall(id.clone()), Subject::MadeWith(id.clone())]);
+        }
+        let mut agents: Vec<AgentKey> = Vec::new();
+        for settled in self.calls.values() {
+            subjects.insert(Subject::Call(settled.whole.id.clone()));
+            for said in settled.call.statements() {
+                subjects.insert(Subject::Session(said.session.clone()));
+                match &said.run {
+                    // The prompt a line of a subagent carries is none it serves.
+                    Run::Main => subjects.extend(said.prompt.clone().map(Subject::Prompt)),
+                    Run::Agent { id, .. } => {
+                        agents.push(AgentKey { session: said.session.clone(), agent: id.clone() });
+                    }
+                }
+            }
+        }
+        // A subagent that no call is of has no row, but where one of its own is known by one.
+        let mut seen: BTreeSet<AgentKey> = BTreeSet::new();
+        while let Some(key) = agents.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            subjects.insert(Subject::Agent(key.agent.clone()));
+            let Some(told) = self.subagents.get(&key) else { continue };
+            match told.parent() {
+                Ok(Parent::Agent(above)) => {
+                    agents.push(AgentKey { session: key.session, agent: above.clone() });
+                }
+                Ok(Parent::Main) | Err(Unsure::NotSeen | Unsure::Disputed) => {}
+            }
+            match told.beginning() {
+                Ok(prompt) => {
+                    subjects.insert(Subject::Prompt(prompt.clone()));
+                }
+                Err(Unsure::NotSeen | Unsure::Disputed) => {}
+            }
+        }
+        subjects
+    }
+}
+
+#[cfg(test)]
+use super::call::{Answers, Notice, Path, Site, Source, Statement, Tokens};
+#[cfg(test)]
+use super::words::{AgentId, Model};
+
+/// What the tests of the read side tell of calls: each a record of its own, joined by the scope. All
+/// of it is of the session `s`.
+#[cfg(test)]
+pub(super) struct Records { pub calls: Vec<Call>, pub unasked: Unasked, pub subagents: Vec<Subagent> }
+
+#[cfg(test)]
+impl Records {
+    #[no_contract = "made for tests"]
+    pub(super) fn new() -> Records {
+        Records { calls: Vec::new(), unasked: Unasked::default(), subagents: Vec::new() }
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn scope(&self) -> Scope {
+        Scope::of(self.calls.clone(), self.unasked.clone(), self.subagents.clone())
+    }
+
+    /// A record tells of a commit of the tool call, and not which call asked for it.
+    #[no_contract = "made for tests"]
+    pub(super) fn made_alone(mut self, tool_call: &'static str, hash: &'static str, how: Option<How>) -> Records {
+        self.unasked.made(ToolCallId::known(tool_call), CommitHash::known(hash), how);
+        self
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn key(agent: &'static str) -> AgentKey {
+        AgentKey { session: SessionId::known("s"), agent: AgentId::known(agent) }
+    }
+
+    /// A record tells something of the call.
+    #[no_contract = "made for tests"]
+    pub(super) fn tell(mut self, call: &'static str, tell: impl FnOnce(&mut Call)) -> Records {
+        let mut told = Call::named(CallId::known(call));
+        tell(&mut told);
+        self.calls.push(told);
+        self
+    }
+
+    /// A path told of a call of this run, its line in the prompt.
+    #[no_contract = "made for tests"]
+    pub(super) fn told(self, path: Path, call: &'static str, agent: Option<&'static str>, prompt: Option<&'static str>) -> Records {
+        let run = agent.map_or(Run::Main, |id| Run::Agent { id: AgentId::known(id), name: None });
+        self.tell(call, |told| told.says(Statement {
+            from: match path {
+                Path::Event => Source::Event { purpose: None, cost: None },
+                Path::Record => Source::Record,
+            },
+            session: SessionId::known("s"),
+            run,
+            prompt: prompt.map(PromptId::known),
+            model: Some(Model::known("m")),
+            at: None,
+            tokens: Tokens { input: 1, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None },
+        }))
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn call(self, call: &'static str, agent: Option<&'static str>, prompt: Option<&'static str>) -> Records {
+        self.told(Path::Record, call, agent, prompt)
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn answered(self, call: &'static str, agent: &'static str, answers: Answers) -> Records {
+        self.tell(call, |told| told.answered(Records::key(agent), answers))
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn asked(self, call: &'static str, tool_call: &'static str) -> Records {
+        self.tell(call, |told| {
+            told.asked_for(ToolCallId::known(tool_call));
+        })
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn sent(self, call: &'static str, tool_call: &'static str, to: &'static str) -> Records {
+        self.tell(call, |told| told.asked_for(ToolCallId::known(tool_call)).sent(AgentId::known(to)))
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn worked(self, call: &'static str, tool_call: &'static str, place: WorkPlace) -> Records {
+        self.tell(call, |told| told.asked_for(ToolCallId::known(tool_call)).worked_on(place))
+    }
+
+    #[no_contract = "made for tests"]
+    pub(super) fn made_at(self, call: &'static str, site: Site) -> Records {
+        self.tell(call, |told| told.made_at(site))
+    }
+
+    /// The prompt of the call was begun by a notice about the tool call.
+    #[no_contract = "made for tests"]
+    pub(super) fn noticed(self, call: &'static str, prompt: &'static str, of: &'static str) -> Records {
+        let session = SessionId::known("s");
+        let notice = Notice { session, prompt: PromptId::known(prompt), of: ToolCallId::known(of) };
+        self.tell(call, |told| told.noticed(notice))
+    }
+
+    /// Something is told of the start of the subagent.
+    #[no_contract = "made for tests"]
+    pub(super) fn starts(mut self, agent: &'static str, tell: impl FnOnce(&mut Subagent)) -> Records {
+        let mut told = Subagent::named(Records::key(agent));
+        tell(&mut told);
+        self.subagents.push(told);
+        self
+    }
+
+    /// A record names the tool call that started the subagent.
+    #[no_contract = "made for tests"]
+    pub(super) fn started(self, agent: &'static str, by: &'static str) -> Records {
+        self.starts(agent, |told| told.started_by(ToolCallId::known(by)))
+    }
+
+    /// The session itself started the subagent in the prompt, as an event and the hook tell it.
+    #[no_contract = "made for tests"]
+    pub(super) fn began(self, agent: &'static str, prompt: &'static str) -> Records {
+        self.starts(agent, |told| {
+            told.is_under(Parent::Main);
+            told.began_in(PromptId::known(prompt));
+        })
+    }
+
+    /// The same, the last told first and everything told twice.
+    #[no_contract = "made for tests"]
+    pub(super) fn turned(&self) -> Records {
+        let calls = self.calls.iter().rev().chain(&self.calls).cloned().collect();
+        let mut unasked = self.unasked.clone();
+        unasked.join(self.unasked.clone());
+        Records { calls, unasked, subagents: self.subagents.iter().rev().chain(&self.subagents).cloned().collect() }
+    }
+}
+
+/// A commit that is told without the call is one of the tool call all the same, whether a call that
+/// asked for it is told before, after, never or twice; and the call is known when it is one.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_a_commit_is_of_its_tool_call_whenever_the_call_is_told(told: Vec<u8>) -> bool
+    with {}
+    ensures result
+    covers told.contains(&0) && told.contains(&3)
+{
+    let tell = |told: &mut dyn Iterator<Item = &u8>| told.fold(Records::new(), |records, fact| match fact % 6 {
+        0 => records.made_alone("t", "a1b2", Some(How::New)),
+        1 => records.made_alone("t", "a1b2", None),
+        2 => records.made_alone("t", "c3d4", Some(How::Amended)),
+        3 => records.call("c", None, None).asked("c", "t"),
+        4 => records.asked("only", "t"),
+        _ => records.tell("c", |call| {
+            call.asked_for(ToolCallId::known("t")).made(CommitHash::known("a1b2"), Some(How::New));
+        }),
+    });
+    let id = ToolCallId::known("t");
+    let of = |records: &Records| {
+        let scope = records.scope();
+        let has_a_row = scope.tool_calls().any(|one| *one == id);
+        (has_a_row, scope.asked_by(&id).cloned(), scope.made_by(&id))
+    };
+    let there = of(&tell(&mut told.iter()));
+    let is_told = |fact: u8| told.iter().any(|one| one % 6 == fact);
+    let commit = |hash: &'static str, how| Commit { hash: CommitHash::known(hash), how: Some(how) };
+    let first = Commit { hash: CommitHash::known("a1b2"), how: (is_told(0) || is_told(5)).then_some(How::New) };
+    let first = (is_told(0) || is_told(1) || is_told(5)).then_some(first);
+    let made: Vec<Commit> = first.into_iter().chain(is_told(2).then(|| commit("c3d4", How::Amended))).collect();
+    let asked_by = match (is_told(3) || is_told(5), is_told(4)) {
+        (true, true) => Err(Unsure::Disputed),
+        (true, false) => Ok(CallId::known("c")),
+        (false, true) => Ok(CallId::known("only")),
+        (false, false) => Err(Unsure::NotSeen),
+    };
+    there == (!told.is_empty(), asked_by, made) && there == of(&tell(&mut told.iter().rev()).turned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(id: &'static str) -> ToolCallId {
+        ToolCallId::known(id)
+    }
+
+    /// ADR-156: a tool call is known by the call that asked for it, also when that has no row.
+    #[test]
+    fn a_call_a_tool_call_alone_names_has_no_row_and_its_tool_call_has() {
+        let made = |call: &mut Call| call.asked_for(tool("t")).made(CommitHash::known("a1b2"), Some(How::New));
+        let scope = Records::new().call("c", None, Some("p")).asked("c", "u").tell("only", made).scope();
+        assert_eq!(scope.calls().map(|settled| settled.whole.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert_eq!(scope.tool_calls().map(ToolCallId::as_str).collect::<Vec<_>>(), ["t", "u"]);
+        assert_eq!(scope.asked_by(&tool("t")).unwrap().as_str(), "only");
+        assert_eq!(scope.made_by(&tool("t")), [Commit { hash: CommitHash::known("a1b2"), how: Some(How::New) }]);
+        assert!(scope.made_by(&tool("u")).is_empty());
+        assert_eq!(scope.asked_by(&tool("none")), Err(Unsure::NotSeen));
+    }
+
+    /// ADR-156: the call is not known when two records name different calls, not different tools.
+    #[test]
+    fn records_that_differ_in_the_tool_alone_leave_the_call_known() {
+        let named = |call, name| {
+            move |records: Records| records.tell(call, |told| told.asked_for(tool("t")).is_of(ToolName::known(name)))
+        };
+        let one = named("c", "Bash")(Records::new());
+        assert_eq!(one.scope().tool_of(&tool("t")).map(ToolName::as_str), Some("Bash"));
+        let two = named("c", "Read")(one);
+        assert_eq!(two.scope().asked_by(&tool("t")).unwrap().as_str(), "c");
+        assert_eq!(two.scope().tool_of(&tool("t")), None);
+        let three = two.asked("other", "t");
+        assert_eq!(three.scope().asked_by(&tool("t")), Err(Unsure::Disputed));
+    }
+
+    #[test]
+    fn the_subjects_are_those_a_row_can_stand_on() {
+        let scope = Records::new()
+            .call("c", None, Some("p"))
+            .asked("c", "t")
+            .call("of_a", Some("a"), Some("late"))
+            .starts("a", |told| told.is_under(Parent::Agent(AgentId::known("above"))))
+            .starts("above", |told| told.began_in(PromptId::known("first")))
+            .starts("not_seen", |told| told.began_in(PromptId::known("other")))
+            .scope();
+        let agent = |id| Subject::Agent(AgentId::known(id));
+        let prompt = |id| Subject::Prompt(PromptId::known(id));
+        let expected = BTreeSet::from([
+            Subject::Call(CallId::known("c")),
+            Subject::Call(CallId::known("of_a")),
+            Subject::ToolCall(tool("t")),
+            Subject::MadeWith(tool("t")),
+            Subject::Session(SessionId::known("s")),
+            agent("a"),
+            agent("above"),
+            prompt("p"),
+            prompt("first"),
+        ]);
+        assert_eq!(scope.subjects(), expected);
+    }
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_two_pairs() {
+        let pairs: Vec<(u8, u8)> = (0..36).map(|n| (n / 6, n % 6)).collect();
+        for one in &pairs {
+            for other in &pairs {
+                assert!(prop_the_families_are_the_same_in_any_order(vec![*one, *other]));
+            }
+        }
+    }
+
+    /// The same, of every set of facts.
+    #[test]
+    fn a_commit_is_of_its_tool_call_with_every_set_of_facts() {
+        for set in 0..64 {
+            let told = (0..6).filter(|fact| set >> fact & 1 == 1).collect();
+            assert!(prop_a_commit_is_of_its_tool_call_whenever_the_call_is_told(told), "{set}");
+        }
+    }
+
+    #[test]
+    fn what_shares_nothing_stands_alone_and_calls_of_no_session_stand_last() {
+        let of = |sessions: &[&'static str], calls: &[&'static str]| Family {
+            sessions: sessions.iter().copied().map(SessionId::known).collect(),
+            only_named: calls.iter().copied().map(CallId::known).collect(),
+        };
+        let apart = families(of(&["a", "b", "c"], &[]), &[of(&["c", "a"], &[])]);
+        assert_eq!(apart, [of(&["a", "c"], &[]), of(&["b"], &[]), of(&[], &[])]);
+        // A call of no session ties two that have nothing else in common.
+        let shared = [of(&["a"], &["x"]), of(&["c"], &["x"]), of(&[], &["y", "z"])];
+        let tied = families(of(&["a", "b", "c"], &["x", "y", "z", "alone"]), &shared);
+        assert_eq!(tied, [of(&["a", "c"], &["x"]), of(&["b"], &[]), of(&[], &["y", "z", "alone"])]);
+    }
+}

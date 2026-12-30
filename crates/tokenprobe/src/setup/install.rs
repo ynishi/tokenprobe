@@ -5,14 +5,18 @@
 //! install    wanted + the settings + the MCP server there + the record ─> plan ─> shown ─> asked
 //!            ─> the MCP server ─> the settings ─> the record
 //! uninstall  the record + the settings + the MCP server there ─> shown ─> asked ─> the settings
-//!            ─> the MCP server ─> the record and the marks removed
+//!            ─> the MCP server ─> the record removed, and the marks an earlier version kept
 //! ```
 //!
 //! The record, `tokenprobe-installed.json` in the directory of the settings file, holds what
 //! `install` put in and nothing that was there before, so `uninstall` takes out no more. Without a
 //! record that can be read, `uninstall` takes out the hooks that are tokenprobe's by their form,
 //! and says what is left to do by hand. A variable or an MCP server that was changed since stays.
+//! What an earlier version put in is gone on from: what it lacks is added, and its hooks are
+//! replaced.
 //!
+//! - A permission that is there already is left as it is, and is not taken out later. One put in for
+//!   another program or ledger goes when the one of now is put in.
 //! - A variable or an MCP server of the name that is another's is not overwritten: nothing is
 //!   changed. Take it out, or set by hand what `tokenprobe setup` writes. An MCP server that is
 //!   tokenprobe's for the same ledger is left as it is, wherever its program is.
@@ -26,36 +30,41 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokenprobe_claude::settings::client::{self, ClientError, Registered};
+use tokenprobe_claude::settings::file::{self, Edit, Settings};
+use tokenprobe_claude::settings::wanted::{
+    Owner, SERVER, Wanted, WantedHook, add, event, owner, remove, typed,
+};
 
-use super::client::{self, ClientError, Registered};
-use super::settings::{self, Edit, Settings};
-use super::wanted::{Owner, Wanted, WantedHook, add, event, owner, remove, typed};
-use crate::mcp::SERVER;
-use crate::place::hook_of;
+use crate::listen::who;
 
 /// The name of the record, beside the settings file.
 const RECORD: &str = "tokenprobe-installed.json";
 
 /// What `install` put in.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Record {
     /// The variables, with the values put in.
     env: BTreeMap<String, String>,
     /// The hooks.
     hooks: Vec<RecordedHook>,
+    /// The rules of what may be used without asking. The record of an earlier version has none.
+    #[serde(default)]
+    permissions: BTreeSet<String>,
     /// The command of the MCP server that was added, a word each.
     mcp: Option<Vec<String>>,
-    /// Which of `env`, `hooks` and `hooks.<event>` were made for them.
+    /// Which of `env`, `hooks`, `hooks.<event>`, `permissions` and `permissions.allow` were made for
+    /// them.
     created: BTreeSet<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct RecordedHook {
     event: String,
     command: String,
@@ -100,6 +109,16 @@ pub enum HookStep {
     Replace(Vec<String>),
 }
 
+/// What becomes of a permission.
+pub enum RuleStep {
+    /// It is not there.
+    Add,
+    /// It is there as wanted.
+    There,
+    /// It is there, tokenprobe put it in, and it is wanted no more.
+    Remove,
+}
+
 /// What becomes of the MCP server.
 pub enum ServerStep {
     /// None of the name is there.
@@ -115,6 +134,7 @@ pub enum ServerStep {
 /// What is to change.
 pub struct Plan<'a> {
     env: Vec<(&'a str, &'a str, EnvStep)>,
+    permissions: Vec<(&'a str, RuleStep)>,
     hooks: Vec<(&'a WantedHook, HookStep)>,
     server: ServerStep,
 }
@@ -130,6 +150,13 @@ impl Plan<'_> {
                     edits.push(Edit::SetEnv(name, value));
                 }
                 EnvStep::There | EnvStep::Conflict(_) => {}
+            }
+        }
+        for (rule, step) in &self.permissions {
+            match step {
+                RuleStep::Add => edits.push(Edit::Allow(rule)),
+                RuleStep::Remove => edits.push(Edit::RemoveAllow(rule)),
+                RuleStep::There => {}
             }
         }
         for (hook, step) in &self.hooks {
@@ -160,7 +187,7 @@ pub fn plan<'a>(
     settings: &Settings,
     registered: Registered,
     wanted: &'a Wanted,
-    record: Option<&Record>,
+    record: Option<&'a Record>,
 ) -> Plan<'a> {
     let env = wanted.env.iter().map(|(name, value)| {
         let step = match settings.env(name) {
@@ -177,6 +204,18 @@ pub fn plan<'a>(
             }
         };
         (*name, value.as_str(), step)
+    });
+    let recorded = record.into_iter().flat_map(|record| &record.permissions);
+    let gone = recorded
+        .filter(|rule| !wanted.permissions.contains(rule) && settings.allows(rule))
+        .map(|rule| (rule.as_str(), RuleStep::Remove));
+    let permissions = wanted.permissions.iter().map(|rule| {
+        let step = if settings.allows(rule) {
+            RuleStep::There
+        } else {
+            RuleStep::Add
+        };
+        (rule.as_str(), step)
     });
     let hooks = wanted.hooks.iter().map(|hook| {
         let held = settings.hooks(hook.event());
@@ -215,6 +254,7 @@ pub fn plan<'a>(
     };
     Plan {
         env: env.collect(),
+        permissions: gone.chain(permissions).collect(),
         hooks: hooks.collect(),
         server,
     }
@@ -229,7 +269,7 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
                 .into(),
         );
     }
-    let settings = Settings::read(&settings::place()?)?;
+    let settings = Settings::read(&file::place()?)?;
     let at = settings.path.with_file_name(RECORD);
     let found = found(&at)?;
     let plan = plan(&settings, client::registered()?, wanted, found.record());
@@ -272,13 +312,24 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
             None => why.into(),
         });
     }
-    let mut record = match found {
-        Found::Held(record) => record,
+    let mut record = match &found {
+        Found::Held(record) => record.clone(),
         Found::None | Found::Unreadable => Record::default(),
     };
     for (name, value, step) in &plan.env {
         if matches!(step, EnvStep::Add | EnvStep::Replace(_)) {
             record.env.insert(name.to_string(), value.to_string());
+        }
+    }
+    for (rule, step) in &plan.permissions {
+        match step {
+            RuleStep::Add => {
+                record.permissions.insert(rule.to_string());
+            }
+            RuleStep::Remove => {
+                record.permissions.remove(*rule);
+            }
+            RuleStep::There => {}
         }
     }
     for (hook, step) in &plan.hooks {
@@ -305,6 +356,14 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
         io::stdout(),
         "\nDone. Claude Code has it from its next start."
     )?;
+    Ok(())
+}
+
+/// Says after an install what to run, when nothing receives the events for this store.
+pub fn say_listen(wanted: &Wanted, port: u16, store: &Path) -> Result<(), Box<dyn Error>> {
+    if let Some(text) = who::notice(who::ask(port, store), port, &wanted.line) {
+        writeln!(io::stdout(), "\nOne thing is left to do: {text}")?;
+    }
     Ok(())
 }
 
@@ -351,7 +410,7 @@ fn server_back(why: &str, added: bool, old: Option<&[String]>) -> String {
 
 /// Takes out what `install` put in.
 pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
-    let settings = Settings::read(&settings::place()?)?;
+    let settings = Settings::read(&file::place()?)?;
     let at = settings.path.with_file_name(RECORD);
     let found = found(&at)?;
     let ours: BTreeSet<(&str, String)> = event::ALL
@@ -379,6 +438,12 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
                 None => {}
             }
         }
+        for rule in &record.permissions {
+            if settings.allows(rule) {
+                shown.push(format!("  permission {rule}: take out"));
+                removals.push(Edit::RemoveAllow(rule));
+            }
+        }
         for RecordedHook { event, command } in &record.hooks {
             let held = settings.hooks(event);
             if held
@@ -398,7 +463,7 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
                 ));
             }
         }
-        // From the last name to the first: a member of `hooks` goes before `hooks`.
+        // From the last name to the first: a member of `hooks` or `permissions` goes before that.
         drops.extend(
             record
                 .created
@@ -428,7 +493,7 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
     }
 
     let recorded = found.record().is_some();
-    let marks = hook_of(ledger);
+    let marks = marks_of(ledger);
     let marked = marks.try_exists()?;
     let mut out = io::stdout().lock();
     match found {
@@ -440,8 +505,10 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
         let names: Vec<&str> = wanted.env.iter().map(|(name, _)| *name).collect();
         writeln!(
             out,
-            "The variables and the MCP server stay. By hand: take {} out of `env` in {}, and run\n{}",
+            "The variables, the permissions and the MCP server stay. By hand: take {} out of `env` \
+             and {} out of `permissions.allow` in {}, and run\n{}",
             names.join(", "),
+            wanted.permissions.join(", "),
             settings.path.display(),
             typed(&remove())
         )?;
@@ -460,7 +527,7 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
     if marked {
         writeln!(
             out,
-            "The marks of the hooks in {} are removed.",
+            "The marks that the hooks of an earlier version kept in {} are removed.",
             marks.display()
         )?;
     }
@@ -496,6 +563,13 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
     Ok(())
 }
 
+/// The directory the hooks of an earlier version kept marks in: `<name of the ledger>.hook`.
+fn marks_of(ledger: &Path) -> PathBuf {
+    let mut name = ledger.file_name().unwrap_or_default().to_os_string();
+    name.push(".hook");
+    ledger.with_file_name(name)
+}
+
 /// Shows what is to change. `copy` is where the settings file as it is goes, when it is changed.
 fn show_plan(
     plan: &Plan,
@@ -518,6 +592,14 @@ fn show_plan(
             EnvStep::Conflict(held) => format!("conflict, it is {held}"),
         };
         writeln!(out, "  env {name}={value}: {step}")?;
+    }
+    for (rule, step) in &plan.permissions {
+        let step = match step {
+            RuleStep::Add => "add",
+            RuleStep::There => "there",
+            RuleStep::Remove => "take out",
+        };
+        writeln!(out, "  permission {rule}: {step}")?;
     }
     for (hook, step) in &plan.hooks {
         let step = match step {

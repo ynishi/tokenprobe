@@ -1,0 +1,94 @@
+//! Changing the charts, and choosing one.
+
+use crate::domain::chart::{Carried, Change, Chart, ChartRefused, CopyIds, Signed};
+use crate::domain::provided;
+use crate::domain::unkept::Unkept;
+use crate::domain::words::{AccountId, ChartId, ChartName, VersionId, Writer};
+use crate::ports::{Aggregate, ChartRepository, Clock, Ids, Written};
+
+use super::reading::{chart, used};
+use super::stopped::Stopped;
+
+/// What is asked of the charts.
+#[derive(Debug)]
+pub enum Asked {
+    /// Make a chart with no account, and use it.
+    Open(ChartName),
+    /// Make a copy of the chart in use, and use it.
+    Copy(ChartName),
+    /// Use this one.
+    Use(ChartId),
+    /// Give the chart in use another name.
+    Rename(ChartName),
+    /// Change the accounts of the chart in use.
+    Change(Vec<Change>),
+    /// Take in a chart of another ledger.
+    Take(Carried),
+}
+
+/// Does what is asked, whole or not at all. Whether it changed anything.
+pub fn change(asked: Asked, by: Writer) -> Result<bool, Stopped>
+    with { mut ChartRepository, Clock, mut Ids }
+{
+    let after = ChartRepository::revision()?;
+    let (chart, chosen) = match asked {
+        Asked::Open(name) => {
+            let opened = Chart::open(ChartId::of(Ids::next()), name);
+            let chosen = opened.look().choose();
+            (Some(opened), Some(chosen))
+        }
+        Asked::Copy(name) => {
+            let from = used()?;
+            let mut accounts = Vec::new();
+            for _ in 0..from.to_copy() {
+                accounts.push(AccountId::of(Ids::next()));
+            }
+            let ids = CopyIds { chart: ChartId::of(Ids::next()), accounts };
+            let copy = from.copy(ids, name, signed(by))?;
+            let chosen = copy.look().choose();
+            (Some(copy), Some(chosen))
+        }
+        Asked::Use(id) => {
+            if used()?.id() == id {
+                return Ok(false);
+            }
+            (None, Some(chart(id)?.choose()))
+        }
+        Asked::Rename(name) => (used()?.rename(name)?, None),
+        Asked::Change(changes) => (Some(used()?.change(signed(by), changes)?), None),
+        Asked::Take(carried) => {
+            if carried.id == provided::CHART {
+                return Err(Stopped::Chart(ChartRefused::ChartHeld(carried.name)));
+            }
+            let held = ChartRepository::chart(carried.id)?;
+            (Chart::take_in(held, carried)?, None)
+        }
+    };
+    keep(after, chart, chosen)
+}
+
+fn keep(after: crate::ports::Revision<Chart>, chart: Option<Unkept<Chart>>, chosen: Option<Unkept<crate::domain::chart::InUse>>) -> Result<bool, Stopped>
+    with { mut ChartRepository }
+{
+    let changes = chart.is_some() || chosen.is_some();
+    match ChartRepository::keep(after, chart, chosen)? {
+        Written::Kept => Ok(changes),
+        Written::Moved => Err(Stopped::Moved(Aggregate::Chart)),
+    }
+}
+
+fn signed(by: Writer) -> Signed
+    with { Clock, mut Ids }
+{
+    Signed { id: VersionId::of(Ids::next()), by, at: Clock::now() }
+}
+
+/// Every chart, the shipped one first, and the id of the one in use.
+pub fn all() -> Result<(Vec<Chart>, ChartId), Stopped>
+    with { ChartRepository }
+{
+    let used = used()?.id();
+    let mut charts = vec![provided::chart()?];
+    charts.extend(ChartRepository::all()?);
+    Ok((charts, used))
+}

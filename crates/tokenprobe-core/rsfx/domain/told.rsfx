@@ -1,0 +1,112 @@
+//! What records say of one thing. Two that differ are a dispute, and none is chosen: this is the one
+//! place that says so. Joining is a union, so neither the order nor the number of times a record
+//! comes in changes anything.
+
+use std::collections::BTreeSet;
+
+/// Everything said of one thing.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Told<V: Ord>(BTreeSet<V>);
+
+/// Why one thing cannot be said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsure { NotSeen, Disputed }
+
+impl<V: Ord> Default for Told<V> {
+    fn default() -> Told<V> {
+        Told(BTreeSet::new())
+    }
+}
+
+impl<V: Ord> Told<V> {
+    /// Takes in what one record says.
+    pub fn say(&mut self, value: V)
+        ensures self.0.len() >= old(self.0.len())
+    {
+        self.0.insert(value);
+    }
+
+    /// Takes in all another says.
+    pub fn join(&mut self, other: Told<V>)
+        ensures self.0.len() >= old(self.0.len()).max(old(other.0.len()))
+    {
+        self.0.extend(other.0);
+    }
+
+    /// The one thing said, or why there is none.
+    pub fn one(&self) -> Result<&V, Unsure>
+        ensures result.is_ok() == (self.0.len() == 1)
+        ensures !matches!(result, Err(Unsure::NotSeen)) || self.0.is_empty()
+    {
+        match (self.0.len(), self.0.first()) {
+            (1, Some(value)) => Ok(value),
+            (_, None) => Err(Unsure::NotSeen),
+            (_, Some(_)) => Err(Unsure::Disputed),
+        }
+    }
+
+    /// The one thing said, for a fact that is left unsaid both when nothing says it and when two
+    /// differ.
+    pub fn agreed(&self) -> Option<&V>
+        ensures result.is_some() == (self.0.len() == 1)
+    {
+        self.0.first().filter(|_| self.0.len() == 1)
+    }
+
+    /// Each thing said, once.
+    #[no_contract = "the values as they are held"]
+    pub fn each(&self) -> impl Iterator<Item = &V> {
+        self.0.iter()
+    }
+}
+
+impl<V: Ord> FromIterator<V> for Told<V> {
+    fn from_iter<I: IntoIterator<Item = V>>(all: I) -> Told<V> {
+        Told(all.into_iter().collect())
+    }
+}
+
+/// The order and the repeats change nothing.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_joining_is_a_union(one: Vec<u8>, other: Vec<u8>) -> bool
+    with {}
+    ensures result
+    covers one.len() + other.len() >= 2
+{
+    let of = |all: &[u8]| -> Told<u8> { all.iter().copied().collect() };
+    let (mut there, mut back) = (of(&one), of(&other));
+    there.join(of(&other));
+    back.join(of(&one));
+    let mut again = there.clone();
+    again.join(of(&one));
+    there == back && again == there
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_few_values() {
+        for one in 0..4 {
+            for other in 0..4 {
+                assert!(prop_joining_is_a_union(vec![one, other], vec![other]));
+                assert!(prop_joining_is_a_union(vec![], vec![one, other]));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_said_is_told_from_two_things_said() {
+        let mut told: Told<u8> = Told::default();
+        assert_eq!((told.one(), told.agreed()), (Err(Unsure::NotSeen), None));
+        told.say(1);
+        told.say(1);
+        assert_eq!((told.one(), told.agreed()), (Ok(&1), Some(&1)));
+        told.say(2);
+        assert_eq!((told.one(), told.agreed()), (Err(Unsure::Disputed), None));
+        assert_eq!(told.each().copied().collect::<Vec<_>>(), [1, 2]);
+    }
+}

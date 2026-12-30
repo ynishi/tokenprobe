@@ -1,26 +1,53 @@
 //! The command from the session records to the rows.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_json::Value;
+use common::{RECORDS as FIXTURES, old_lines};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude_code");
+/// The calls of the fixture `two_prompts` as a ledger was before the files, written by the last
+/// build that wrote one: a line.
+const OLD: &str = include_str!("ledgers/two_prompts.jsonl");
 
 struct Shelf {
     ledger: PathBuf,
 }
 
 impl Shelf {
+    /// A ledger that is not there yet.
+    fn empty(test: &str) -> Shelf {
+        let ledger = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}.jsonl"));
+        common::cleared(&ledger);
+        Shelf { ledger }
+    }
+
     /// A ledger of the calls of a fixture.
     fn of(test: &str, fixture: &str) -> Shelf {
-        let ledger = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}.jsonl"));
-        let _ = std::fs::remove_file(&ledger);
-        let shelf = Shelf { ledger };
+        let shelf = Shelf::empty(test);
         shelf.ok(&["import", &format!("{FIXTURES}/{fixture}")]);
         shelf
+    }
+
+    /// A ledger as it was before the files, of these lines.
+    fn old(test: &str, lines: &str) -> Shelf {
+        let shelf = Shelf::empty(test);
+        std::fs::write(&shelf.ledger, lines).unwrap();
+        shelf
+    }
+
+    /// Everything the ledger holds.
+    fn kept(&self) -> String {
+        common::kept(&self.ledger)
+    }
+
+    /// The bytes of its files.
+    fn bytes(&self) -> String {
+        common::bytes(&self.ledger)
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -87,11 +114,11 @@ fn text(value: &Value) -> &str {
 #[test]
 fn an_import_done_again_adds_nothing() {
     let shelf = Shelf::of("again", "two_prompts");
-    let (before, bytes) = (shelf.rows(), std::fs::read(&shelf.ledger).unwrap());
+    let (before, kept) = (shelf.rows(), shelf.kept());
     assert!(!before.is_empty());
     let said = shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
     assert!(said.starts_with("calls: 0 new"), "{said}");
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 #[test]
@@ -222,17 +249,89 @@ fn the_nearest_label_gives_the_account_and_one_taken_back_leaves_the_next() {
 #[test]
 fn a_batch_is_kept_whole_or_refused_whole() {
     let shelf = Shelf::of("batch", "two_prompts");
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let kept = shelf.kept();
     let rows = shelf.rows();
     let call = text(&rows[0]["call"]);
     let said = shelf.refused(&[
-        "label", "--by", "me", "--call", call, "--call", "none", "--tag", "a",
+        "label",
+        "--by",
+        "me",
+        "--call",
+        call,
+        "--tag",
+        "a",
+        "--account",
+        "fxi",
     ]);
     assert!(
-        said.contains("the ledger has no call none; nothing was kept"),
+        said.contains("has no account named fxi; it has: ") && said.contains("nothing was kept"),
         "{said}"
     );
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
+}
+
+/// ADR-153 as it is amended: an id nothing told of is no reason to refuse a label.
+#[test]
+fn a_label_on_a_call_nothing_told_of_is_kept_and_said_to_wait() {
+    let shelf = Shelf::of("unheard", "two_prompts");
+    let rows = shelf.rows();
+    let call = text(&rows[0]["call"]);
+    let label = |more: &[&str]| {
+        let out = shelf.run(&[&["label", "--by", "me", "--tag", "a"], more].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let said = label(&["--call", call, "--call", "none"]);
+    assert!(
+        said.contains("nothing told of these calls yet") && said.trim_end().ends_with(": none"),
+        "{said}"
+    );
+    assert!(has_tag(&call_row(&shelf, call), "#a"));
+    assert_eq!(end_of(&shelf)["labels_waiting"], 1);
+    // One that is known, and one given while the work happens.
+    assert_eq!(label(&["--call", call]), "");
+    assert_eq!(label(&["--call", "later", "--record"]), "");
+    assert_eq!(end_of(&shelf)["labels_waiting"], 2);
+}
+
+#[test]
+fn a_label_is_given_though_the_calls_cannot_be_read() {
+    let shelf = Shelf::of("calls_damaged", "two_prompts");
+    let session = text(&shelf.rows()[0]["session"]).to_string();
+    let calls = common::store(&shelf.ledger).path().join("call.db");
+    std::fs::write(
+        &calls,
+        "no database, and long enough to be read as one ".repeat(99),
+    )
+    .unwrap();
+    let given = ["label", "--by", "me", "--session", &session, "--account"];
+    let said = shelf.ok(&[&given[..], &["fix"]].concat());
+    assert_eq!(said, "labels: 1 new, 0 held already\n");
+    // Whether anything told of a call cannot be said then, and the label is kept all the same.
+    let out = shelf.run(&["label", "--by", "me", "--call", "r1", "--tag", "a"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("the labels are kept"), "{said}");
+    // What needs the calls says which file it is and what to do.
+    let said = shelf.refused(&["rows"]);
+    assert!(
+        said.contains("call.db is damaged") && said.contains("run `import` again"),
+        "{said}"
+    );
+    for file in std::fs::read_dir(calls.parent().unwrap()).unwrap() {
+        let file = file.unwrap();
+        if file.file_name().to_str().unwrap().starts_with("call.db") {
+            std::fs::remove_file(file.path()).unwrap();
+        }
+    }
+    shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
+    let path = json!(["work", "fix"]);
+    assert!(
+        shelf
+            .rows()
+            .iter()
+            .all(|row| row["account"]["path"] == path)
+    );
 }
 
 #[test]
@@ -269,16 +368,16 @@ fn a_rule_gives_the_account_and_says_what_it_could_not_see() {
     let given = same_model.iter().find(|row| row["model"] == model).unwrap();
     assert_eq!(given["account"]["from"]["rule"], "all");
     // What is listed can be put in place again, and adds nothing then.
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let kept = shelf.kept();
     rules(shelf.ok(&["rules", "list"]));
     shelf.ok(&["rules", "set", file.to_str().unwrap()]);
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 
     // A rule that asks nothing would hold of every call.
     rules(r#"[{"name":"u","account":"rest"}]"#.into());
     let refused = shelf.refused(&["rules", "set", file.to_str().unwrap()]);
     assert!(refused.contains("the rule u"), "{refused}");
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 
     rules(format!(
         r#"[{{"name":"t","purpose":"title","account":"title"}},{{"name":"u","model":"{model}","account":"rest"}}]"#
@@ -292,62 +391,102 @@ fn a_rule_gives_the_account_and_says_what_it_could_not_see() {
 
 #[test]
 fn a_write_cut_off_is_passed_over_and_the_next_takes_its_place() {
-    let shelf = Shelf::of("torn", "two_prompts");
-    let rows = shelf.rows();
-    let whole = std::fs::read(&shelf.ledger).unwrap();
-    std::fs::write(
-        &shelf.ledger,
-        [whole.as_slice(), b"{\"v\":1,\"ent"].concat(),
-    )
-    .unwrap();
+    let rows = Shelf::of("torn_whole", "two_prompts").rows();
+    let shelf = Shelf::old("torn", &format!("{OLD}{{\"v\":1,\"ent"));
     assert_eq!(shelf.rows(), rows);
     shelf.ok(&["chart", "new", "own"]);
     shelf.ok(&["chart", "add", "fix"]);
     assert_eq!(shelf.ok(&["chart", "list"]), "fix\n");
+    assert_eq!(passed_over(&shelf), 0);
 }
 
-/// Damages a line of the ledger, the first being one.
-fn damage(shelf: &Shelf, line: usize) {
-    let text = std::fs::read_to_string(&shelf.ledger).unwrap();
-    let mut lines: Vec<&str> = text.lines().collect();
+/// These lines with one of them damaged, the first being one.
+fn damaged(lines: &str, line: usize) -> String {
+    let mut lines: Vec<&str> = lines.lines().collect();
     lines[line - 1] = "{\"v\":1,\"#ntries\":[]}";
-    std::fs::write(&shelf.ledger, lines.join("\n") + "\n").unwrap();
+    lines.join("\n") + "\n"
 }
 
-/// How many lines and entries the end of the rows says were passed over.
-fn passed_over(shelf: &Shelf) -> (u64, u64) {
+/// What the last line of the rows says.
+fn end_of(shelf: &Shelf) -> Value {
     let rows = shelf.ok(&["rows"]);
     let end: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
-    let count = |what: &str| end["end"]["passed_over"][what].as_u64().unwrap();
-    (count("lines"), count("entries"))
+    end["end"].clone()
+}
+
+/// How many lines the end of the rows says were passed over.
+fn passed_over(shelf: &Shelf) -> u64 {
+    end_of(shelf)["passed_over"]["lines"].as_u64().unwrap()
+}
+
+/// The id of a number, as the ledger of before has it.
+fn id(number: u64) -> String {
+    format!("00000000-0000-7000-8000-{number:012x}")
+}
+
+/// The accounts `research` and `planning` of the provided chart.
+const RESEARCH: &str = "01a2a9b1-359d-79a8-a7bf-ff924cc186ba";
+const PLANNING: &str = "01a2a9b1-359e-7d11-b23c-e1d2f0f034ff";
+
+/// A label of the session of the fixture, the first of its slot or one that follows another.
+fn old_label(number: u64, says: Value, replaces: Option<u64>) -> Value {
+    let mut label = json!({
+        "id": id(number), "subject": { "session": "c7000000-0000-4000-8000-000000000000" },
+        "says": says, "by": "me", "at_unix_nanos": number, "strength": "estimate",
+    });
+    if let Some(replaces) = replaces {
+        label["replaces"] = id(replaces).into();
+    }
+    json!({ "label": label })
+}
+
+fn given(account: &str) -> Value {
+    json!({ "account": {
+        "chart": "01a2a9b1-3593-7182-b5dd-99abdc4c3442",
+        "version": "01a2a9b1-3594-76be-adf7-fe517dcc9cf4",
+        "account": account,
+    }})
 }
 
 #[test]
 fn a_damaged_line_is_named_and_the_labels_after_it_hold() {
-    let shelf = Shelf::of("damaged", "two_prompts");
-    let session = text(&shelf.rows()[0]["session"]).to_string();
-    let label = |more: &[&str]| {
-        shelf.ok(&[&["label", "--by", "me", "--session", &session], more].concat());
-    };
-    label(&["--account", "research"]);
-    label(&["--account", "planning"]);
-    label(&["--account", "research", "--tag", "#kept"]);
-    let rows = shelf.rows();
-    assert_eq!(passed_over(&shelf), (0, 0));
+    let labels = old_lines(&[
+        vec![old_label(1, given(RESEARCH), None)],
+        vec![old_label(2, given(PLANNING), Some(1))],
+        vec![
+            old_label(3, given(RESEARCH), Some(2)),
+            old_label(4, json!({ "tag": "kept" }), None),
+        ],
+    ]);
+    let lines = format!("{OLD}{labels}");
+    let whole = Shelf::old("damaged_not", &lines);
+    let rows = whole.rows();
+    let path = json!(["work", "research"]);
+    assert!(
+        rows.iter()
+            .all(|row| row["account"]["path"] == path && has_tag(row, "#kept"))
+    );
+    assert_eq!(passed_over(&whole), 0);
 
     // The label in the middle, which the last one follows.
-    damage(&shelf, 3);
+    let shelf = Shelf::old("damaged", &damaged(&lines, 3));
+    let session = text(&rows[0]["session"]);
+    let label = |more: &[&str]| {
+        shelf.ok(&[&["label", "--by", "me", "--session", session], more].concat());
+    };
     assert_eq!(shelf.rows(), rows);
-    assert_eq!(passed_over(&shelf), (1, 0));
+    assert_eq!(passed_over(&shelf), 1);
     let said = String::from_utf8(shelf.run(&["rows"]).stderr).unwrap();
     assert_eq!(said.matches("line 3 of the ledger").count(), 1, "{said}");
     label(&["--no-tag", "#kept"]);
     assert!(shelf.rows().iter().all(|row| !has_tag(row, "#kept")));
     label(&["--tag", "#kept"]);
+    assert!(shelf.rows().iter().all(|row| has_tag(row, "#kept")));
 
     // The calls themselves: the labels wait for them, and hold when they are back.
-    damage(&shelf, 1);
+    let shelf = Shelf::old("damaged_calls", &damaged(&lines, 1));
     assert!(shelf.rows().is_empty());
+    assert_eq!(end_of(&shelf)["labels_waiting"], 2);
     shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
     let back = shelf.rows();
     assert_eq!(back.len(), rows.len());
@@ -361,66 +500,74 @@ fn a_damaged_line_is_named_and_the_labels_after_it_hold() {
 
 #[test]
 fn a_version_of_a_chart_that_follows_a_lost_one_is_passed_over_and_said_to_be() {
-    let shelf = Shelf::of("damaged_chart", "two_prompts");
-    shelf.ok(&["chart", "new", "own"]);
-    shelf.ok(&["chart", "add", "first"]);
-    shelf.ok(&["chart", "add", "lost"]);
-    shelf.ok(&["chart", "add", "after"]);
-    damage(&shelf, 4);
+    let version = |number: u64, after: Option<u64>, name: &str| {
+        json!({ "chart": { "versioned": { "chart": id(1), "version": {
+            "id": id(number), "after": after.map(id), "by": "owner", "at_unix_nanos": number,
+            "changes": [{ "add": {
+                "account": id(number + 10), "name": name, "parent": null, "tags": [],
+            } }],
+        } } } })
+    };
+    let lines = old_lines(&[
+        vec![
+            json!({ "chart": { "opened": { "id": id(1), "name": "own" } } }),
+            json!({ "chart": { "used": id(1) } }),
+        ],
+        vec![version(2, None, "first")],
+        vec![version(3, Some(2), "lost")],
+        vec![version(4, Some(3), "after")],
+    ]);
+    let whole = Shelf::old("damaged_chart_not", &lines);
+    assert_eq!(whole.ok(&["chart", "list"]), "after\nfirst\nlost\n");
+    let shelf = Shelf::old("damaged_chart", &damaged(&lines, 3));
     assert_eq!(shelf.ok(&["chart", "list"]), "first\n");
-    assert_eq!(passed_over(&shelf), (1, 1));
+    assert_eq!(passed_over(&shelf), 2);
     let report = shelf.ok(&["report"]);
-    assert!(report.contains("does not follow the last one of the chart own"));
+    assert!(
+        report.contains("  line 4: a version of the chart own does not follow its last one\n"),
+        "{report}"
+    );
     shelf.ok(&["chart", "add", "again"]);
     assert_eq!(shelf.ok(&["chart", "list"]), "again\nfirst\n");
 }
 
-/// The lines of the ledger, each as JSON.
-fn lines_of(shelf: &Shelf) -> Vec<Value> {
-    let text = std::fs::read_to_string(&shelf.ledger).unwrap();
-    text.lines()
+/// The lines of the ledger of before, each as JSON.
+fn lines_of(lines: &str) -> Vec<Value> {
+    lines
+        .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 
-fn write_lines(shelf: &Shelf, lines: &[Value]) {
-    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    std::fs::write(&shelf.ledger, text).unwrap();
-}
-
-/// How many entries the end of the rows says are of a kind not known.
-fn unknown(shelf: &Shelf) -> u64 {
-    let rows = shelf.ok(&["rows"]);
-    let end: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
-    end["end"]["passed_over"]["unknown"].as_u64().unwrap()
+fn text_of(lines: &[Value]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
 #[test]
 fn the_version_of_a_line_decides_nothing() {
-    let shelf = Shelf::of("other_form", "two_prompts");
-    let rows = shelf.rows();
-    let mut lines = lines_of(&shelf);
+    let rows = Shelf::of("this_form", "two_prompts").rows();
+    let mut lines = lines_of(OLD);
     for version in [1, 2, 3, 4, 5, 6, 7, 99] {
         for line in &mut lines {
             line["v"] = version.into();
         }
-        write_lines(&shelf, &lines);
+        let shelf = Shelf::old(&format!("other_form_{version}"), &text_of(&lines));
         assert_eq!(shelf.rows(), rows, "{version}");
-        assert_eq!(passed_over(&shelf), (0, 0), "{version}");
+        assert_eq!(passed_over(&shelf), 0, "{version}");
     }
 
-    lines.push(serde_json::json!({ "v": 8, "facts": {} }));
-    write_lines(&shelf, &lines);
+    lines.push(json!({ "v": 8, "facts": {} }));
+    let shelf = Shelf::old("other_form", &text_of(&lines));
     assert_eq!(shelf.rows(), rows);
-    assert_eq!(passed_over(&shelf), (1, 0));
-    shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
+    assert_eq!(passed_over(&shelf), 1);
+    let said = shelf.ok(&["import", &format!("{FIXTURES}/two_prompts")]);
+    assert!(said.starts_with("calls: 0 new"), "{said}");
 }
 
 #[test]
 fn a_kind_and_a_member_not_known_cost_no_call() {
-    let shelf = Shelf::of("newer", "two_prompts");
-    let rows = shelf.rows();
-    let mut lines = lines_of(&shelf);
+    let rows = Shelf::of("newer_not", "two_prompts").rows();
+    let mut lines = lines_of(OLD);
     let entries = lines[0]["entries"].as_array_mut().unwrap();
     for entry in entries.iter_mut() {
         if let Some(call) = entry.get_mut("call") {
@@ -429,11 +576,11 @@ fn a_kind_and_a_member_not_known_cost_no_call() {
     }
     entries.insert(0, serde_json::json!({ "later_kind": { "of": "it" } }));
     lines.push(serde_json::json!({ "v": 1, "entries": [{ "later_kind": {} }] }));
-    write_lines(&shelf, &lines);
+    let shelf = Shelf::old("newer", &text_of(&lines));
 
     assert_eq!(shelf.rows(), rows);
-    assert_eq!(passed_over(&shelf), (0, 0));
-    assert_eq!(unknown(&shelf), 2);
+    let passed_over = json!({ "lines": 0, "unknown": 2 });
+    assert_eq!(end_of(&shelf)["passed_over"], passed_over);
     let report = shelf.ok(&["report"]);
     assert!(
         report.contains("entries of a kind this tokenprobe does not know: 2\n"),
@@ -454,50 +601,95 @@ fn of_both_lines(test: &str) -> (Shelf, PathBuf) {
     (shelf, records)
 }
 
+/// What a ledger of before held of these records: the kinds of 0.3.0 on a line, and the others on
+/// the next.
+fn both_old_lines() -> String {
+    old_lines(&[
+        vec![
+            old_call(),
+            json!({ "link": { "asked": { "tool_call": "t1", "call": "r1", "tool": "Bash" } } }),
+        ],
+        vec![
+            json!({ "made": { "tool_call": "t1", "commit": "a1b2c3d", "how": "new" } }),
+            json!({ "made_in": { "call": "r1", "branch": "main" } }),
+        ],
+    ])
+}
+
+/// The call of [`asking`] as a ledger of before held it.
+fn old_call() -> Value {
+    json!({ "call": {
+        "path": "record", "id": "r1", "session": "s1", "model": "x",
+        "at_unix_nanos": 1_796_169_600_000_000_000_i64,
+        "input": 1, "output": 2, "cache_read": 0, "cache_write": 0,
+    }})
+}
+
 #[test]
-fn an_import_writes_the_kinds_of_the_release_on_a_line_of_their_own() {
-    const RELEASED: [&str; 7] = ["call", "unread", "link", "chart", "rules", "group", "label"];
-    let (shelf, _) = of_both_lines("two_lines");
-    let lines = lines_of(&shelf);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    for (line, released) in lines.iter().zip([true, false]) {
-        assert_eq!(line["v"], 1);
-        let entries = line["entries"].as_array().unwrap();
-        assert!(!entries.is_empty());
-        for entry in entries {
-            let kind = entry.as_object().unwrap().keys().next().unwrap();
-            assert_eq!(RELEASED.contains(&kind.as_str()), released, "{kind}");
-        }
-    }
+fn a_ledger_of_before_is_gone_on_from_and_is_never_changed() {
+    let (whole, records) = of_both_lines("two_lines");
+    let (rows, made) = (whole.rows(), tool_row(&whole, "t1"));
+    let old = both_old_lines();
+    let shelf = Shelf::old("two_old_lines", &old);
+    // A label comes first, and does not wait for the calls to come in.
+    shelf.ok(&[
+        "label", "--by", "me", "--record", "--call", "r1", "--tag", "#a",
+    ]);
+    let store = common::store(&shelf.ledger);
+    assert!(!store.path().join("call.db").exists());
+    assert!(has_tag(&call_row(&shelf, "r1"), "#a"));
+    shelf.ok(&["label", "--by", "me", "--call", "r1", "--no-tag", "#a"]);
+    assert_eq!(shelf.rows(), rows);
+    assert_eq!(tool_row(&shelf, "t1"), made);
+
+    let kept = shelf.kept();
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 0 new"), "{said}");
+    assert!(said.contains("links between calls: 0 new\n"), "{said}");
+    assert_eq!(shelf.kept(), kept);
+    assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), old);
+
+    // What an older program that still runs adds comes in with the next command.
+    let later = old_lines(&[vec![json!({ "group": { "name": "late", "tags": ["a"] } })]]);
+    std::fs::write(&shelf.ledger, old + &later).unwrap();
+    assert_eq!(shelf.ok(&["group", "list"]), "late: #a\n");
 }
 
 #[test]
 fn an_import_cut_off_between_its_lines_is_made_whole_by_the_next() {
-    let (shelf, records) = of_both_lines("cut_lines");
-    let (rows, made) = (shelf.rows(), tool_row(&shelf, "t1"));
-    let whole = std::fs::read_to_string(&shelf.ledger).unwrap();
-    let first = whole.find('\n').unwrap() + 1;
-    let half = first + (whole.len() - first) / 2;
+    let (whole, records) = of_both_lines("cut_lines");
+    let (rows, made) = (whole.rows(), tool_row(&whole, "t1"));
+    let lines = both_old_lines();
+    let first = lines.find('\n').unwrap() + 1;
+    let half = first + (lines.len() - first) / 2;
     for cut in [half, first] {
-        std::fs::write(&shelf.ledger, &whole.as_bytes()[..cut]).unwrap();
+        let shelf = Shelf::old(&format!("cut_at_{cut}"), &lines[..cut]);
+        assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
         let said = import(&shelf, &records);
         assert!(said.starts_with("calls: 0 new"), "{said}");
         assert_eq!(shelf.rows(), rows);
         assert_eq!(tool_row(&shelf, "t1"), made);
-        let added = std::fs::read(&shelf.ledger).unwrap();
+        let kept = shelf.kept();
         import(&shelf, &records);
-        assert_eq!(std::fs::read(&shelf.ledger).unwrap(), added);
+        assert_eq!(shelf.kept(), kept);
     }
 }
 
 #[test]
-fn a_label_and_prices_add_one_line_each() {
-    let shelf = Shelf::of("one_line", "two_prompts");
+fn a_label_and_prices_are_each_kept_in_a_file_of_their_own() {
+    let shelf = Shelf::of("one_file", "two_prompts");
     let session = text(&shelf.rows()[0]["session"]).to_string();
-    let count = || lines_of(&shelf).len();
-    let before = count();
+    let files = || -> BTreeSet<String> {
+        let files = std::fs::read_dir(common::store(&shelf.ledger).path()).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.ends_with(".db")).collect()
+    };
+    let named = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    };
+    assert_eq!(files(), named(&["call.db", "subagent.db"]));
     shelf.ok(&["label", "--by", "me", "--session", &session, "--tag", "#a"]);
-    assert_eq!(count(), before + 1);
+    assert_eq!(files(), named(&["call.db", "label.db", "subagent.db"]));
     let file = shelf.ledger.with_extension("prices.json");
     let prices = serde_json::json!({ "basis": "a test", "prices": [{
         "model": "x", "input": "1", "output": "1", "cache_read": "1",
@@ -505,7 +697,8 @@ fn a_label_and_prices_add_one_line_each() {
     }] });
     std::fs::write(&file, prices.to_string()).unwrap();
     shelf.ok(&["prices", "set", "own", file.to_str().unwrap()]);
-    assert_eq!(count(), before + 2);
+    let all = ["call.db", "label.db", "price.db", "subagent.db"];
+    assert_eq!(files(), named(&all));
 }
 
 /// An empty ledger and a directory of records of this test.
@@ -667,8 +860,8 @@ fn the_row_of_a_tool_call_holds_the_commit_its_record_says_it_made() {
     let other = tool_row(&shelf, "t2");
     assert_eq!(other.get("made"), Some(&Value::Null));
 
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
-    for text in [String::from_utf8_lossy(&bytes), shelf.ok(&["rows"]).into()] {
+    let kept = shelf.kept();
+    for text in [shelf.bytes(), shelf.ok(&["rows"])] {
         assert!(!text.contains(BRANCH), "{text}");
     }
     let again = import(&shelf, &records);
@@ -676,17 +869,16 @@ fn the_row_of_a_tool_call_holds_the_commit_its_record_says_it_made() {
         again.contains("commits that tool calls made: 0 new\n"),
         "{again}"
     );
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 #[test]
 fn a_ledger_written_before_gets_the_commits_from_another_import() {
     let (shelf, records) = records_of("made_before");
-    write_records(&records, &[asking("r1", &["t1"])]);
-    import(&shelf, &records);
-    // A line written has the version of the first form, which holds no commit made.
-    let before = std::fs::read_to_string(&shelf.ledger).unwrap();
-    assert!(before.starts_with(r#"{"v":1,"#), "{before}");
+    // The first line has the kinds of the first form, which holds no commit made.
+    let both = both_old_lines();
+    let before = both.lines().next().unwrap().to_string() + "\n";
+    std::fs::write(&shelf.ledger, &before).unwrap();
     assert_eq!(tool_row(&shelf, "t1")["made"], Value::Null);
 
     let lines = [asking("r1", &["t1"]), result("t1", commit("a1b2c3d"))];
@@ -697,9 +889,7 @@ fn a_ledger_written_before_gets_the_commits_from_another_import() {
         said.contains("commits that tool calls made: 1 new\n"),
         "{said}"
     );
-    let after = std::fs::read_to_string(&shelf.ledger).unwrap();
-    let added = after.strip_prefix(&before).unwrap();
-    assert!(added.starts_with(r#"{"v":1,"#), "{added}");
+    assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), before);
     assert_eq!(tool_row(&shelf, "t1")["made"][0]["commit"], "a1b2c3d");
     assert_eq!(shelf.rows().len(), 1);
 }
@@ -748,10 +938,10 @@ fn the_row_of_a_call_says_the_branch_and_the_worktree_and_no_path() {
     assert_eq!(site_of(&shelf, "r3"), [Value::Null, Value::Null]);
     assert_eq!(site_of(&shelf, "r4"), [Value::Null, Value::from("login")]);
 
-    let held = std::fs::read_to_string(&shelf.ledger).unwrap();
+    let (held, kept) = (shelf.bytes(), shelf.kept());
     assert!(!held.contains("srv") && !held.contains("src"), "{held}");
     import(&shelf, &records);
-    assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), held);
+    assert_eq!(shelf.kept(), kept);
 }
 
 fn costs_of(shelf: &Shelf, call: &str) -> Value {
@@ -824,9 +1014,9 @@ fn a_call_has_a_line_of_cost_for_each_ground_and_none_fills_another() {
     let set = |line: &'static str| ["prices", "set", line, file.to_str().unwrap()];
     table("x");
     shelf.ok(&set("ours"));
-    let held = std::fs::read(&shelf.ledger).unwrap();
+    let kept = shelf.kept();
     shelf.ok(&set("ours"));
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), held);
+    assert_eq!(shelf.kept(), kept);
     assert_eq!(
         costs_of(&shelf, "other"),
         serde_json::json!({
@@ -914,9 +1104,8 @@ fn no_text_of_a_prompt_a_response_or_a_tool_is_kept_or_handed_on() {
     let said = import(&shelf, &records);
     assert!(said.starts_with("calls: 1 new"), "{said}");
     assert_eq!(tool_calls(&shelf), ["t1"]);
-    let kept = std::fs::read_to_string(&shelf.ledger).unwrap();
     for (what, text) in [
-        ("the ledger", kept),
+        ("the ledger", shelf.bytes()),
         ("import", said),
         ("rows", shelf.ok(&["rows"])),
         ("spans", shelf.ok(&["spans"])),
@@ -924,87 +1113,6 @@ fn no_text_of_a_prompt_a_response_or_a_tool_is_kept_or_handed_on() {
     ] {
         assert!(!text.contains(PLACE), "{what}: {text}");
     }
-}
-
-/// The names of the members inside a value, but those the lines of cost give themselves.
-fn names_inside(value: &Value, names: &mut BTreeSet<String>) {
-    match value {
-        Value::Object(members) => {
-            for (name, held) in members {
-                names.insert(name.clone());
-                names_inside(held, names);
-            }
-        }
-        Value::Array(all) => all.iter().for_each(|one| names_inside(one, names)),
-        _ => {}
-    }
-}
-
-#[test]
-fn the_help_of_rows_names_every_field_and_no_other() {
-    let (shelf, records) = records_of("fields");
-    let mut called = asking("r1", &["t1"]);
-    called = called.replace(
-        r#""parentUuid":null"#,
-        r#""parentUuid":null,"attributionSkill":"draft","gitBranch":"feat/login""#,
-    );
-    write_records(&records, &[called, result("t1", commit("a1b2c3d"))]);
-    import(&shelf, &records);
-    for fixture in [
-        "attributes",
-        "dedupe",
-        "differing",
-        "nested",
-        "prompts",
-        "split",
-        "two_prompts",
-        "two_sessions",
-    ] {
-        shelf.ok(&["import", &format!("{FIXTURES}/{fixture}")]);
-    }
-    let labelled = ["label", "--by", "me", "--call", "r1", "--account", "fix"];
-    shelf.ok(&[&labelled[..], &["--tag", "#mine"]].concat());
-
-    let written = shelf.ok(&["rows"]);
-    let rows = written
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap());
-    let rows: Vec<Value> = rows.filter(|row| row.get("row").is_some()).collect();
-    let (mut held, mut inside) = (BTreeSet::new(), BTreeSet::new());
-    for (name, value) in rows.iter().flat_map(|row| row.as_object().unwrap()) {
-        held.insert(name.clone());
-        match name.as_str() {
-            // Its members are the lines of cost.
-            "costs" => value
-                .as_object()
-                .into_iter()
-                .flat_map(|lines| lines.values())
-                .for_each(|cost| names_inside(cost, &mut inside)),
-            _ => names_inside(value, &mut inside),
-        }
-    }
-    // The fixtures reach these, so the comparison below sees them.
-    for name in ["copied_in", "given_as", "loaded_by", "started_by", "commit"] {
-        assert!(inside.contains(name), "{name}: {inside:?}");
-    }
-
-    let help = shelf.ok(&["rows", "--help"]);
-    let (_, list) = help.split_once("These are all the fields:").unwrap();
-    let (list, _) = list.split_once("No text of a prompt").unwrap();
-    let named: BTreeSet<String> = list
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("- ")?.split_once(':'))
-        .flat_map(|(names, _)| names.split(',').map(|name| name.trim().to_string()))
-        .collect();
-    assert_eq!(named, held);
-    let named_inside: BTreeSet<String> = list
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect();
-    let missing: Vec<_> = inside.difference(&named_inside).collect();
-    assert!(missing.is_empty(), "the help leaves out {missing:?}");
 }
 
 /// A response that asks for these tool calls, each with its input.
@@ -1098,12 +1206,8 @@ fn the_rows_say_what_a_call_served_and_hold_no_path_and_no_command() {
     assert!(has_tag(&tool_row(&shelf, "t2"), "#worktree:search"));
 
     let spans = shelf.ok(&["spans"]);
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
-    for text in [
-        String::from_utf8_lossy(&bytes),
-        shelf.ok(&["rows"]).into(),
-        spans.into(),
-    ] {
+    let kept = shelf.kept();
+    for text in [shelf.bytes(), shelf.ok(&["rows"]), spans] {
         assert!(!text.contains(PLACE), "{text}");
     }
     let again = import(&shelf, &records);
@@ -1111,7 +1215,7 @@ fn the_rows_say_what_a_call_served_and_hold_no_path_and_no_command() {
         again.contains("places that tool calls worked on: 0 new\n"),
         "{again}"
     );
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 #[test]
@@ -1194,11 +1298,11 @@ fn the_row_of_a_call_says_its_skill_what_started_its_run_and_the_repository_it_w
     assert_eq!(tool_row(&shelf, "t3")["run"], run);
     assert_eq!(tool_row(&shelf, "t2")["asked_by"], "r2");
 
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
-    let held = String::from_utf8_lossy(&bytes);
+    let kept = shelf.kept();
+    let held = shelf.bytes();
     assert!(!held.contains(PLACE) && !held.contains(BRANCH), "{held}");
     again();
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 #[test]
@@ -1299,17 +1403,17 @@ fn the_rows_say_the_repository_of_the_work_by_the_name_the_user_gave_and_hold_no
         assert_eq!(given, tags, "{call}");
     }
 
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let kept = shelf.kept();
     for output in [
-        String::from_utf8_lossy(&bytes),
-        shelf.ok(&["rows"]).into(),
-        shelf.ok(&["spans"]).into(),
-        said.into(),
+        shelf.bytes(),
+        shelf.ok(&["rows"]),
+        shelf.ok(&["spans"]),
+        said,
     ] {
         assert!(!output.contains(PLACE), "{output}");
     }
     again();
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 #[test]
@@ -1322,21 +1426,17 @@ fn a_file_of_repositories_that_cannot_be_used_stops_the_import() {
         said.contains("the path of acme/demo is not absolute"),
         "{said}"
     );
-    assert!(!shelf.ledger.exists());
+    assert!(!common::store(&shelf.ledger).path().exists());
 }
 
 #[test]
 fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
     for version in 1..=6 {
         let (shelf, records) = records_of(&format!("worked_before_{version}"));
-        write_records(&records, &[asking("r1", &["t1"])]);
-        import(&shelf, &records);
         // A line with no such fact has the shape of every version before.
         let of_before = format!(r#"{{"v":{version},"#);
-        let before = std::fs::read_to_string(&shelf.ledger)
-            .unwrap()
-            .replace(r#"{"v":1,"#, &of_before);
-        assert!(before.starts_with(&of_before), "{before}");
+        let both = both_old_lines().replace(r#"{"v":1,"#, &of_before);
+        let before = both.lines().next().unwrap().to_string() + "\n";
         std::fs::write(&shelf.ledger, &before).unwrap();
         assert_eq!(call_row(&shelf, "r1")["work"], Value::Null);
 
@@ -1348,9 +1448,7 @@ fn a_ledger_written_before_gets_what_was_worked_on_from_another_import() {
             said.contains("places that tool calls worked on: 1 new\n"),
             "{said}"
         );
-        let after = std::fs::read_to_string(&shelf.ledger).unwrap();
-        let added = after.strip_prefix(&before).unwrap();
-        assert!(added.starts_with(r#"{"v":1,"#), "{added}");
+        assert_eq!(std::fs::read_to_string(&shelf.ledger).unwrap(), before);
         assert_eq!(call_row(&shelf, "r1")["work"]["worktree"], "login");
     }
 }
@@ -1374,6 +1472,48 @@ fn a_tool_call_whose_call_is_not_known_has_its_commit_on_a_row_that_takes_labels
     }
     assert_eq!(shelf.rows().len(), 2);
 
+    shelf.ok(&["label", "--by", "me", "--tool-call", "t9", "--tag", "#mine"]);
+    assert!(has_tag(&tool_row(&shelf, "t9"), "#mine"));
+}
+
+/// The commit is told by one file, and the response that asked for the tool call by a later one.
+#[test]
+fn a_commit_is_counted_once_and_goes_to_the_call_that_is_told_later() {
+    let (shelf, records) = records_of("made_before_its_call");
+    write_records(&records, &[result("t1", commit("a1b2c3d"))]);
+    for (new, unusable) in [(1, 0), (0, 0)] {
+        let said = import(&shelf, &records);
+        for line in [
+            format!("commits that tool calls made: {new} new\n"),
+            format!("commits that could not be used: {unusable}\n"),
+        ] {
+            assert!(said.contains(&line), "{line}: {said}");
+        }
+    }
+    assert_eq!(tool_row(&shelf, "t1")["asked_by"], Value::Null);
+    // The file tells of both now: the commit was held already.
+    let lines = [asking("r1", &["t1"]), result("t1", commit("a1b2c3d"))];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(
+        said.contains("commits that tool calls made: 0 new\n"),
+        "{said}"
+    );
+    let row = tool_row(&shelf, "t1");
+    assert_eq!(row["asked_by"], "r1");
+    assert_eq!(row["made"].as_array().map(Vec::len), Some(1));
+    assert_eq!(tool_calls(&shelf), ["t1"]);
+}
+
+/// A commit of an older ledger whose tool call no response is said to have asked for.
+#[test]
+fn a_commit_of_an_older_ledger_with_no_call_has_a_row() {
+    let (shelf, _) = records_of("made_alone_before");
+    let made = serde_json::json!({ "made": { "tool_call": "t9", "commit": "a1b2c3d" } });
+    std::fs::write(&shelf.ledger, common::old_lines(&[vec![made]])).unwrap();
+    let row = tool_row(&shelf, "t9");
+    assert_eq!(row["asked_by"], Value::Null, "{row}");
+    assert_eq!(row["made"][0]["commit"], "a1b2c3d", "{row}");
     shelf.ok(&["label", "--by", "me", "--tool-call", "t9", "--tag", "#mine"]);
     assert!(has_tag(&tool_row(&shelf, "t9"), "#mine"));
 }
@@ -1559,7 +1699,7 @@ fn a_file_that_cannot_be_read_is_named_and_the_rest_is_imported() {
 #[test]
 fn a_tag_is_not_given_and_taken_back_at_once() {
     let shelf = Shelf::of("both", "two_prompts");
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let kept = shelf.kept();
     let call = text(&shelf.rows()[0]["call"]).to_string();
     let said = shelf.refused(&[
         "label", "--by", "me", "--call", &call, "--tag", "a", "--no-tag", "a",
@@ -1567,7 +1707,7 @@ fn a_tag_is_not_given_and_taken_back_at_once() {
     assert!(said.contains("nothing was kept"), "{said}");
     let said = shelf.refused(&["label", "--by", "me", "--call", "", "--tag", "a"]);
     assert!(said.contains("--call: it is empty"), "{said}");
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(shelf.kept(), kept);
 }
 
 /// The row of this call.
@@ -1640,13 +1780,9 @@ fn a_chart_is_carried_to_another_ledger_with_its_ids_and_is_not_changed_there() 
         to.ok(&["chart", "import", file.to_str().unwrap()]);
     };
     carry();
-    let bytes = std::fs::read(&to.ledger).unwrap();
+    let kept = to.kept();
     carry();
-    assert_eq!(
-        std::fs::read(&to.ledger).unwrap(),
-        bytes,
-        "the same again adds nothing"
-    );
+    assert_eq!(to.kept(), kept, "the same again adds nothing");
     assert!(
         !to.ok(&["chart", "list"]).contains("review"),
         "it is not used yet"
@@ -1659,7 +1795,7 @@ fn a_chart_is_carried_to_another_ledger_with_its_ids_and_is_not_changed_there() 
     );
     assert!(
         to.refused(&["chart", "retire", "review"])
-            .contains("not this ledger's to change")
+            .contains("was not made here, so it is not changed here")
     );
 
     // What its owner changes comes with the next file.
@@ -1697,9 +1833,9 @@ fn a_chart_has_another_name_and_keeps_its_id_where_it_was_taken_in_too() {
     let before = id(&here, "mine ");
 
     here.ok(&["chart", "name", "ours"]);
-    let once = std::fs::read(&here.ledger).unwrap();
+    let once = here.kept();
     here.ok(&["chart", "name", "ours"]);
-    assert_eq!(std::fs::read(&here.ledger).unwrap(), once);
+    assert_eq!(here.kept(), once);
     assert_eq!(id(&here, "ours "), before);
     carry();
     assert_eq!(id(&there, "ours "), before);
@@ -1847,7 +1983,7 @@ fn an_input_that_was_not_read_is_told_by_its_line_and_by_its_digest() {
         "{state}"
     );
 
-    let kept = std::fs::read_to_string(&shelf.ledger).unwrap();
+    let kept = shelf.bytes();
     assert!(!kept.contains(FIXTURES), "{kept}");
     assert!(!kept.contains(".jsonl"), "{kept}");
 }

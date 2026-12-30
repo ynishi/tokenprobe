@@ -5,10 +5,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tokenprobe-claude/tests/fixtures"
+);
 
 fn program(ledger: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tokenprobe"));
@@ -16,10 +21,27 @@ fn program(ledger: &Path) -> Command {
     command
 }
 
+/// The path of a ledger that is not there yet, and neither is its store.
 fn ledger(test: &str) -> PathBuf {
     let ledger = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("listen_{test}.jsonl"));
     let _ = std::fs::remove_file(&ledger);
+    let _ = std::fs::remove_dir_all(store_of(&ledger));
     ledger
+}
+
+/// The directory of the files of a ledger.
+fn store_of(ledger: &Path) -> PathBuf {
+    ledger.with_extension("store")
+}
+
+/// Every byte that is kept, as text.
+fn kept(ledger: &Path) -> String {
+    let files = std::fs::read_dir(store_of(ledger)).unwrap();
+    let all: Vec<u8> = files
+        .flat_map(|file| std::fs::read(file.unwrap().path()).unwrap())
+        .collect();
+    assert!(!all.is_empty());
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 fn ok(ledger: &Path, args: &[&str]) -> String {
@@ -256,8 +278,7 @@ fn what_no_exporter_sends_is_refused_and_what_cannot_be_read_is_counted() {
     let said = listener.stop();
     assert!(said.starts_with("calls: 0 new"), "{said}");
     assert!(said.contains("records that could not be read: 1"), "{said}");
-    let kept = std::fs::read_to_string(&ledger).unwrap();
-    assert!(!kept.contains("no json"), "{kept}");
+    assert!(!kept(&ledger).contains("no json"));
     let state = ok(&ledger, &["report"]);
     assert!(
         state.contains("calls: 0\n") && state.contains("could not be read: 1\n"),
@@ -309,21 +330,21 @@ fn it_goes_on_from_what_others_wrote_and_begins_anew_with_another_ledger() {
     let listener = Listener::start(&one);
     assert_eq!(listener.events(&sent), "200");
 
-    // Another process adds lines, and one is cut off.
+    // Another process adds more, and an older program is cut off while it writes a line.
     ok(&one, &["import", &records]);
     let both = rows(&one);
-    let mut kept = std::fs::read(&one).unwrap();
-    kept.extend(b"{\"v\":1,\"ent");
-    std::fs::write(&one, &kept).unwrap();
+    std::fs::write(&one, "{\"v\":1,\"ent").unwrap();
     assert_eq!(listener.events(&sent), "200");
     assert_eq!(rows(&one), both);
+    std::fs::remove_file(&one).unwrap();
 
-    // Another ledger takes its place: what the first held is not taken for held.
+    // Another store takes its place: what the first held is not taken for held.
     ok(&other, &["import", &records]);
-    std::fs::copy(&other, &one).unwrap();
+    std::fs::remove_dir_all(store_of(&one)).unwrap();
+    std::fs::rename(store_of(&other), store_of(&one)).unwrap();
     assert_eq!(listener.events(&sent), "200");
     assert_eq!(rows(&one), both);
-    std::fs::write(&one, "").unwrap();
+    std::fs::remove_dir_all(store_of(&one)).unwrap();
     assert_eq!(listener.events(&sent), "200");
     let told = rows(&one);
     assert_eq!(told.len(), 5);
@@ -368,8 +389,10 @@ fn a_text_that_comes_with_the_events_is_not_kept() {
     assert_eq!(listener.events(&sent), "200");
     let said = listener.stop();
     assert!(!said.starts_with("calls: 0 new"), "{said}");
-    let kept = std::fs::read_to_string(&ledger).unwrap();
-    assert!(!kept.contains(TEXT) && !said.contains(TEXT), "{said}");
+    assert!(
+        !kept(&ledger).contains(TEXT) && !said.contains(TEXT),
+        "{said}"
+    );
     assert!(!ok(&ledger, &["rows"]).contains(TEXT));
 }
 
@@ -393,6 +416,135 @@ fn a_kind_not_known_is_said_once_however_often_the_ledger_is_read() {
     let mut said = String::new();
     stderr.read_to_string(&mut said).unwrap();
     assert_eq!(said.matches("does not know").count(), 1, "{said}");
+}
+
+/// A ledger of an earlier version, with a call and with one it told of in more than one entry.
+const EARLIER: &str = concat!(
+    r#"{"v":1,"entries":[{"call":{"path":"record","id":"req_old","session":"s","prompt":"p_old","input":1,"output":2,"cache_read":3,"cache_write":4}}]}"#,
+    "\n",
+    r#"{"v":1,"entries":[{"link":{"asked":{"tool_call":"toolu_old","call":"req_old","tool":"Bash"}}}]}"#,
+    "\n",
+);
+
+#[test]
+fn an_earlier_ledger_is_taken_in_while_events_are_received() {
+    let (alone, together) = (ledger("earlier_alone"), ledger("earlier_together"));
+    let sent = events("two_prompts_events");
+    std::fs::write(&alone, EARLIER).unwrap();
+    std::fs::write(&together, EARLIER).unwrap();
+
+    // It is taken in with nothing else to do, and no command asks for it.
+    let listener = Listener::start(&together);
+    let is_in = || {
+        let file = store_of(&together).join("call.db");
+        let beside = store_of(&together).join("call.db-wal");
+        let held = [file, beside].map(|file| std::fs::read(file).unwrap_or_default());
+        String::from_utf8_lossy(&held.concat()).contains("req_old")
+    };
+    let since = Instant::now();
+    while !is_in() {
+        assert!(since.elapsed() < Duration::from_secs(20));
+        sleep(Duration::from_millis(20));
+    }
+    assert_eq!(listener.events(&sent), "200");
+    listener.stop();
+
+    let told = rows(&together);
+    assert!(told.iter().any(|row| row["call"] == "req_old"), "{told:?}");
+    // The same as when a command takes it in before the events come.
+    rows(&alone);
+    let listener = Listener::start(&alone);
+    assert_eq!(listener.events(&sent), "200");
+    listener.stop();
+    assert_eq!(rows(&alone), told);
+    for ledger in [&alone, &together] {
+        assert_eq!(std::fs::read_to_string(ledger).unwrap(), EARLIER);
+    }
+}
+
+/// What is answered to the asking of who listens, whole.
+fn asked_who(port: &str, headers: &str) -> String {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    write!(
+        stream,
+        "GET /v1/who HTTP/1.1\r\nConnection: close\r\n{headers}\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn who_listens_is_told_without_a_path_and_to_no_page_of_a_browser() {
+    let (one, other) = (ledger("who"), ledger("who_other"));
+    let (listener, another) = (Listener::start(&one), Listener::start(&other));
+    let who = |listener: &Listener| -> Value {
+        let port = &listener.port;
+        let answer = asked_who(port, &format!("Host: 127.0.0.1:{port}\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(!answer.contains("listen_who"), "{answer}");
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let (told, of_another) = (who(&listener), who(&another));
+    assert_eq!(told["program"], "tokenprobe");
+    assert_eq!(told, who(&listener));
+    assert_ne!(told["store"], of_another["store"]);
+
+    let port = &listener.port;
+    for headers in [
+        format!("Host: 127.0.0.1:{port}\r\nOrigin: http://example.test\r\n"),
+        "Host: example.test\r\n".to_string(),
+    ] {
+        let answer = asked_who(port, &headers);
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    }
+    let said = listener.stop();
+    assert!(said.contains("page of a browser sends: 1\n"), "{said}");
+    assert!(said.contains("this address and port: 1\n"), "{said}");
+}
+
+/// Runs the hook at an event.
+fn hook(ledger: &Path, event: &Value) {
+    let mut child = program(ledger)
+        .args(["hook", "--port", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    write!(child.stdin.take().unwrap(), "{event}").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn a_subagent_told_of_by_the_hook_takes_the_account_of_its_prompt_before_any_import() {
+    let ledger = ledger("began");
+    let listener = Listener::start(&ledger);
+    hook(
+        &ledger,
+        &json!({ "hook_event_name": "SubagentStart", "session_id": SESSION, "prompt_id": PROMPT,
+            "agent_id": AGENT }),
+    );
+    let label = ["label", "--by", "me", "--record", "--prompt", PROMPT];
+    ok(&ledger, &[&label[..], &["--account", "fix"]].concat());
+    let calls = [
+        call_event("req_start", None),
+        call_event("req_agent", Some(AGENT)),
+    ];
+    assert_eq!(listener.events(&delivery(&calls)), "200");
+    listener.stop();
+    let account = || {
+        let rows = rows(&ledger);
+        let row = rows.iter().find(|row| row["call"] == "req_agent").unwrap();
+        let account = &row["account"];
+        let name = account["path"].as_array().and_then(|path| path.last());
+        (name.cloned(), account["strength"].clone())
+    };
+    assert_eq!(account(), (Some(json!("fix")), json!("estimate")));
+
+    let records = labelled_records("began");
+    ok(&ledger, &["import", records.to_str().unwrap()]);
+    assert_eq!(account(), (Some(json!("fix")), json!("record")));
 }
 
 #[test]
@@ -601,11 +753,11 @@ fn a_label_given_while_the_session_runs_is_on_the_rows_with_no_import() {
         for body in sent {
             assert_eq!(listener.events(body), "200");
         }
-        let kept = std::fs::read_to_string(&ledger).unwrap();
+        let before = ok(&ledger, &["rows"]);
         for body in sent {
             assert_eq!(listener.events(body), "200");
         }
-        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), kept, "{test}");
+        assert_eq!(ok(&ledger, &["rows"]), before, "{test}");
         let said = listener.stop();
         assert!(
             said.contains("tool calls tied to the calls that asked for them: 2 new\n")
@@ -665,7 +817,7 @@ fn a_tool_result_ties_by_its_ids_alone_and_one_without_both_is_counted() {
             && said.contains("records that could not be read: 0\n"),
         "{said}"
     );
-    let kept = std::fs::read_to_string(&ledger).unwrap();
+    let kept = kept(&ledger);
     assert!(
         kept.contains("toolu_tied") && !kept.contains("toolu_untied"),
         "{kept}"
