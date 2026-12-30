@@ -335,6 +335,44 @@ fn it_goes_on_from_what_others_wrote_and_begins_anew_with_another_ledger() {
     );
 }
 
+/// Puts a text beside the attributes of every record of a delivery, and in its body.
+fn with_text(value: &mut Value, text: &str) {
+    match value {
+        Value::Object(members) => {
+            if let Some(Value::Array(attributes)) = members.get_mut("attributes") {
+                for key in ["prompt", "tool_input", "later"] {
+                    attributes.push(json!({ "key": key, "value": { "stringValue": text } }));
+                }
+            }
+            if members.contains_key("logRecords") {
+                for record in members["logRecords"].as_array_mut().unwrap() {
+                    record["body"] = json!({ "stringValue": text });
+                }
+            }
+            members.values_mut().for_each(|held| with_text(held, text));
+        }
+        Value::Array(held) => held.iter_mut().for_each(|one| with_text(one, text)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_text_that_comes_with_the_events_is_not_kept() {
+    const TEXT: &str = "text-of-a-prompt-5e1d";
+    let ledger = ledger("no_text");
+    let mut sent = serde_json::from_str(&events("two_prompts_events")).unwrap();
+    with_text(&mut sent, TEXT);
+    let sent = sent.to_string();
+    assert!(sent.matches(TEXT).count() > 4);
+    let listener = Listener::start(&ledger);
+    assert_eq!(listener.events(&sent), "200");
+    let said = listener.stop();
+    assert!(!said.starts_with("calls: 0 new"), "{said}");
+    let kept = std::fs::read_to_string(&ledger).unwrap();
+    assert!(!kept.contains(TEXT) && !said.contains(TEXT), "{said}");
+    assert!(!ok(&ledger, &["rows"]).contains(TEXT));
+}
+
 #[test]
 fn a_kind_not_known_is_said_once_however_often_the_ledger_is_read() {
     let ledger = ledger("unknown_kind");

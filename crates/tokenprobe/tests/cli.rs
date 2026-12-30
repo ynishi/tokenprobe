@@ -1,5 +1,6 @@
 //! The command from the session records to the rows.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -881,6 +882,130 @@ fn a_branch_and_a_directory_of_another_type_are_counted_and_the_call_is_kept() {
 
 /// What stands in the paths and commands of inputs and reaches neither the ledger nor a row.
 const PLACE: &str = "place-name-5e1d";
+
+#[test]
+fn no_text_of_a_prompt_a_response_or_a_tool_is_kept_or_handed_on() {
+    let (shelf, records) = records_of("content");
+    let prompt = serde_json::json!({
+        "type": "user", "uuid": "p", "parentUuid": null, "sessionId": "s1", "promptId": "p1",
+        "message": { "content": PLACE },
+    });
+    let content = [
+        serde_json::json!({ "type": "text", "text": PLACE }),
+        serde_json::json!({ "type": "thinking", "thinking": PLACE }),
+        serde_json::json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {
+            "command": format!("echo {PLACE}"), "description": PLACE, PLACE: PLACE,
+        }}),
+    ];
+    let output = serde_json::json!({
+        "type": "user", "uuid": "o", "parentUuid": "u-r1", "sessionId": "s1",
+        "toolUseResult": { "stdout": PLACE, "stderr": PLACE, PLACE: PLACE },
+        "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "t1", "content": PLACE },
+        ] },
+    });
+    let content = content.map(|block| block.to_string()).join(",");
+    let lines = [
+        prompt.to_string(),
+        response("r1", None, &content),
+        output.to_string(),
+    ];
+    write_records(&records, &lines);
+    let said = import(&shelf, &records);
+    assert!(said.starts_with("calls: 1 new"), "{said}");
+    assert_eq!(tool_calls(&shelf), ["t1"]);
+    let kept = std::fs::read_to_string(&shelf.ledger).unwrap();
+    for (what, text) in [
+        ("the ledger", kept),
+        ("import", said),
+        ("rows", shelf.ok(&["rows"])),
+        ("spans", shelf.ok(&["spans"])),
+        ("report", shelf.ok(&["report"])),
+    ] {
+        assert!(!text.contains(PLACE), "{what}: {text}");
+    }
+}
+
+/// The names of the members inside a value, but those the lines of cost give themselves.
+fn names_inside(value: &Value, names: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(members) => {
+            for (name, held) in members {
+                names.insert(name.clone());
+                names_inside(held, names);
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|one| names_inside(one, names)),
+        _ => {}
+    }
+}
+
+#[test]
+fn the_help_of_rows_names_every_field_and_no_other() {
+    let (shelf, records) = records_of("fields");
+    let mut called = asking("r1", &["t1"]);
+    called = called.replace(
+        r#""parentUuid":null"#,
+        r#""parentUuid":null,"attributionSkill":"draft","gitBranch":"feat/login""#,
+    );
+    write_records(&records, &[called, result("t1", commit("a1b2c3d"))]);
+    import(&shelf, &records);
+    for fixture in [
+        "attributes",
+        "dedupe",
+        "differing",
+        "nested",
+        "prompts",
+        "split",
+        "two_prompts",
+        "two_sessions",
+    ] {
+        shelf.ok(&["import", &format!("{FIXTURES}/{fixture}")]);
+    }
+    let labelled = ["label", "--by", "me", "--call", "r1", "--account", "fix"];
+    shelf.ok(&[&labelled[..], &["--tag", "#mine"]].concat());
+
+    let written = shelf.ok(&["rows"]);
+    let rows = written
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let rows: Vec<Value> = rows.filter(|row| row.get("row").is_some()).collect();
+    let (mut held, mut inside) = (BTreeSet::new(), BTreeSet::new());
+    for (name, value) in rows.iter().flat_map(|row| row.as_object().unwrap()) {
+        held.insert(name.clone());
+        match name.as_str() {
+            // Its members are the lines of cost.
+            "costs" => value
+                .as_object()
+                .into_iter()
+                .flat_map(|lines| lines.values())
+                .for_each(|cost| names_inside(cost, &mut inside)),
+            _ => names_inside(value, &mut inside),
+        }
+    }
+    // The fixtures reach these, so the comparison below sees them.
+    for name in ["copied_in", "given_as", "loaded_by", "started_by", "commit"] {
+        assert!(inside.contains(name), "{name}: {inside:?}");
+    }
+
+    let help = shelf.ok(&["rows", "--help"]);
+    let (_, list) = help.split_once("These are all the fields:").unwrap();
+    let (list, _) = list.split_once("No text of a prompt").unwrap();
+    let named: BTreeSet<String> = list
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- ")?.split_once(':'))
+        .flat_map(|(names, _)| names.split(',').map(|name| name.trim().to_string()))
+        .collect();
+    assert_eq!(named, held);
+    let named_inside: BTreeSet<String> = list
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    let missing: Vec<_> = inside.difference(&named_inside).collect();
+    assert!(missing.is_empty(), "the help leaves out {missing:?}");
+}
 
 /// A response that asks for these tool calls, each with its input.
 fn working(request: &str, tool_calls: &[(&str, Value)]) -> String {

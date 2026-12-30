@@ -11,5 +11,5 @@ title: "Input that cannot be read as a fact is recorded without its bytes, unles
 ## Grounds
 
 - What could not be read has to be reported, not dropped in silence: what could not be counted is reported apart from what was counted as zero (REQ-31).
-- The raw input carries fields that identify the user. Nothing is sent anywhere (REQ-35), but files of a ledger are attached to reports and copied; the default keeps identifying data out of them.
+- The raw input carries fields that identify the user. Files of a ledger are attached to reports and copied, and what is made of it is handed on (REQ-72); the default keeps identifying data out of them.
 - The cost is that an event that could not be read is lost for good, because the provider does not send it again. Turning the option on is how a format change is investigated.

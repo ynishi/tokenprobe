@@ -251,11 +251,46 @@ enum Command {
     /// be read or were gone, the lines still being written and what was passed over are said by
     /// `import` only, when it runs.
     Report,
-    /// Write a JSON line for each call, with its tokens, its account, its tags and its groups, then
-    /// one for each tool call, with the call that asked for it.
+    /// Write a JSON line for each call, with its tokens and its labels, then one for each tool call
+    ///
+    /// The first line says how to read the others, and the last how many there are. Give them to the
+    /// tools you choose. These are all the fields:
+    ///
+    /// - row, call, tool_call, session, prompt: what the row is of, by the ids the provider gave
+    /// - at, model, purpose: when the call was made, with which model, and what for
+    /// - serves: the `prompt` it was made for, `through` which subagents, the prompts that one is
+    ///   `continued` from, and the `strength` of that; or why it is not told (`stopped`), and `at`
+    ///   which subagent
+    /// - run: main, or the subagent: its id (`agent`), its `name`, and the tool call it was
+    ///   `started_by`
+    /// - asked_by, tool: the call that asked for the tool call, and the name of the tool
+    /// - skill: its `name`, and the tool call it was `loaded_by`
+    /// - branch, worktree, repo: the names of where the call was made
+    /// - work: the piece of work it served: `worktree` or `branch`, `repo`, what that `rests_on`, the
+    ///   `prompt` that told of it, and its `strength`; or `several`
+    /// - made: the hash of each `commit` the tool call made, and `how`
+    /// - tokens: `input`, `output`, `cache_read`, `cache_write`, and `cache_write_split` by lifetime
+    ///   (`five_minutes`, `one_hour`)
+    /// - costs, reported_cost: on each line of cost the amount (`usd`), or why there is none
+    ///   (`absent`); and what the provider reported
+    /// - account: its `id`, the names on its `path`, whether it is `retired`, what was named when it
+    ///   was given (`given_as`: `chart`, `version`, `account`), its `from` and its `strength`; or why
+    ///   there is none (`unlabelled`), with the `chart`, the `rule` or the `field` that says so
+    /// - tags, groups: each `tag` with its `from`, and the names of the groups
+    /// - received: told of `by` events, records or both; whether records never tell of such a call
+    ///   (`never_recorded`); the `differences`, each with its `field`, and what was `said` on which
+    ///   `path`, with the `value`; and the other sessions it is `copied_in`
+    ///
+    /// `from` is what gave an account or a tag, `by` whom and `at` what time: a `label`, with what it
+    /// is `on` (`on_id`) and the tool call it was `made_with`; a `rule` of the `rules`, and `when` it
+    /// holds (`model`, `agent`, `purpose`); the account a tag is `of`; or the `work`.
+    ///
+    /// No text of a prompt, no command and no path of this machine is among them. What you write
+    /// yourself, such as a tag, stands there as you wrote it.
+    #[command(verbatim_doc_comment)]
     Rows,
     /// Write a span of the OpenTelemetry GenAI conventions for each call, a JSON line of OTLP each,
-    /// with its labels. It sends nothing.
+    /// with its labels. It writes them to standard output, for a tool that sends them on.
     Spans,
 }
 

@@ -1,5 +1,5 @@
 //! `listen`: receives the events Claude Code sends while it works, at this machine's loopback
-//! address alone, and keeps the calls they tell of. Nothing is sent anywhere.
+//! address alone, and keeps the calls they tell of.
 //!
 //! ```text
 //! a connection ─> headers of a request, within HEAD_WAIT of their first bytes ─> what is asked for

@@ -1,6 +1,6 @@
 //! The provider's log export as an [`EventBatch`]: one request body of the OTLP
 //! JSON encoding in, the facts of its call events out (ADR-4, ADR-5, ADR-21,
-//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-67, REQ-8, REQ-35, REQ-37).
+//! ADR-40, ADR-42, REQ-1, REQ-43, REQ-67, REQ-8, REQ-37, REQ-72).
 //! The attributes it reads and the ones it keeps are listed once, in
 //! [`super`].
 //!
