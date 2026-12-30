@@ -1,221 +1,582 @@
-//! Labels given by a person or an agent. A label is never changed or removed: a later one takes
-//! its place and names it.
+//! The labels of one subject. The root is [`LabelSet`]; it knows its subject by id, the chart by
+//! ids, and no call: a label is given before anything of its subject is imported.
+//!
+//! What always holds:
+//!
+//! - A subject has one account at most, and each tag once.
+//! - A label is never changed or removed. A later one names the one it takes the place of.
+//! - The labels that hold are the same in whatever order they are read, also when two processes
+//!   gave one at once: of those no other one replaces, the later holds, and of one moment the
+//!   greater id.
+//! - Where the sets of several subjects come to one place, the later label of each slot holds:
+//!   [`holding`] alone says which.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::chart::AccountAt;
-use crate::domain::tag::Tag;
-use crate::domain::words::{
-    AgentId, CallId, LabelId, Moment, PromptId, SessionId, ToolCallId, Writer,
-};
+use super::chart::Givable;
+#[cfg(test)]
+use super::chart::{Change, Chart, Signed};
+use super::evidence::Evidence;
+#[cfg(test)]
+use super::evidence::Strength;
+use super::tag::Tag;
+use super::told::Told;
+use super::unkept::Unkept;
+use super::words::{AccountAt, AgentId, CallId, LabelId, Moment, NotAWord, PromptId, SessionId, ToolCallId};
+#[cfg(test)]
+use super::words::{AccountId, AccountName, ChartId, ChartName, VersionId, Writer};
 
-/// What a label is put on. One on more than a call reaches each of its calls.
+/// What a label is put on.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subject {
-    /// One call.
     Call(CallId),
-    /// One tool call. It reaches neither the call that asked for it nor a subagent it started.
     ToolCall(ToolCallId),
-    /// The calls of a subagent and of those it started.
     Agent(AgentId),
-    /// The calls that served a prompt, those of its subagents among them.
     Prompt(PromptId),
-    /// The calls of a session.
     Session(SessionId),
-    /// What the one who made this tool call was working on: the prompt, of a session itself; the
-    /// subagent, of one. It is found when the record of the tool call is imported.
+    /// What the one who made this tool call was working on: found when the rows are made.
     MadeWith(ToolCallId),
 }
 
-/// What a label says.
+/// Why a word and an id are no subject.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Says {
-    /// The subject is of this account.
-    Account(AccountAt),
-    /// The account given to this subject is taken back.
-    NoAccount,
-    /// The subject has this tag.
-    Tag(Tag),
-    /// The tag given to this subject is taken back.
-    NoTag(Tag),
-}
+pub enum NotASubject { NoKind(String), NoId(NotAWord) }
 
-/// How sure a label is, the surer first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Strength {
-    /// It was taken while the work happened.
-    Record,
-    /// It was given afterwards.
-    Estimate,
-}
-
-/// What every label carries: it cannot be made without it.
+/// What a tool call was made in, as the hook tells it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Evidence {
-    /// Who gave it.
-    pub by: Writer,
-    /// When it was received.
-    pub at: Moment,
-    /// How sure it is.
-    pub strength: Strength,
-}
+pub enum Placed { InPrompt(PromptId), InAgent(AgentId) }
 
-/// A label that was kept.
+/// What is asked for. An account is one the chart in use gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked { Give(Givable), TakeBack, Tag(Tag), NoTag(Tag) }
+
+/// What a label says, as it is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Says { Gives(AccountAt), TakesBack, Tag(Tag), NoTag(Tag) }
+
+/// The place a label takes on its subject.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot { Account, Tag(Tag) }
+
+/// A label that was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
-    /// Its id.
-    pub id: LabelId,
-    /// What it is put on.
-    pub subject: Subject,
-    /// What it says.
-    pub says: Says,
-    /// What it rests on.
-    pub evidence: Evidence,
-    /// The label it takes the place of.
-    pub replaces: Option<LabelId>,
+    id: LabelId,
+    subject: Subject,
+    says: Says,
+    evidence: Evidence,
+    replaces: Option<LabelId>,
 }
 
-/// The place a label takes: a subject has one account, and each tag once.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Place {
-    Account,
-    Tag(Tag),
+/// The root: one subject, and the label that holds of each slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelSet {
+    subject: Subject,
+    holds: BTreeMap<Slot, Label>,
+    /// Of labels given with a tool call: what the hook says that was made in. A label then finds
+    /// its prompt with no call read.
+    placed: Told<Placed>,
+    /// The slots a label given with a tool call may have taken since: saying the same again there is
+    /// no repeat.
+    outdone: BTreeSet<Slot>,
+}
+
+/// The labels one command gives, on any number of subjects: all of them are kept, or none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch { labels: Vec<Label>, already: usize }
+
+/// Why a batch is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchRefused { NothingAsked, TooFewIds }
+
+impl Subject {
+    /// Where a tool call has to be made for a label given with it to be on this.
+    pub fn place(&self) -> Option<Placed>
+        ensures result.is_some() == matches!(self, Subject::Prompt(_) | Subject::Agent(_))
+    {
+        match self {
+            Subject::Prompt(id) => Some(Placed::InPrompt(id.clone())),
+            Subject::Agent(id) => Some(Placed::InAgent(id.clone())),
+            Subject::Call(_) | Subject::ToolCall(_) | Subject::Session(_) | Subject::MadeWith(_) => None,
+        }
+    }
+
+    /// The word of its kind, wherever it is written.
+    #[no_contract = "a word for each"]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Subject::Call(_) => "call",
+            Subject::ToolCall(_) => "tool_call",
+            Subject::Agent(_) => "agent",
+            Subject::Prompt(_) => "prompt",
+            Subject::Session(_) => "session",
+            Subject::MadeWith(_) => "made_with",
+        }
+    }
+
+    /// Its id, whatever its kind.
+    #[no_contract = "a field as it is"]
+    pub fn id(&self) -> &str {
+        match self {
+            Subject::Call(id) => id.as_str(),
+            Subject::ToolCall(id) | Subject::MadeWith(id) => id.as_str(),
+            Subject::Agent(id) => id.as_str(),
+            Subject::Prompt(id) => id.as_str(),
+            Subject::Session(id) => id.as_str(),
+        }
+    }
+
+    /// The subject whose kind and id were kept.
+    pub fn kept(kind: &str, id: &str) -> Result<Subject, NotASubject>
+        ensures result.as_ref().map_or(true, |subject| subject.kind() == kind && subject.id() == id)
+    {
+        let subject = match kind {
+            "call" => CallId::kept(id).map(Subject::Call),
+            "tool_call" => ToolCallId::kept(id).map(Subject::ToolCall),
+            "agent" => AgentId::kept(id).map(Subject::Agent),
+            "prompt" => PromptId::kept(id).map(Subject::Prompt),
+            "session" => SessionId::kept(id).map(Subject::Session),
+            "made_with" => ToolCallId::kept(id).map(Subject::MadeWith),
+            other => return Err(NotASubject::NoKind(other.to_string())),
+        };
+        subject.map_err(NotASubject::NoId)
+    }
+}
+
+impl Placed {
+    /// What a label given with a tool call that was made there is on.
+    pub fn subject(&self) -> Subject
+        ensures result.place().as_ref() == Some(self)
+    {
+        match self {
+            Placed::InPrompt(id) => Subject::Prompt(id.clone()),
+            Placed::InAgent(id) => Subject::Agent(id.clone()),
+        }
+    }
+}
+
+impl Asked {
+    /// What the label says, when one is given.
+    fn says(self) -> Says {
+        match self {
+            Asked::Give(account) => Says::Gives(account.at()),
+            Asked::TakeBack => Says::TakesBack,
+            Asked::Tag(tag) => Says::Tag(tag),
+            Asked::NoTag(tag) => Says::NoTag(tag),
+        }
+    }
 }
 
 impl Says {
-    fn place(&self) -> Place {
+    /// The slot it takes.
+    pub fn slot(&self) -> Slot
+        ensures (result == Slot::Account) == matches!(self, Says::Gives(_) | Says::TakesBack)
+    {
         match self {
-            Says::Account(_) | Says::NoAccount => Place::Account,
-            Says::Tag(tag) | Says::NoTag(tag) => Place::Tag(tag.clone()),
+            Says::Gives(_) | Says::TakesBack => Slot::Account,
+            Says::Tag(tag) | Says::NoTag(tag) => Slot::Tag(tag.clone()),
         }
     }
-
-    fn takes_back(&self) -> bool {
-        matches!(self, Says::NoAccount | Says::NoTag(_))
-    }
 }
 
-/// The label does not name the last one of its place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BrokenLabels(pub LabelId);
-
-impl fmt::Display for BrokenLabels {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the label {:032x} does not follow the last one of its subject", self.0.0)
-    }
-}
-
-impl std::error::Error for BrokenLabels {}
-
-/// The labels kept, each the last of its subject and place, with the order they came in.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Labels {
-    last: BTreeMap<Subject, BTreeMap<Place, (u64, Label)>>,
-    taken: u64,
-}
-
-impl Labels {
-    /// The label, naming the one of its subject it takes the place of.
-    pub fn following(&self, id: LabelId, subject: Subject, says: Says, evidence: Evidence) -> Label {
-        let last = self.last.get(&subject).and_then(|places| places.get(&says.place()));
-        let replaces = last.map(|(_, last)| last.id);
+impl Label {
+    /// A label as it was kept.
+    #[no_contract = "it was decided when it was given; what is read back is not judged again"]
+    pub fn kept(id: LabelId, subject: Subject, says: Says, evidence: Evidence, replaces: Option<LabelId>) -> Label {
         Label { id, subject, says, evidence, replaces }
     }
 
-    /// Takes a label in; it must name the last one of its place.
-    pub fn take(&mut self, label: Label) -> Result<(), BrokenLabels> {
-        let places = self.last.get(&label.subject);
-        let last = places.and_then(|places| places.get(&label.says.place()));
-        if label.replaces != last.map(|(_, last)| last.id) {
-            return Err(BrokenLabels(label.id));
-        }
-        self.put(label);
-        Ok(())
+    #[no_contract = "a field as it is"]
+    pub fn id(&self) -> LabelId { self.id }
+    #[no_contract = "a field as it is"]
+    pub fn subject(&self) -> &Subject { &self.subject }
+    #[no_contract = "a field as it is"]
+    pub fn says(&self) -> &Says { &self.says }
+    #[no_contract = "a field as it is"]
+    pub fn evidence(&self) -> &Evidence { &self.evidence }
+    #[no_contract = "a field as it is"]
+    pub fn replaces(&self) -> Option<LabelId> { self.replaces }
+
+    /// What decides between two that no chain orders.
+    pub fn later(&self) -> (Moment, LabelId)
+        ensures result == (self.evidence.at, self.id)
+    {
+        (self.evidence.at, self.id)
     }
 
-    /// Puts a label that was kept before over the last one of its place, also when the one it
-    /// names is lost.
-    pub fn put(&mut self, label: Label) {
-        self.taken += 1;
-        let places = self.last.entry(label.subject.clone()).or_default();
-        places.insert(label.says.place(), (self.taken, label));
-    }
-
-    /// The labels that hold now. `found` says what a tool call was made in; a label whose tool
-    /// call it does not know waits, and reaches nothing.
-    pub fn settled(&self, found: impl Fn(&ToolCallId) -> Option<Subject>) -> Settled {
-        let mut all: Vec<&(u64, Label)> = self.last.values().flat_map(BTreeMap::values).collect();
-        all.sort_by_key(|(order, _)| *order);
-        let mut settled = Settled::default();
-        for (_, label) in all {
-            let on = match &label.subject {
-                Subject::MadeWith(tool) => found(tool).unwrap_or_else(|| label.subject.clone()),
-                known => known.clone(),
-            };
-            settled.put(on, label.clone());
+    /// The account it gives; none when it takes one back, or is of a tag.
+    pub fn account(&self) -> Option<AccountAt>
+        ensures result.is_none() || self.says.slot() == Slot::Account
+    {
+        match self.says {
+            Says::Gives(account) => Some(account),
+            Says::TakesBack | Says::Tag(_) | Says::NoTag(_) => None,
         }
-        settled
     }
 }
 
-/// The labels that hold, by what they are put on: of those of one subject and place, the last,
-/// whichever way each was given.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Settled {
-    last: BTreeMap<Subject, BTreeMap<Place, Label>>,
+/// The label that holds of each slot where all of these sets come to one place: the later one, in
+/// whatever order the sets are read.
+pub fn holding<'a>(sets: impl Iterator<Item = &'a LabelSet>) -> BTreeMap<Slot, &'a Label>
+    ensures result.iter().all(|(slot, label)| label.says.slot() == *slot)
+{
+    let mut holds: BTreeMap<Slot, &'a Label> = BTreeMap::new();
+    for label in sets.flat_map(LabelSet::holding) {
+        let held = holds.entry(label.says.slot()).or_insert(label);
+        if label.later() > held.later() {
+            *held = label;
+        }
+    }
+    holds
 }
 
-impl Settled {
-    /// Puts a label over the one that held.
-    pub fn put(&mut self, on: Subject, label: Label) {
-        self.last.entry(on).or_default().insert(label.says.place(), label);
-    }
-
-    /// Whether the label would add nothing to what the subject has: it says the same, the same
-    /// one gave it, and it is no surer. What another says, or what is said surer, is kept. There
-    /// is nothing to take back twice, whoever asks.
-    pub fn says(&self, on: &Subject, says: &Says, evidence: &Evidence) -> bool {
-        match self.last.get(on).and_then(|places| places.get(&says.place())) {
-            Some(last) if says.takes_back() => last.says == *says,
-            Some(last) => {
-                last.says == *says
-                    && last.evidence.by == evidence.by
-                    && evidence.strength >= last.evidence.strength
+impl LabelSet {
+    /// The labels of a subject, in any order, and what the hook says of its tool call.
+    pub fn of(subject: Subject, labels: Vec<Label>, placed: Told<Placed>) -> LabelSet
+        requires labels.iter().all(|label| label.subject == subject)
+        requires matches!(subject, Subject::MadeWith(_)) || placed.each().next().is_none()
+        ensures result.holds.len() <= old(labels.len())
+        ensures result.holds.is_empty() == old(labels.is_empty())
+    {
+        let replaced: BTreeSet<LabelId> = labels.iter().filter_map(|label| label.replaces).collect();
+        let mut holds: BTreeMap<Slot, Label> = BTreeMap::new();
+        for label in labels {
+            let slot = label.says.slot();
+            let first = |label: &Label| (!replaced.contains(&label.id), label.later());
+            match holds.get(&slot) {
+                Some(held) if first(held) >= first(&label) => {}
+                Some(_) | None => {
+                    holds.insert(slot, label);
+                }
             }
-            // What a tool call was made in is not known yet, nor what was given to it.
-            None => says.takes_back() && !matches!(on, Subject::MadeWith(_)),
+        }
+        LabelSet { subject, holds, placed, outdone: BTreeSet::new() }
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn subject(&self) -> &Subject { &self.subject }
+
+    /// What the hook says its tool call was made in; none when it says two things.
+    pub fn placed(&self) -> Option<&Placed>
+        ensures result.is_none() || matches!(self.subject, Subject::MadeWith(_))
+    { self.placed.agreed() }
+
+    /// The labels that hold, one of each slot, those that take back among them.
+    #[no_contract = "the values as they are held"]
+    pub fn holding(&self) -> impl Iterator<Item = &Label> { self.holds.values() }
+
+    /// The moment from which on a label given with a tool call can have taken a slot that is asked for:
+    /// that of the earliest label held there. None when none can: nothing is held there, or no such
+    /// label is ever on this subject.
+    pub fn outdone_since(&self, asked: &[Asked]) -> Option<Moment>
+        ensures result.is_none() || self.subject.place().is_some()
+        ensures result.is_none() || self.holds.values().any(|label| Some(label.evidence.at) == result)
+    {
+        self.subject.place()?;
+        let held = asked.iter().filter_map(|asked| self.holds.get(&asked.clone().says().slot()));
+        held.map(|label| label.evidence.at).min()
+    }
+
+    /// Hears of the labels of a tool call that may be on this subject too: one that was made in it, or
+    /// of which nothing says where. Those given later take the slots they are of.
+    pub fn hears_of(&mut self, given: &LabelSet)
+        requires matches!(given.subject, Subject::MadeWith(_))
+        ensures self.outdone.len() >= old(self.outdone.len())
+    {
+        let place = self.subject.place();
+        if place.is_none() || given.placed().is_some_and(|placed| Some(placed) != place.as_ref()) {
+            return;
+        }
+        for (slot, label) in &given.holds {
+            if self.holds.get(slot).is_some_and(|held| held.later() < label.later()) {
+                self.outdone.insert(slot.clone());
+            }
         }
     }
 
-    /// The account given to this subject, with its label.
-    pub fn account(&self, subject: &Subject) -> Option<(AccountAt, &Label)> {
-        let label = self.last.get(subject)?.get(&Place::Account)?;
-        match label.says {
-            Says::Account(account) => Some((account, label)),
-            Says::NoAccount | Says::Tag(_) | Says::NoTag(_) => None,
+    /// Gives one label; none when it would add nothing: the last of its slot says the same, is of
+    /// the same writer and is as sure, or takes back the same.
+    ///
+    /// Taking back what this subject was not given here is kept: a label given with a tool call can
+    /// be on it, and only the rows know.
+    pub fn give(&mut self, id: LabelId, asked: Asked, evidence: Evidence) -> Option<Label>
+        ensures result.as_ref().is_none_or(|label| self.holds.get(&label.says.slot()) == Some(label))
+        ensures result.as_ref().is_none_or(|label| label.subject == self.subject)
+        ensures result.is_some() || self.holds.len() == old(self.holds.len())
+        covers result.is_none()
+        covers result.as_ref().is_some_and(|label| label.replaces.is_some())
+    {
+        let says = asked.says();
+        let takes_back = matches!(says, Says::TakesBack | Says::NoTag(_));
+        let slot = says.slot();
+        let last = self.holds.get(&slot);
+        let same = |last: &Label| {
+            last.says == says
+                && (takes_back
+                    || last.evidence.by == evidence.by && evidence.strength >= last.evidence.strength)
+        };
+        if last.is_some_and(same) && !self.outdone.contains(&slot) {
+            return None;
+        }
+        let replaces = last.map(|last| last.id);
+        let label = Label { id, subject: self.subject.clone(), says, evidence, replaces };
+        self.outdone.remove(&slot);
+        self.holds.insert(slot, label.clone());
+        Some(label)
+    }
+}
+
+impl Batch {
+    /// Gives everything `asked` to each of the sets, or nothing. `ids` has one for each label that
+    /// can come of it.
+    pub fn give(sets: Vec<LabelSet>, asked: &[Asked], ids: Vec<LabelId>, evidence: &Evidence) -> Result<Unkept<Batch>, BatchRefused>
+        ensures result.is_ok() == old(!asked.is_empty() && !sets.is_empty() && ids.len() >= asked.len() * sets.len())
+        ensures result.as_ref().map_or(true, |batch| batch.look().labels.len() + batch.look().already == old(asked.len() * sets.len()))
+    {
+        if sets.is_empty() || asked.is_empty() {
+            return Err(BatchRefused::NothingAsked);
+        }
+        let (mut ids, mut labels, mut already) = (ids.into_iter(), Vec::new(), 0);
+        for mut set in sets {
+            for asked in asked {
+                let id = ids.next().ok_or(BatchRefused::TooFewIds)?;
+                match set.give(id, asked.clone(), evidence.clone()) {
+                    Some(label) => labels.push(label),
+                    None => already += 1,
+                }
+            }
+        }
+        Ok(Unkept::decided(Batch { labels, already }))
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn labels(&self) -> &[Label] { &self.labels }
+    #[no_contract = "a field as it is"]
+    pub fn already(&self) -> usize { self.already }
+}
+
+/// Two processes give labels to one subject, each from what it read last, and the clock may go back:
+/// the labels read in any order hold the same, and one process alone reads back what it held.
+#[cfg(test)]
+#[property(cases = 2000, seed = 1)]
+fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> bool
+    with {}
+    ensures result
+    covers given.iter().any(|one| one.0) && given.iter().any(|one| !one.0)
+{
+    let (Ok(a), Ok(b)) = (Tag::new("#a"), Tag::new("#b")) else { return false };
+    let subject = Subject::Session(SessionId::known("s"));
+    let of = |labels| LabelSet::of(subject.clone(), labels, Told::default());
+    let run = |given: &[(bool, u8, u8)]| {
+        let mut all: Vec<Label> = Vec::new();
+        let mut sets = [of(Vec::new()), of(Vec::new())];
+        for (number, (other, what, at)) in given.iter().enumerate() {
+            // Every third time a process reads what is kept before it gives.
+            let set = &mut sets[usize::from(*other)];
+            if number % 3 == 0 {
+                *set = of(all.clone());
+            }
+            let tag = if what % 2 == 0 { a.clone() } else { b.clone() };
+            let asked = if what % 3 == 0 { Asked::TakeBack } else { Asked::Tag(tag) };
+            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at % 4)), strength: Strength::Record };
+            all.extend(set.give(LabelId::of(number as u128), asked, evidence));
+        }
+        (all, sets)
+    };
+    let (all, _) = run(&given);
+    let read = of(all.clone());
+    let mut turned = all.clone();
+    turned.reverse();
+    let half = turned.len() / 2;
+    turned.rotate_left(half);
+    let alone: Vec<(bool, u8, u8)> = given.iter().map(|one| (false, one.1, one.2)).collect();
+    let (of_one, [held, _]) = run(&alone);
+    of(turned) == read && of(of_one) == held
+}
+
+impl std::fmt::Display for BatchRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BatchRefused::NothingAsked => "nothing to label, or nothing to label it with",
+            BatchRefused::TooFewIds => "the ids are fewer than the labels asked for",
+        })
+    }
+}
+
+impl std::error::Error for BatchRefused {}
+
+impl std::fmt::Display for NotASubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotASubject::NoKind(kind) => write!(f, "nothing a label is on is named {kind}"),
+            NotASubject::NoId(why) => write!(f, "its id is no word: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for NotASubject {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_three_labels() {
+        let each: Vec<(bool, u8, u8)> =
+            (0..24).map(|n| (n % 2 == 0, n / 2 % 6, n / 12)).collect();
+        for one in &each {
+            for two in &each {
+                assert!(each.iter().all(|three| {
+                    prop_the_order_of_the_labels_changes_nothing(vec![*one, *two, *three, *one])
+                }));
+            }
         }
     }
 
-    /// The tags given to this subject, each with its label.
-    pub fn tags(&self, subject: &Subject) -> Vec<(&Tag, &Label)> {
-        let labels = self.last.get(subject).into_iter().flat_map(BTreeMap::values);
-        labels
-            .filter_map(|label| match &label.says {
-                Says::Tag(tag) => Some((tag, label)),
-                Says::Account(_) | Says::NoAccount | Says::NoTag(_) => None,
-            })
-            .collect()
+    fn evidence(by: &'static str, strength: Strength) -> Evidence {
+        Evidence { by: Writer::known(by), at: Moment::at(0), strength }
     }
 
-    /// How many labels wait for a record: that of the tool call they were given with, or a call
-    /// of the subagent they are on, `seen` saying of which one is held.
-    pub fn waiting(&self, seen: impl Fn(&AgentId) -> bool) -> usize {
-        let waits = self.last.iter().filter(|(on, _)| match on {
-            Subject::MadeWith(_) => true,
-            Subject::Agent(agent) => !seen(agent),
-            _ => false,
-        });
-        waits.map(|(_, places)| places.len()).sum()
+    fn subject(session: &'static str) -> Subject {
+        Subject::Session(SessionId::known(session))
+    }
+
+    fn set(subject: &Subject, labels: &[Label]) -> LabelSet {
+        let own = labels.iter().filter(|label| label.subject() == subject).cloned();
+        LabelSet::of(subject.clone(), own.collect(), Told::default())
+    }
+
+    fn ids(from: u128, many: usize) -> Vec<LabelId> {
+        (from..).take(many).map(LabelId::of).collect()
+    }
+
+    fn account() -> Givable {
+        let signed = Signed { id: VersionId::of(1), by: Writer::known("me"), at: Moment::at(0) };
+        let add = Change::Add {
+            account: AccountId::of(1),
+            name: AccountName::known("fix"),
+            parent: None,
+            tags: BTreeSet::new(),
+            description: None,
+            origin: None,
+        };
+        let chart = Chart::open(ChartId::of(1), ChartName::known("c")).keep();
+        chart.change(signed, vec![add]).unwrap().keep().give_named("fix").unwrap()
+    }
+
+    fn gives_account(set: &LabelSet) -> bool {
+        set.holding().any(|label| label.account().is_some())
+    }
+
+    #[test]
+    fn a_subject_is_read_back_by_its_kind_and_its_id() {
+        let each = [
+            Subject::Call(CallId::known("i")),
+            Subject::ToolCall(ToolCallId::known("i")),
+            Subject::Agent(AgentId::known("i")),
+            Subject::Prompt(PromptId::known("i")),
+            Subject::Session(SessionId::known("i")),
+            Subject::MadeWith(ToolCallId::known("i")),
+        ];
+        for one in each {
+            assert_eq!(Subject::kept(one.kind(), one.id()), Ok(one));
+        }
+        assert_eq!(Subject::kept("team", "i"), Err(NotASubject::NoKind("team".to_string())));
+        assert_eq!(Subject::kept("call", ""), Err(NotASubject::NoId(NotAWord::Empty)));
+    }
+
+    /// What asks for no slot that is held, or is on what no tool call is made in, looks for nothing.
+    #[test]
+    fn the_moment_to_look_from_is_that_of_the_earliest_label_asked_for_again() {
+        let (on, session) = (Subject::Prompt(PromptId::known("p")), subject("s"));
+        let of = |id: u128, on: &Subject, text: &'static str| {
+            let evidence = Evidence { at: Moment::at(id as i64), ..evidence("me", Strength::Record) };
+            Label::kept(LabelId::of(id), on.clone(), Says::Tag(Tag::known(text)), evidence, None)
+        };
+        let held = set(&on, &[of(5, &on, "a"), of(3, &on, "b"), of(1, &on, "c")]);
+        let ask = |set: &LabelSet, texts: &[&'static str]| {
+            let asked: Vec<Asked> = texts.iter().map(|text| Asked::Tag(Tag::known(text))).collect();
+            set.outdone_since(&asked)
+        };
+        assert_eq!(ask(&held, &["a", "b", "new"]), Some(Moment::at(3)));
+        assert_eq!(ask(&held, &["new"]), None);
+        assert_eq!(ask(&set(&session, &[of(5, &session, "a")]), &["a"]), None);
+    }
+
+    /// A hand gives an account, a tool call another, and the hand the first again.
+    #[test]
+    fn what_a_tool_call_may_have_taken_is_given_again_and_nothing_else_is() {
+        let on = Subject::Prompt(PromptId::known("p"));
+        let with = Subject::MadeWith(ToolCallId::known("t"));
+        let label = |id: u128, subject: &Subject, at: i64| {
+            let evidence = Evidence { at: Moment::at(at), ..evidence("me", Strength::Record) };
+            Label::kept(LabelId::of(id), subject.clone(), Says::Tag(Tag::known("x")), evidence, None)
+        };
+        let again = |placed: Option<Placed>, at: i64| {
+            let mut set = set(&on, &[label(1, &on, 1)]);
+            let given = LabelSet::of(with.clone(), vec![label(2, &with, at)], placed.into_iter().collect());
+            set.hears_of(&given);
+            set.give(LabelId::of(3), Asked::Tag(Tag::known("x")), evidence("me", Strength::Record)).is_some()
+        };
+        let here = || Some(Placed::InPrompt(PromptId::known("p")));
+        assert!(again(here(), 2) && again(None, 2));
+        assert!(!again(here(), 0) && !again(Some(Placed::InPrompt(PromptId::known("q"))), 2));
+    }
+
+    #[test]
+    fn a_batch_given_twice_is_kept_once() {
+        let on = [subject("a"), subject("b")];
+        let asked = [Asked::Give(account()), Asked::Tag(Tag::new("#x").unwrap())];
+        let by = evidence("me", Strength::Record);
+        let sets = |labels: &[Label]| on.iter().map(|on| set(on, labels)).collect::<Vec<_>>();
+        let first = Batch::give(sets(&[]), &asked, ids(1, 4), &by).unwrap().keep();
+        assert_eq!((first.labels().len(), first.already()), (4, 0));
+        assert!(sets(first.labels()).iter().all(gives_account));
+        let again = Batch::give(sets(first.labels()), &asked, ids(5, 4), &by).unwrap().keep();
+        assert_eq!((again.labels().len(), again.already()), (0, 4));
+    }
+
+    #[test]
+    fn a_batch_that_asks_nothing_or_has_too_few_ids_is_refused() {
+        let by = evidence("me", Strength::Record);
+        let give = |sets: Vec<LabelSet>, asked: &[Asked], many| {
+            Batch::give(sets, asked, ids(1, many), &by).map(Unkept::keep)
+        };
+        let one = || vec![set(&subject("a"), &[])];
+        assert_eq!(give(one(), &[], 1), Err(BatchRefused::NothingAsked));
+        assert_eq!(give(Vec::new(), &[Asked::TakeBack], 1), Err(BatchRefused::NothingAsked));
+        assert_eq!(give(one(), &[Asked::TakeBack], 0), Err(BatchRefused::TooFewIds));
+    }
+
+    #[test]
+    fn a_label_of_another_writer_or_a_surer_one_follows_the_last() {
+        let on = subject("a");
+        let mut held = set(&on, &[]);
+        let mut give = |id, by, strength| {
+            held.give(LabelId::of(id), Asked::Give(account()), evidence(by, strength))
+        };
+        assert_eq!(give(1, "me", Strength::Estimate).unwrap().replaces(), None);
+        assert_eq!(give(2, "me", Strength::Estimate), None);
+        assert_eq!(give(3, "me", Strength::Record).unwrap().replaces(), Some(LabelId::of(1)));
+        assert_eq!(give(4, "me", Strength::Estimate), None);
+        assert_eq!(give(5, "you", Strength::Estimate).unwrap().replaces(), Some(LabelId::of(3)));
+        let back = held.give(LabelId::of(6), Asked::TakeBack, evidence("me", Strength::Record));
+        assert_eq!(back.unwrap().replaces(), Some(LabelId::of(5)));
+        assert!(!gives_account(&held));
+        // There is nothing to take back twice, whoever asks.
+        assert_eq!(held.give(LabelId::of(7), Asked::TakeBack, evidence("you", Strength::Record)), None);
+    }
+
+    #[test]
+    fn a_tool_call_said_to_be_made_in_two_places_has_none() {
+        let on = Subject::MadeWith(ToolCallId::known("t"));
+        let placed = |said: Vec<Placed>| {
+            LabelSet::of(on.clone(), Vec::new(), said.into_iter().collect()).placed().cloned()
+        };
+        let prompt = || Placed::InPrompt(PromptId::known("p"));
+        assert_eq!(placed(Vec::new()), None);
+        assert_eq!(placed(vec![prompt(), prompt()]), Some(prompt()));
+        assert_eq!(placed(vec![prompt(), Placed::InAgent(AgentId::known("a"))]), None);
     }
 }

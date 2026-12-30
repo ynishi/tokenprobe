@@ -1,16 +1,56 @@
-//! A group: tags gathered under one name, after the rows were labelled. It is said again at any
-//! time and touches no label.
+//! A group: tags gathered under one name. The root is [`Group`]. It touches no label.
 
 use std::collections::BTreeSet;
 
-use crate::domain::tag::Tag;
-use crate::domain::words::GroupName;
+use super::tag::Tag;
+use super::unkept::Unkept;
+use super::words::GroupName;
 
-/// A group. A row is in it when it has any of the tags; with no tag left, no row is.
+/// The root. With no tag left, no row is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    /// Its name.
-    pub name: GroupName,
-    /// The tags it gathers.
-    pub tags: BTreeSet<Tag>,
+pub struct Group { name: GroupName, tags: BTreeSet<Tag> }
+
+impl Group {
+    /// Says what the group gathers from now, over the one of its name; none when it gathers that.
+    pub fn say(held: Option<&Group>, name: GroupName, tags: BTreeSet<Tag>) -> Option<Unkept<Group>>
+        requires held.is_none_or(|held| held.name == name)
+        ensures result.is_some() || held.is_some()
+        ensures result.as_ref().is_none_or(|group| Some(group.look()) != held)
+    {
+        let group = Group { name, tags };
+        (held != Some(&group)).then(|| Unkept::decided(group))
+    }
+
+    /// A group as it was kept.
+    #[no_contract = "the values as they were decided"]
+    pub fn kept(name: GroupName, tags: BTreeSet<Tag>) -> Group { Group { name, tags } }
+
+    #[no_contract = "a field as it is"]
+    pub fn name(&self) -> &GroupName { &self.name }
+    #[no_contract = "a field as it is"]
+    pub fn tags(&self) -> &BTreeSet<Tag> { &self.tags }
+
+    /// Whether a row that has these tags is in it.
+    pub fn gathers(&self, tags: &BTreeSet<&Tag>) -> bool
+        ensures !result || !(self.tags.is_empty() || tags.is_empty())
+        covers result
+    { self.tags.iter().any(|tag| tags.contains(tag)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_said_again_is_none_and_one_with_no_tag_gathers_nothing() {
+        let name = || GroupName::new("g").unwrap();
+        let tag = |text| Tag::new(text).unwrap();
+        let first = Group::say(None, name(), BTreeSet::from([tag("a"), tag("b")])).unwrap().keep();
+        assert!(first.gathers(&BTreeSet::from([&tag("b"), &tag("c")])));
+        assert!(!first.gathers(&BTreeSet::from([&tag("c")])));
+        let again = Group::say(Some(&first), name(), first.tags().clone()).map(Unkept::keep);
+        assert_eq!(again, None);
+        let none = Group::say(Some(&first), name(), BTreeSet::new()).unwrap().keep();
+        assert!(!none.gathers(&BTreeSet::from([&tag("a")])));
+    }
 }

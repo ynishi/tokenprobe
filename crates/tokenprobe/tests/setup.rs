@@ -4,6 +4,8 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -276,11 +278,133 @@ fn another_ledger_and_port_take_the_place_of_those_before() {
 
     place.ok(&["setup", "uninstall", "--yes"]);
     let left = place.value();
-    assert!(
-        left.get("env").is_none() && left.get("hooks").is_none(),
-        "{left}"
-    );
+    assert_eq!(left, json!({}));
     assert!(place.registered().is_empty());
+}
+
+/// The rules of what may be used without asking.
+fn allowed(settings: &Value) -> Vec<String> {
+    let rules = settings["permissions"]["allow"].as_array();
+    let rules = rules.into_iter().flatten();
+    rules
+        .map(|rule| rule.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_label_may_be_given_without_asking_until_it_is_taken_out() {
+    let place = Place::new("allowed");
+    let before = json!({ "permissions": { "allow": ["Bash(ls:*)"], "deny": ["WebFetch"] } });
+    fs::write(place.settings(), before.to_string()).unwrap();
+    place.ok(&INSTALL);
+    let ledger = place.root.join("ledger.jsonl");
+    let command = format!("Bash({PROGRAM} --ledger {} label:*)", ledger.display());
+    let all = ["Bash(ls:*)", "mcp__tokenprobe__label", &command];
+    assert_eq!(allowed(&place.value()), all);
+
+    let said = place.ok(&INSTALL);
+    assert!(said.contains("nothing to change"), "{said}");
+    assert_eq!(allowed(&place.value()), all);
+
+    // That of another ledger takes the place of the one before, and the others stay.
+    let out = place.run_with("other.jsonl", &place.path(), &INSTALL);
+    assert!(out.status.success(), "{out:?}");
+    let of_other = command.replace("ledger.jsonl", "other.jsonl");
+    let rules = allowed(&place.value());
+    assert_eq!(rules.len(), 3, "{rules:?}");
+    assert!(rules.contains(&of_other), "{rules:?}");
+
+    place.ok(&UNINSTALL);
+    assert_eq!(place.value(), before);
+}
+
+#[test]
+fn a_permission_that_was_there_before_stays() {
+    let place = Place::new("allowed_before");
+    let before = json!({ "permissions": { "allow": ["mcp__tokenprobe__label"] } });
+    fs::write(place.settings(), before.to_string()).unwrap();
+    let said = place.ok(&INSTALL);
+    assert!(
+        said.contains("permission mcp__tokenprobe__label: there"),
+        "{said}"
+    );
+    assert_eq!(allowed(&place.value()).len(), 2);
+    place.ok(&UNINSTALL);
+    assert_eq!(place.value(), before);
+}
+
+/// What the version before put in: no permission, hooks that name no port, and a record that knows
+/// of neither.
+#[test]
+fn what_an_earlier_version_put_in_is_gone_on_from() {
+    let place = Place::new("earlier");
+    fs::write(place.settings(), BEFORE).unwrap();
+    place.ok(&INSTALL);
+    let wanted = place.value();
+
+    let of_earlier = |text: String| text.replace(" hook --port 4318 ||", " hook ||");
+    let mut settings = wanted.clone();
+    settings["permissions"]["allow"] = json!([]);
+    let settings = of_earlier(settings.to_string());
+    let mut record: Value =
+        serde_json::from_str(&fs::read_to_string(place.record()).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("permissions");
+    let record = of_earlier(record.to_string());
+    assert!(!settings.contains("--port") && !record.contains("--port"));
+    fs::write(place.settings(), settings).unwrap();
+    fs::write(place.record(), record).unwrap();
+
+    let said = place.ok(&INSTALL);
+    for line in [
+        "env OTEL_LOGS_EXPORTER=otlp: there",
+        "permission mcp__tokenprobe__label: add",
+        "hook Stop: replace ",
+        "MCP server tokenprobe: there",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert_eq!(place.value(), wanted);
+    assert_eq!(place.asked().matches("mcp add").count(), 1);
+    place.ok(&UNINSTALL);
+    let before: Value = serde_json::from_str(BEFORE).unwrap();
+    assert_eq!(place.value(), before);
+}
+
+/// A `listen` that is stopped when the test is done with it.
+struct Listening(std::process::Child);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn an_install_says_when_no_one_receives_the_events_and_nothing_of_it_when_one_does() {
+    let place = Place::new("listened");
+    let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+    let said = place.ok(&["setup", "--port", &port, "install", "--yes"]);
+    let start = format!("ledger.jsonl listen --port {port}\n");
+    assert!(said.contains("`listen` does not answer"), "{said}");
+    assert!(said.ends_with(&start), "{said}");
+
+    let mut child = Command::new(PROGRAM)
+        .arg("--ledger")
+        .arg(place.root.join("ledger.jsonl"))
+        .args(["listen", "--port", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let _listening = Listening(child);
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let port = line.trim().rsplit(':').next().unwrap();
+    let said = place.ok(&["setup", "--port", port, "install", "--yes"]);
+    assert!(said.trim_end().ends_with("from its next start."), "{said}");
 }
 
 #[test]
@@ -305,6 +429,8 @@ fn what_is_refused_leaves_the_settings() {
         r#"{"env": {}, "model": "m", "env": {}}"#,
         r#"{"env": {"A": "a", "A": "b"}}"#,
         r#"{"hooks": {"Stop": [], "Stop": []}}"#,
+        r#"{"permissions": []}"#,
+        r#"{"permissions": {"allow": "Bash(ls:*)"}}"#,
     ] {
         refused(text, &path);
     }
@@ -333,6 +459,12 @@ fn without_yes_and_without_a_terminal_nothing_is_changed() {
         let command = commands(&set, event).pop().unwrap();
         assert!(shown.contains(&format!("hook {event}")), "{shown}");
         assert!(shown.contains(&command), "{command}: {shown}");
+    }
+    let rules = allowed(&set);
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for rule in rules {
+        let line = format!("permission {rule}: add");
+        assert!(shown.contains(&line), "{line}: {shown}");
     }
     let asked = format!("claude {}", place.asked().trim());
     assert!(shown.contains(&asked), "{asked}: {shown}");
@@ -623,6 +755,7 @@ fn what_is_shown_is_what_is_installed() {
     let (hooks, _) = hooks.split_once("\n}\n").unwrap();
     let hooks: Value = serde_json::from_str(&format!("{{{hooks}}}")).unwrap();
     assert_eq!(hooks["hooks"], place.value()["hooks"]);
+    assert_eq!(hooks["permissions"], place.value()["permissions"]);
     let added = format!("claude {}", place.asked().trim());
     assert!(shown.contains(&added), "{added}: {shown}");
 }
@@ -635,7 +768,9 @@ fn without_a_record_the_hooks_of_tokenprobe_alone_are_taken_out() {
     fs::remove_file(place.record()).unwrap();
     let said = place.ok(&["setup", "uninstall", "--yes"]);
     assert!(said.contains("claude mcp remove"), "{said}");
+    assert!(said.contains("mcp__tokenprobe__label"), "{said}");
     let left = place.value();
+    assert_eq!(allowed(&left).len(), 2);
     assert_eq!(commands(&left, "Stop"), ["notify-me"]);
     for event in ["UserPromptSubmit", "SubagentStart", "PostToolUse"] {
         assert!(commands(&left, event).is_empty(), "{event}");

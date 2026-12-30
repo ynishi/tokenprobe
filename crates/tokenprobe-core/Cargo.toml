@@ -15,6 +15,15 @@ readme.workspace = true
 # with rustc alone.
 [dependencies]
 
-# rsfx 0.1.0 leaves an empty line between the comment of a port and its trait.
+# What rsfx writes, and nobody by hand: it clones what an `old(..)` keeps, also what could be
+# copied, and names an argument that `old(..)` alone speaks of; a module has its comment inside and
+# its attributes outside; each repository of a use case is an argument of its own.
 [lints.clippy]
+clone_on_copy = "allow"
 empty_line_after_doc_comments = "allow"
+large_enum_variant = "allow"
+mixed_attributes_style = "allow"
+too_many_arguments = "allow"
+
+[lints.rust]
+unused_variables = "allow"

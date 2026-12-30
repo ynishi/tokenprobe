@@ -1,0 +1,23 @@
+[package]
+name = "tokenprobe-store"
+description = "Where tokenprobe keeps its aggregates: a SQLite file for each, and the way out of the ledger of JSON lines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/tokenprobe-store"
+readme.workspace = true
+
+[dependencies]
+memchr.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_ignored.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokenprobe-core.workspace = true
+uuid = { workspace = true, features = ["std", "serde"] }

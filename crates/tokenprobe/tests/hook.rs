@@ -1,10 +1,10 @@
 //! The command `hook` as Claude Code runs it: an event on standard input, an answer on standard
 //! output.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime};
+use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
@@ -37,11 +37,54 @@ fn ran(ledger: &Path, args: &[&str], input: &[u8], attended: Option<&str>) -> Ou
     out
 }
 
-/// The answer to an event, none when nothing is written.
-fn hook(ledger: &Path, event: Value, attended: Option<&str>) -> Option<Value> {
-    let out = ran(ledger, &["hook"], event.to_string().as_bytes(), attended);
+/// A port no one listens at.
+fn free_port() -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.local_addr().unwrap().port().to_string()
+}
+
+/// The answer to an event with `listen` asked for at a port, none when nothing is written.
+fn answered(ledger: &Path, port: &str, event: &Value, attended: Option<&str>) -> Option<Value> {
+    let args = ["hook", "--port", port];
+    let out = ran(ledger, &args, event.to_string().as_bytes(), attended);
     let text = String::from_utf8(out.stdout).unwrap();
     (!text.is_empty()).then(|| serde_json::from_str(&text).unwrap())
+}
+
+/// What the agent is answered, none when nothing is. That no one listens is told to the user, and
+/// at a message alone.
+fn hook(ledger: &Path, event: Value, attended: Option<&str>) -> Option<Value> {
+    let mut answer = answered(ledger, &free_port(), &event, attended);
+    let members = answer.as_mut().and_then(Value::as_object_mut);
+    let to_user = members.and_then(|members| members.remove("systemMessage"));
+    let is_message = event["hook_event_name"] == "UserPromptSubmit";
+    assert_eq!(to_user.is_some(), is_message, "{event}");
+    answer.filter(|answer| answer != &json!({}))
+}
+
+/// Gives a label through the tool in a tool call of this id, and runs the hook that follows it.
+fn label_by_tool(ledger: &Path, tool_call: &str, mut event: Value) -> Option<Value> {
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "label",
+        "arguments": event["tool_input"],
+        "_meta": { "claudecode/toolUseId": tool_call },
+    }});
+    let out = ran(ledger, &["mcp"], format!("{request}\n").as_bytes(), None);
+    let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(done["result"]["isError"], false, "{done}");
+    event["tool_use_id"] = tool_call.into();
+    hook(ledger, event, None)
+}
+
+/// The directory of the files of a ledger.
+fn store_of(ledger: &Path) -> PathBuf {
+    ledger.with_extension("store")
+}
+
+/// Puts what is no database in the place of a file of the store.
+fn damage(ledger: &Path, file: &str) {
+    std::fs::create_dir_all(store_of(ledger)).unwrap();
+    std::fs::write(store_of(ledger).join(file), "no database ".repeat(100)).unwrap();
 }
 
 fn event(name: &str, prompt: &str) -> Value {
@@ -88,7 +131,7 @@ fn each_event_has_its_answer_and_no_prompt_or_path_is_in_it() {
     let stop = hook(&ledger, event("Stop", "p1"), Some("1")).unwrap();
     assert_eq!(stop["decision"], "block");
     let label = labelled("p1", json!({ "account": "fix" }));
-    assert_eq!(hook(&ledger, label, None), None);
+    assert_eq!(label_by_tool(&ledger, "toolu_1", label), None);
 
     let all = [prompt.to_string(), stop.to_string()].concat();
     for kept in ["the words of the message", "/srv/work"] {
@@ -108,28 +151,60 @@ fn what_cannot_be_taken_is_answered_with_nothing() {
         assert!(out.stdout.is_empty(), "{input}");
     }
 
-    // A ledger that cannot be read.
-    std::fs::create_dir(&ledger).unwrap();
-    for name in ["UserPromptSubmit", "Stop"] {
-        let input = event(name, "p1").to_string();
-        let out = ran(&ledger, &["hook"], input.as_bytes(), Some("1"));
-        assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{name}");
+    // Charts that cannot be read, and then labels: the agent is told nothing, and the user that no
+    // one listens.
+    for file in ["chart.db", "label.db"] {
+        damage(&ledger, file);
+        for name in ["UserPromptSubmit", "Stop"] {
+            if (file, name) == ("label.db", "UserPromptSubmit") {
+                continue;
+            }
+            let input = event(name, "p1");
+            assert_eq!(hook(&ledger, input.clone(), Some("1")), None, "{file}");
+            let args = ["hook", "--port", &free_port()];
+            let out = ran(&ledger, &args, input.to_string().as_bytes(), Some("1"));
+            let why = String::from_utf8(out.stderr).unwrap();
+            assert!(why.contains(file), "{file}, {name}: {why}");
+        }
+        std::fs::remove_dir_all(store_of(&ledger)).unwrap();
     }
-    std::fs::remove_dir(&ledger).unwrap();
+}
 
-    // A mark that cannot be read.
-    let mark = ledger.with_file_name("ledger.jsonl.hook").join("session-a");
-    std::fs::create_dir_all(&mark).unwrap();
-    let input = event("Stop", "p1").to_string();
-    let out = ran(&ledger, &["hook"], input.as_bytes(), Some("1"));
-    assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+#[test]
+fn a_subagent_is_told_also_when_its_start_cannot_be_kept() {
+    let ledger = ledger("unkept_start");
+    damage(&ledger, "subagent.db");
+    let mut start = event("SubagentStart", "p1");
+    start["agent_id"] = "a1".into();
+    let args = ["hook", "--port", &free_port()];
+    let out = ran(&ledger, &args, start.to_string().as_bytes(), None);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("subagent.db")
+    );
+    let answer = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(told(Some(answer)).contains("for this subagent"));
+}
+
+#[test]
+fn an_id_that_cannot_be_used_is_said_and_the_event_is_answered() {
+    let ledger = ledger("unused_id");
+    let mut start = event("SubagentStart", "p1");
+    start["agent_id"] = "".into();
+    let args = ["hook", "--port", &free_port()];
+    let out = ran(&ledger, &args, start.to_string().as_bytes(), None);
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(why.contains("`agent_id` of the input"), "{why}");
+    let answer = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(told(Some(answer)).contains("for this subagent"));
 }
 
 #[test]
 fn a_label_of_the_prompt_lets_the_agent_stop() {
     let ledger = ledger("marked");
     let label = labelled("p1", json!({ "account": "fix", "tags": ["#a"] }));
-    hook(&ledger, label, None);
+    assert_eq!(label_by_tool(&ledger, "toolu_1", label), None);
     assert!(!is_held(&ledger, "p1"));
     assert!(is_held(&ledger, "p2"));
 }
@@ -139,11 +214,111 @@ fn a_label_of_a_subagent_or_of_tags_alone_is_none_of_the_prompt() {
     let ledger = ledger("unmarked");
     let mut within = labelled("p1", json!({ "account": "fix" }));
     within["agent_id"] = "a1".into();
-    hook(&ledger, within, None);
-    let of_one = labelled("p1", json!({ "account": "fix", "agent": "a1" }));
-    hook(&ledger, of_one, None);
-    hook(&ledger, labelled("p1", json!({ "tags": ["#a"] })), None);
+    // The subagent did what it was told, and is not told of the work of another.
+    assert_eq!(label_by_tool(&ledger, "toolu_1", within), None);
+
+    let of_one = || labelled("p1", json!({ "account": "fix", "agent": "a1" }));
+    let of_tags = || labelled("p1", json!({ "tags": ["#a"] }));
+    let said = told(label_by_tool(&ledger, "toolu_2", of_one()));
+    assert!(said.contains("on the subagent it names"), "{said}");
+    let said = told(label_by_tool(&ledger, "toolu_3", of_tags()));
+    assert!(said.contains("gave no account"), "{said}");
     assert!(is_held(&ledger, "p1"));
+
+    // Once the prompt has its own, nothing is missed.
+    let own = labelled("p1", json!({ "account": "docs" }));
+    assert_eq!(label_by_tool(&ledger, "toolu_4", own), None);
+    assert_eq!(label_by_tool(&ledger, "toolu_5", of_one()), None);
+    assert_eq!(label_by_tool(&ledger, "toolu_6", of_tags()), None);
+    assert!(!is_held(&ledger, "p1"));
+}
+
+/// The command a text names, with an account in its place.
+#[cfg(unix)]
+fn command_in(text: &str, account: &str) -> String {
+    let named = text.split('`').find(|part| part.ends_with(" ACCOUNT"));
+    let command = named.unwrap_or_else(|| panic!("no command: {text}"));
+    command.replace(" ACCOUNT", &format!(" {account}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_command_that_is_told_labels_the_work_without_the_tool() {
+    let ledger = ledger("it's by hand");
+    let run = |command: &str| {
+        let done = Command::new("/bin/sh").args(["-c", command]).output();
+        let done = done.unwrap();
+        assert!(done.status.success(), "{command}: {done:?}");
+        assert!(done.stderr.is_empty(), "{command}: {done:?}");
+    };
+    let of_prompt = told(hook(&ledger, event("UserPromptSubmit", "p1"), None));
+    run(&command_in(&of_prompt, "fix"));
+    assert!(!is_held(&ledger, "p1"));
+
+    // The one it is held with is of the prompt it is held for.
+    let held = hook(&ledger, event("Stop", "p2"), Some("1")).unwrap();
+    run(&command_in(held["reason"].as_str().unwrap(), "fix"));
+    assert!(!is_held(&ledger, "p2"));
+
+    // That of a subagent is of the subagent, and not of the prompt.
+    let mut start = event("SubagentStart", "p3");
+    start["agent_id"] = "a1".into();
+    let of_subagent = command_in(&told(hook(&ledger, start, None)), "docs");
+    assert!(of_subagent.contains(" --agent a1 "), "{of_subagent}");
+    run(&of_subagent);
+    assert!(is_held(&ledger, "p3"));
+}
+
+/// A `listen` that is stopped when the test is done with it.
+struct Listening(Child, String);
+
+impl Listening {
+    fn start(ledger: &Path) -> Listening {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+            .arg("--ledger")
+            .arg(ledger)
+            .args(["listen", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        let port = line.trim().rsplit(':').next().unwrap().to_string();
+        Listening(child, port)
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_user_is_told_at_a_message_when_no_one_receives_the_events_and_not_otherwise() {
+    let (one, other) = (ledger("listened"), ledger("not_listened"));
+    let message = event("UserPromptSubmit", "p1");
+    let to_user = |ledger: &Path, port: &str| {
+        let answer = answered(ledger, port, &message, None).unwrap();
+        // The agent is told the same whoever listens.
+        assert!(answer["hookSpecificOutput"].is_object(), "{answer}");
+        answer["systemMessage"].as_str().map(String::from)
+    };
+    let port = free_port();
+    let said = to_user(&one, &port).expect("a warning");
+    assert!(said.contains("do not come again"), "{said}");
+    assert!(
+        said.contains("ledger.jsonl listen --port") && said.ends_with(&port),
+        "{said}"
+    );
+
+    let listening = Listening::start(&one);
+    assert_eq!(to_user(&one, &listening.1), None);
+    // It receives them for another ledger.
+    let said = to_user(&other, &listening.1).expect("a warning");
+    assert!(said.contains("is not `listen` for this ledger"), "{said}");
 }
 
 #[test]
@@ -261,43 +436,62 @@ fn a_long_chart_is_told_by_its_names_and_a_longer_one_not_at_all() {
     assert!(told.contains("The tool names the accounts."), "{told}");
 }
 
-#[test]
-fn no_file_is_made_outside_the_marks() {
-    let ledger = ledger("outside");
-    let beside = || std::fs::read_dir(ledger.parent().unwrap()).unwrap().count();
-    let above = ledger.parent().unwrap().with_file_name("hook_escaped");
-    let _ = std::fs::remove_file(&above);
-    for session in ["../escaped", "../../hook_escaped", above.to_str().unwrap()] {
-        let mut label = labelled("p1", json!({ "account": "fix" }));
-        label["session_id"] = session.into();
-        assert_eq!(hook(&ledger, label, None), None);
-        let mut stop = event("Stop", "p1");
-        stop["session_id"] = session.into();
-        assert_eq!(hook(&ledger, stop, Some("1")), None, "{session}");
-    }
-    assert_eq!(beside(), 0);
-    assert!(!above.exists());
-
-    // With the directory of the marks there, a path could lead out of it.
-    hook(&ledger, labelled("p1", json!({ "account": "fix" })), None);
-    let mut label = labelled("p1", json!({ "account": "fix" }));
-    label["session_id"] = "../escaped".into();
-    hook(&ledger, label, None);
-    assert_eq!(beside(), 1);
+/// The names of what is in a directory.
+fn names_in(directory: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(directory).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
-fn an_old_mark_is_cleared_and_no_other() {
+fn no_file_is_made_outside_the_store() {
+    let ledger = ledger("outside");
+    let beside = || names_in(ledger.parent().unwrap());
+    let above = ledger.parent().unwrap().with_file_name("hook_escaped");
+    let _ = std::fs::remove_file(&above);
+    // What only asks makes nothing.
+    hook(&ledger, event("UserPromptSubmit", "p1"), None);
+    hook(&ledger, event("Stop", "p1"), Some("1"));
+    assert!(beside().is_empty(), "{:?}", beside());
+
+    // An id is never a name of a file, whatever it holds.
+    let mut made = Vec::new();
+    for id in [
+        "session-a",
+        "../escaped",
+        "../../hook_escaped",
+        above.to_str().unwrap(),
+    ] {
+        let mut label = labelled(id, json!({ "account": "fix" }));
+        label["session_id"] = id.into();
+        label["tool_use_id"] = id.into();
+        hook(&ledger, label, None);
+        let mut start = event("SubagentStart", id);
+        start["session_id"] = id.into();
+        start["agent_id"] = id.into();
+        hook(&ledger, start, None);
+        assert_eq!(beside(), ["ledger.store"], "{id}");
+        made.push(names_in(&store_of(&ledger)));
+    }
+    assert!(made.windows(2).all(|two| two[0] == two[1]), "{made:?}");
+    assert!(!above.exists());
+}
+
+/// An earlier version kept beside the ledger which prompt of a session had an account.
+#[test]
+fn the_marks_of_an_earlier_version_are_neither_read_nor_added_to() {
     let ledger = ledger("cleared");
     let marks = ledger.with_file_name("ledger.jsonl.hook");
     std::fs::create_dir(&marks).unwrap();
-    let day = Duration::from_secs(24 * 60 * 60);
-    for (name, days) in [("old", 31), ("recent", 29), ("no.mark", 31)] {
-        let file = std::fs::File::create(marks.join(name)).unwrap();
-        file.set_modified(SystemTime::now() - day * days).unwrap();
-    }
-    hook(&ledger, labelled("p1", json!({ "account": "fix" })), None);
-    let there = |name: &str| marks.join(name).exists();
-    assert!(!there("old"));
-    assert!(there("recent") && there("no.mark") && there("session-a"));
+    std::fs::write(marks.join("session-a"), "p1").unwrap();
+    assert!(is_held(&ledger, "p1"));
+    let label = labelled("p2", json!({ "account": "fix" }));
+    label_by_tool(&ledger, "toolu_1", label);
+    assert!(!is_held(&ledger, "p2"));
+    assert_eq!(names_in(&marks), ["session-a"]);
+    let mark = std::fs::read_to_string(marks.join("session-a")).unwrap();
+    assert_eq!(mark, "p1");
 }

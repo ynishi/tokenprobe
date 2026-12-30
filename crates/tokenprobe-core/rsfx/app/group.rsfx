@@ -1,0 +1,32 @@
+//! Saying what a group gathers.
+
+use std::collections::BTreeSet;
+
+use crate::domain::group::Group;
+use crate::domain::tag::Tag;
+use crate::domain::words::GroupName;
+use crate::ports::GroupRepository;
+
+use super::stopped::Stopped;
+
+/// Says what the group gathers from now. Whether it changed anything.
+pub fn say(name: GroupName, tags: BTreeSet<Tag>) -> Result<bool, Stopped>
+    with { mut GroupRepository }
+{
+    let held = GroupRepository::all()?;
+    let of_name = held.iter().find(|group| *group.name() == name);
+    match Group::say(of_name, name, tags) {
+        Some(said) => {
+            GroupRepository::put(said)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// Every group.
+pub fn all() -> Result<Vec<Group>, Stopped>
+    with { GroupRepository }
+{
+    Ok(GroupRepository::all()?)
+}

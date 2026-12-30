@@ -4,8 +4,7 @@ use std::error::Error;
 use std::io::{self, Write};
 
 use serde_json::{Map, Value, json};
-
-use super::wanted::{Wanted, WantedHook, add, remove, typed};
+use tokenprobe_claude::settings::wanted::{Wanted, add, remove, typed};
 
 /// Writes the settings.
 pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {
@@ -39,22 +38,22 @@ pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {
     writeln!(
         out,
         "
-# Hooks have the agent label every message. Add these to the settings.json of Claude Code, and
-# take them out to undo it:
+# Hooks have the agent label every message, and the permissions let it do so without asking. Add
+# these to the settings.json of Claude Code, and take them out to undo it:
 {}
 
 # `{line} setup --port {port} install` sets all of this but `listen`, after it has shown it and asked;
 # `{line} setup uninstall` takes it out.",
-        serde_json::to_string_pretty(&settings(&wanted.hooks))?
+        serde_json::to_string_pretty(&settings(wanted))?
     )?;
     Ok(())
 }
 
-/// The hooks as the settings file holds them.
-fn settings(hooks: &[WantedHook]) -> Value {
+/// The hooks and the permissions as the settings file holds them.
+fn settings(wanted: &Wanted) -> Value {
+    let hooks = wanted.hooks.iter();
     let events: Map<String, Value> = hooks
-        .iter()
         .map(|hook| (hook.event().to_string(), json!([hook.group()])))
         .collect();
-    json!({ "hooks": events })
+    json!({ "hooks": events, "permissions": { "allow": wanted.permissions } })
 }

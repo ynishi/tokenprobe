@@ -1,0 +1,29 @@
+//! What a command of an aggregate decided and no repository keeps yet.
+
+/// It is linear: a use case that takes one and drops it does not compile. It is made in the domain
+/// alone, so a repository is handed nothing an aggregate did not decide.
+#[linear]
+pub struct Unkept<A> {
+    decided: A,
+}
+
+impl<A> Unkept<A> {
+    /// What an aggregate decided.
+    #[no_contract = "it wraps the value and says nothing of it"]
+    pub(crate) fn decided(decided: A) -> Unkept<A> {
+        Unkept { decided }
+    }
+
+    /// To look at, before it is kept.
+    #[no_contract = "the value as it was decided"]
+    pub fn look(&self) -> &A {
+        &self.decided
+    }
+
+    /// For the repository, which keeps it. A use case never calls this.
+    #[no_contract = "the value as it was decided"]
+    pub fn keep(self) -> A {
+        let Unkept { decided } = self;
+        decided
+    }
+}

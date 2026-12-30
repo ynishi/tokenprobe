@@ -1,105 +1,122 @@
-//! The chart, the rules and the public list prices tokenprobe provides, so that nobody starts from nothing. Their ids never
-//! change and are never used again: ledgers name them. A change of the chart is a version more,
-//! after the ones there; other rules have another id.
+//! What tokenprobe ships: the chart, the rules and the public list prices. Their ids never change
+//! and are never used again. A change of the chart is a version more, after the ones there; other
+//! rules have another id.
 
-use crate::domain::chart::{Chart, Owner, Version};
-use crate::domain::price::{LIST, Price, PriceTable, Priced, Rates};
-use crate::domain::rules::{Rule, Rules, When};
-use crate::domain::tag::Tag;
-use crate::domain::tree::Change;
-use crate::domain::words::{
-    AccountId, AccountName, AgentName, Basis, ChartId, ChartName, Description, LineId, Model, Moment, Purpose, RuleName, RulesId,
-    VersionId, Writer,
+use super::chart::{Carried, Change, Chart, ChartRefused, InUse, Owner, Signed};
+use super::price::{Price, PriceTable, Priced, Rates, Sound};
+#[cfg(test)]
+use super::price::LIST;
+use super::rules::{Placing, Rules, Wanted, When};
+use super::tag::Tag;
+use super::words::{
+    AccountId, AccountName, AgentName, Basis, ChartId, ChartName, Description, Model, Moment, Purpose,
+    RuleName, RulesId, VersionId, Writer,
 };
+#[cfg(test)]
+use super::words::LineId;
 
-const CHART: ChartId = ChartId(0x01a2a9b1_3593_7182_b5dd_99abdc4c3442);
-const FIRST: VersionId = VersionId(0x01a2a9b1_3594_76be_adf7_fe517dcc9cf4);
+/// Who tokenprobe signs as: the one place its name is written.
+pub fn writer() -> Writer {
+    Writer::known("tokenprobe")
+}
+
+/// The id of the shipped chart.
+pub const CHART: ChartId = ChartId::of(0x01a2_a9b1_3593_7182_b5dd_99ab_dc4c_3442);
+const FIRST: VersionId = VersionId::of(0x01a2a9b1_3594_76be_adf7_fe517dcc9cf4);
 /// The day the first version was written.
-const WRITTEN: Moment = Moment(1_798_070_400_000_000_000);
+const WRITTEN: Moment = day(2026, 12, 24);
 
-const WORK: AccountId = AccountId(0x01a2a9b1_3595_7a96_a4cc_0af93973f738);
-const OVERHEAD: AccountId = AccountId(0x01a2a9b1_3596_7a5f_ad2a_451868f01191);
+const WORK: AccountId = AccountId::of(0x01a2a9b1_3595_7a96_a4cc_0af93973f738);
+const OVERHEAD: AccountId = AccountId::of(0x01a2a9b1_3596_7a5f_ad2a_451868f01191);
 
 /// Its accounts: the id, the name, the one it is under, its tag, and what belongs to it.
-type Provided = (AccountId, &'static str, Option<AccountId>, Option<&'static str>, &'static str);
-const ACCOUNTS: [Provided; 13] = [
+type Shipped = (AccountId, &'static str, Option<AccountId>, Option<&'static str>, &'static str);
+const ACCOUNTS: [Shipped; 13] = [
     (WORK, "work", None, None,
      "The work itself, by its kind"),
     (OVERHEAD, "overhead", None, None,
      "What the agent's tool does around the work"),
-    (AccountId(0x01a2a9b1_3597_7a03_9c94_91705dcbfddf), "feat", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_3597_7a03_9c94_91705dcbfddf), "feat", Some(WORK), Some("direct"),
      "A new behaviour or a change of one"),
-    (AccountId(0x01a2a9b1_3598_7a9c_9079_41de61e67383), "fix", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_3598_7a9c_9079_41de61e67383), "fix", Some(WORK), Some("direct"),
      "A defect put right"),
-    (AccountId(0x01a2a9b1_3599_70f6_89fc_4abaf1c3e613), "refactor", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_3599_70f6_89fc_4abaf1c3e613), "refactor", Some(WORK), Some("direct"),
      "The code changed and its behaviour not"),
-    (AccountId(0x01a2a9b1_359a_76a2_9ca7_5dce18a518a4), "docs", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_359a_76a2_9ca7_5dce18a518a4), "docs", Some(WORK), Some("direct"),
      "Documentation"),
-    (AccountId(0x01a2a9b1_359b_7709_b803_835b41f4e088), "test", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_359b_7709_b803_835b41f4e088), "test", Some(WORK), Some("direct"),
      "Tests, and checks that run by themselves"),
-    (AccountId(0x01a2a9b1_359c_746f_8c8d_71e3d6c30da7), "chore", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_359c_746f_8c8d_71e3d6c30da7), "chore", Some(WORK), Some("direct"),
      "Builds, dependencies, releases and other upkeep"),
-    (AccountId(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba), "research", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba), "research", Some(WORK), Some("direct"),
      "Reading and finding out, in the code or outside it"),
-    (AccountId(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff), "planning", Some(WORK), Some("direct"),
+    (AccountId::of(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff), "planning", Some(WORK), Some("direct"),
      "Deciding what to do and how, before it is done"),
-    (AccountId(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434), "session-title", Some(OVERHEAD), Some("indirect"),
+    (AccountId::of(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434), "session-title", Some(OVERHEAD), Some("indirect"),
      "The title given to a session"),
-    (AccountId(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe), "agent-summary", Some(OVERHEAD), Some("indirect"),
+    (AccountId::of(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe), "agent-summary", Some(OVERHEAD), Some("indirect"),
      "The summary of a subagent's run"),
-    (AccountId(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687), "compaction", Some(OVERHEAD), Some("indirect"),
+    (AccountId::of(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687), "compaction", Some(OVERHEAD), Some("indirect"),
      "The summary that shortens a long session"),
 ];
 
-/// The chart.
-pub fn chart() -> Chart {
-    let add = |(account, name, parent, tag, description): Provided| Change::Add {
+/// The chart. It is read as any other, so a change that breaks it is an error and no smaller chart;
+/// a test takes it whole.
+pub fn chart() -> Result<Chart, ChartRefused> {
+    let add = |(account, name, parent, tag, description): Shipped| Change::Add {
         account,
         name: AccountName::known(name),
         parent,
-        tags: tag.and_then(|tag| Tag::new(tag).ok()).into_iter().collect(),
+        tags: tag.map(Tag::known).into_iter().collect(),
         description: Some(Description::known(description)),
         origin: None,
     };
-    let changes = ACCOUNTS.into_iter().map(add).collect();
-    let version = Version { id: FIRST, after: None, by: Writer::known("tokenprobe"), at: WRITTEN, changes };
-    let mut chart = Chart::new(CHART, ChartName::known("conventional"), Owner::Provided, None);
-    // It is taken whole, as a test says.
-    let _taken = chart.add(version);
-    chart
+    let first = Signed { id: FIRST, by: writer(), at: WRITTEN };
+    let carried = Carried {
+        id: CHART,
+        name: ChartName::known("conventional"),
+        copied_from: None,
+        versions: vec![(first, ACCOUNTS.into_iter().map(add).collect())],
+    };
+    Chart::read(carried, Owner::Provided)
+}
+
+/// The chart that is used until another is chosen.
+pub fn in_use() -> InUse {
+    InUse::kept(CHART)
 }
 
 /// The version of the rules.
-pub const RULES: RulesId = RulesId(0x01a2b4cb_7aa9_7937_95c4_39501ad16e63);
+const RULES: RulesId = RulesId::of(0x01a2b4cb_7aa9_7937_95c4_39501ad16e63);
 
 /// Which account the calls the client makes around the work have, by what its events say they were
 /// for. No session record holds them.
 const PURPOSES: [(&str, &str, AccountId); 3] = [
-    ("session-title", "generate_session_title", AccountId(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434)),
-    ("agent-summary", "agent_summary", AccountId(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe)),
-    ("compaction", "compact", AccountId(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687)),
+    ("session-title", "generate_session_title", AccountId::of(0x01a2a9b1_359f_7fb9_bd36_4f9699e87434)),
+    ("agent-summary", "agent_summary", AccountId::of(0x01a2a9b1_35a0_765b_bb28_edeaa74c15fe)),
+    ("compaction", "compact", AccountId::of(0x01a2a9b1_35a1_77f6_b329_2d50cf96b687)),
 ];
 
 /// Which account the calls of a subagent of this type have: its name says what it is for.
 const AGENTS: [(&str, AccountId); 2] = [
-    ("Explore", AccountId(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba)),
-    ("Plan", AccountId(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff)),
+    ("Explore", AccountId::of(0x01a2a9b1_359d_79a8_a7bf_ff924cc186ba)),
+    ("Plan", AccountId::of(0x01a2a9b1_359e_7d11_b23c_e1d2f0f034ff)),
 ];
 
-/// The rules, asked until the user puts others in place.
+/// The rules that are asked until others are put in place.
 pub fn rules() -> Rules {
-    let around = PURPOSES.into_iter().map(|(name, purpose, account)| Rule {
+    let around = PURPOSES.into_iter().map(|(name, purpose, account)| Wanted {
         name: RuleName::known(name),
         when: When::of_purpose(Purpose::known(purpose)),
         account,
     });
-    let agents = AGENTS.into_iter().map(|(agent, account)| Rule {
+    let agents = AGENTS.into_iter().map(|(agent, account)| Wanted {
         name: RuleName::known(agent),
         when: When::of_agent(AgentName::known(agent)),
         account,
     });
-    let rules = around.chain(agents).collect();
-    Rules { id: RULES, by: Writer::known("tokenprobe"), at: WRITTEN, chart: CHART, rules }
+    let placing = Placing { id: RULES, by: writer(), at: WRITTEN };
+    Rules::kept(placing, CHART, around.chain(agents).collect())
 }
 
 /// Where the list prices are from.
@@ -113,25 +130,25 @@ const fn day(year: i64, month: i64, date: i64) -> Moment {
     let year = if month <= 2 { year - 1 } else { year };
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + date - 1;
     let days = 365 * year + year / 4 - year / 100 + year / 400 + of_year - 719_468;
-    Moment(days * 86_400_000_000_000)
+    Moment::at(days * 86_400_000_000_000)
 }
 
-/// USD for a million tokens: input, output, read from the cache, written to it for five minutes
+/// Microdollars for a million tokens: input, output, read from the cache, written to it for five minutes
 /// and for one hour.
-type Listed = [&'static str; 5];
+type Listed = [u64; 5];
 
-const FABLE_5: Listed = ["10", "50", "1", "12.50", "20"];
-const FABLE_5_1: Listed = ["10", "50", "0.25", "12.50", "20"];
-const FABLE_5_2: Listed = ["8", "40", "0.20", "10", "16"];
-const OPUS_4_5: Listed = ["5", "25", "0.50", "6.25", "10"];
-const OPUS_5_5: Listed = ["4", "20", "0.20", "5", "8"];
-const SONNET_4_6: Listed = ["3", "15", "0.30", "3.75", "6"];
-const SONNET_5: Listed = ["2", "10", "0.20", "2.50", "4"];
-const SONNET_5_5: Listed = ["2", "10", "0.10", "2.50", "4"];
-const HAIKU_4_5: Listed = ["1", "5", "0.10", "1.25", "2"];
-const HAIKU_5_5: Listed = ["0.10", "0.50", "0.01", "0.125", "0.20"];
+const FABLE_5: Listed = [10_000_000, 50_000_000, 1_000_000, 12_500_000, 20_000_000];
+const FABLE_5_1: Listed = [10_000_000, 50_000_000, 250_000, 12_500_000, 20_000_000];
+const FABLE_5_2: Listed = [8_000_000, 40_000_000, 200_000, 10_000_000, 16_000_000];
+const OPUS_4_5: Listed = [5_000_000, 25_000_000, 500_000, 6_250_000, 10_000_000];
+const OPUS_5_5: Listed = [4_000_000, 20_000_000, 200_000, 5_000_000, 8_000_000];
+const SONNET_4_6: Listed = [3_000_000, 15_000_000, 300_000, 3_750_000, 6_000_000];
+const SONNET_5: Listed = [2_000_000, 10_000_000, 200_000, 2_500_000, 4_000_000];
+const SONNET_5_5: Listed = [2_000_000, 10_000_000, 100_000, 2_500_000, 4_000_000];
+const HAIKU_4_5: Listed = [1_000_000, 5_000_000, 100_000, 1_250_000, 2_000_000];
+const HAIKU_5_5: Listed = [100_000, 500_000, 10_000, 125_000, 200_000];
 /// Of a prompt of more tokens than [`HAIKU_5_5_LONG`].
-const HAIKU_5_5_OVER: Listed = ["0.50", "2.50", "0.05", "0.625", "1"];
+const HAIKU_5_5_OVER: Listed = [500_000, 2_500_000, 50_000, 625_000, 1_000_000];
 const HAIKU_5_5_LONG: u64 = 100_000;
 
 /// The day the cache reads of this model became cheaper.
@@ -160,35 +177,30 @@ const PRICES: [(&str, Moment, Listed); 18] = [
     ("claude-haiku-4-5", day(2025, 10, 15), HAIKU_4_5),
 ];
 
-/// The prices as they are listed; none when one is no price, which a test says there is not.
-fn rates(listed: Listed) -> Option<Rates> {
-    let [input, output, cache_read, five_minutes, one_hour] = listed.map(|text| Price::new(text).ok());
-    Some(Rates {
-        input: input?,
-        output: output?,
-        cache_read: cache_read?,
-        cache_write_five_minutes: five_minutes?,
-        cache_write_one_hour: one_hour?,
-    })
+fn rates(listed: Listed) -> Rates {
+    let [input, output, cache_read, five_minutes, one_hour] = listed.map(Price::micros);
+    Rates {
+        input,
+        output,
+        cache_read,
+        cache_write_five_minutes: five_minutes,
+        cache_write_one_hour: one_hour,
+    }
 }
 
-/// The public list prices. A price that changes is a row more, and the one before gets its end.
-pub fn prices() -> PriceTable {
-    let priced = |(model, from, listed): (&'static str, Moment, Listed)| {
-        Some(Priced { model: Model::known(model), from: Some(from), until: None, rates: rates(listed)?, over: None })
-    };
-    let sonnet_before = priced(("claude-sonnet-5-5", day(2026, 9, 28), SONNET_5))
-        .map(|before| Priced { until: Some(SONNET_5_5_CUT), ..before });
-    let haiku = priced(("claude-haiku-5-5", day(2026, 10, 7), HAIKU_5_5)).and_then(|short| {
-        Some(Priced { over: Some((HAIKU_5_5_LONG, rates(HAIKU_5_5_OVER)?)), ..short })
-    });
-    PriceTable {
-        line: LineId::known(LIST),
-        basis: Basis::known(LISTED),
-        by: Writer::known("tokenprobe"),
-        at: READ,
-        prices: PRICES.into_iter().filter_map(priced).chain(sonnet_before).chain(haiku).collect(),
-    }
+fn priced((model, from, listed): (&'static str, Moment, Listed)) -> Priced {
+    Priced { model: Model::known(model), from: Some(from), until: None, rates: rates(listed), over: None }
+}
+
+/// The list. Its prices are numbers in the source, so none can be left out for being no price.
+/// A price that changes is a row more, and the one before gets its end.
+pub fn prices() -> PriceTable<Sound> {
+    let sonnet_before = priced(("claude-sonnet-5-5", day(2026, 9, 28), SONNET_5));
+    let sonnet_before = Priced { until: Some(SONNET_5_5_CUT), ..sonnet_before };
+    let haiku = priced(("claude-haiku-5-5", day(2026, 10, 7), HAIKU_5_5));
+    let haiku = Priced { over: Some((HAIKU_5_5_LONG, rates(HAIKU_5_5_OVER))), ..haiku };
+    let prices = PRICES.into_iter().map(priced).chain([sonnet_before, haiku]).collect();
+    PriceTable::shipped(Basis::known(LISTED), writer(), READ, prices)
 }
 
 #[cfg(test)]
@@ -198,28 +210,42 @@ mod tests {
     #[test]
     fn the_list_is_whole_and_no_two_prices_of_it_hold_at_once() {
         let list = prices();
-        assert_eq!(list.prices.len(), PRICES.len() + 2);
-        assert_eq!(list.sound(), Ok(()));
-        assert!(Basis::new(LISTED).is_ok() && LineId::new(LIST).is_ok());
-        assert_eq!(day(1970, 1, 1), Moment(0));
-        assert_eq!(day(2026, 12, 24), WRITTEN);
-        assert_eq!(day(2024, 2, 29).0 + 86_400_000_000_000, day(2024, 3, 1).0);
+        assert_eq!(list.prices().len(), PRICES.len() + 2);
+        // On a line that a user can have, the same prices pass the check a user's do.
+        let line = LineId::known("mine");
+        let draft = PriceTable::draft(line, list.basis().clone(), writer(), READ, list.prices().to_vec());
+        assert!(draft.check().is_ok());
+        assert_eq!(list.line(), &LineId::new(LIST).unwrap());
+        assert!(Basis::new(LISTED).is_ok() && Writer::new(writer().as_str()).is_ok());
+        assert!(list.prices().iter().all(|priced| Model::new(priced.model.as_str()).is_ok()));
+        assert_eq!(day(1970, 1, 1), Moment::at(0));
+        assert_eq!(WRITTEN, Moment::at(1_798_070_400_000_000_000));
+        assert_eq!(day(2024, 2, 29).nanos() + 86_400_000_000_000, day(2024, 3, 1).nanos());
     }
 
     #[test]
     fn it_is_whole_and_every_word_of_it_is_one() {
-        let chart = chart();
-        assert_eq!(chart.last(), Some(FIRST));
+        let chart = chart().unwrap();
+        assert_eq!((chart.id(), chart.last(), chart.owner()), (in_use().chart(), Some(FIRST), Owner::Provided));
         assert_eq!(chart.accounts().accounts().count(), ACCOUNTS.len());
-        assert!(chart.accounts().is_sound());
+        assert!(ChartName::new(chart.name().as_str()).is_ok());
         for (id, name, parent, tag, description) in ACCOUNTS {
             let account = chart.accounts().account(id).unwrap();
             assert_eq!(account.name(), &AccountName::new(name).unwrap());
             assert_eq!(account.description(), Some(&Description::new(description).unwrap()));
-            assert_eq!((account.parent(), account.tags().len()), (parent, usize::from(tag.is_some())));
+            let tags = tag.map(|tag| Tag::new(tag).unwrap()).into_iter().collect();
+            assert_eq!((account.parent(), account.tags()), (parent, &tags));
         }
-        let named = |rule: &Rule| chart.accounts().active(rule.account).unwrap().name().to_string();
-        let given: Vec<String> = rules().rules.iter().map(named).collect();
+    }
+
+    #[test]
+    fn the_accounts_of_the_rules_can_be_given() {
+        let (chart, rules) = (chart().unwrap(), rules());
+        assert_eq!((rules.id(), rules.chart()), (RULES, chart.id()));
+        let named = |account| chart.accounts().account(account).unwrap().name().to_string();
+        let given: Vec<String> =
+            rules.rules().iter().map(|rule| named(chart.give(rule.account()).unwrap().at().account)).collect();
         assert_eq!(given, ["session-title", "agent-summary", "compaction", "research", "planning"]);
+        assert!(rules.rules().iter().all(|rule| RuleName::new(rule.name().as_str()).is_ok()));
     }
 }

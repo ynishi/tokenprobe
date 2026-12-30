@@ -1,0 +1,437 @@
+//! `import`: takes the session records in, one file after the other, so that no more than one is
+//! held. What was taken in stays when a later file stops the command, and doing it again adds only
+//! what is new.
+//!
+//! ```text
+//! path ─> files ─ each ─> read ─> what it tells ─> Counting ─> the store
+//!                          │                          └─ what was not held before
+//!                          └─ cannot be read: the path itself ─> stops   one below it ─> named
+//! ```
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use tokenprobe_claude::facts::Unused;
+use tokenprobe_claude::record::{Read, SourceError, TranscriptFiles, Unopened, UnreadAt};
+use tokenprobe_claude::repos;
+use tokenprobe_core::app;
+use tokenprobe_core::app::intake::Taken;
+use tokenprobe_core::app::stopped::Stopped;
+use tokenprobe_core::domain::call::{Call, Path as CameBy, ToolUse, Unasked, Unread};
+use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::subagent::Subagent;
+use tokenprobe_core::domain::words::{AgentKey, CallId, CommitHash, Reason, SessionId};
+use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed, SubagentRepository};
+
+use crate::Outcome;
+use crate::system::{self, SystemClock};
+
+pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
+    let repos = named.map(repos::read).transpose()?.unwrap_or_default();
+    let at = SystemClock::started()?.now();
+    let source = TranscriptFiles::new(path, repos);
+    let listed = source.files()?;
+    let store = system::store(ledger);
+    store.migration().finish().map_err(Stopped::from)?;
+    let (mut calls, mut subagents) = (store.calls(), store.subagents());
+    let mut told = Told {
+        unopened: listed.unopened,
+        ..Told::default()
+    };
+    for file in listed.files {
+        let read = match source.read_one(&file, at) {
+            Ok(read) => read,
+            // Nothing else was asked for.
+            Err(error) if file == path => return Err(error.into()),
+            Err(error) => {
+                told.unopened.push(Unopened {
+                    path: file,
+                    reason: why(&error),
+                });
+                continue;
+            }
+        };
+        let read = told.read(file, read);
+        let mut calls = Counting::of(&mut calls);
+        let mut subagents = CountingSubagents::of(&mut subagents);
+        let taken = app::intake::take(read, &mut calls, &mut subagents)?;
+        told.taken(taken, calls.new, subagents.new);
+    }
+    told.say(&mut io::stdout().lock())?;
+    if told.unopened.is_empty() {
+        Ok(())
+    } else {
+        Err("some files or directories were not read; the rest was imported".into())
+    }
+}
+
+/// Why a file was not read, without its path, which is said beside it.
+fn why(error: &SourceError) -> String {
+    match error {
+        SourceError::Io { source, .. } => source.to_string(),
+        SourceError::NotATranscript(why) => (*why).to_string(),
+    }
+}
+
+/// What all files told, in counts.
+#[derive(Default)]
+struct Told {
+    calls: Taken,
+    new: New,
+    unread: Vec<Reason>,
+    unread_at: Vec<(PathBuf, UnreadAt)>,
+    unfinished: u64,
+    without_id: u64,
+    error_responses: u64,
+    gone: u64,
+    blocks_passed_over: u64,
+    unused: Unused,
+    unopened: Vec<Unopened>,
+}
+
+impl Told {
+    /// Counts what was read of a file, and gives on what it tells.
+    fn read(&mut self, file: PathBuf, read: Read) -> app::intake::Told {
+        let Read {
+            told,
+            unread_at,
+            unfinished,
+            gone,
+            without_id,
+            error_responses,
+            blocks_passed_over,
+            unused,
+            unopened,
+        } = read;
+        self.unread
+            .extend(told.unread.iter().map(|one| one.why.clone()));
+        let at = unread_at.into_iter().map(|at| (file.clone(), at));
+        self.unread_at.extend(at);
+        self.unfinished += u64::from(unfinished);
+        self.gone += u64::from(gone);
+        self.without_id += without_id;
+        self.error_responses += error_responses;
+        self.blocks_passed_over += blocks_passed_over;
+        self.unused.add(unused);
+        self.unopened.extend(unopened);
+        told
+    }
+
+    /// Counts what came of taking it in.
+    fn taken(&mut self, taken: Taken, calls: New, subagents: u64) {
+        let Taken {
+            new,
+            joined,
+            again,
+            same,
+            differing,
+        } = taken;
+        self.calls.new += new;
+        self.calls.joined += joined;
+        self.calls.again += again + calls.more_records;
+        self.calls.same += same;
+        self.calls.differing += differing;
+        self.new.add(calls);
+        self.new.links += subagents;
+    }
+
+    fn say(&self, out: &mut impl Write) -> io::Result<()> {
+        let (calls, new) = (&self.calls, &self.new);
+        writeln!(
+            out,
+            "calls: {} new, {} held from the events, {} held already, {} held from another record",
+            calls.new, calls.joined, calls.same, calls.again
+        )?;
+        writeln!(
+            out,
+            "of the calls added, those on which what was received differs: {}",
+            calls.differing
+        )?;
+        for (what, count) in [
+            ("links between calls", new.links),
+            ("commits that tool calls made", new.commits),
+            ("places calls were made in", new.sites),
+            ("skills calls were made in", new.skills),
+            ("places that tool calls worked on", new.worked),
+        ] {
+            writeln!(out, "{what}: {count} new")?;
+        }
+        writeln!(
+            out,
+            "lines still being written, left for the next import: {}",
+            self.unfinished
+        )?;
+        writeln!(out, "records that could not be read: {}", self.unread.len())?;
+        for why in &self.unread {
+            writeln!(out, "  {why}")?;
+        }
+        for (file, UnreadAt { line, why }) in &self.unread_at {
+            eprintln!(
+                "tokenprobe: {}, line {line}, could not be read: {why}",
+                file.display()
+            );
+        }
+        let unused = &self.unused;
+        for (what, count) in [
+            (
+                "response lines without an id or a usage, no call",
+                self.without_id,
+            ),
+            (
+                "lines that answer a failed request, no call",
+                self.error_responses,
+            ),
+            ("files gone before they were read", self.gone),
+            (
+                "blocks of responses passed over, their form not known",
+                self.blocks_passed_over,
+            ),
+            ("subagent names that could not be used", unused.agent_names),
+            (
+                "ids of subagents of workflows that could not be used",
+                unused.agent_ids,
+            ),
+            (
+                "message addressees that could not be used",
+                unused.addressees,
+            ),
+            ("calls whose way to a prompt could not be used", unused.ways),
+            ("commits that could not be used", unused.commits),
+            (
+                "names of branches and worktrees that could not be used",
+                unused.sites,
+            ),
+            ("names of skills that could not be used", unused.skills),
+        ] {
+            writeln!(out, "{what}: {count}")?;
+        }
+        writeln!(
+            out,
+            "files and directories not read: {}",
+            self.unopened.len()
+        )?;
+        for failed in &self.unopened {
+            eprintln!(
+                "tokenprobe: {} was not read: {}",
+                failed.path.display(),
+                failed.reason
+            );
+        }
+        Ok(())
+    }
+}
+
+/// How many facts were not held before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct New {
+    /// What ties calls to one another: a tool call and the call that asked for it, a message to a
+    /// subagent, the instruction a call answers, a notice, and what started a subagent.
+    pub links: u64,
+    /// The commits tool calls made. One that is told without its call, and is held as told with it, is
+    /// new the first time: which call that is, the source does not say.
+    pub commits: u64,
+    /// The places calls were made in.
+    pub sites: u64,
+    /// The skills calls were made in.
+    pub skills: u64,
+    /// The places tool calls worked on.
+    pub worked: u64,
+    /// Records of a call that say something else than the first one its source has of it. The use
+    /// case counts the call once.
+    pub more_records: u64,
+}
+
+impl New {
+    fn add(&mut self, other: New) {
+        let New {
+            links,
+            commits,
+            sites,
+            skills,
+            worked,
+            more_records,
+        } = other;
+        self.links += links;
+        self.commits += commits;
+        self.sites += sites;
+        self.skills += skills;
+        self.worked += worked;
+        self.more_records += more_records;
+    }
+
+    /// Counts what is told of a call beyond what is held of it, and of its tool calls without it.
+    fn count(&mut self, told: &Call, held: &Call, unasked: &Unasked) {
+        let records = told.statements().filter(|one| one.path() == CameBy::Record);
+        let held_says: BTreeSet<_> = held.statements().collect();
+        self.more_records +=
+            count(records.filter(|one| !held_says.contains(one))).saturating_sub(1);
+        self.sites += count(told.sites().difference(held.sites()));
+        self.skills += count(told.runs_of_skills().difference(held.runs_of_skills()));
+        self.links += count(told.notices().difference(held.notices()));
+        for (of, answers) in told.every_answer() {
+            let held = held.every_answer().get(of);
+            let is_new = |one: &&_| held.is_none_or(|held| held.each().all(|held| held != *one));
+            self.links += count(answers.each().filter(is_new));
+        }
+        let none = ToolUse::default();
+        for (id, tool) in told.tool_calls() {
+            let before = held.tool_calls().get(id);
+            let held = before.unwrap_or(&none);
+            let is_named = |tool: &ToolUse| tool.every_tool().each().next().is_some();
+            // One the events told of is told more fully by the record, which names the tool.
+            let tied = before.is_none() || (is_named(tool) && !is_named(held));
+            self.links += u64::from(tied) + count(tool.messaged().difference(held.messaged()));
+            self.worked += count(tool.places().difference(held.places()));
+            let alone = unasked.tool_calls().get(id).unwrap_or(&none);
+            self.commits += new_commits(tool, &[held, alone]);
+        }
+    }
+
+    /// Counts what is told of tool calls without their call beyond what is held so.
+    fn count_unasked(&mut self, told: &Unasked, held: &Unasked) {
+        let none = ToolUse::default();
+        for (id, tool) in told.tool_calls() {
+            let held = held.tool_calls().get(id).unwrap_or(&none);
+            self.commits += new_commits(tool, &[held]);
+        }
+    }
+}
+
+/// How many commits of a tool call are in none of what is held of it.
+fn new_commits(told: &ToolUse, held: &[&ToolUse]) -> u64 {
+    let is_held = |hash: &CommitHash| {
+        held.iter()
+            .any(|held| held.everything_made().contains_key(hash))
+    };
+    count(told.everything_made().keys().filter(|hash| !is_held(hash)))
+}
+
+fn count<T>(each: impl Iterator<Item = T>) -> u64 {
+    each.map(|_| 1).sum()
+}
+
+/// The calls of a store, counting what is new of the facts one source tells. It stands between the
+/// use case and the store, so no call is read again to count.
+pub struct Counting<'a, C> {
+    calls: &'a mut C,
+    held: RefCell<BTreeMap<CallId, Call>>,
+    /// What was new.
+    pub new: New,
+}
+
+impl<C> Counting<'_, C> {
+    pub fn of(calls: &mut C) -> Counting<'_, C> {
+        Counting {
+            calls,
+            held: RefCell::default(),
+            new: New::default(),
+        }
+    }
+}
+
+impl<C: CallRepository> CallRepository for Counting<'_, C> {
+    fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed> {
+        let held = self.calls.held(ids)?;
+        let each = held.iter().map(|call| (call.id().clone(), call.clone()));
+        self.held.borrow_mut().extend(each);
+        Ok(held)
+    }
+
+    fn take(
+        &mut self,
+        calls: Vec<Call>,
+        unasked: Unasked,
+        unread: Vec<Unread>,
+    ) -> Result<(), RepositoryFailed> {
+        let mut new = New::default();
+        let mut tools = calls.iter().flat_map(|call| call.tool_calls().values());
+        let tells_commits =
+            !unasked.is_empty() || tools.any(|tool| !tool.everything_made().is_empty());
+        let alone = if tells_commits {
+            self.calls.unasked()?
+        } else {
+            Unasked::default()
+        };
+        let held = self.held.borrow();
+        for call in &calls {
+            match held.get(call.id()) {
+                Some(held) => new.count(call, held, &alone),
+                None => new.count(call, &Call::named(call.id().clone()), &alone),
+            }
+        }
+        drop(held);
+        new.count_unasked(&unasked, &alone);
+        self.calls.take(calls, unasked, unread)?;
+        self.new.add(new);
+        Ok(())
+    }
+
+    fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
+        self.calls.sessions()
+    }
+
+    fn shared(&self) -> Result<Vec<Family>, RepositoryFailed> {
+        self.calls.shared()
+    }
+
+    fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Call>, RepositoryFailed> {
+        self.calls.of_sessions(sessions)
+    }
+
+    fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed> {
+        self.calls.only_named()
+    }
+
+    fn unasked(&self) -> Result<Unasked, RepositoryFailed> {
+        self.calls.unasked()
+    }
+
+    fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed> {
+        self.calls.unread()
+    }
+}
+
+/// The subagents of a store, counting those that something new is told of.
+pub struct CountingSubagents<'a, S> {
+    subagents: &'a mut S,
+    /// How many there were.
+    pub new: u64,
+}
+
+impl<S> CountingSubagents<'_, S> {
+    pub fn of(subagents: &mut S) -> CountingSubagents<'_, S> {
+        CountingSubagents { subagents, new: 0 }
+    }
+}
+
+impl<S: SubagentRepository> SubagentRepository for CountingSubagents<'_, S> {
+    fn take(&mut self, subagents: Vec<Subagent>) -> Result<(), RepositoryFailed> {
+        let sessions = subagents
+            .iter()
+            .map(|one| one.key().session.clone())
+            .collect();
+        let held = self.subagents.of_sessions(&sessions)?;
+        let held: BTreeMap<&AgentKey, &Subagent> =
+            held.iter().map(|one| (one.key(), one)).collect();
+        let is_new = |told: &&Subagent| {
+            held.get(told.key()).is_none_or(|held| {
+                let mut whole = (*held).clone();
+                whole.join((*told).clone());
+                whole != **held
+            })
+        };
+        let new = count(subagents.iter().filter(is_new));
+        self.subagents.take(subagents)?;
+        self.new += new;
+        Ok(())
+    }
+
+    fn of_sessions(
+        &self,
+        sessions: &BTreeSet<SessionId>,
+    ) -> Result<Vec<Subagent>, RepositoryFailed> {
+        self.subagents.of_sessions(sessions)
+    }
+}

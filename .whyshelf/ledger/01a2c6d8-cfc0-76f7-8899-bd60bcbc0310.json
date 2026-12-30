@@ -1,0 +1,12 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798632424187,
+  "id": "01a2c6d8-cfc0-76f7-8899-bd60bcbc0310",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Replaced by ADR-172.",
+  "seen": "sha256:24c79543ef4b2aeef21f51b31bd65595af1b322c1d77b3614e8fe79af7df94b5",
+  "subject": "01a2b492-f175-71ef-8f91-335eaf9d14d4",
+  "v": 1,
+  "verb": "deprecate"
+}

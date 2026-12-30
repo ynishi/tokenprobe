@@ -1,5 +1,7 @@
 //! The tool `label` as an agent reaches it, over standard input and output.
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -68,13 +70,33 @@ fn without_a_ledger_the_provided_accounts_are_offered_and_a_label_makes_it_and_w
         description.contains("Accounts: ") && description.contains("fix (A defect put right)"),
         "{description}"
     );
-    assert!(!ledger.exists());
+    let store = common::store(&ledger);
+    assert!(!store.path().exists());
     let (done, said) = labelled(&ledger, json!({ "account": "fix", "tags": ["#issue:1"] }));
     assert!(done, "{said}");
     assert_eq!(said, "labels: 2 new, 0 held already");
     let (done, said) = labelled(&ledger, json!({ "agent": "a1", "account": "docs" }));
     assert!(done, "{said}");
-    assert!(ledger.is_file());
+    assert!(store.path().join("label.db").is_file());
+    // The file of before is never made, and the calls were not asked for.
+    assert!(!ledger.exists() && !store.path().join("call.db").exists());
+}
+
+#[test]
+fn a_label_is_given_though_the_calls_cannot_be_read() {
+    let ledger = ledger("calls_damaged");
+    let store = common::store(&ledger);
+    std::fs::create_dir_all(store.path()).unwrap();
+    let calls = store.path().join("call.db");
+    std::fs::write(
+        &calls,
+        "no database, and long enough to be read as one ".repeat(99),
+    )
+    .unwrap();
+    assert!(described(&ledger).contains("Accounts: "));
+    let (done, said) = labelled(&ledger, json!({ "account": "fix" }));
+    assert!(done, "{said}");
+    assert_eq!(said, "labels: 1 new, 0 held already");
 }
 
 #[cfg(unix)]
@@ -86,16 +108,19 @@ fn what_is_made_for_the_ledger_is_the_owners_alone() {
     let (done, said) = labelled(&ledger, json!({ "tags": ["#a"] }));
     assert!(done, "{said}");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let store = common::store(&ledger);
+    let labels = store.path().join("label.db");
     let made = ledger.parent().unwrap();
-    assert_eq!(mode(&ledger), 0o600);
+    assert_eq!(mode(&labels), 0o600);
+    assert_eq!(mode(store.path()), 0o700);
     assert_eq!(mode(made), 0o700);
     assert_eq!(mode(made.parent().unwrap()), 0o700);
 
     // What is there keeps what it has.
-    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(&labels, std::fs::Permissions::from_mode(0o640)).unwrap();
     let (done, said) = labelled(&ledger, json!({ "tags": ["#b"] }));
     assert!(done, "{said}");
-    assert_eq!(mode(&ledger), 0o640);
+    assert_eq!(mode(&labels), 0o640);
 }
 
 #[cfg(unix)]
@@ -110,10 +135,9 @@ fn a_ledger_that_cannot_be_read_is_said_with_why() {
     assert!(description.contains("Not a directory"), "{description}");
     assert!(!description.contains("no account yet"), "{description}");
     let (done, said) = labelled(&ledger, json!({ "account": "fix" }));
-    assert!(
-        !done && said.contains("making the directory of the ledger"),
-        "{said}"
-    );
+    let file = common::store(&ledger).path().join("chart.db");
+    let why = format!("reading {} failed: Not a directory", file.display());
+    assert!(!done && said.contains(&why), "{said}");
 }
 
 #[test]
@@ -148,5 +172,5 @@ fn a_tag_given_and_taken_back_at_once_is_refused() {
     let ledger = ledger("both");
     let (done, said) = labelled(&ledger, json!({ "tags": ["#a"], "no_tags": ["a"] }));
     assert!(!done && said.contains("#a"), "{said}");
-    assert!(!ledger.exists());
+    assert!(!common::store(&ledger).path().exists());
 }

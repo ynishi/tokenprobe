@@ -1,0 +1,98 @@
+//! Making the rows: for the sessions that hang together, one such family after the other, so that no
+//! more than one is held.
+//!
+//! ```text
+//! charts, rules, prices, groups, labels ─> once
+//! for each family: its calls and subagents ─> Scope ─> Standing ─> rows ─> out ─> let go
+//! ```
+//!
+//! What is told of tool calls beside the calls that asked for them is little, and is read once: each
+//! family takes out what is of its calls, and the last one has what is left.
+
+use std::collections::BTreeSet;
+
+use crate::domain::call::{Call, Unasked, Unread};
+use crate::domain::row::{owed, rows, Desk, Row};
+use crate::domain::scope::{families, Family, Scope};
+use crate::domain::standing::{Given, Standing, Waiting};
+use crate::domain::subagent::Subagent;
+use crate::domain::words::SessionId;
+use crate::ports::{
+    CallRepository, ChartRepository, End, GroupRepository, LabelRepository, PriceRepository, RowOutput,
+    RulesRepository, SubagentRepository,
+};
+
+use super::reading::{reading, ruling};
+use super::stopped::Stopped;
+
+/// Everything there is, to read: no repository here can be written.
+pub type Reading = {
+    ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository,
+    GroupRepository
+};
+
+/// What the rows are made with, beside the calls.
+pub fn desk() -> Result<Desk, Stopped>
+    with { ChartRepository, RulesRepository, PriceRepository, GroupRepository }
+{
+    let reading = reading()?;
+    let ruling = ruling(&reading)?;
+    let mut prices = vec![crate::domain::provided::prices()];
+    prices.extend(PriceRepository::all()?);
+    let groups = GroupRepository::all()?;
+    Ok(Desk { reading, ruling, prices, groups })
+}
+
+/// Writes every row, and how many labels reached none.
+pub fn write() -> Result<End, Stopped>
+    with { ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, mut RowOutput }
+{
+    // The labels before the charts they name: a chart that is named is then always there.
+    let given = Given::of(LabelRepository::all()?);
+    let desk = desk()?;
+    let mut waiting = Waiting::of(&given);
+    let mut end = End::default();
+    let begun = RowOutput::begin(&desk)?;
+    let all = Family { sessions: CallRepository::sessions()?, only_named: CallRepository::only_named()? };
+    let mut unasked = CallRepository::unasked()?;
+    for family in families(all, &CallRepository::shared()?) {
+        let mut calls = CallRepository::of_sessions(&family.sessions)?;
+        calls.extend(CallRepository::held(&family.only_named)?);
+        let ours = if family.sessions.is_empty() { std::mem::take(&mut unasked) } else { unasked.asked_by(&calls) };
+        let subagents = SubagentRepository::of_sessions(&family.sessions)?;
+        write_scope(calls, ours, subagents, &given, &desk, &mut waiting, &mut end)?;
+    }
+    end.labels_waiting = waiting.labels();
+    RowOutput::end(begun, end)?;
+    Ok(end)
+}
+
+fn write_scope(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>, given: &Given, desk: &Desk, waiting: &mut Waiting, end: &mut End) -> Result<(), Stopped>
+    with { mut RowOutput }
+{
+    let scope = Scope::of(calls, unasked, subagents);
+    let standing = Standing::of(given, &scope);
+    for row in rows(owed(&scope), &scope, &standing, desk) {
+        match row.look() {
+            Row::Call(_) => end.calls += 1,
+            Row::ToolCall(_) => end.tool_calls += 1,
+        }
+        RowOutput::row(row)?;
+    }
+    waiting.without(&standing);
+    Ok(())
+}
+
+/// The inputs that could not be read.
+pub fn unread() -> Result<Vec<Unread>, Stopped>
+    with { CallRepository }
+{
+    Ok(CallRepository::unread()?)
+}
+
+/// The sessions a call is told in.
+pub fn sessions() -> Result<BTreeSet<SessionId>, Stopped>
+    with { CallRepository }
+{
+    Ok(CallRepository::sessions()?)
+}

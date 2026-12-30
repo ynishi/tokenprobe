@@ -1,0 +1,34 @@
+//! Putting rules in place, and those in force.
+
+use crate::domain::provided;
+use crate::domain::rules::{Placing, Rules, Wanted};
+use crate::domain::ruling::Ruling;
+use crate::domain::words::{RulesId, Writer};
+use crate::ports::{Aggregate, ChartRepository, Clock, Ids, RulesRepository, Written};
+
+use super::reading::{reading, ruling, used};
+use super::stopped::Stopped;
+
+/// Puts these in place of those before. Whether it changed anything.
+pub fn put(wanted: Vec<Wanted>, by: Writer) -> Result<bool, Stopped>
+    with { ChartRepository, mut RulesRepository, Clock, mut Ids }
+{
+    let after = RulesRepository::revision()?;
+    let held = RulesRepository::in_place()?.unwrap_or_else(provided::rules);
+    let placing = Placing { id: RulesId::of(Ids::next()), by, at: Clock::now() };
+    let Some(placed) = Rules::place(&held, &used()?, wanted, placing).map_err(Stopped::Rule)? else {
+        return Ok(false);
+    };
+    match RulesRepository::put(after, placed)? {
+        Written::Kept => Ok(true),
+        Written::Moved => Err(Stopped::Moved(Aggregate::Rules)),
+    }
+}
+
+/// The rules in force, as the chart in use reads their accounts.
+pub fn in_force() -> Result<(Ruling, crate::domain::reading::Reading), Stopped>
+    with { ChartRepository, RulesRepository }
+{
+    let reading = reading()?;
+    Ok((ruling(&reading)?, reading))
+}

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798632427743,
+  "expires": null,
+  "frame": [
+    {
+      "address": "03781ce6efea1c654f48355afc8d0f558fdcc18d",
+      "hash": "sha256:a9c5dfef6d0933ee46cfd94aea314b8d22edca592f524c6f6a7f61acede9fbf8",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "40"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a23496-2c4d-72a5-a609-c0b548b1c90b"
+    },
+    {
+      "address": "d66ec56951e08c1665af4d8f9d1bea101c61ffbe",
+      "hash": "sha256:7298b5aff16f7d31eed09b1acb3d97521803efb4ae5aacfed3ee51dd0d53943e",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "172"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2c6ad-99ab-73a9-b605-900976a68bf6"
+    }
+  ],
+  "id": "01a2c6d8-d5d6-74ef-9d31-56cf7a0c2b1f",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The ledger is a file for each aggregate now (ADR-172); what this document says is in line with it, and does not lean on the decision that was replaced.",
+  "revision": "ed22e5c127dbd5b15e4c9291d73e6e2f1708f6e3",
+  "seen": "sha256:7c44a178f27bfe366d00483fadf43c2a1af24537e3ba1af005a11f9ada8a0523",
+  "seen_address": "abc3dddd62da1fbba060593926929380bc710d40",
+  "subject": "01a28fda-fd48-7440-acf9-663b0fbca039",
+  "v": 1,
+  "verb": "approve"
+}

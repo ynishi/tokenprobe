@@ -1,0 +1,117 @@
+//! Giving labels. It reads the chart in use and the labels of the subjects, and no call.
+
+use std::collections::BTreeSet;
+
+use crate::domain::chart::Account;
+use crate::domain::evidence::{Evidence, Strength};
+use crate::domain::label::{holding, Asked, Batch, Placed, Slot, Subject};
+use crate::domain::ruling::offered as offered_of;
+use crate::domain::tag::Tag;
+use crate::domain::words::{LabelId, PromptId, Purpose, ToolCallId, Writer};
+use crate::ports::{Aggregate, ChartRepository, Clock, Ids, LabelRepository, RulesRepository, Written};
+
+use super::reading::{reading, ruling, used};
+use super::stopped::Stopped;
+
+/// What giving a label touches. How often the labels are asked hangs on what the subjects hold.
+pub type Labelling = { ChartRepository, mut LabelRepository, Clock[1], mut Ids };
+
+/// What is asked of the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountAsked {
+    /// Give the one of this name.
+    Name(String),
+    /// Take back the one that was given.
+    TakeBack,
+    /// Leave it.
+    Nothing,
+}
+
+/// The labels asked for: all of it is put on every subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// The subjects.
+    pub on: BTreeSet<Subject>,
+    /// The account.
+    pub account: AccountAsked,
+    /// The tags to give.
+    pub tags: BTreeSet<Tag>,
+    /// The tags to take back.
+    pub no_tags: BTreeSet<Tag>,
+}
+
+/// How many labels a batch came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Labelled {
+    /// Kept.
+    pub new: usize,
+    /// Held already, by the same writer and as sure.
+    pub already: usize,
+}
+
+/// Gives every label asked for, or none.
+pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, Stopped>
+    with Labelling
+    ensures result.as_ref().map_or(true, |labelled| labelled.new + labelled.already > 0)
+{
+    let Wanted { on, account, tags, no_tags } = wanted;
+    let mut asked = Vec::new();
+    match account {
+        AccountAsked::Name(name) => asked.push(Asked::Give(used()?.give_named(&name)?)),
+        AccountAsked::TakeBack => asked.push(Asked::TakeBack),
+        AccountAsked::Nothing => {}
+    }
+    asked.extend(tags.into_iter().map(Asked::Tag));
+    asked.extend(no_tags.into_iter().map(Asked::NoTag));
+    let mut sets = LabelRepository::of(&on)?;
+    // A label given with a tool call matters only where it can have taken what is given again.
+    if let Some(since) = sets.iter().filter_map(|set| set.outdone_since(&asked)).min() {
+        let places: BTreeSet<Placed> = on.iter().filter_map(Subject::place).collect();
+        let placed = LabelRepository::placed_in(&places)?;
+        for given in placed.iter().chain(&LabelRepository::unplaced_since(since)?) {
+            sets.iter_mut().for_each(|set| set.hears_of(given));
+        }
+    }
+    let mut ids = Vec::new();
+    for _ in 0..asked.len() * sets.len() {
+        ids.push(LabelId::of(Ids::next()));
+    }
+    let evidence = Evidence { by, at: Clock::now(), strength };
+    let batch = Batch::give(sets, &asked, ids, &evidence).map_err(Stopped::Label)?;
+    let labelled = Labelled { new: batch.look().labels().len(), already: batch.look().already() };
+    match LabelRepository::add(batch)? {
+        Written::Kept => Ok(labelled),
+        Written::Moved => Err(Stopped::Moved(Aggregate::Label)),
+    }
+}
+
+/// The accounts an agent is offered. `never_recorded` are the purposes of the calls a client makes
+/// around the work.
+pub fn offered(never_recorded: &BTreeSet<Purpose>) -> Result<Vec<Account>, Stopped>
+    with { ChartRepository, RulesRepository }
+{
+    let reading = reading()?;
+    let ruling = ruling(&reading)?;
+    Ok(offered_of(&reading, &ruling, never_recorded).into_iter().cloned().collect())
+}
+
+/// Whether the work of a prompt has an account: of the labels on the prompt itself and those given with
+/// a tool call that was made in it, the one that holds gives one.
+pub fn has_account(prompt: &PromptId) -> Result<bool, Stopped>
+    with { LabelRepository }
+{
+    let on = BTreeSet::from([Subject::Prompt(prompt.clone())]);
+    let place = Placed::InPrompt(prompt.clone());
+    let mut sets = LabelRepository::placed_in(&BTreeSet::from([place.clone()]))?;
+    // One that the hook places elsewhere too is on neither.
+    sets.retain(|set| set.placed() == Some(&place));
+    sets.extend(LabelRepository::of(&on)?);
+    Ok(holding(sets.iter()).get(&Slot::Account).is_some_and(|label| label.account().is_some()))
+}
+
+/// Takes in where a tool call that gave a label was made, as the hook tells it.
+pub fn placed(tool_call: ToolCallId, made_in: Placed) -> Result<(), Stopped>
+    with { mut LabelRepository[1] }
+{
+    Ok(LabelRepository::place(tool_call, made_in)?)
+}

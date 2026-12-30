@@ -51,16 +51,23 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    `tokenprobe` that is there and is not tokenprobe's to change stops it, and
    nothing is changed. `tokenprobe setup uninstall` takes out what was put in,
    after showing it too, and leaves what you changed since. You can also set by
-   hand what `tokenprobe setup` writes.
+   hand what `tokenprobe setup` writes. Run it again after an update: it adds what
+   an earlier version did not put in.
+
+   The agent may then use the tool `label` and the command `tokenprobe label` without
+   asking, also in a run by a program (`claude -p`), and nothing else of tokenprobe.
 
    With the hooks, the agent is told at every message and at the start of every
    subagent which accounts there are and that the work has no label yet. Where a
    person is there, an agent that would stop while the message has no account is
-   held once and asked for it; the next time it stops all the same. Of what
+   held once and asked for it; the next time it stops all the same. An agent that
+   does not have the tool is told the command that gives the label. When `listen` does
+   not run for this ledger, you are told so at your next message: `hook` asks the port
+   of `listen` on this machine who is there, and says nothing of your work. Of what
    the hooks are given, `tokenprobe hook` reads no message, no result of a tool
-   and no path; beside the ledger, in `<ledger>.hook/`, it keeps the id of each
-   session and of its last prompt that was given an account, which `uninstall`
-   removes. Hooks are not offered on Windows yet.
+   and no path; it keeps in the ledger, by their ids alone, which message a
+   subagent was started for and where a label was given. Hooks are not offered on
+   Windows yet.
 
    The hooks ask for an account. Tags you want beside it are yours to ask for, in the
    instructions the agent reads (the `CLAUDE.md` of your project). For example:
@@ -83,12 +90,12 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    made for the message it is working on, those of the subagents it started
    included, and not for the messages before and after. Of several accounts given
    for one message the last holds; the tags add up. A subagent that labels its work
-   labels its own calls and those of the subagents it started. While `listen`
-   runs, its events say which call each label was given with, so the label is on
-   the rows without an import, for the calls of the one that gave it. What
-   started a subagent, and what a message that a finished tool call began goes on
-   from, the session records alone say: calls that take their label that way have
-   it after an import.
+   labels its own calls and those of the subagents it started. With the hooks, and
+   while `listen` runs, the label is on the rows without an import, also for the
+   subagents: a call of one is taken for work on the message it was started for,
+   as an estimate, until its session record is imported and says it for sure
+   (`way` in `serves`). What a message that a finished tool call began goes on
+   from, the session records alone say.
 
 - Read the session records into the ledger. Claude Code keeps them under
    `$HOME/.claude/projects/`, one directory for each project, named after the
@@ -99,9 +106,14 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
    tokenprobe import $HOME/.claude/projects/<the directory of your project>
    ```
 
-   Doing it again adds only what is new. The ledger is one file, which is only
-   ever added to (`--ledger <FILE>`, `TOKENPROBE_LEDGER`, or the default of your
-   platform).
+   Doing it again adds only what is new.
+
+   The ledger is a directory of SQLite files, one for the calls, one for the
+   labels, one for the charts and so on, so giving a label takes no longer when
+   there are many calls. `--ledger <FILE>` or `TOKENPROBE_LEDGER` names it, or it is
+   at the default of your platform: that of `ledger.jsonl` is `ledger.store` beside
+   it. Up to 0.3.0 `ledger.jsonl` itself was the ledger. What it holds is taken in
+   when a command needs it, and the file stays as it is; there is nothing to run.
 
 - See what was taken in, what could not be read, and what is left without an
    account:
@@ -224,8 +236,10 @@ The documentation of the code and the known limits is the crate documentation
 
 | crate | role |
 |---|---|
-| `tokenprobe` | The command: reads what Claude Code writes and sends, keeps the ledger file, and writes the rows. |
+| `tokenprobe` | The command: what is asked on the command line, by an agent, by the hooks and by the events, and what is written out. |
 | `tokenprobe-core` | What a call, an account, a label and a row are, and the use cases on them. It touches no file, no clock and no network. |
+| `tokenprobe-claude` | What Claude Code writes, sends and is set to: the one crate that knows its words. |
+| `tokenprobe-store` | How the ledger is kept: a file for each kind of thing, and the way out of the ledger of before. |
 
 The core is written in rsfx, a language that extends Rust, under
 `crates/tokenprobe-core/rsfx`. The Rust made from it is in the repository, so

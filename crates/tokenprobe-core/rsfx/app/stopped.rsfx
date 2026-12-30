@@ -1,0 +1,66 @@
+//! Why a use case did nothing.
+
+use std::fmt;
+
+use crate::domain::chart::ChartRefused;
+use crate::domain::label::BatchRefused;
+use crate::domain::price::BrokenTable;
+use crate::domain::rules::RuleRefused;
+use crate::domain::words::ChartId;
+use crate::ports::{Aggregate, OutputFailed, RepositoryFailed};
+
+/// Why a use case did nothing. Nothing of what was asked is kept.
+#[derive(Debug)]
+pub enum Stopped {
+    /// A repository failed.
+    Repository(RepositoryFailed),
+    /// Another process wrote meanwhile; asking again is safe.
+    Moved(Aggregate),
+    /// A chart refuses it.
+    Chart(ChartRefused),
+    /// A rule names an account that cannot be given.
+    Rule(RuleRefused),
+    /// The labels asked for are none.
+    Label(BatchRefused),
+    /// The prices are no table.
+    Prices(BrokenTable),
+    /// A chart that is named is not held.
+    NoChart(ChartId),
+    /// The rows could not be written.
+    Output(OutputFailed),
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stopped::Repository(failed) => failed.why.fmt(f),
+            Stopped::Moved(_) => f.write_str("another process wrote meanwhile; run it again"),
+            Stopped::Chart(refused) => write!(f, "{refused}; nothing was kept"),
+            Stopped::Rule(refused) => write!(f, "the rule {}: {}; nothing was kept", refused.rule, refused.why),
+            Stopped::Label(refused) => refused.fmt(f),
+            Stopped::Prices(broken) => write!(f, "{broken}; nothing was kept"),
+            Stopped::NoChart(id) => write!(f, "there is no chart {:032x}", id.number()),
+            Stopped::Output(failed) => failed.0.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl From<RepositoryFailed> for Stopped {
+    fn from(failed: RepositoryFailed) -> Stopped {
+        Stopped::Repository(failed)
+    }
+}
+
+impl From<ChartRefused> for Stopped {
+    fn from(refused: ChartRefused) -> Stopped {
+        Stopped::Chart(refused)
+    }
+}
+
+impl From<OutputFailed> for Stopped {
+    fn from(failed: OutputFailed) -> Stopped {
+        Stopped::Output(failed)
+    }
+}

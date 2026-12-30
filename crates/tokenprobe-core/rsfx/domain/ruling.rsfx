@@ -1,0 +1,256 @@
+//! The rules in place, once for all calls: which are in force, and which account of the chart in use
+//! each gives.
+//!
+//! A rule the user wrote is always asked. A shipped one is not when the chart in use has no active
+//! account for it, nor of a call whose purpose nothing says when it asks for one.
+
+use std::collections::BTreeSet;
+
+use super::chart::Account;
+use super::rules::{Field, Holds, Observed, Rule, Rules};
+use super::reading::Reading;
+use super::words::{AccountAt, AccountId, Purpose};
+
+/// What a rule gives in the chart in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gives { This(AccountAt), OtherChart, Retired }
+
+/// A rule in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InForce { pub rule: Rule, pub shipped: bool, pub gives: Gives }
+
+/// The rules in force, in the order they are asked.
+#[derive(Clone, Debug)]
+pub struct Ruling { placed: Rules, asked: Vec<InForce> }
+
+/// What the rules say of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict<'a> { Gives(&'a InForce), NotObserved(&'a InForce, Field), Nothing }
+
+impl Ruling {
+    /// `shipped` are the rules tokenprobe comes with, to tell which of those placed are of them.
+    pub fn of(placed: Rules, shipped: &Rules, reading: &Reading) -> Ruling
+        ensures result.asked.len() <= old(placed.rules().len())
+        ensures result.asked.iter().all(|one| !one.shipped || matches!(one.gives, Gives::This(_)))
+    {
+        let used = reading.used();
+        let mut asked = Vec::new();
+        for rule in placed.rules() {
+            let gives = match reading.read(placed.chart(), rule.account()).map(|account| used.give(account)) {
+                None => Gives::OtherChart,
+                Some(Ok(given)) => Gives::This(given.at()),
+                // `read` found the account, so it is one that is given no more.
+                Some(Err(_refused)) => Gives::Retired,
+            };
+            let shipped = is_shipped(rule, &placed, shipped, reading);
+            // The user took the account of a shipped one out.
+            if !shipped || matches!(gives, Gives::This(_)) {
+                asked.push(InForce { rule: rule.clone(), shipped, gives });
+            }
+        }
+        Ruling { placed, asked }
+    }
+
+    #[no_contract = "a field as it is"]
+    pub fn placed(&self) -> &Rules { &self.placed }
+    #[no_contract = "a field as it is"]
+    pub fn in_force(&self) -> &[InForce] { &self.asked }
+
+    /// The first that holds gives the account. One that may hold stops the search: those after it
+    /// would give what the first might have given otherwise.
+    pub fn says(&self, seen: &Observed<'_>) -> Verdict<'_>
+        ensures !matches!(result, Verdict::Nothing) || self.asked.iter().all(|one| {
+            one.rule.when().holds(seen) == Holds::No
+                || (one.shipped && one.rule.when().purpose().is_some() && seen.purpose.is_none())
+        })
+    {
+        for one in &self.asked {
+            let when = one.rule.when();
+            // No session record holds a call made for a purpose, so one that names none is not one
+            // of them, and not one that was not observed.
+            if one.shipped && when.purpose().is_some() && seen.purpose.is_none() {
+                continue;
+            }
+            match when.holds(seen) {
+                Holds::Yes => return Verdict::Gives(one),
+                Holds::Unseen(field) => return Verdict::NotObserved(one, field),
+                Holds::No => {}
+            }
+        }
+        Verdict::Nothing
+    }
+
+    /// The accounts the rules give the calls of these purposes: work around the work, which an
+    /// agent is not offered.
+    pub fn around(&self, purposes: &BTreeSet<Purpose>) -> BTreeSet<AccountId>
+        ensures result.len() <= self.asked.len()
+    {
+        let of_these = |one: &&InForce| one.rule.when().purpose().is_some_and(|purpose| purposes.contains(purpose));
+        let given = |one: &InForce| match one.gives {
+            Gives::This(at) => Some(at.account),
+            Gives::OtherChart | Gives::Retired => None,
+        };
+        self.asked.iter().filter(of_these).filter_map(given).collect()
+    }
+}
+
+/// Whether the rule is one tokenprobe ships: of the name, the condition and the account of one, in
+/// whatever version it stands. Accounts are told apart by their ids in one chart, and else as the
+/// chart in use reads them. One it cannot read tells nothing: the name and the condition do.
+fn is_shipped(rule: &Rule, placed: &Rules, shipped: &Rules, reading: &Reading) -> bool {
+    let same_account = |given: &Rule| {
+        if placed.chart() == shipped.chart() {
+            return given.account() == rule.account();
+        }
+        let own = reading.read(placed.chart(), rule.account());
+        own.is_none() || own == reading.read(shipped.chart(), given.account())
+    };
+    let same = |given: &Rule| given.name() == rule.name() && given.when() == rule.when() && same_account(given);
+    shipped.rules().iter().any(same)
+}
+
+/// The accounts an agent is offered to label its work with.
+pub fn offered<'a>(reading: &'a Reading, ruling: &Ruling, never_recorded: &BTreeSet<Purpose>) -> Vec<&'a Account>
+    ensures result.iter().all(|account| account.can_be_given())
+{
+    reading.used().offered(&ruling.around(never_recorded))
+}
+
+#[cfg(test)]
+use super::chart::{Change, Chart};
+#[cfg(test)]
+use super::reading::{added, chart_of};
+#[cfg(test)]
+use super::rules::{OfRun, Placing, Wanted, When};
+#[cfg(test)]
+use super::words::{AgentName, ChartId, Model, Moment, RuleName, RulesId, Writer};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(chart: u128, wanted: Vec<(&str, When, u128)>) -> Rules {
+        let placing = Placing { id: RulesId::of(1), by: Writer::known("me"), at: Moment::at(0) };
+        let wanted = wanted.into_iter().map(|(name, when, account)| Wanted {
+            name: RuleName::new(name).unwrap(),
+            when,
+            account: AccountId::of(account),
+        });
+        Rules::kept(placing, ChartId::of(chart), wanted.collect())
+    }
+
+    fn of_model(model: &str) -> When {
+        When::new(Some(Model::new(model).unwrap()), None, None).unwrap()
+    }
+
+    fn of_purpose(purpose: &str) -> When {
+        When::new(None, None, Some(Purpose::new(purpose).unwrap())).unwrap()
+    }
+
+    fn own(more: Vec<(u128, Vec<Change>)>) -> Chart {
+        let accounts = vec![added(11, "x", None), added(12, "y", None)];
+        chart_of(1, None, [vec![(10, accounts)], more].concat()).unwrap()
+    }
+
+    fn retired(version: u128, account: u128) -> Vec<(u128, Vec<Change>)> {
+        vec![(version, vec![Change::Retire(AccountId::of(account))])]
+    }
+
+    fn name(verdict: Verdict<'_>) -> Option<&str> {
+        match verdict {
+            Verdict::Gives(one) | Verdict::NotObserved(one, _) => Some(one.rule.name().as_str()),
+            Verdict::Nothing => None,
+        }
+    }
+
+    fn told(ruling: &Ruling) -> Vec<(&str, bool, Gives)> {
+        ruling.in_force().iter().map(|one| (one.rule.name().as_str(), one.shipped, one.gives)).collect()
+    }
+
+    /// ADR-155: a shipped rule whose account the user took out is not asked; one the user wrote is,
+    /// and says so.
+    #[test]
+    fn a_retired_account_takes_a_shipped_rule_out_of_force_and_no_other() {
+        let shipped = rules(1, vec![("s", of_model("m"), 11)]);
+        let placed = || rules(1, vec![("s", of_model("m"), 11), ("u", of_model("m"), 11)]);
+        let all = Ruling::of(placed(), &shipped, &Reading::of(own(vec![])));
+        assert_eq!(all.in_force().iter().map(|one| one.shipped).collect::<Vec<_>>(), [true, false]);
+        let after = Ruling::of(placed(), &shipped, &Reading::of(own(retired(13, 11))));
+        assert_eq!(told(&after), [("u", false, Gives::Retired)]);
+    }
+
+    /// In a copy of the chart they were shipped for, the shipped rules stay the shipped ones.
+    #[test]
+    fn a_copy_of_the_chart_tells_the_same_rules_shipped() {
+        let shipped = rules(1, vec![("s", of_model("m"), 11), ("t", of_model("n"), 12)]);
+        let copy = |more| {
+            let accounts = vec![added(21, "x", Some(11)), added(22, "y", Some(12))];
+            let copy = chart_of(2, Some((1, 10)), [vec![(20, accounts)], more].concat()).unwrap();
+            Reading::of(copy).with(own(vec![]))
+        };
+        // The second has the name and the condition of a shipped one, and another account.
+        let placed = || rules(2, vec![("s", of_model("m"), 21), ("t", of_model("n"), 21)]);
+        let all = Ruling::of(placed(), &shipped, &copy(vec![]));
+        assert_eq!(all.in_force().iter().map(|one| one.shipped).collect::<Vec<_>>(), [true, false]);
+        let after = Ruling::of(placed(), &shipped, &copy(retired(23, 21)));
+        assert_eq!(told(&after), [("t", false, Gives::Retired)]);
+    }
+
+    #[test]
+    fn a_rule_of_a_chart_that_is_not_read_gives_none_here() {
+        let shipped = rules(9, vec![("s", of_model("m"), 91)]);
+        let placed = rules(9, vec![("s", of_model("m"), 91), ("u", of_model("m"), 91)]);
+        let ruling = Ruling::of(placed, &shipped, &Reading::of(own(vec![])));
+        assert_eq!(told(&ruling), [("u", false, Gives::OtherChart)]);
+        // The same when the shipped rules are of the chart in use, and those in place of a copy.
+        let shipped = rules(1, vec![("s", of_model("m"), 11)]);
+        let placed = rules(9, vec![("s", of_model("m"), 91), ("u", of_model("m"), 91)]);
+        let ruling = Ruling::of(placed, &shipped, &Reading::of(own(vec![])));
+        assert_eq!(told(&ruling), [("u", false, Gives::OtherChart)]);
+    }
+
+    #[test]
+    fn a_shipped_rule_is_not_asked_of_a_call_whose_purpose_nothing_says() {
+        let shipped = rules(1, vec![("s", of_purpose("title"), 11)]);
+        let (model, purpose) = (Model::known("m"), Purpose::known("title"));
+        let seen = |purpose| Observed { model: Some(&model), run: OfRun::Main, purpose };
+        let placed = rules(1, vec![("s", of_purpose("title"), 11), ("u", of_model("m"), 12)]);
+        let ruling = Ruling::of(placed, &shipped, &Reading::of(own(vec![])));
+        assert_eq!(name(ruling.says(&seen(None))), Some("u"));
+        assert_eq!(name(ruling.says(&seen(Some(&purpose)))), Some("s"));
+        // One the user wrote is asked, and stops the search.
+        let placed = rules(1, vec![("own", of_purpose("title"), 11), ("u", of_model("m"), 12)]);
+        let ruling = Ruling::of(placed, &shipped, &Reading::of(own(vec![])));
+        let verdict = ruling.says(&seen(None));
+        assert!(matches!(verdict, Verdict::NotObserved(_, Field::Purpose)));
+        assert_eq!(name(verdict), Some("own"));
+    }
+
+    #[test]
+    fn the_first_rule_that_holds_gives_the_account() {
+        let agent = AgentName::known("Explore");
+        let of_agent = When::new(None, Some(agent.clone()), None).unwrap();
+        let placed = rules(1, vec![("a", of_agent, 11), ("m", of_model("m"), 12)]);
+        let ruling = Ruling::of(placed, &rules(1, vec![]), &Reading::of(own(vec![])));
+        let model = Model::known("m");
+        let said = |run| ruling.says(&Observed { model: Some(&model), run, purpose: None });
+        assert_eq!(name(said(OfRun::Agent(Some(&agent)))), Some("a"));
+        assert_eq!(name(said(OfRun::Main)), Some("m"));
+        assert!(matches!(said(OfRun::Agent(None)), Verdict::NotObserved(_, Field::Agent)));
+        let other = Model::known("other");
+        let unseen = Observed { model: Some(&other), run: OfRun::Main, purpose: None };
+        assert_eq!(ruling.says(&unseen), Verdict::Nothing);
+    }
+
+    #[test]
+    fn an_agent_is_not_offered_the_accounts_of_the_work_around() {
+        let placed = rules(1, vec![("s", of_purpose("title"), 11)]);
+        let reading = Reading::of(own(vec![]));
+        let ruling = Ruling::of(placed, &rules(1, vec![]), &reading);
+        let names = |purposes: &BTreeSet<Purpose>| -> Vec<String> {
+            offered(&reading, &ruling, purposes).iter().map(|account| account.name().to_string()).collect()
+        };
+        assert_eq!(names(&BTreeSet::from([Purpose::known("title")])), ["y"]);
+        assert_eq!(names(&BTreeSet::new()), ["x", "y"]);
+    }
+}

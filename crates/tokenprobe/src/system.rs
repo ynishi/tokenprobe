@@ -1,41 +1,49 @@
-//! The clock and the ids of this machine.
+//! What the commands take from this machine: the time, ids, the place of the ledger, and how long
+//! and how often they try when others write to it too.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::env;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokenprobe_core::app::{Clock, Ids, Stopped};
+use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::words::Moment;
+use tokenprobe_core::ports::{Clock, Ids};
+use tokenprobe_store::Store;
 
-/// How often a command is tried again when others write to the ledger at the same time: agents
-/// that label, and the receiver of the events.
+/// How often a command is tried again when others write what it rests on at the same time: agents
+/// that label one subject, or two that change the charts.
 const TRIES: usize = 20;
+/// The longest a command waits for another process to let go of a file of the ledger.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Does a command, and does it again from what the others wrote when they wrote meanwhile.
-pub fn tried<T>(mut command: impl FnMut() -> Result<T, Stopped>) -> Result<T, Stopped> {
+pub fn tried<T>(mut run: impl FnMut() -> Result<T, Stopped>) -> Result<T, Stopped> {
     for _ in 1..TRIES {
-        match command() {
-            Err(Stopped::Moved) => {}
+        match run() {
+            Err(Stopped::Moved(_)) => {}
             done => return done,
         }
     }
-    command()
+    run()
 }
 
 /// The time a command was started at, read once before it runs, so that a clock that cannot be
 /// read stops the command and never a write half way.
-pub struct StartedAt(Moment);
+pub struct SystemClock(Moment);
 
-impl StartedAt {
-    /// Reads the clock; none when it stands before 1970 or past what a moment holds.
-    pub fn read() -> Option<StartedAt> {
-        let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-        i64::try_from(since.as_nanos())
-            .ok()
-            .map(Moment)
-            .map(StartedAt)
+impl SystemClock {
+    /// Reads the clock, or says why the command stops: it stands before 1970 or past what a moment
+    /// holds.
+    pub fn started() -> Result<SystemClock, &'static str> {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let nanos = since.ok().and_then(|at| i64::try_from(at.as_nanos()).ok());
+        let at = nanos.ok_or("the clock of this machine cannot be read")?;
+        Ok(SystemClock(Moment::at(at)))
     }
 }
 
-impl Clock for StartedAt {
+impl Clock for SystemClock {
     fn now(&self) -> Moment {
         self.0
     }
@@ -47,5 +55,91 @@ pub struct NewIds;
 impl Ids for NewIds {
     fn next(&mut self) -> u128 {
         uuid::Uuid::now_v7().as_u128()
+    }
+}
+
+/// The store of the ledger at a path, for every command but the hook, which waits less.
+pub fn store(ledger: &Path) -> Store {
+    Store::of(ledger, LOCK_WAIT)
+}
+
+/// The path that names the ledger: the one given, or the one of this platform.
+pub fn ledger_of(named: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
+    match named.filter(|path| !path.as_os_str().is_empty()) {
+        Some(path) => Ok(path),
+        None => {
+            let data = data_of(|name| env::var_os(name).map(PathBuf::from));
+            let data = data.ok_or("no directory for the data of programs is set; pass --ledger")?;
+            Ok(data.join("tokenprobe").join("ledger.jsonl"))
+        }
+    }
+}
+
+/// The directory this platform keeps the data of programs in, by its variables. One that is no
+/// absolute path is as good as not set.
+fn data_of(variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let at = |name: &str| variable(name).filter(|path| path.is_absolute());
+    if cfg!(windows) {
+        at("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        Some(at("HOME")?.join("Library").join("Application Support"))
+    } else {
+        at("XDG_DATA_HOME").or_else(|| Some(at("HOME")?.join(".local").join("share")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokenprobe_core::ports::Aggregate;
+
+    #[test]
+    fn a_command_is_done_again_only_when_another_process_wrote_meanwhile() {
+        let mut runs = 0;
+        let done = tried(|| {
+            runs += 1;
+            if runs < 3 {
+                Err(Stopped::Moved(Aggregate::Label))
+            } else {
+                Ok(runs)
+            }
+        });
+        assert!(matches!(done, Ok(3)));
+
+        let mut runs = 0;
+        let moved: Result<(), Stopped> = tried(|| {
+            runs += 1;
+            Err(Stopped::Moved(Aggregate::Label))
+        });
+        assert!(matches!(moved, Err(Stopped::Moved(_))));
+        assert_eq!(runs, TRIES);
+
+        let mut runs = 0;
+        let refused: Result<(), Stopped> = tried(|| {
+            runs += 1;
+            Err(Stopped::NoChart(
+                tokenprobe_core::domain::words::ChartId::of(1),
+            ))
+        });
+        assert!(refused.is_err());
+        assert_eq!(runs, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_data_directory_is_that_of_the_user_and_never_a_relative_one() {
+        let of = |data: Option<&'static str>, home: Option<&'static str>| {
+            data_of(move |name| match name {
+                "XDG_DATA_HOME" => data.map(PathBuf::from),
+                "HOME" => home.map(PathBuf::from),
+                _ => None,
+            })
+        };
+        assert_eq!(of(Some("/data"), Some("/me")), Some(PathBuf::from("/data")));
+        assert_eq!(
+            of(Some("data"), Some("/me")),
+            Some(PathBuf::from("/me/.local/share"))
+        );
+        assert_eq!(of(None, Some("me")), None);
     }
 }

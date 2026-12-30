@@ -1,0 +1,114 @@
+//! Taking in what a source tells. A source is one file of records, one delivery of events, or the
+//! hook. What it tells is joined to what is held: the order of the sources and a source read again
+//! change nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::domain::call::{Call, Came, Unasked, Unread};
+use crate::domain::subagent::Subagent;
+use crate::domain::words::{AgentKey, CallId, PromptId};
+use crate::ports::{CallRepository, SubagentRepository};
+
+use super::stopped::Stopped;
+
+/// What one source tells.
+#[derive(Debug, Default)]
+pub struct Told {
+    /// Of calls. Two of one id are joined.
+    pub calls: Vec<Call>,
+    /// Of tool calls, where it does not say which call asked for them.
+    pub unasked: Unasked,
+    /// Of subagents.
+    pub subagents: Vec<Subagent>,
+    /// What could not be read of it.
+    pub unread: Vec<Unread>,
+}
+
+impl Told {
+    /// Whether it tells nothing.
+    pub fn is_empty(&self) -> bool
+        with {}
+    {
+        let Told { calls, unasked, subagents, unread } = self;
+        calls.is_empty() && unasked.is_empty() && subagents.is_empty() && unread.is_empty()
+    }
+}
+
+/// How many calls were told of, by what came of them. A process that takes the same in at the same
+/// time can make one count twice; what is held is the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Not held before.
+    pub new: u64,
+    /// Held from the other path alone.
+    pub joined: u64,
+    /// Held from this path, by a record that says something else.
+    pub again: u64,
+    /// Held already.
+    pub same: u64,
+    /// Of those that are not the same, the calls on which what was received differs.
+    pub differing: u64,
+}
+
+/// Takes in what a source tells, all or none of its calls.
+pub fn take(told: Told) -> Result<Taken, Stopped>
+    with { mut CallRepository[2], mut SubagentRepository[1] }
+    ensures result.as_ref().map_or(true, |taken| taken.differing <= taken.new + taken.joined + taken.again)
+{
+    let Told { calls, unasked, subagents, unread } = told;
+    let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
+    for call in calls {
+        match each.get_mut(call.id()) {
+            Some(held) => {
+                held.join(call);
+            }
+            None => {
+                each.insert(call.id().clone(), call);
+            }
+        }
+    }
+    let ids: BTreeSet<CallId> = each.keys().cloned().collect();
+    let held: BTreeMap<CallId, Call> =
+        CallRepository::held(&ids)?.into_iter().map(|call| (call.id().clone(), call)).collect();
+    let taken = count(&held, &each);
+    // The subagents first: a call of one then never stands without what is told of its start.
+    SubagentRepository::take(subagents)?;
+    CallRepository::take(each.into_values().collect(), unasked, unread)?;
+    Ok(taken)
+}
+
+fn count(held: &BTreeMap<CallId, Call>, told: &BTreeMap<CallId, Call>) -> Taken
+    with {}
+    requires held.iter().chain(told).all(|(id, call)| id == call.id())
+    ensures result.new + result.joined + result.again + result.same <= told.len() as u64
+{
+    let mut taken = Taken::default();
+    for (id, call) in told {
+        if !call.is_told() {
+            continue;
+        }
+        let mut whole = held.get(id).cloned().unwrap_or_else(|| Call::named(id.clone()));
+        match whole.join(call.clone()) {
+            Came::New => taken.new += 1,
+            Came::Joined => taken.joined += 1,
+            Came::Again => taken.again += 1,
+            Came::Same => {
+                taken.same += 1;
+                continue;
+            }
+        }
+        if whole.whole().is_some_and(|whole| !whole.differences.is_empty()) {
+            taken.differing += 1;
+        }
+    }
+    taken
+}
+
+/// The hook tells that a subagent started, and the prompt its session was in.
+pub fn began(agent: AgentKey, prompt: PromptId) -> Result<(), Stopped>
+    with { mut SubagentRepository[1] }
+{
+    let mut subagent = Subagent::named(agent);
+    subagent.began_in(prompt);
+    Ok(SubagentRepository::take(vec![subagent])?)
+}

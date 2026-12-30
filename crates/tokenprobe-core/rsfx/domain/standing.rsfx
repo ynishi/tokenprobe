@@ -1,0 +1,146 @@
+//! The labels that hold, each on what it reaches in a scope. A label given with a tool call is on what
+//! that was made in: as the call that asked for it says, else as the hook does; when the two differ
+//! it waits. So two sets can come to one subject, and the later label holds.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::label::{holding, Label, LabelSet, Placed, Says, Slot, Subject};
+use super::route::made_with;
+use super::scope::Scope;
+use super::tag::Tag;
+use super::words::AccountAt;
+
+/// Every label that was given, each set found by its subject and, of one given with a tool call, by
+/// what the hook says that was made in. It is made once, so a scope looks at its own alone.
+#[derive(Clone, Debug, Default)]
+pub struct Given { sets: BTreeMap<Subject, LabelSet>, made_in: BTreeMap<Placed, BTreeSet<Subject>> }
+
+impl Given {
+    /// Of the sets of the subjects, one for each.
+    pub fn of(sets: Vec<LabelSet>) -> Given
+        ensures result.sets.len() == old(sets.len())
+        ensures result.made_in.values().map(BTreeSet::len).sum::<usize>() <= result.sets.len()
+    {
+        let mut given = Given::default();
+        for set in sets {
+            if let Some(place) = set.placed() {
+                given.made_in.entry(place.clone()).or_default().insert(set.subject().clone());
+            }
+            given.sets.insert(set.subject().clone(), set);
+        }
+        given
+    }
+
+    #[no_contract = "the values as they are held"]
+    pub fn sets(&self) -> impl Iterator<Item = &LabelSet> { self.sets.values() }
+
+    /// The sets that can reach one of these subjects, each once: its own, and those the hook places
+    /// there.
+    fn near<'a>(&'a self, subjects: &BTreeSet<Subject>) -> impl Iterator<Item = &'a LabelSet> {
+        let mut near: BTreeMap<&Subject, &LabelSet> = BTreeMap::new();
+        for subject in subjects {
+            let placed = subject.place().and_then(|place| self.made_in.get(&place));
+            let each = placed.into_iter().flatten().chain([subject]);
+            near.extend(each.filter_map(|subject| self.sets.get_key_value(subject)));
+        }
+        near.into_values()
+    }
+}
+
+/// The labels that hold in a scope.
+#[derive(Clone, Debug, Default)]
+pub struct Standing<'a> {
+    on: BTreeMap<Subject, BTreeMap<Slot, &'a Label>>,
+    reached: BTreeSet<&'a Subject>,
+}
+
+impl<'a> Standing<'a> {
+    /// Of what was given, that which reaches something of the scope.
+    pub fn of(given: &'a Given, scope: &Scope) -> Standing<'a>
+        ensures result.on.len() <= result.reached.len()
+    {
+        let subjects = scope.subjects();
+        let mut reached = BTreeSet::new();
+        let mut sets: BTreeMap<Subject, Vec<&'a LabelSet>> = BTreeMap::new();
+        for set in given.near(&subjects) {
+            let Some(on) = reaches(set, scope).filter(|on| subjects.contains(on)) else { continue };
+            // Of a set with no label nothing is said to have come.
+            if set.holding().next().is_some() {
+                reached.insert(set.subject());
+                sets.entry(on).or_default().push(set);
+            }
+        }
+        let on = sets.into_iter().map(|(on, sets)| (on, holding(sets.into_iter()))).collect();
+        Standing { on, reached }
+    }
+
+    /// The account given to this subject, with its label; none when it was taken back.
+    pub fn account(&self, subject: &Subject) -> Option<(AccountAt, &'a Label)>
+        ensures result.is_none() || self.on.contains_key(subject)
+    {
+        let label = *self.on.get(subject)?.get(&Slot::Account)?;
+        label.account().map(|account| (account, label))
+    }
+
+    /// The tags given to this subject, each with its label.
+    pub fn tags(&self, subject: &Subject) -> Vec<(&'a Tag, &'a Label)>
+        ensures result.is_empty() || self.on.contains_key(subject)
+    {
+        let given = |label: &&'a Label| match label.says() {
+            Says::Tag(tag) => Some((tag, *label)),
+            Says::Gives(_) | Says::TakesBack | Says::NoTag(_) => None,
+        };
+        self.on.get(subject).into_iter().flat_map(BTreeMap::values).filter_map(given).collect()
+    }
+
+    /// The subjects of the sets that reached something, as they were given.
+    #[no_contract = "the values as they are held"]
+    pub fn reached(&self) -> &BTreeSet<&'a Subject> { &self.reached }
+}
+
+/// What the set is on: its subject or, of labels given with a tool call, what that was made in. None
+/// when neither the call that asked for it nor the hook says it, and when they say two things.
+fn reaches(set: &LabelSet, scope: &Scope) -> Option<Subject> {
+    let tool_call = match set.subject() {
+        Subject::MadeWith(tool_call) => tool_call,
+        named @ (Subject::Call(_)
+        | Subject::ToolCall(_)
+        | Subject::Agent(_)
+        | Subject::Prompt(_)
+        | Subject::Session(_)) => return Some(named.clone()),
+    };
+    let of_hook = set.placed().map(Placed::subject);
+    match (made_with(scope, tool_call), of_hook) {
+        (Some(of_call), Some(of_hook)) => (of_call == of_hook).then_some(of_call),
+        (of_call, of_hook) => of_call.or(of_hook),
+    }
+}
+
+/// The labels that no scope had anything for yet. It is made of every set, and each scope takes out
+/// what it reached; what is left waits for its record, or names an id that is none.
+#[derive(Clone, Debug, Default)]
+pub struct Waiting { left: BTreeMap<Subject, usize> }
+
+impl Waiting {
+    /// Of all that was given.
+    pub fn of(given: &Given) -> Waiting
+        ensures result.left.values().all(|labels| *labels > 0)
+    {
+        let each = given.sets().map(|set| (set.subject().clone(), set.holding().count()));
+        Waiting { left: each.filter(|(_, labels)| *labels > 0).collect() }
+    }
+
+    /// Takes out what this scope reached.
+    pub fn without(&mut self, standing: &Standing<'_>)
+        ensures self.left.len() <= old(self.left.len())
+    {
+        for subject in standing.reached() {
+            self.left.remove(*subject);
+        }
+    }
+
+    /// How many labels wait.
+    pub fn labels(&self) -> usize
+        ensures (result == 0) == self.left.is_empty()
+    { self.left.values().sum() }
+}

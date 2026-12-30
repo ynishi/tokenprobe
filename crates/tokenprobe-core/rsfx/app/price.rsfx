@@ -1,0 +1,33 @@
+//! Registering the prices of a line of cost.
+
+use crate::domain::price::{Draft, PriceTable, Sound};
+use crate::domain::provided;
+use crate::ports::PriceRepository;
+
+use super::stopped::Stopped;
+
+/// Registers a table over the one of its line. Whether it changed anything.
+pub fn register(draft: PriceTable<Draft>) -> Result<bool, Stopped>
+    with { mut PriceRepository }
+{
+    let table = draft.check().map_err(Stopped::Prices)?;
+    let held = PriceRepository::all()?;
+    let of_line = held.iter().find(|one| one.line() == table.line());
+    match table.register(of_line) {
+        Some(registered) => {
+            PriceRepository::put(registered)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// Every table, the shipped list first.
+pub fn all() -> Result<Vec<PriceTable<Sound>>, Stopped>
+    with { PriceRepository }
+    ensures result.as_ref().map_or(true, |tables| !tables.is_empty())
+{
+    let mut tables = vec![provided::prices()];
+    tables.extend(PriceRepository::all()?);
+    Ok(tables)
+}

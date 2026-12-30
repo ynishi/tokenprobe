@@ -1,10 +1,14 @@
 //! A label on a prompt reaches the calls its subagents made for it, and no other.
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use tokenprobe_core::app::intake;
+use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId};
 
 const SESSION: &str = "c9000000-0000-4000-8000-000000000000";
 const AGENT: &str = "a9000000000000001";
@@ -243,8 +247,63 @@ fn a_label_on_a_prompt_reaches_the_calls_its_subagents_made_for_it() {
     let nested = shelf.row("req_nested");
     assert_eq!(
         nested["serves"],
-        json!({"prompt": FIRST, "through": [NESTED, AGENT], "continued": [], "strength": "record"})
+        json!({
+            "prompt": FIRST, "way": "records", "through": [NESTED, AGENT], "continued": [],
+            "strength": "record",
+        })
     );
+}
+
+/// ADR-149 as it is amended: while no record says what a call of a subagent answers, the prompt the
+/// hook says it was started in stands, as an estimate, and gives way to the records.
+#[test]
+fn a_subagent_has_the_prompt_it_was_started_in_until_its_record_is_imported() {
+    let whole = records(AGENT);
+    let shelf = Shelf::of("started_in", &whole[..1]);
+    // The events tell of a call of it, with the prompt its session is in at that moment.
+    let ledger = &shelf.ledger;
+    let event = include_str!(
+        "../../tokenprobe-claude/tests/fixtures/claude_code_events/nested_events.json"
+    );
+    let decoded = tokenprobe_claude::event::decode(
+        event.as_bytes(),
+        tokenprobe_core::domain::words::Moment::at(1),
+    );
+    let store = common::store(ledger);
+    intake::take(decoded.told, &mut store.calls(), &mut store.subagents()).unwrap();
+    let row = shelf
+        .rows()
+        .into_iter()
+        .find(|row| row["run"]["agent"].is_string())
+        .unwrap();
+    let (call, agent) = (
+        row["call"].as_str().unwrap(),
+        row["run"]["agent"].as_str().unwrap(),
+    );
+    assert!(row["serves"]["stopped"].is_string(), "{row}");
+
+    let key = AgentKey {
+        session: SessionId::new(row["session"].as_str().unwrap()).unwrap(),
+        agent: AgentId::new(agent).unwrap(),
+    };
+    intake::began(key, PromptId::new(FIRST).unwrap(), &mut store.subagents()).unwrap();
+    shelf.ok(&[
+        "label",
+        "--by",
+        "me",
+        "--record",
+        "--prompt",
+        FIRST,
+        "--account",
+        "fix",
+    ]);
+    let started = shelf.row(call);
+    let serves = json!({
+        "prompt": FIRST, "way": "start", "through": [agent], "continued": [], "strength": "estimate",
+    });
+    assert_eq!(started["serves"], serves);
+    assert_eq!(started["account"]["path"], json!(["work", "fix"]));
+    assert_eq!(started["account"]["strength"], "estimate");
 }
 
 /// The records, with AGENT compacted after the line it wrote late in the first prompt's work;
@@ -520,7 +579,7 @@ fn a_tool_call_that_cannot_be_kept_says_what_to_do_and_keeps_nothing() {
     let shelf = Shelf::of("tool_refused", &records(AGENT));
     shelf.ok(&["chart", "new", "own"]);
     shelf.ok(&["chart", "add", "fix"]);
-    let bytes = std::fs::read(&shelf.ledger).unwrap();
+    let kept = common::kept(&shelf.ledger);
     let answers = shelf.mcp(&[
         call(1, Some("toolu_label_main"), json!({ "account": "fxi" })),
         call(2, None, json!({ "account": "fix" })),
@@ -542,7 +601,7 @@ fn a_tool_call_that_cannot_be_kept_says_what_to_do_and_keeps_nothing() {
     assert_eq!(answers[2]["result"]["isError"], true);
     assert!(text(2).contains("acount"), "{}", text(2));
     assert_eq!(answers[3]["error"]["code"], -32601);
-    assert_eq!(std::fs::read(&shelf.ledger).unwrap(), bytes);
+    assert_eq!(common::kept(&shelf.ledger), kept);
 }
 
 #[test]
@@ -601,8 +660,10 @@ fn the_turn_a_finished_subagent_begins_continues_the_prompt_that_started_it() {
     ]);
     // It is of the prompt that started the subagent, not of the one before it in the record.
     let row = shelf.row("req_main_noticed");
-    let serves =
-        json!({"prompt": FIRST, "through": [], "continued": [NOTICED], "strength": "estimate"});
+    let serves = json!({
+        "prompt": FIRST, "way": "records", "through": [], "continued": [NOTICED],
+        "strength": "estimate",
+    });
     assert_eq!(row["serves"], serves);
     assert_eq!(row["account"]["path"], json!(["fix"]));
     assert_eq!(row["account"]["strength"], "estimate");
@@ -623,6 +684,30 @@ fn the_turn_a_finished_subagent_begins_continues_the_prompt_that_started_it() {
     let account = &shelf.row("req_main_noticed")["account"];
     assert_eq!(account["path"], json!(["docs"]));
     assert_eq!(account["strength"], "record");
+}
+
+/// A session that is gone on with under another id is told there of what it began before.
+#[test]
+fn a_turn_that_a_notice_begins_continues_a_prompt_of_another_session() {
+    const NOTICED: &str = "c9000000-0000-4000-8000-0000000000b3";
+    const OTHER: &str = "c9000000-0000-4000-8000-00000000000f";
+    let mut records = records(AGENT);
+    let text = "<task-notification>\n<tool-use-id>toolu_1</tool-use-id>\n</task-notification>";
+    let notice = json!({
+        "promptId": NOTICED,
+        "origin": {"kind": "task-notification"},
+        "message": {"role": "user", "content": text},
+    });
+    let notice = line(5, None, None, notice);
+    let after = response(6, "req_elsewhere", None, None);
+    let lines = format!("{notice}\n{after}\n").replace(SESSION, OTHER);
+    records.push((format!("{OTHER}.jsonl"), lines));
+    let shelf = Shelf::of("noticed_elsewhere", &records);
+    let serves = json!({
+        "prompt": FIRST, "way": "records", "through": [], "continued": [NOTICED],
+        "strength": "estimate",
+    });
+    assert_eq!(shelf.row("req_elsewhere")["serves"], serves);
 }
 
 #[test]
@@ -770,7 +855,7 @@ fn a_rule_that_asks_for_the_type_custom_is_refused() {
 }
 
 #[test]
-fn an_agent_labels_a_subagent_before_it_is_imported_and_a_hand_cannot() {
+fn a_subagent_is_labelled_before_it_is_imported_by_an_agent_and_by_a_hand() {
     const UNSEEN: &str = "a9000000000000003";
     let shelf = Shelf::of("unseen_agent", &records(AGENT));
     let answers = shelf.mcp(&[call(
@@ -780,13 +865,26 @@ fn an_agent_labels_a_subagent_before_it_is_imported_and_a_hand_cannot() {
     )]);
     assert_eq!(answers[0]["result"]["isError"], false, "{}", answers[0]);
     assert_eq!(shelf.waiting(), 1);
+    let said = shelf.ok(&["label", "--by", "me", "--agent", UNSEEN, "--tag", "#y"]);
+    assert_eq!(said, "labels: 1 new, 0 held already\n");
+    assert_eq!(shelf.waiting(), 2);
+    // Nothing of it is refused for being unknown, and what is wrong with it is.
     let out = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
         .arg("--ledger")
         .arg(&shelf.ledger)
-        .args(["label", "--by", "me", "--agent", UNSEEN, "--tag", "#y"])
+        .args([
+            "label",
+            "--by",
+            "me",
+            "--agent",
+            UNSEEN,
+            "--account",
+            "none",
+        ])
         .output()
         .unwrap();
     assert!(!out.status.success());
+    assert_eq!(shelf.waiting(), 2);
 }
 
 /// What `import` and then `report` say of these records, imported into an empty ledger.
