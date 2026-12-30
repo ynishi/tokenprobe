@@ -24,6 +24,39 @@ cargo install --locked tokenprobe
 From a checkout of this repository: `cargo install --locked --path crates/tokenprobe`.
 `tokenprobe --help` lists the commands.
 
+### Updates
+
+`tokenprobe listen` and `tokenprobe mcp` look for a later version when they start
+and once a day while they run, in the background; `tokenprobe update` does so when
+you run it.
+
+| installed by | what happens |
+|---|---|
+| the installer of tokenprobe (`scripts/install.sh`, on Linux and macOS) | the later version is fetched, checked and put in place |
+| `cargo install tokenprobe` | `listen` and `update` name the later version and how to install it |
+| a build from source | nothing is looked for |
+
+A version is used only when its release is signed by a key of tokenprobe, and it
+starts and can read your ledger. Else the one in use stays, `listen` says why, and
+one that does not start or cannot read the ledger is not tried again by itself.
+The versions before stay, and `sh install.sh <version>` goes back to one; turn the
+updates off as well then, or the next look goes over to the latest again.
+
+No release is signed yet: until the first that is, nothing is looked for and nothing
+is updated.
+
+The connection is to the releases of tokenprobe on GitHub. The request names
+tokenprobe and its version, and nothing of your ledger or of you; GitHub sees what
+it sees of every download, such as the address it comes from. To turn off what is
+done by itself, and to turn it on again:
+
+```sh
+tokenprobe update --off
+tokenprobe update --on
+```
+
+tokenprobe does not update itself on Windows.
+
 ## From nothing to labelled calls
 
 - See what to set. This command changes nothing:

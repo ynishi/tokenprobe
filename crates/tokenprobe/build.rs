@@ -1,4 +1,5 @@
-//! Tells the program which version it is, in `TOKENPROBE_VERSION`.
+//! Tells the program which version it is, in `TOKENPROBE_VERSION`, and where what it was built from came
+//! from, in `TOKENPROBE_ORIGIN`: `release`, `package` or `checkout`.
 //!
 //! ```text
 //! built by release.yml (TOKENPROBE_RELEASE) ─> 1.2.3
@@ -14,7 +15,12 @@ use std::path::Path;
 use std::process::Command;
 
 /// What the program is made of: a change of anything else changes no build.
-const SOURCES: [&str; 3] = ["..", "../../Cargo.toml", "../../Cargo.lock"];
+const SOURCES: [&str; 4] = [
+    "..",
+    "../../Cargo.toml",
+    "../../Cargo.lock",
+    "../../scripts/install.sh",
+];
 
 /// Where the files that are built came from.
 pub enum Origin {
@@ -40,6 +46,12 @@ fn main() {
         Err(_) if Path::new(".cargo_vcs_info.json").exists() => Origin::Package,
         Err(_) => Origin::Checkout(commit()),
     };
+    let name = match origin {
+        Origin::Release(_) => "release",
+        Origin::Package => "package",
+        Origin::Checkout(_) => "checkout",
+    };
+    println!("cargo::rustc-env=TOKENPROBE_ORIGIN={name}");
     let version = version(env!("CARGO_PKG_VERSION"), origin);
     println!("cargo::rustc-env=TOKENPROBE_VERSION={version}");
 }

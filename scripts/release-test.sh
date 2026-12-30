@@ -12,7 +12,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
-unset XDG_DATA_HOME
+unset XDG_DATA_HOME TOKENPROBE_LEDGER
 mkdir -p "$HOME"
 link="$HOME/.local/bin/tokenprobe"
 versions="$HOME/.local/share/tokenprobe/versions"
@@ -91,6 +91,16 @@ stops() {
     in_use "$version" "$what"
 }
 
+# It says this and no more, and installs nothing.
+looks() {
+    cases=$((cases + 1))
+    local what="$1" version="$2" says="$3"
+    shift 3
+    install --look "$@" || wrong "$what: it failed: $(cat "$tmp/out")"
+    [ "$(cat "$tmp/out")" = "$says" ] || wrong "$what: it says $(cat "$tmp/out")"
+    in_use "$version" "$what"
+}
+
 if [ $# -gt 0 ]; then
     [ $# -eq 1 ] || { echo "release-test: one archive at a time" >&2; exit 2; }
     name="$(basename "$1" .tar.gz)"
@@ -125,6 +135,10 @@ works "the same again" 1.2.0
 release 1.10.0
 works "the latest" 1.10.0
 [ -x "$versions/1.2.0/tokenprobe" ] || wrong "the version before is gone"
+archive="$tmp/releases/download/v1.10.0/tokenprobe-1.10.0-$target.tar.gz"
+mv "$archive" "$tmp/away"
+works "the latest again, with no archive to fetch" 1.10.0
+mv "$tmp/away" "$archive"
 works "an older one that is named" 1.2.0 1.2.0
 works "one named as its tag" 1.10.0 v1.10.0
 
@@ -166,6 +180,62 @@ release 1.11.0 "" 1.2.0
 stops "a program that is another version" 1.10.0 "says it is tokenprobe 1.2.0"
 stops "a version that is not there" 1.10.0 "could not be fetched" 9.9.9
 stops "what is no version" 1.10.0 "is no version" ../1.2.0
+
+# One that starts and cannot read the ledger.
+cat >"$tmp/tokenprobe" <<'PROGRAM'
+#!/bin/sh
+case "$*" in
+    "listen --check") echo "tokenprobe: $TOKENPROBE_LEDGER is not for me" >&2 && exit 1 ;;
+    *) echo "tokenprobe 1.12.0" ;;
+esac
+PROGRAM
+chmod 755 "$tmp/tokenprobe"
+tar -czf "$tmp/unread.tar.gz" -C "$tmp" tokenprobe
+release 1.12.0 "$tmp/unread.tar.gz"
+export TOKENPROBE_LEDGER="$tmp/ledger.jsonl"
+
+# One that does not end, and one that is ended from outside. The first is left alone from then on, and
+# the second is tried again.
+sed -i.before 's/^patience=.*/patience=2/' "$tmp/install.sh"
+grep -q '^patience=2$' "$tmp/install.sh" || wrong "the time a program is waited for was not set"
+programs() {
+    printf '#!/bin/sh\n%s\n' "$1" >"$tmp/tokenprobe"
+    chmod 755 "$tmp/tokenprobe"
+    tar -czf "$tmp/of_ours.tar.gz" -C "$tmp" tokenprobe
+    release "$2" "$tmp/of_ours.tar.gz"
+}
+programs 'while :; do sleep 1; done' 1.11.1
+stops "a program that does not end" 1.10.0 "does not end"
+stops "the same again" 1.10.0 "was refused here before"
+programs 'case "$*" in "listen --check") while :; do sleep 1; done ;; esac; echo tokenprobe 1.11.2' 1.11.2
+stops "a program that does not end with the ledger" 1.10.0 "does not end"
+programs 'kill -9 $$' 1.11.3
+stops "a program that is ended" 1.10.0 "was ended by signal 9"
+stops "the same again, which is tried" 1.10.0 "was ended by signal 9"
+tar -xzf "$tmp/unread.tar.gz" -C "$tmp"
+release 1.12.0 "$tmp/unread.tar.gz"
+
+# While the one in use cannot either, that is no fault of the later one: it is tried again.
+sed 's/1\.12\.0/1.10.0/' "$tmp/tokenprobe" >"$tmp/unread"
+chmod 755 "$tmp/unread"
+mv "$versions/1.10.0/tokenprobe" "$tmp/read"
+mv "$tmp/unread" "$versions/1.10.0/tokenprobe"
+stops "a ledger that no program can read" 1.10.0 "neither 1.12.0 nor 1.10.0 can"
+mv -f "$tmp/read" "$versions/1.10.0/tokenprobe"
+stops "a program that cannot read the ledger" 1.10.0 "ledger.jsonl is not for me"
+rm "$tmp/releases/download/v1.12.0/tokenprobe-1.12.0-$target.tar.gz"
+stops "the same again, which is not fetched" 1.10.0 "was refused here before"
+unset TOKENPROBE_LEDGER
+release 1.12.0
+works "one refused before, named" 1.12.0 1.12.0
+works "the one before it, named" 1.10.0 1.10.0
+
+looks "what the latest is" 1.10.0 1.12.0
+looks "one later than an earlier one" 1.10.0 1.12.0 1.10.0
+looks "one later than the latest" 1.10.0 "" 1.12.0
+rm "$tmp/releases/download/v1.12.0/release.txt.sig"
+sign other "$tmp/releases/download/v1.12.0/release.txt"
+stops "a look at a list signed by another key" 1.10.0 "is not signed by a key" --look
 
 cases=$((cases + 1))
 if TOKENPROBE_RELEASES="file://$tmp/releases" sh "$here/install.sh" >"$tmp/out" 2>&1 && [ -z "$in_file" ]; then

@@ -3,14 +3,25 @@
 #
 #   sh install.sh             the latest release
 #   sh install.sh <version>   that one, which can be older than the one in use
+#   sh install.sh --look      installs nothing, and writes the latest version alone
+#   sh install.sh --look <version>   the same, when the latest is later than that one, else nothing
 #
 #   release.txt, its signature ─> signed by a key below? ─> the version that was asked for?
+#     ─> none was named: in use already, earlier, or refused before? ─> it ends
 #     ─> the archive for this machine ─> as release.txt says? ─> it starts, and is that version?
+#     ─> with $TOKENPROBE_LEDGER set: it reads that ledger (`listen --check`)?
 #     ─> <data>/tokenprobe/versions/<version>/tokenprobe ─> <programs>/tokenprobe leads to it
 #
 # Whatever is not so ends it with the reason, and what was installed before stays in use. The
 # versions before stay too; a directory of one that is not in use can be deleted. To undo all of it,
 # delete the link and the directory `versions`; the ledger is beside that directory and not in it.
+#
+# A program that was signed, and does not start here or cannot read the ledger, is refused: why is
+# kept in versions/.refused/<version>, and it is not fetched again unless it is named.
+#
+# A request names tokenprobe and the version in use, and nothing else of this machine or its user.
+#
+# The program holds this script, and runs it to update itself.
 #
 # <data> is $XDG_DATA_HOME, or .local/share in the home directory; <programs> is .local/bin there.
 set -eu
@@ -25,6 +36,42 @@ say() { printf '%s\n' "install: $*"; }
 fail() {
     printf '%s\n' "install: $*; nothing was changed" >&2
     exit 1
+}
+# Fails, and has this version left alone from now on unless it is named.
+refuse() {
+    { mkdir -p "$versions/.refused" && printf '%s\n' "$*" >"$versions/.refused/$version"; } ||
+        fail "$*; and that it is refused could not be written down"
+    fail "$*"
+}
+# How long a new program is waited for, in seconds.
+patience=60
+# Runs a program for that long at most, and leaves `$new/late` when it had to be ended. What watches
+# it holds nothing of this script open, so that nobody waits for that.
+within() {
+    rm -f "$new/late"
+    "$@" &
+    started=$!
+    (
+        waited=0
+        while kill -0 "$started" 2>/dev/null; do
+            if [ "$waited" -ge "$patience" ]; then
+                : >"$new/late"
+                kill -9 "$started"
+            fi
+            sleep 1
+            waited=$((waited + 1))
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    wait "$started"
+}
+# What the last line of a file says.
+last_of() { awk 'NF { last = $0 } END { print last }' "$1"; }
+# Fails for a new program that ended with this status, and refuses it when that is its own doing: one
+# that was ended from outside, as when memory is short, is tried again.
+unfit() {
+    if [ -f "$new/late" ]; then refuse "$2 does not end"; fi
+    if [ "$1" -gt 128 ]; then fail "$2 was ended by signal $(($1 - 128))"; fi
+    refuse "$2 fails: $(last_of "$new/why")"
 }
 need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is needed and is not here${2:+: $2}"; }
 
@@ -42,7 +89,9 @@ target() {
 }
 
 fetch() {
-    curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$2" "$1" || fail "$1 could not be fetched"
+    # One that comes to a stop is given up, and does not hold those who wait for their turn.
+    curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A "tokenprobe${before:+/$before}" --proto '=https,file' --proto-redir '=https' \
+        -o "$2" "$1" || fail "$1 could not be fetched"
 }
 
 digest() {
@@ -78,6 +127,11 @@ is_earlier() {
 }
 
 main() {
+    look=
+    if [ "${1:-}" = --look ]; then
+        look=yes
+        shift
+    fi
     [ $# -le 1 ] || fail "it takes one version at most"
     asked="${1:-}"
     asked="${asked#v}"
@@ -89,7 +143,7 @@ main() {
         fail "the ssh-keygen here is too old to check a signature; it takes OpenSSH 8.1 or later"
     fi
     command -v sha256sum >/dev/null 2>&1 || need shasum
-    signers | grep -q '^[^#]' || fail "this installer holds no key yet, so no release can be checked"
+    signers | grep -q '^[^#]' || { (fail "this installer holds no key yet, so no release can be checked") || exit 3; }
     target="$(target)"
     [ -n "${HOME:-}" ] || fail "HOME is not set"
 
@@ -100,7 +154,11 @@ main() {
     versions="$data/tokenprobe/versions"
     link="$HOME/.local/bin/tokenprobe"
     before=
-    if [ -L "$link" ]; then
+    if [ -n "$look" ]; then
+        # The one that was named is the one in use, and nothing here is this script's to look at.
+        before="$asked"
+        asked=
+    elif [ -L "$link" ]; then
         before="$(readlink "$link")"
         case "$before" in
             "$versions"/*/tokenprobe) before="${before#"$versions"/}" && before="${before%/tokenprobe}" ;;
@@ -110,13 +168,19 @@ main() {
         fail "$link is there, and this did not install it; move it away first"
     fi
 
-    mkdir -p "$versions" "$HOME/.local/bin"
-    # Beside where it goes, so that it is put there in one go.
-    new="$(mktemp -d "$versions/.new.XXXXXX")"
-    # Beside the link, for the same reason.
-    lead="$HOME/.local/bin/.tokenprobe.$$"
+    if [ -n "$look" ]; then
+        new="$(mktemp -d)"
+        lead="$new/tokenprobe"
+    else
+        mkdir -p "$versions" "$HOME/.local/bin"
+        # Beside where it goes, so that it is put there in one go.
+        new="$(mktemp -d "$versions/.new.XXXXXX")"
+        # Beside the link, for the same reason.
+        lead="$HOME/.local/bin/.tokenprobe.$$"
+    fi
     trap 'rm -rf "$new" "$lead"' EXIT
-    trap 'exit 1' HUP INT TERM
+    # A pipe too: the program that runs this can end before it.
+    trap 'exit 1' HUP INT PIPE TERM
 
     version="$asked"
     if [ -z "$version" ]; then
@@ -133,8 +197,19 @@ main() {
         fail "the list of the release $version is not signed by a key of tokenprobe"
     signed="$(awk 'NR == 1 && $1 == "tokenprobe" { print $2 }' "$new/release.txt")"
     [ "$signed" = "$version" ] || fail "what is given out as $version was signed as ${signed:-no version}"
+    if [ -n "$look" ]; then
+        if [ -z "$before" ] || is_earlier "$before" "$version"; then printf '%s\n' "$version"; fi
+        exit 0
+    fi
+    if [ -z "$asked" ] && [ "$version" = "$before" ] && [ -x "$link" ]; then
+        say "$link is tokenprobe $version already, which is the latest"
+        exit 0
+    fi
     if [ -z "$asked" ] && [ -n "$before" ] && is_earlier "$version" "$before"; then
         fail "the latest release is said to be $version, and $before is in use; to go back to it, name it"
+    fi
+    if [ -z "$asked" ] && [ -f "$versions/.refused/$version" ]; then
+        fail "$version was refused here before ($(cat "$versions/.refused/$version")); to try it again, name it"
     fi
 
     archive="tokenprobe-$version-$target.tar.gz"
@@ -143,11 +218,25 @@ main() {
     fetch "$from/$archive" "$new/$archive"
     [ "$(digest "$new/$archive")" = "$listed" ] || fail "$archive is not the file that was signed"
     tar -xzf "$new/$archive" -C "$new" tokenprobe || fail "$archive cannot be taken apart"
-    said="$("$new/tokenprobe" --version)" || fail "the program does not start on this machine, whose C library may be older than the one it was built with; \`cargo install --locked tokenprobe\` builds one that does"
-    [ "$said" = "tokenprobe $version" ] || fail "the program of $version says it is $said"
+    within "$new/tokenprobe" --version >"$new/said" 2>"$new/why" ||
+        unfit $? "the program of $version, started to say its version,"
+    said="$(cat "$new/said")"
+    [ "$said" = "tokenprobe $version" ] || refuse "the program of $version says it is $said"
+    if [ -n "${TOKENPROBE_LEDGER:-}" ]; then
+        within "$new/tokenprobe" listen --check >/dev/null 2>"$new/why" || {
+            status=$?
+            late="$(ls "$new/late" 2>/dev/null || true)"
+            # Then it is the ledger, or who holds it now, and nothing is wrong with the new one.
+            [ -z "$before" ] || within "$link" listen --check >/dev/null 2>&1 ||
+                fail "neither $version nor $before can go on with the ledger: $(last_of "$new/why")"
+            [ -z "$late" ] || : >"$new/late"
+            unfit "$status" "the program of $version, started to read the ledger,"
+        }
+    fi
 
     mkdir -p "$versions/$version"
     mv -f "$new/tokenprobe" "$versions/$version/tokenprobe"
+    rm -f "$versions/.refused/$version"
     ln -s "$versions/$version/tokenprobe" "$lead"
     mv -f "$lead" "$link"
     say "$link is tokenprobe $version now${before:+; it was $before}"

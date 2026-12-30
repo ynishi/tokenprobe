@@ -54,6 +54,7 @@
 //! | `setup` | what Claude Code is set to, shown, put in and taken out |
 //! | `view` | what the rows and the spans look like |
 //! | `system` | the time, ids, and the place of the ledger |
+//! | `update` | the going over to a later version |
 //!
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
 //! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network. What
@@ -94,12 +95,23 @@
 //! `listen` starts the program that is put at the path it was started by, so who can write there
 //! decides what runs, as at every start by that path.
 //!
+//! When `listen` or `mcp` starts and once a day while they run, one of them connects to the releases
+//! of tokenprobe on GitHub (`github.com`, and where it leads on to) and looks for a later version;
+//! `tokenprobe update` does so when it is run. The request names tokenprobe and its version, and
+//! nothing of the ledger or of the user. GitHub sees what it sees of every download, such as the
+//! address it comes from. A version that is fetched is used only when the list of its release is
+//! signed by a key that this program holds, and the file is the one of that list. `tokenprobe update
+//! --off` ends what is done by itself, and a build from source does none of it.
+//!
 //! The environment is read for the place of the ledger, by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
 //! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
-//! directory), by `listen`, `hook` and `setup` for the path of the program (`PATH`), and by `listen`
-//! for a socket that is handed to it (`LISTEN_FDS` and what goes with it). Of the MCP servers of
-//! Claude Code the one named `tokenprobe` alone is looked at.
+//! directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
+//! by `listen` for a socket that is handed to it (`LISTEN_FDS` and what goes with it), and by
+//! `listen`, `mcp` and `update` for the home directory (`HOME`)
+//! and, in a test, takes them from (`TOKENPROBE_RELEASES`). What `curl` reads of it, such as a proxy,
+//! holds for a look for a new version too. Of the MCP servers of Claude Code the one named
+//! `tokenprobe` alone is looked at.
 //!
 //! # Compatibility
 //!
@@ -121,6 +133,10 @@
 //! and there is nothing to start again. It goes on as the older one, and says why, when the new one
 //! cannot read the ledger or does not know its arguments. The `mcp` of an open session stays the
 //! older program until the session ends. On Windows `listen` too has to be started again.
+//!
+//! A program that the installer put in place updates itself. The versions before stay beside the new
+//! one, and `sh install.sh <version>` goes back to one; while a later one is the latest, the next look
+//! goes over to that again unless `tokenprobe update --off` is set.
 //!
 //! The first line of the rows carries the version of their form. The file that carries a chart to
 //! another ledger is refused when it has a member this program does not know.
@@ -175,6 +191,11 @@
 //!   have no prompt before the import. What a prompt that a finished tool call began goes on from,
 //!   the records alone say.
 //! - `rows`, `spans` and `report` read all there is, so a long ledger makes them slower.
+//! - A new version is looked for only while `listen` or `mcp` runs. It takes `sh`, `curl`, `tar` and
+//!   the `ssh-keygen` of OpenSSH; `listen` says when one is missing, and `mcp` says nothing.
+//! - A version that cannot read the ledger, while the one in use can, is not tried again by itself.
+//!   Name it to the installer, or wait for the next one.
+//! - tokenprobe does not update itself on Windows.
 //! - Hooks are not offered on Windows: `setup` writes none there, and `setup install` refuses.
 //! - Where no person is there, as in a run by a program, the agent is not held at its stop, so a
 //!   message can be left without an account. Where one is, it is held once and no more.
@@ -195,6 +216,7 @@ mod listen;
 mod mcp;
 mod setup;
 mod system;
+mod update;
 mod view;
 
 use std::error::Error;
@@ -345,6 +367,23 @@ enum Command {
     /// Write a span of the OpenTelemetry GenAI conventions for each call, a JSON line of OTLP each,
     /// with its labels. It writes them to standard output, for a tool that sends them on.
     Spans,
+    /// Look for a later version now, and go over to it when the installer of tokenprobe put this one
+    /// here
+    ///
+    /// `listen` and `mcp` do so by themselves, when they start and while they run, once a day. The
+    /// version is fetched from the releases of tokenprobe on GitHub, and goes into use when it is
+    /// signed by a key of tokenprobe, starts, and can read the ledger; else the one in use stays.
+    /// The request names tokenprobe and its version, and nothing of the ledger or of you. Of a
+    /// program that `cargo` installed, a later version is named and nothing is changed; for a build
+    /// from source nothing is looked for. Not on Windows.
+    Update {
+        /// Have `listen` and `mcp` look for none by themselves from now on, and fetch none.
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
+        /// Have them look by themselves again.
+        #[arg(long)]
+        on: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -376,7 +415,8 @@ impl Command {
             | Command::Listen { .. }
             | Command::Hook { .. }
             | Command::Label(_)
-            | Command::Mcp => false,
+            | Command::Mcp
+            | Command::Update { .. } => false,
         }
     }
 }
@@ -410,7 +450,18 @@ fn run(cli: Cli) -> Outcome<()> {
         Command::Rules(args) => command::rules::run(ledger, args),
         Command::Prices(args) => command::prices::run(ledger, args),
         Command::Label(args) => command::label::run(ledger, args),
-        Command::Mcp => Ok(mcp::serve(ledger, io::stdin().lock(), io::stdout().lock())?),
+        Command::Mcp => {
+            update::begin(ledger, None);
+            Ok(mcp::serve(ledger, io::stdin().lock(), io::stdout().lock())?)
+        }
+        Command::Update { off, on } => update::run(
+            ledger,
+            match (off, on) {
+                (true, _) => update::Action::Off,
+                (false, true) => update::Action::On,
+                (false, false) => update::Action::Update,
+            },
+        ),
         Command::Report => command::report::run(ledger),
         Command::Rows => command::rows::run(ledger),
         Command::Spans => command::spans::run(ledger),

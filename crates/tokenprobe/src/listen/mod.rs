@@ -25,6 +25,9 @@
 //!  └──────────────────────┴─ it cannot be, or another is there by now: this one goes on
 //! ```
 //!
+//! While it receives, a thread of its own looks for such an update once a day
+//! ([`update`]).
+//!
 //! | module | holds |
 //! |---|---|
 //! | `handed` | the socket that is handed from one program to the next |
@@ -104,7 +107,7 @@ use self::head::{Head, Heads};
 use self::keeper::{Message, Tally};
 use self::program::{Followed, Identity};
 use self::who::Who;
-use crate::system;
+use crate::{system, update};
 
 /// The port an exporter of OTLP over HTTP sends to when it is given none.
 pub const PORT: u16 = 4318;
@@ -244,6 +247,7 @@ pub fn run(ledger: &Path, port: u16) -> Result<(), Box<dyn Error>> {
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     say_listening(port);
+    update::begin(ledger, Some(say));
     loop {
         let ended = received(store, &listener, port, &stopping, followed.as_mut())?;
         match ended {
