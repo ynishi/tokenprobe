@@ -19,11 +19,23 @@ and this project adheres to
   server that is not tokenprobe's is neither overwritten nor taken out. Hooks are
   not offered on Windows yet. The tool `label` names the accounts offered, and no longer every
   account that can be given; it takes any of them as before.
+- `tokenprobe setup install` lets the agent use the tool `label` and the command
+  `tokenprobe label` without asking, and `setup uninstall` takes that out again. A
+  permission that was there before stays. Without it, an agent run by a program
+  (`claude -p`) could not label its work.
+- `tokenprobe hook` names the command that gives a label, for an agent without the MCP
+  server; says at once when a label went to a subagent, or gave no account, and the
+  message has none; and keeps where a subagent began, so that its calls take the
+  account of their prompt, as an estimate, before any import.
+- `tokenprobe hook` and `tokenprobe setup install` say when `listen` is not running for
+  the ledger. `listen` answers `GET /v1/who` with the name of the program and a digest
+  of the place of its store.
+- `tokenprobe import` reads the records of the subagents of a workflow, which it could
+  not tell from others before.
 - The row of a tool call says in `made` the commit the session record says the
   tool call made: its hash as the record gives it, and how it came about.
   `tokenprobe import` says how many are new and how many could not be used.
-  Importing records again adds them for tool calls that were imported before. A
-  tool call known by its commit alone has a row too, and takes labels.
+  Importing records again adds them for tool calls that were imported before.
 - The row of a call says in `branch` and `worktree` where the session record says
   it was made: the name of the branch and that of the worktree, and no path.
   Importing records again adds them for calls that were imported before.
@@ -57,23 +69,55 @@ and this project adheres to
 
 ### Changed
 
+- The ledger is a directory of SQLite files, one for each kind of thing: charts,
+  rules, labels, calls, subagents, prices and groups. That of `ledger.jsonl` is
+  `ledger.store` beside it, so `--ledger` and what `setup` wrote go on to work.
+  Giving a label opens the charts and the labels alone: it takes as long with a long
+  ledger as with a short one, and waits for no import. A damaged file costs what it
+  held and nothing else, and the message says what that is and what to do.
+- There is nothing to run to move an older ledger. Each file takes its part of
+  `ledger.jsonl` in when it is first used, and what an older tokenprobe that still
+  runs adds there comes in too. The old file is never changed. An older tokenprobe
+  does not see what this one keeps.
+- `tokenprobe listen` does not hold the ledger in memory, and takes an earlier ledger in
+  while it receives.
+- `tokenprobe listen` refuses a delivery while the clock of the machine cannot be read,
+  and says so; the client can send it again. Before, its inputs that could not be read
+  were kept with the time zero.
+- `tokenprobe import` counts the records of the subagents of a workflow that are named
+  for an id that cannot be used, and `tokenprobe hook` says on standard error which id
+  of its input cannot be.
+- An older ledger that cannot be looked at, or is no file, is said with its path and why,
+  and is not taken for none.
+- `tokenprobe rows` and `tokenprobe spans` write each line as it is made and hold no
+  more than the calls of the sessions that hang together. The order of the rows is
+  another: the calls of such sessions stand together, and their tool calls after
+  them.
+- The last line of the rows has no `passed_over.entries` any more. A version of a
+  chart that follows a lost one is counted in `lines`, and `report` says why each
+  line was passed over. `labels_waiting` counts the labels of every kind of subject.
+- The lines of `tokenprobe spans` have no `tokenprobe.export.calls_without_time`,
+  which is known only when all are written. It is said on standard error, as before.
+- `serves` on the rows says in `way` what led to the prompt: the `records`, or the
+  `start` of the subagent. While no record of a subagent is imported, its calls have
+  the prompt it was started in, as an estimate, with the account and the tags of that
+  prompt; before, they had none until the import.
+- A subagent has the prompt of the call that started it, as the row of that call says
+  it. Before, it could have another one when what was received of that call differed.
+- A response that two sessions hold and no event tells of is of the session with the
+  lesser id, whichever was imported first. The other is in `copied_in`, as before.
+- `tokenprobe label` takes an id nothing told of yet, where it refused it before: the
+  label waits for it. It names on standard error the calls (`--call`) it is so of,
+  unless `--record` is given.
 - A label an agent gives while `tokenprobe listen` runs is on the rows with no
   import: `listen` keeps which call asked for each tool call, as the events of the
   tool results say it, and says at the stop how many it tied and how many tool
   results tied nothing. Such a tool call has a row too, with `tool` null until the
-  session record is imported. What started a subagent, and what a message that a
-  finished tool call began goes on from, the session records alone say: a call that
-  takes its label that way has it after the import. So does every label given with a
-  version of the client whose events name no request.
-- Programs of several versions can use one ledger. A line is written with version 1
-  of the form again, and the version of a line that is read decides nothing. What
-  a newer tokenprobe adds is a new kind of entry: an older one passes over it,
-  keeps the rest of the line, and counts it in `report` and in `passed_over.unknown`
-  on the last line of the rows. A member not known is ignored.
-- One write can now be two lines: the kinds 0.3.0 knows, then the others. 0.3.0
-  reads the first and says that the second cannot be read, though nothing it knows
-  is lost. It still cannot open a ledger that holds a line of a later version of
-  the form, which builds between the releases wrote.
+  session record is imported. What a message that a finished tool call began goes on
+  from, the session records alone say.
+- Of an older ledger, an entry of a kind this tokenprobe does not know is passed over
+  and counted, in `report` and in `passed_over.unknown` on the last line of the rows,
+  and the rest of its line is used. The version of a line decides nothing.
 - `tokenprobe chart take` refuses a file with a member it does not know, one inside
   a change too, which was ignored before.
 - The README no longer says that nothing is sent anywhere: the rows are made to be
