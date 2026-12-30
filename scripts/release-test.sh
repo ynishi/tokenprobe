@@ -61,7 +61,11 @@ release() {
     cp "$dir/release.txt" "$dir/release.txt.sig" "$tmp/releases/latest/download/"
 }
 
-install() { TOKENPROBE_RELEASES="file://$tmp/releases" sh "$tmp/install.sh" "$@" >"$tmp/out" 2>&1; }
+# What the installer finds its tools by.
+searched="$PATH"
+install() {
+    env PATH="$searched" TOKENPROBE_RELEASES="file://$tmp/releases" sh "$tmp/install.sh" "$@" >"$tmp/out" 2>&1
+}
 
 # In use, and nothing left over of a try.
 in_use() {
@@ -177,12 +181,11 @@ done
 printf '#!/bin/sh\necho "ssh-keygen: unknown option -- Y" >&2\nexit 1\n' >"$tmp/old/ssh-keygen"
 chmod 755 "$tmp/old/ssh-keygen"
 release 1.11.0
-usual="$PATH"
-PATH="$tmp/few"
+searched="$tmp/few"
 stops "no ssh-keygen" 1.10.0 "ssh-keygen is needed"
-PATH="$tmp/old:$usual"
+searched="$tmp/old:$PATH"
 stops "an old ssh-keygen" 1.10.0 "is too old"
-PATH="$usual"
+searched="$PATH"
 
 mv "$link" "$tmp/kept"
 stand_in "$link" 0.0.1
