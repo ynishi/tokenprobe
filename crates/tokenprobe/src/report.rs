@@ -65,7 +65,7 @@ pub fn run(ledger: &LedgerFile) -> Outcome<()> {
     }
     writeln!(
         out,
-        "labels that wait for the record of their tool call or subagent: {}",
+        "labels that wait for an event or a record of their tool call or subagent: {}",
         sorted.waiting
     )?;
     writeln!(

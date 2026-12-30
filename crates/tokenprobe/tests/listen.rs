@@ -405,3 +405,272 @@ fn setup_names_the_ledger_and_the_port() {
     );
     assert!(said.contains(r"listen_it'\''s.jsonl' mcp"), "{said}");
 }
+
+const SESSION: &str = "c5000000-0000-4000-8000-000000000000";
+const PROMPT: &str = "c5000000-0000-4000-8000-0000000000b1";
+const AGENT: &str = "a5000000000000001";
+
+fn attributes(pairs: &[(&str, Value)]) -> Value {
+    let attributes: Vec<Value> = pairs
+        .iter()
+        .map(|(key, value)| json!({ "key": key, "value": value }))
+        .collect();
+    json!({ "timeUnixNano": "1796187600000000000", "attributes": attributes })
+}
+
+fn text(value: &str) -> Value {
+    json!({ "stringValue": value })
+}
+
+fn call_event(request: &str, agent: Option<&str>) -> Value {
+    let mut pairs = vec![
+        ("event.name", text("api_request")),
+        ("session.id", text(SESSION)),
+        ("prompt.id", text(PROMPT)),
+        ("request_id", text(request)),
+        ("model", text("model-a")),
+        ("input_tokens", json!({ "intValue": 1 })),
+        ("output_tokens", json!({ "intValue": 2 })),
+        ("cache_read_tokens", json!({ "intValue": 3 })),
+        ("cache_creation_tokens", json!({ "intValue": 4 })),
+    ];
+    if let Some(agent) = agent {
+        pairs.push(("agent_id", text(agent)));
+    }
+    attributes(&pairs)
+}
+
+/// The result of a tool call, with `more` beside what names it.
+fn result_event(tool_call: &str, request: Option<&str>, more: &[(&str, Value)]) -> Value {
+    let mut pairs = vec![
+        ("event.name", text("tool_result")),
+        ("session.id", text(SESSION)),
+        ("prompt.id", text(PROMPT)),
+        ("tool_use_id", text(tool_call)),
+        ("tool_name", text("mcp_tool")),
+    ];
+    if let Some(request) = request {
+        pairs.push(("request_id", text(request)));
+    }
+    pairs.extend_from_slice(more);
+    attributes(&pairs)
+}
+
+fn delivery(records: &[Value]) -> String {
+    json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": records }] }] }).to_string()
+}
+
+/// Gives the account through the tool an agent labels its work with.
+fn label_by_tool(ledger: &Path, tool_call: &str, account: &str) {
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "label",
+        "arguments": { "account": account },
+        "_meta": { "claudecode/toolUseId": tool_call },
+    }});
+    let command = program(ledger)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut server = command.unwrap();
+    writeln!(server.stdin.take().unwrap(), "{request}").unwrap();
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+}
+
+/// The session records of the calls of [`call_event`]: the session starts AGENT, labels its work,
+/// and goes on; AGENT labels its own.
+fn labelled_records(test: &str) -> PathBuf {
+    let line = |uuid: u32, parent: Option<u32>, more: Value| {
+        let id = |n: u32| format!("c5000000-0000-4000-8000-{n:012x}");
+        let mut line = json!({
+            "type": "user",
+            "uuid": id(uuid),
+            "parentUuid": parent.map(id),
+            "promptId": PROMPT,
+            "sessionId": SESSION,
+            "timestamp": "2026-12-02T05:00:00.000Z",
+            "message": { "role": "user", "content": "placeholder" },
+        });
+        for (name, value) in more.as_object().unwrap() {
+            line[name] = value.clone();
+        }
+        line
+    };
+    let response = |request: &str, tool: Option<(&str, &str)>| {
+        let block = match tool {
+            None => json!({ "type": "text", "text": "placeholder" }),
+            Some((id, name)) => json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+        };
+        json!({ "type": "assistant", "requestId": request, "message": {
+            "id": format!("msg_{request}"), "model": "model-a", "role": "assistant",
+            "content": [block], "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 2,
+                "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4 },
+        }})
+    };
+    let of_agent = |mut line: Value| {
+        line["agentId"] = json!(AGENT);
+        line["isSidechain"] = json!(true);
+        line
+    };
+    let tool = "mcp__tokenprobe__label";
+    let main = [
+        line(1, None, json!({})),
+        line(
+            2,
+            Some(1),
+            response("req_start", Some(("toolu_start", "Agent"))),
+        ),
+        line(
+            3,
+            Some(2),
+            response("req_label", Some(("toolu_label", tool))),
+        ),
+        line(4, Some(3), response("req_after", None)),
+    ];
+    let agent = [
+        of_agent(line(11, None, json!({}))),
+        of_agent(line(
+            12,
+            Some(11),
+            response("req_agent", Some(("toolu_agent_label", tool))),
+        )),
+    ];
+    let lines = |of: &[Value]| {
+        of.iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("listen_records_{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let below = dir.join(SESSION).join("subagents");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::write(dir.join(format!("{SESSION}.jsonl")), lines(&main)).unwrap();
+    std::fs::write(below.join(format!("agent-{AGENT}.jsonl")), lines(&agent)).unwrap();
+    let meta = json!({ "agentType": "general-purpose", "toolUseId": "toolu_start" });
+    let meta_file = below.join(format!("agent-{AGENT}.meta.json"));
+    std::fs::write(meta_file, meta.to_string()).unwrap();
+    dir
+}
+
+/// The account of each call, by its id.
+fn accounts(ledger: &Path) -> Vec<(String, Value)> {
+    let mut accounts: Vec<(String, Value)> = rows(ledger)
+        .iter()
+        .map(|row| {
+            let call = row["call"].as_str().unwrap().to_string();
+            let path = row["account"]["path"].as_array();
+            (call, path.and_then(|path| path.last()).cloned().into())
+        })
+        .collect();
+    accounts.sort_by(|one, other| one.0.cmp(&other.0));
+    accounts
+}
+
+#[test]
+fn a_label_given_while_the_session_runs_is_on_the_rows_with_no_import() {
+    let results = delivery(&[
+        result_event("toolu_label", Some("req_label"), &[]),
+        result_event("toolu_agent_label", Some("req_agent"), &[]),
+    ]);
+    let calls = delivery(&[
+        call_event("req_start", None),
+        call_event("req_label", None),
+        call_event("req_after", None),
+        call_event("req_agent", Some(AGENT)),
+    ]);
+    let expected: Vec<(String, Value)> = [
+        ("req_after", "fix"),
+        ("req_agent", "research"),
+        ("req_label", "fix"),
+        ("req_start", "fix"),
+    ]
+    .map(|(call, account)| (call.to_string(), json!(account)))
+    .into();
+    for (test, sent) in [
+        ("results_first", [&results, &calls]),
+        ("calls_first", [&calls, &results]),
+    ] {
+        let ledger = ledger(test);
+        label_by_tool(&ledger, "toolu_label", "fix");
+        label_by_tool(&ledger, "toolu_agent_label", "research");
+        let listener = Listener::start(&ledger);
+        for body in sent {
+            assert_eq!(listener.events(body), "200");
+        }
+        let kept = std::fs::read_to_string(&ledger).unwrap();
+        for body in sent {
+            assert_eq!(listener.events(body), "200");
+        }
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), kept, "{test}");
+        let said = listener.stop();
+        assert!(
+            said.contains("tool calls tied to the calls that asked for them: 2 new\n")
+                && said.contains("results of tool calls that tied nothing: 0\n"),
+            "{said}"
+        );
+        assert_eq!(accounts(&ledger), expected, "{test}");
+        let all = ok(&ledger, &["rows"]);
+        let last: Value = serde_json::from_str(all.lines().last().unwrap()).unwrap();
+        assert_eq!(last["end"]["labels_waiting"], 0, "{test}");
+
+        let records = labelled_records(test);
+        ok(&ledger, &["import", records.to_str().unwrap()]);
+        assert_eq!(accounts(&ledger), expected, "{test}");
+        for row in rows(&ledger) {
+            assert_eq!(row["received"]["by"], "both", "{row}");
+            assert_eq!(row["received"]["differences"], json!([]), "{row}");
+        }
+        let state = ok(&ledger, &["report"]);
+        assert!(
+            state.contains("on which what was received differs: 0\n"),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn a_tool_result_ties_by_its_ids_alone_and_one_without_both_is_counted() {
+    const TEXT: &str = "text-of-a-tool-9a3f";
+    let ledger = ledger("tool_results");
+    let more: Vec<(&str, Value)> = ["tool_input", "tool_parameters", "tool_result", "error"]
+        .map(|key| (key, text(TEXT)))
+        .into();
+    let sent = delivery(&[
+        result_event("toolu_tied", Some("req_tied"), &more),
+        result_event("toolu_untied", None, &more),
+        result_event(" ", Some("req_blank"), &more),
+        result_event(
+            "toolu_untied",
+            Some("req_twice"),
+            &[("tool_use_id", text("toolu_untied_too"))],
+        ),
+        attributes(&[
+            ("event.name", text("tool_result")),
+            ("request_id", text("req_alone")),
+        ]),
+    ]);
+    let mut listener = Listener::start_with(&ledger, Stdio::piped());
+    let mut stderr = listener.child.stderr.take().unwrap();
+    assert_eq!(listener.events(&sent), "200");
+    let said = listener.stop();
+    let mut complained = String::new();
+    stderr.read_to_string(&mut complained).unwrap();
+    assert!(
+        said.contains("tool calls tied to the calls that asked for them: 1 new\n")
+            && said.contains("results of tool calls that tied nothing: 4\n")
+            && said.contains("records that could not be read: 0\n"),
+        "{said}"
+    );
+    let kept = std::fs::read_to_string(&ledger).unwrap();
+    assert!(
+        kept.contains("toolu_tied") && !kept.contains("toolu_untied"),
+        "{kept}"
+    );
+    for out in [&kept, &said, &complained, &ok(&ledger, &["rows"])] {
+        assert!(!out.contains(TEXT) && !out.contains("mcp_tool"), "{out}");
+    }
+}

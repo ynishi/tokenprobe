@@ -2,8 +2,9 @@
 //! Protocol on standard input and output.
 //!
 //! The agent does not know the id of the prompt it is in. The client sends the id of the tool
-//! call, the label is kept on that, and the import finds what it was made in: the prompt, when
-//! the session itself made it; the subagent, when one did.
+//! call, the label is kept on that, and the event of its result that `listen` receives, or the
+//! import of the record, finds what it was made in: the prompt, when the session itself made it;
+//! the subagent, when one did.
 //!
 //! ```text
 //! a line in ─> initialize | ping | tools/list | tools/call ─> a line out

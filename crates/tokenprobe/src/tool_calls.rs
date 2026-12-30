@@ -1,6 +1,6 @@
 //! Which call asked for which tool call, and which prompt a notice of a finished tool call began,
 //! as links of the core. The reader of the session records tells both, from the one read of each
-//! file that gives the calls.
+//! file that gives the calls; the reader of the events tells the first, of each tool result.
 
 use tokenprobe_core::domain::route::Link;
 use tokenprobe_core::domain::words::{CallId, PromptId, SessionId, ToolCallId, ToolName};
@@ -15,7 +15,8 @@ pub fn links_of_tool_calls(tool_calls: &ToolCalls) -> Vec<Link> {
     asked.chain(continued).collect()
 }
 
-fn asked(read: &AskedToolCall) -> Option<Link> {
+/// The link of one tool call to the call that asked for it.
+pub fn asked(read: &AskedToolCall) -> Option<Link> {
     Some(Link::Asked {
         tool_call: ToolCallId::new(read.tool_call.as_str()).ok()?,
         call: CallId::new(read.call.as_str()).ok()?,

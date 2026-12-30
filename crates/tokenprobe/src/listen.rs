@@ -1,5 +1,7 @@
 //! `listen`: receives the events Claude Code sends while it works, at this machine's loopback
-//! address alone, and keeps the calls they tell of.
+//! address alone, and keeps the calls they tell of and which call asked for which tool call. So a
+//! label an agent gives through `mcp` while the session runs is on the rows with no import
+//! (ADR-170).
 //!
 //! ```text
 //! a connection ─> headers of a request, within HEAD_WAIT of their first bytes ─> what is asked for
@@ -50,6 +52,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use tokenprobe_core::app::{self, Brought, Clock, Imported, Open, Stopped};
 use tokenprobe_core::domain::received::Path as CallPath;
+use tokenprobe_core::domain::route::Link;
 use tokenprobe_core::domain::words::Moment;
 use tokio::net::TcpListener;
 
@@ -57,6 +60,7 @@ use self::head::{Head, Heads};
 use crate::facts::{Found, found};
 use crate::ledger::{LOCK_WAIT, LedgerFile};
 use crate::system::{StartedAt, tried};
+use crate::tool_calls::asked;
 
 /// The port an exporter of OTLP over HTTP sends to when it is given none.
 pub const PORT: u16 = 4318;
@@ -128,6 +132,8 @@ struct Tally {
     calls: Imported,
     unreadable: u64,
     without_id: u64,
+    /// The tool results that did not say which call asked for their tool call.
+    untied: u64,
     failed: u64,
     /// The values of the calls kept that could not be used.
     unused: Unused,
@@ -154,13 +160,15 @@ impl Shared {
         why.status()
     }
 
-    /// Keeps the calls of a delivery that came at `since`. Whether the ledger took them.
+    /// Keeps the calls and the links of a delivery that came at `since`. Whether the ledger took
+    /// them.
     fn take(&self, body: &[u8], since: Instant) -> bool {
         let batch = decode(body);
         // A clock that cannot be read is no reason to lose the delivery.
         let at = StartedAt::read().map_or(Moment(0), |at| at.now());
         let found = found(batch.facts(), batch.unreadable(), CallPath::Event, at);
-        let kept = self.keep(&found, since);
+        let links: Vec<Link> = batch.asked().iter().filter_map(asked).collect();
+        let kept = self.keep(&found, &links, since);
         for input in &found.unread {
             say(&format!("a record could not be read: {}", input.why));
         }
@@ -170,6 +178,7 @@ impl Shared {
         let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
         tally.unreadable += found.unread.len() as u64;
         tally.without_id += batch.ignored().without_call_key();
+        tally.untied += batch.untied();
         match kept {
             Ok(came) => {
                 tally.calls.new += came.new;
@@ -177,6 +186,7 @@ impl Shared {
                 tally.calls.same += came.same;
                 tally.calls.again += came.again;
                 tally.calls.differing += came.differing;
+                tally.calls.links += came.links;
                 tally.unused.add(batch.unused());
                 tally.unused.add(found.unused);
                 true
@@ -188,8 +198,13 @@ impl Shared {
         }
     }
 
-    fn keep(&self, found: &Found, since: Instant) -> Result<Imported, Box<dyn Error>> {
-        if found.calls.is_empty() && found.unread.is_empty() {
+    fn keep(
+        &self,
+        found: &Found,
+        links: &[Link],
+        since: Instant,
+    ) -> Result<Imported, Box<dyn Error>> {
+        if found.calls.is_empty() && found.unread.is_empty() && links.is_empty() {
             return Ok(Imported::default());
         }
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -199,10 +214,11 @@ impl Shared {
         }
         let kept: Result<Imported, Stopped> = tried(|| {
             let Found { calls, unread, .. } = found.clone();
-            // The events say nothing of links, of what tool calls made or worked on, and of where
-            // and in which skill calls were made.
+            // Of links the events say which call asked for a tool call alone. They say nothing of
+            // what tool calls made or worked on, and of where and in which skill calls were made.
             let brought = Brought {
                 calls,
+                links: links.to_vec(),
                 unread,
                 ..Brought::default()
             };
@@ -259,6 +275,16 @@ fn summary(tally: &Tally, out: &mut impl Write) -> io::Result<()> {
         calls.differing
     )?;
     writeln!(out, "calls without an id, not kept: {}", tally.without_id)?;
+    writeln!(
+        out,
+        "tool calls tied to the calls that asked for them: {} new",
+        calls.links
+    )?;
+    writeln!(
+        out,
+        "results of tool calls that tied nothing: {}",
+        tally.untied
+    )?;
     writeln!(out, "records that could not be read: {}", tally.unreadable)?;
     writeln!(out, "deliveries that were not kept: {}", tally.failed)?;
     let unused = tally.unused;
