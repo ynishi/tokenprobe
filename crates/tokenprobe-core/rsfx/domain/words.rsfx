@@ -120,6 +120,10 @@ word!(
     RepoName, checked
 );
 word!(
+    /// The name of a skill, as the record gives it.
+    SkillName, checked
+);
+word!(
     /// The id of a subagent.
     AgentId, checked
 );

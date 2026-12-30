@@ -1,0 +1,113 @@
+//! The skill a call was made in, and the tool call that loaded it, as the records say.
+//!
+//! ```text
+//! MadeInSkill { call, ran: Ran { name, by } } ──take──> Skills ──of──> Ran { name, by }
+//! ```
+//!
+//! These are facts and no labels. One skill can be loaded many times: the tool call tells one of
+//! these times from another. A skill that the user began has none, and neither does one that was
+//! begun in the run that started the subagent of the call.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::domain::site::agreed;
+use crate::domain::words::{CallId, SkillName, ToolCallId};
+
+/// A skill that is run.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ran {
+    /// Its name.
+    pub name: SkillName,
+    /// The tool call that loaded it, when the record leads to one.
+    pub by: Option<ToolCallId>,
+}
+
+/// That a call was made while a skill was run.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MadeInSkill {
+    /// The call.
+    pub call: CallId,
+    /// The skill.
+    pub ran: Ran,
+}
+
+/// The skill of each call, with everything that was said of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Skills(BTreeMap<CallId, BTreeSet<Ran>>);
+
+impl Skills {
+    /// Whether this was said before.
+    pub fn holds(&self, made: &MadeInSkill) -> bool {
+        self.0.get(&made.call).is_some_and(|said| said.contains(&made.ran))
+    }
+
+    /// Takes a fact in. One taken again changes nothing.
+    pub fn take(&mut self, made: MadeInSkill) {
+        self.0.entry(made.call).or_default().insert(made.ran);
+    }
+
+    /// The skill the call was made in. None when no record names one, or two name others. The tool
+    /// call is left unsaid when two records say it differently, and one that does not say disputes
+    /// none that does.
+    pub fn of(&self, call: &CallId) -> Option<Ran>
+        ensures result.is_none() || self.0.get(call).into_iter().flatten().all(|said| {
+            Some(&said.name) == result.as_ref().map(|ran| &ran.name)
+        })
+        ensures result.as_ref().is_none_or(|ran| ran.by.is_none())
+            || self.0.get(call).into_iter().flatten().all(|said| {
+                said.by.is_none() || said.by.as_ref() == result.as_ref().and_then(|ran| ran.by.as_ref())
+            })
+    {
+        let said = || self.0.get(call).into_iter().flatten();
+        let name = agreed(said().map(|ran| &ran.name))?;
+        Some(Ran { name, by: agreed(said().filter_map(|ran| ran.by.as_ref())) })
+    }
+}
+
+#[cfg(test)]
+fn ran(name: u8, by: u8) -> Ran {
+    let name = if name.is_multiple_of(2) { "draft" } else { "review" };
+    let by = ["t1", "t2"].get(usize::from(by % 3)).copied();
+    Ran { name: SkillName::known(name), by: by.map(ToolCallId::known) }
+}
+
+/// The order and the number of times facts come in change nothing. The skill is told when all name
+/// one, and its tool call when all that say one say the same, and else they are not.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_what_all_agree_on_is_told_whatever_the_order(said: Vec<(u8, u8)>) -> bool
+    with {}
+    ensures result
+{
+    let call = CallId::known("c");
+    let made = |(name, by): &(u8, u8)| MadeInSkill { call: call.clone(), ran: ran(*name, *by) };
+    let mut there = Skills::default();
+    said.iter().map(made).for_each(|made| there.take(made));
+    let mut back = Skills::default();
+    said.iter().rev().chain(&said).map(made).for_each(|made| back.take(made));
+    let names: BTreeSet<SkillName> = said.iter().map(|one| made(one).ran.name).collect();
+    let tools: BTreeSet<ToolCallId> = said.iter().filter_map(|one| made(one).ran.by).collect();
+    let told = there.of(&call);
+    there == back
+        && told.is_some() == (names.len() == 1)
+        && told.is_none_or(|ran| ran.by.is_some() == (tools.len() == 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn the_property_holds_for_every_two_and_three_facts() {
+        let facts: Vec<(u8, u8)> = (0..6).map(|n| (n / 3, n % 3)).collect();
+        for one in &facts {
+            for two in &facts {
+                assert!(prop_what_all_agree_on_is_told_whatever_the_order(vec![*one, *two]));
+                assert!(facts.iter().all(|three| {
+                    prop_what_all_agree_on_is_told_whatever_the_order(vec![*one, *two, *three])
+                }));
+            }
+        }
+    }
+}

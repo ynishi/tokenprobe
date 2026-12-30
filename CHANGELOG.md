@@ -32,6 +32,13 @@ and this project adheres to
   the repository alone. tokenprobe gives it as the tag `#repo:<name>`. No path is
   kept, and nothing of the file but the names. Importing records again with it adds
   the repositories for calls that were imported before.
+- The row of a call says in `skill` the skill the session record says it was made
+  in, and in `loaded_by` the tool call that loaded it, which tells one use of a
+  skill from another. It is null for a skill that a person began. `run` says in
+  `started_by` the tool call that started a subagent, on the rows of calls and of
+  tool calls, and `repo` is the repository of the directory a call was made in, by
+  the name the user gave it. Importing records again adds the skills for calls that
+  were imported before.
 - The row of a call has its cost in `costs`, on a line for each ground: `reported`
   by the provider, at the public `list` prices of the day of the call, and at each
   table you register with `tokenprobe prices set`. A line has the exact amount in
@@ -41,9 +48,9 @@ and this project adheres to
 
 ### Changed
 
-- The lines written to the ledger are of the sixth version of the form. Those of
+- The lines written to the ledger are of the seventh version of the form. Those of
   the earlier ones are read as before. A tokenprobe of an earlier version cannot
-  open a ledger that holds a line of the sixth: first start `listen` and the sessions
+  open a ledger that holds a line of the seventh: first start `listen` and the sessions
   of your agent again with the new version, then import.
 
 ## [0.3.0] - 2026-12-27

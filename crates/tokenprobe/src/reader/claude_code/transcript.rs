@@ -11,7 +11,9 @@
 //! last whatever else of it can be used, and counts no line of its own. A
 //! response says where it was received and the inputs of its tool calls what
 //! these worked on (see `site`): of a directory and of an input the names of
-//! worktrees and of the repositories the user named alone are kept.
+//! worktrees and of the repositories the user named alone are kept. It says in
+//! which skill it was received too, and the tool call that loaded the skill is
+//! found up the chain of lines (see `SkillWays`).
 //!
 //! ```text
 //! path ──> files, in sorted path order        a symlink is not followed;
@@ -25,8 +27,9 @@
 //!            │            ├─ every line: uuid, parentUuid, promptId, and its shape
 //!            │            │  (type, subtype, isMeta, isCompactSummary,
 //!            │            │  origin.kind, origin.from, the ids of tool_use and
-//!            │            │  tool_result blocks; of a line that marks a
-//!            │            │  compaction, the lines it names) ───> index of the file
+//!            │            │  tool_result blocks, the skills they load; of a
+//!            │            │  line that marks a compaction, the lines it
+//!            │            │  names) ────────────────────────────> index of the file
 //!            │            ├─ other type ───────────────────────────> other_kinds
 //!            │            └─ assistant, the mark checked first
 //!            │                 `isApiErrorMessage` not true or false ─> unreadable input
@@ -212,7 +215,7 @@
 //! read. Everything wrong inside a line is an unreadable input in the batch.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -245,9 +248,9 @@ use crate::reader::domain::tie::{
 use crate::reader::domain::time::Timestamp;
 use crate::reader::domain::tokens::{CacheWriteSplit, TokenCounts};
 use crate::reader::ports::{
-    AskedToolCall, CallSite, IgnoredLines, Notice, Place, Skipped, SourceError, ToolCalls,
-    TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput, Unused,
-    WorkedByToolCall,
+    AskedToolCall, CallSite, CallSkill, IgnoredLines, Notice, Place, Skipped, SourceError,
+    ToolCalls, TranscriptBatch, TranscriptRecords, TranscriptSource, Unopened, UnreadableInput,
+    Unused, WorkedByToolCall,
 };
 
 /// The session records below a path, as a source of facts.
@@ -471,9 +474,9 @@ struct Blocks {
 
 /// What a block of `message.content` is read for when its call is read: its kind,
 /// the id of a `tool_use` and its tool's name, the id a `tool_result` answers,
-/// and, of a message's input, the addressee. No text, no other member of an
-/// input: the members that say a place are read with the tool calls of every tool
-/// (`ToolBlock`).
+/// of a message's input the addressee, and of the input that loads a skill its
+/// name. No text, no other member of an input: the members that say a place are
+/// read with the tool calls of every tool (`ToolBlock`).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Block {
@@ -485,11 +488,13 @@ struct Block {
     input: Member<Obj<BlockInput>>,
 }
 
-/// Of the input of a tool call, what ties a subagent: the addressee of a message.
+/// Of the input of a tool call, what ties a subagent, the addressee of a message,
+/// and the name of a skill to load.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct BlockInput {
     to: Member<String>,
+    skill: Member<String>,
 }
 
 /// What a line is read for to tell the session of its file: its `sessionId`
@@ -523,6 +528,7 @@ struct AssistantLine {
     version: Member<String>,
     requested_model: Member<String>,
     effort: Member<String>,
+    attribution_skill: Member<String>,
     is_sidechain: Member<bool>,
     is_api_error_message: Member<bool>,
     message: Option<Obj<Message>>,
@@ -972,6 +978,8 @@ struct Call {
     unused_addressees: u64,
     /// The type of the subagent is there and cannot be used.
     unused_agent_type: bool,
+    /// The skill the line says the response was received in. Not part of the fact.
+    skill: Member<String>,
     session: SessionId,
     model: ModelId,
     run: RunRef,
@@ -1171,6 +1179,7 @@ fn call_of(
         tool_uses,
         unused_addressees,
         unused_agent_type: placement.agent_type_unusable(),
+        skill: line.attribution_skill.clone(),
         session,
         model,
         run,
@@ -1232,8 +1241,9 @@ fn addressee_of(input: &Member<Obj<BlockInput>>) -> Option<Addressee> {
         Member::Wrong => None,
         Member::Is(Obj(BlockInput {
             to: Member::Missing,
+            ..
         })) => Some(Addressee::NotCarried),
-        Member::Is(Obj(BlockInput { to })) => id_of::<AgentId>(to, "message.content.input.to")
+        Member::Is(Obj(BlockInput { to, .. })) => id_of::<AgentId>(to, "message.content.input.to")
             .ok()
             .map(Addressee::Agent),
     }
@@ -1482,7 +1492,7 @@ fn notice_of(
 /// kind, whether it is a meta line or a compact summary, the kind and the
 /// sender of its origin, and the ids of its `tool_use` and `tool_result` blocks
 /// (ADR-149), and, of a line that marks a compaction, the lines it names
-/// (ADR-160). Ids and words only.
+/// (ADR-160), and the skills its tool calls load (ADR-167). Ids and words only.
 #[derive(Clone, Default, PartialEq)]
 struct LineShape {
     kind: Member<String>,
@@ -1495,6 +1505,8 @@ struct LineShape {
     tool_uses: Vec<String>,
     /// The ids, that are texts, the `tool_result` blocks answer.
     tool_results: Vec<String>,
+    /// The tool calls that load a skill.
+    loads: Vec<Load>,
     /// Of a line that marks a compaction only.
     compaction: Option<Compaction>,
 }
@@ -1578,6 +1590,7 @@ impl LineShape {
         };
         let mut tool_uses = Vec::new();
         let mut tool_results = Vec::new();
+        let mut loads = Vec::new();
         if let Member::Is(Obj(Blocks {
             content: Member::Is(blocks),
         })) = &head.message
@@ -1589,6 +1602,7 @@ impl LineShape {
                 match (&block.kind, &block.id, &block.tool_use_id) {
                     (Member::Is(kind), Member::Is(id), _) if kind == "tool_use" => {
                         tool_uses.push(id.clone());
+                        loads.extend(load_of(id, block));
                     }
                     (Member::Is(kind), _, Member::Is(id)) if kind == "tool_result" => {
                         tool_results.push(id.clone());
@@ -1605,6 +1619,7 @@ impl LineShape {
             origin_from,
             tool_uses,
             tool_results,
+            loads,
             compaction: Compaction::of(head),
         }
     }
@@ -1901,6 +1916,198 @@ fn walk_to_instruction(
     }
 }
 
+// ---- the tool call that loaded a skill ----------------------------------
+
+/// The tool that loads a skill.
+const SKILL: &str = "Skill";
+
+/// A tool call that loads a skill.
+#[derive(Clone, PartialEq)]
+struct Load {
+    /// The id of the tool call.
+    id: String,
+    /// The skill; none when the input names none that is text.
+    skill: Option<String>,
+}
+
+/// What a `tool_use` block of this id loads, when it is one that does.
+fn load_of(id: &str, block: &Block) -> Option<Load> {
+    if !matches!(&block.name, Member::Is(name) if name == SKILL) {
+        return None;
+    }
+    let skill = match &block.input {
+        Member::Is(Obj(BlockInput {
+            skill: Member::Is(skill),
+            ..
+        })) => Some(skill.clone()),
+        _ => None,
+    };
+    Some(Load {
+        id: id.to_owned(),
+        skill,
+    })
+}
+
+/// What the way up from a line says of what loaded a skill.
+#[derive(Clone, Copy, Default)]
+struct Loaded<'a> {
+    /// The prompt the line is known to be of, in the record of a session.
+    prompt: Option<&'a str>,
+    /// The tool call that loaded the skill, in that prompt.
+    by: Option<&'a str>,
+}
+
+/// Whose the lines of a file are.
+#[derive(Clone, Copy)]
+enum Lines<'a> {
+    /// All of the session itself.
+    Session,
+    /// Of a subagent, but for these, a copy of what the session or the run that
+    /// started it had said before (ADR-149).
+    Agent { copy: &'a HashSet<String> },
+    /// Of a subagent, and which of them are copies cannot be told.
+    Unsure,
+}
+
+/// The tool calls that loaded skills, by the lines of one file (ADR-167).
+///
+/// What is done in a skill follows the line of the tool call that loaded it. So
+/// the way goes from a response up its parent links, and past a compaction as the
+/// walk to an instruction does, to the first line that loads the skill of that
+/// name. The lines after that one do not serve: of tool calls that are asked for
+/// together, the links pass the result of one alone, and the text of a skill has a
+/// line only the first time it is loaded. No order of lines is read, by which a
+/// skill a person begins would be taken for one a tool call before had loaded.
+///
+/// - Among the lines of a session, and in a copy of them, the way ends with the
+///   prompt: a skill that a person begins opens one. Where a line cannot be told to
+///   be of the same prompt as the tool call, there is none.
+/// - Among those of a subagent it goes past every prompt, which are those of the
+///   session (ADR-149), and ends at the copy: what the subagent was started in
+///   is told by what started it.
+/// - A tool call that loads a skill it does not name ends the way, and so do two
+///   on one line that load the same one.
+struct SkillWays<'a> {
+    index: &'a HashMap<String, Link>,
+    lines: Lines<'a>,
+    /// What is known of each skill, by the lines passed.
+    found: HashMap<String, HashMap<&'a str, Loaded<'a>>>,
+}
+
+impl<'a> SkillWays<'a> {
+    fn new(index: &'a HashMap<String, Link>, lines: Lines<'a>) -> SkillWays<'a> {
+        SkillWays {
+            index,
+            lines,
+            found: HashMap::new(),
+        }
+    }
+
+    /// The tool call that loaded `skill` for the response that starts at `start`.
+    fn loaded_by(&mut self, start: &Start, skill: &str) -> Option<ToolCallId> {
+        let uuid = match &start.uuid {
+            Member::Is(uuid) => Some(uuid.as_str()),
+            Member::Missing | Member::Wrong => None,
+        };
+        // What the response itself loads is loaded after it, so it is not asked.
+        let parent = self.parent_of(&start.link)?;
+        let above = self.from(parent, skill);
+        let by = self.below(above, parent, uuid, &start.link).by?;
+        ToolCallId::try_from(by).ok()
+    }
+
+    /// The line the way goes on to; none where it ends.
+    fn parent_of(&self, link: &Link) -> Option<&'a str> {
+        let named = match (&link.parent, &link.shape.compaction) {
+            (Member::Is(parent), _) => parent.as_str(),
+            (Member::Missing, Some(compaction)) => match past_compaction(compaction, self.index) {
+                PastCompaction::To(before) => before,
+                PastCompaction::NotHeld | PastCompaction::NotNamed | PastCompaction::Wrong => {
+                    return None;
+                }
+            },
+            (Member::Missing | Member::Wrong, _) => return None,
+        };
+        self.index
+            .get_key_value(named)
+            .map(|(uuid, _)| uuid.as_str())
+    }
+
+    /// What the way from the line `uuid` says. Every line passed is kept, so that a
+    /// line is walked from once.
+    fn from(&mut self, uuid: &'a str, skill: &str) -> Loaded<'a> {
+        let mut known = self.found.remove(skill).unwrap_or_default();
+        let mut way: Vec<(&'a str, &'a Link)> = Vec::new();
+        let mut visited: HashSet<&'a str> = HashSet::new();
+        // The line above the last one of the way, and what is known of it.
+        let mut above: Option<(&'a str, Loaded<'a>)> = None;
+        let mut next = Some(uuid);
+        while let Some(uuid) = next {
+            if let Some(told) = known.get(uuid) {
+                above = Some((uuid, *told));
+                break;
+            }
+            let Some(link) = self.index.get(uuid) else {
+                break;
+            };
+            // A loop leads to nothing else.
+            if !visited.insert(uuid) {
+                break;
+            }
+            way.push((uuid, link));
+            next = self.parent_of(link);
+        }
+        for (uuid, link) in way.into_iter().rev() {
+            let (before, told) = above.unwrap_or((uuid, Loaded::default()));
+            let mut told = self.below(told, before, Some(uuid), link);
+            let loads = &link.shape.loads;
+            let mut loads = loads
+                .iter()
+                .filter(|load| load.skill.as_deref().is_none_or(|loaded| loaded == skill));
+            if let Some(load) = loads.next() {
+                let alone = load.skill.is_some() && loads.next().is_none();
+                told.by = alone.then_some(load.id.as_str());
+            }
+            known.insert(uuid, told);
+            above = Some((uuid, told));
+        }
+        self.found.insert(skill.to_owned(), known);
+        above.map_or_else(Loaded::default, |(_, told)| told)
+    }
+
+    /// What the way from a line that loads nothing says, when that from `before`, the
+    /// one above it, says `above`.
+    fn below<'b>(
+        &self,
+        above: Loaded<'b>,
+        before: &str,
+        uuid: Option<&str>,
+        link: &'b Link,
+    ) -> Loaded<'b> {
+        match self.lines {
+            Lines::Unsure => return Loaded::default(),
+            Lines::Agent { copy } => {
+                let copied = uuid.is_some_and(|uuid| copy.contains(uuid));
+                if copied != copy.contains(before) {
+                    return Loaded::default();
+                }
+                if !copied {
+                    return above;
+                }
+            }
+            Lines::Session => {}
+        }
+        match &link.prompt {
+            Member::Is(own) => Loaded {
+                prompt: Some(own),
+                by: above.by.filter(|_| above.prompt == Some(own.as_str())),
+            },
+            Member::Missing => above,
+            Member::Wrong => Loaded::default(),
+        }
+    }
+}
+
 // ---- one file -----------------------------------------------------------
 
 /// What a line says about where it sits in a chain of lines.
@@ -2062,6 +2269,18 @@ fn read_file(file: &Path, repos: &Repos, found: &mut Found) -> io::Result<()> {
     groups.sort_by_key(|group| group.first_seen);
     let mut prompts = Walks::new();
     let mut instructions = Walks::new();
+    let lines = match &walk {
+        None => Lines::Session,
+        Some((_, Some(shape))) => Lines::Agent { copy: &shape.copy },
+        Some((_, None)) => Lines::Unsure,
+    };
+    let mut skills = SkillWays::new(&index, lines);
+    let loads = index.values().flat_map(|link| &link.shape.loads);
+    let unnamed = u64::try_from(loads.filter(|load| load.skill.is_none()).count());
+    found.unused.skills = found
+        .unused
+        .skills
+        .saturating_add(unnamed.unwrap_or(u64::MAX));
     for group in groups {
         let reached = prompt_of(&group.start, &index, links_unreadable, &mut prompts);
         let prompt_unusable = matches!(reached, Prompt::Unusable);
@@ -2111,6 +2330,27 @@ fn read_file(file: &Path, repos: &Repos, found: &mut Found) -> io::Result<()> {
                 first.request.clone(),
                 answers.clone(),
             ));
+        }
+        // Once for the response: each of its lines repeats what the others say.
+        if group.lines.iter().any(|line| line.skill == Member::Wrong) {
+            found.unused.skills = found.unused.skills.saturating_add(1);
+        }
+        let named: BTreeSet<&String> = group
+            .lines
+            .iter()
+            .filter_map(|line| match &line.skill {
+                Member::Is(skill) => Some(skill),
+                Member::Missing | Member::Wrong => None,
+            })
+            .collect();
+        if let Some(first) = group.lines.first() {
+            for skill in named {
+                found.tool_calls.skills.push(CallSkill {
+                    call: first.request.clone(),
+                    skill: skill.clone(),
+                    loaded_by: skills.loaded_by(&group.start, skill),
+                });
+            }
         }
         let mut firsts: Vec<Call> = Vec::new();
         for mut line in group.lines {
@@ -2819,6 +3059,281 @@ mod tests {
                 (request("r3"), Answers::NotReached(WalkEnd::UnknownOrigin)),
             ]
         );
+    }
+
+    /// A line under this prompt: of a person, or with the result of a tool call.
+    fn under(uuid: &str, parent: Option<&str>, prompt: &str, result_of: Option<&str>) -> String {
+        let content = result_of.map_or_else(
+            || json!(SECRET),
+            |id| json!([{ "type": "tool_result", "tool_use_id": id, "content": SECRET }]),
+        );
+        let more = json!({ "promptId": prompt, "message": { "content": content } });
+        line("user", uuid, parent, more)
+    }
+
+    /// A response received in this skill, which loads others: the tool call and its skill.
+    fn in_skill(uuid: &str, parent: &str, skill: &str, loads: &[(&str, &str)]) -> String {
+        let loads = loads.iter().map(|(id, skill)| {
+            json!({ "type": "tool_use", "id": id, "name": "Skill",
+                    "input": { "skill": skill, "args": SECRET } })
+        });
+        let line = response(
+            uuid,
+            Some(parent),
+            &format!("r-{uuid}"),
+            None,
+            loads.collect(),
+        );
+        let mut line: Value = serde_json::from_str(&line).expect("JSON");
+        line["attributionSkill"] = json!(skill);
+        line.to_string()
+    }
+
+    /// The tool call that loaded the skill of each response, in the order of their ids.
+    fn loaded(name: &str, meta: Option<&str>, lines: &[String]) -> Vec<(String, Option<String>)> {
+        let found = read_lines(name, meta, lines);
+        let skills = found.tool_calls.skills.iter().map(|one| {
+            let by = one.loaded_by.as_ref().map(|id| id.as_str().to_owned());
+            (one.call.as_str().to_owned(), by)
+        });
+        let mut skills: Vec<_> = skills.collect();
+        skills.sort();
+        skills
+    }
+
+    fn by(told: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        told.iter()
+            .map(|(uuid, by)| (format!("r-{uuid}"), by.map(str::to_owned)))
+            .collect()
+    }
+
+    /// Two prompts of a session: in the first a tool call loads `draft`, in which another loads
+    /// `cargo`; the second is one in which a person begins `draft`.
+    fn skills_of_a_session() -> Vec<String> {
+        vec![
+            under("u1", None, "p1", None),
+            response(
+                "a1",
+                Some("u1"),
+                "r-a1",
+                None,
+                json!([{ "type": "tool_use", "id": "t1", "name": "Skill",
+                         "input": { "skill": "draft" } }]),
+            ),
+            under("u2", Some("a1"), "p1", Some("t1")),
+            in_skill("a2", "u2", "draft", &[("t2", "cargo")]),
+            under("u3", Some("a2"), "p1", Some("t2")),
+            in_skill("a3", "u3", "cargo", &[]),
+            in_skill("a4", "a3", "draft", &[]),
+            under("u4", Some("a4"), "p2", None),
+            in_skill("a5", "u4", "draft", &[]),
+            in_skill("a6", "a5", "draft", &[("t3", "draft")]),
+            under("u5", Some("a6"), "p2", Some("t3")),
+            in_skill("a7", "u5", "draft", &[]),
+        ]
+    }
+
+    /// ADR-167.
+    #[test]
+    fn the_tool_call_that_loaded_a_skill_is_the_nearest_up_the_links_within_the_prompt() {
+        let told = by(&[
+            ("a2", Some("t1")),
+            ("a3", Some("t2")),
+            ("a4", Some("t1")),
+            ("a5", None),
+            ("a6", None),
+            ("a7", Some("t3")),
+        ]);
+        let mut lines = skills_of_a_session();
+        assert_eq!(loaded("skills", None, &lines), told);
+        lines.reverse();
+        assert_eq!(loaded("skills-reversed", None, &lines), told);
+    }
+
+    #[test]
+    fn of_two_tool_calls_that_load_one_skill_in_a_prompt_the_nearest_counts() {
+        let mut lines = vec![
+            under("u1", None, "p1", None),
+            in_skill("a1", "u1", "review", &[("t1", "draft")]),
+            under("u2", Some("a1"), "p1", Some("t1")),
+            in_skill("a2", "u2", "draft", &[("t2", "draft")]),
+            under("u3", Some("a2"), "p1", Some("t2")),
+            in_skill("a3", "u3", "draft", &[("t3", "draft"), ("t4", "draft")]),
+            under("u4", Some("a3"), "p1", Some("t4")),
+            in_skill("a4", "u4", "draft", &[]),
+        ];
+        let mut told = [
+            ("a1", None),
+            ("a2", Some("t1")),
+            ("a3", Some("t2")),
+            // Two at once: neither is chosen.
+            ("a4", None),
+        ];
+        assert_eq!(loaded("skills-twice", None, &lines), by(&told));
+        // Another tool whose input has a member of that name loads nothing.
+        lines[3] = lines[3].replace(r#""name":"Skill""#, r#""name":"Other""#);
+        told[2].1 = Some("t1");
+        assert_eq!(loaded("skills-other-tool", None, &lines), by(&told));
+        // One that loads a skill it does not name is taken for no other, nor is the one above.
+        lines[3] = lines[3].replace(r#""name":"Other""#, r#""name":"Skill""#);
+        lines[3] = lines[3].replace(r#""skill":"draft""#, r#""skill":7"#);
+        told[2].1 = None;
+        assert_eq!(loaded("skills-unnamed", None, &lines), by(&told));
+    }
+
+    /// Where a member that is needed cannot be used, or the prompt of the tool call is not known,
+    /// no tool call is told, and never one above.
+    #[test]
+    fn what_cannot_be_used_ends_the_way_to_what_loaded_a_skill() {
+        let session = skills_of_a_session();
+        let of = |name: &str, lines: &[String], call: &str| {
+            let told = loaded(name, None, lines).into_iter();
+            let mut of_call = told.filter(|(id, _)| *id == format!("r-{call}"));
+            of_call.next().and_then(|(_, by)| by)
+        };
+        let changed = |line: usize, from: &str, to: &str| {
+            let mut lines = session.clone();
+            assert!(lines[line].contains(from), "{}", lines[line]);
+            lines[line] = lines[line].replace(from, to);
+            lines
+        };
+        let prompt = changed(7, r#""promptId":"p2""#, r#""promptId":7"#);
+        assert_eq!(of("skills-prompt-wrong", &prompt, "a5"), None);
+        let mut unknown = session.clone();
+        for line in &mut unknown[..7] {
+            *line = line.replace(r#""promptId":"p1""#, r#""promptId":null"#);
+        }
+        assert_eq!(
+            of("skills-prompt-unknown", &unknown, "a4"),
+            Some("t1".into())
+        );
+        assert_eq!(of("skills-prompt-unknown-2", &unknown, "a5"), None);
+        let input = changed(9, r#""skill":"draft""#, r#""skill":7"#);
+        assert_eq!(of("skills-input-wrong", &input, "a7"), None);
+        let found = read_lines("skills-input-counted", None, &input);
+        assert_eq!(found.unused.skills, 1);
+    }
+
+    /// The record of a subagent that was started with a copy of the session: the copy is read as
+    /// the session is, and the calls of the subagent do not go up into it.
+    #[test]
+    fn a_copy_of_the_session_says_of_a_skill_what_the_session_says() {
+        let mut lines = skills_of_a_session();
+        lines.truncate(9);
+        let session = loaded("skills-original", None, &lines);
+        let start = json!([{ "type": "tool_use", "id": "t0", "name": "Agent", "input": {} }]);
+        lines.push(response("f1", Some("a5"), "r-f1", None, start));
+        lines.push(under("f2", Some("f1"), "p2", Some("t0")));
+        lines.push(in_skill("f3", "f2", "draft", &[("t9", "cargo")]));
+        lines.push(in_skill("f4", "f3", "cargo", &[]));
+        for line in &mut lines {
+            *line = line.replace(r#""sessionId":"s""#, r#""sessionId":"s","agentId":"a1""#);
+        }
+        let meta = r#"{"agentType":"fork","toolUseId":"t0"}"#;
+        let told = loaded("skills-fork", Some(meta), &lines);
+        assert_eq!(told[..4], session[..]);
+        assert_eq!(told[4..], by(&[("f3", None), ("f4", Some("t9"))]));
+
+        // Started where a tool call had loaded the skill: what started it leads there.
+        lines.retain(|line| !line.contains(r#""p2""#) && !line.contains("r-a5"));
+        let start = lines.iter_mut().find(|line| line.contains("r-f1"));
+        let start = start.expect("the response that started it");
+        *start = start.replace(r#""parentUuid":"a5""#, r#""parentUuid":"a4""#);
+        lines.push(
+            under("f2", Some("f1"), "p1", Some("t0"))
+                .replace(r#""sessionId":"s""#, r#""sessionId":"s","agentId":"a1""#),
+        );
+        let told = loaded("skills-fork-2", Some(meta), &lines);
+        let all = [("a2", Some("t1")), ("a3", Some("t2")), ("a4", Some("t1"))];
+        assert_eq!(told[..3], by(&all));
+        assert_eq!(told[3..], by(&[("f3", None), ("f4", Some("t9"))]));
+    }
+
+    #[test]
+    fn the_way_to_what_loaded_a_skill_goes_past_a_compaction() {
+        let mut lines = skills_of_a_session();
+        lines.truncate(7);
+        lines.push(boundary("b1", tail("a4")));
+        lines.push(in_skill("a8", "b1", "draft", &[]));
+        // One whose line names nothing of the file: the way ends.
+        lines.push(boundary("b2", tail("gone")));
+        lines.push(in_skill("a9", "b2", "draft", &[]));
+        let told = loaded("skills-compacted", None, &lines);
+        assert_eq!(told[3..], by(&[("a8", Some("t1")), ("a9", None)]));
+    }
+
+    /// The prompts a subagent's record names are those the session was in meanwhile.
+    #[test]
+    fn a_prompt_ends_no_way_to_what_loaded_a_skill_in_the_record_of_a_subagent() {
+        let mut lines = skills_of_a_session();
+        // Received in the skill the subagent was started in, and loaded by no tool call of it.
+        lines.push(under("u9", None, "p1", None));
+        lines.push(in_skill("a9", "u9", "draft", &[]));
+        for line in &mut lines {
+            *line = line.replace(r#""sessionId":"s""#, r#""sessionId":"s","agentId":"a1""#);
+        }
+        let meta = r#"{"agentType":"x","toolUseId":"t0"}"#;
+        let told = loaded("skills-agent", Some(meta), &lines);
+        assert_eq!(told[3], by(&[("a5", Some("t1"))])[0]);
+        assert_eq!(told[6], by(&[("a9", None)])[0]);
+    }
+
+    /// Of tool calls asked for together, the links pass one result, and it need not be that of the
+    /// one that loaded the skill.
+    #[test]
+    fn what_loaded_a_skill_is_found_where_the_links_pass_the_result_of_another_tool_call() {
+        let lines = [
+            under("u1", None, "p1", None),
+            in_skill("a1", "u1", "review", &[("t1", "draft")]),
+            in_skill("a2", "a1", "review", &[]),
+            under("u2", Some("a1"), "p1", Some("t1")),
+            under("u3", Some("a2"), "p1", Some("t2")),
+            in_skill("a3", "u3", "draft", &[]),
+        ];
+        let told = by(&[("a1", None), ("a2", None), ("a3", Some("t1"))]);
+        assert_eq!(loaded("skills-together", None, &lines), told);
+    }
+
+    /// Which lines are a copy cannot be told when the one that starts the subagent has no id that
+    /// can be used: then a call could be of either.
+    #[test]
+    fn what_loaded_a_skill_is_not_told_where_the_copy_cannot_be_told() {
+        let start = json!([{ "type": "tool_use", "id": "t0", "name": "Agent", "input": {} }]);
+        let mut lines = skills_of_a_session();
+        lines.truncate(4);
+        let sure = [("a2", Some("t1"))];
+        let meta = r#"{"agentType":"fork","toolUseId":"t0"}"#;
+        for (name, uuid, told) in [
+            ("skills-sure", r#""uuid":"f1""#, sure),
+            ("skills-unsure", r#""uuid":7"#, [("a2", None)]),
+        ] {
+            let started = response("f1", None, "r-f1", None, start.clone());
+            let mut lines = lines.clone();
+            lines.push(started.replace(r#""uuid":"f1""#, uuid));
+            for line in &mut lines {
+                *line = line.replace(r#""sessionId":"s""#, r#""sessionId":"s","agentId":"a1""#);
+            }
+            assert_eq!(loaded(name, Some(meta), &lines), by(&told), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_loop_ends_the_way_to_what_loaded_a_skill() {
+        let lines = [
+            in_skill("a1", "a2", "draft", &[]),
+            in_skill("a2", "a1", "draft", &[]),
+        ];
+        let told = by(&[("a1", None), ("a2", None)]);
+        assert_eq!(loaded("skills-loop", None, &lines), told);
+    }
+
+    #[test]
+    fn a_skill_that_is_no_text_is_counted_and_the_call_is_kept() {
+        let line = in_skill("a1", "u1", "draft", &[]);
+        let line = line.replace(r#""attributionSkill":"draft""#, r#""attributionSkill":1"#);
+        let found = read_lines("skills-wrong", None, &[line]);
+        assert_eq!((found.facts.len(), found.unused.skills), (1, 1));
+        assert!(found.tool_calls.skills.is_empty());
     }
 
     /// A line of `uuid` that marks a compaction, with no parent, naming what

@@ -3,14 +3,15 @@
 //! added up here.
 //!
 //! ```text
-//! Call ─────┐
-//! Chart ────┤
-//! Rules ────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
-//! Label ────┤
-//! Made ─────┤
-//! MadeIn ───┤
-//! WorkedOn ─┤
-//! Group ────┘
+//! Call ────────┐
+//! Chart ───────┤
+//! Rules ───────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
+//! Label ───────┤
+//! Made ────────┤
+//! MadeIn ──────┤
+//! MadeInSkill ─┤
+//! WorkedOn ────┤
+//! Group ───────┘
 //! ```
 //!
 //! `domain` is pure (`#[allow_effects()]`). `app` reaches the outside through the ports only.

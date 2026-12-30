@@ -384,6 +384,21 @@ impl Routes {
         line
     }
 
+    /// The tool call that started the subagent the call is of. None for a call of the session
+    /// itself, when no record names it, and when two records differ on it.
+    pub fn started_by(&self, call: &Call) -> Option<&ToolCallId>
+        ensures result.is_none() || self.starts.0.iter().any(|((session, agent), told)| {
+            *session == call.session
+                && matches!(&call.run, Run::Agent { id, .. } if id == agent)
+                && told.len() == 1
+        })
+    {
+        let Run::Agent { id, .. } = &call.run else { return None };
+        let of_agent = (call.session.clone(), id.clone());
+        let started = self.starts.one(&of_agent, Stop::StartNotSeen).ok()?;
+        started.as_ref().map(|(tool_call, _)| tool_call)
+    }
+
     /// The prompt the call served. `held` gives the calls of the ledger.
     pub fn served<'a>(&self, call: &Call, held: impl Fn(&CallId) -> Option<&'a Call>) -> Served {
         let mut through = Vec::new();
@@ -734,6 +749,21 @@ mod tests {
         // Two records differ on what started `a`: it ends at `a`.
         links.push(started("a", "t9", Place::Main));
         assert_eq!(lineage("b", &links), both);
+    }
+
+    #[test]
+    fn what_started_the_subagent_is_told_when_no_two_records_differ() {
+        let told = |links: &[Link]| {
+            let mut routes = Routes::default();
+            links.iter().cloned().for_each(|link| routes.take(link));
+            routes.started_by(&call("b")).cloned()
+        };
+        let mut links = vec![started("a", "t1", Place::Main)];
+        assert_eq!(told(&links), None);
+        links.push(started("b", "t2", Place::Agent(agent("a"))));
+        assert_eq!(told(&links), Some(tool("t2")));
+        links.push(started("b", "t3", Place::Main));
+        assert_eq!(told(&links), None);
     }
 
     #[test]

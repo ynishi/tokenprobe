@@ -413,6 +413,9 @@ pub struct Unused {
     /// Names of branches, worktrees and repositories that are no word, and members for them of
     /// another type.
     pub sites: u64,
+    /// Names of skills that are no word, and members for them of another type: of a response, and
+    /// of a tool call that loads one.
+    pub skills: u64,
 }
 
 impl Unused {
@@ -425,6 +428,7 @@ impl Unused {
         self.ways = self.ways.saturating_add(other.ways);
         self.commits = self.commits.saturating_add(other.commits);
         self.sites = self.sites.saturating_add(other.sites);
+        self.skills = self.skills.saturating_add(other.skills);
     }
 }
 
@@ -474,6 +478,17 @@ pub struct CallSite {
     pub repo: Option<String>,
 }
 
+/// The skill a record says a call was made in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSkill {
+    /// The request id of the response.
+    pub call: RequestId,
+    /// The name of the skill.
+    pub skill: String,
+    /// The tool call that loaded it, when the record leads to one.
+    pub loaded_by: Option<ToolCallId>,
+}
+
 /// That the input of a tool call names a place: a worktree, a repository, or a worktree of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkedByToolCall {
@@ -510,6 +525,8 @@ pub struct ToolCalls {
     pub notices: Vec<Notice>,
     /// Where the responses were received, in the order of the lines.
     pub sites: Vec<CallSite>,
+    /// The skills the responses were received in.
+    pub skills: Vec<CallSkill>,
     /// The places the inputs of tool calls name, in the order of the lines.
     pub worked: Vec<WorkedByToolCall>,
     /// The blocks of a response's content that are of a form not known, or a

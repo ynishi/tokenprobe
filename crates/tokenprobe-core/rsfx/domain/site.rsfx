@@ -187,7 +187,7 @@ impl Works {
 }
 
 /// The one value all of them are, if they are one.
-fn agreed<'a, T: Clone + PartialEq + 'a>(mut said: impl Iterator<Item = &'a T>) -> Option<T> {
+pub(crate) fn agreed<'a, T: Clone + PartialEq + 'a>(mut said: impl Iterator<Item = &'a T>) -> Option<T> {
     let first = said.next()?;
     said.all(|one| one == first).then(|| first.clone())
 }

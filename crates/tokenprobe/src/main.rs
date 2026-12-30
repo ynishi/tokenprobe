@@ -45,7 +45,7 @@
 //! | module | holds |
 //! |---|---|
 //! | `reader` | what Claude Code writes and sends, read into facts |
-//! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `facts` | what was read, as values of the core |
+//! | `transcripts`, `links`, `tool_calls`, `made`, `sites`, `skills`, `facts` | what was read, as values of the core |
 //! | `repos` | which directory is which repository, as you say it |
 //! | `listen` | the receiver of the events |
 //! | `mcp`, `labelling` | labels, as an agent and as you give them |
@@ -87,6 +87,10 @@
 //!   deeper, it is the name of the level between.
 //! - A branch or a worktree can be given a name that another had before. The rows do not tell the
 //!   two apart.
+//! - The skill of a call is the one the session record names on it. The record can stop naming one
+//!   while its work goes on, so what a skill cost is at least what the calls that name it cost. The
+//!   calls of a subagent name the skill it was started in, and no tool call that loaded it: that
+//!   one is on the way over `started_by` of their `run`.
 //! - The work a call served is an estimate. A worktree a tool call only read counts as worked on,
 //!   and so does one whose path stands in quoted text of a command, where a name with a space is
 //!   read up to the space. A path written with a variable or a pattern names none. What follows a `<<` in quoted text of a command is sometimes not
@@ -142,6 +146,7 @@ mod repos;
 mod ruling;
 mod setup;
 mod sites;
+mod skills;
 mod spans;
 mod system;
 mod tool_calls;
@@ -352,6 +357,7 @@ fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
         links,
         made,
         sites,
+        skills,
         worked,
         unfinished,
         without_id,
@@ -367,6 +373,7 @@ fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
         links,
         made,
         sites,
+        skills,
         worked,
         unread: found.unread.clone(),
     };
@@ -392,6 +399,7 @@ fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
     writeln!(out, "links between calls: {} new", imported.links)?;
     writeln!(out, "commits that tool calls made: {} new", imported.made)?;
     writeln!(out, "places calls were made in: {} new", imported.sites)?;
+    writeln!(out, "skills calls were made in: {} new", imported.skills)?;
     writeln!(
         out,
         "places that tool calls worked on: {} new",
@@ -441,6 +449,7 @@ fn import(ledger: &Path, path: &Path, repos: Option<&Path>) -> Outcome<()> {
             "names of branches and worktrees that could not be used",
             unused.sites,
         ),
+        ("names of skills that could not be used", unused.skills),
     ] {
         writeln!(out, "{what}: {count}")?;
     }

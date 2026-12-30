@@ -5,14 +5,15 @@
 //! added up here.
 //!
 //! ```text
-//! Call ─────┐
-//! Chart ────┤
-//! Rules ────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
-//! Label ────┤
-//! Made ─────┤
-//! MadeIn ───┤
-//! WorkedOn ─┤
-//! Group ────┘
+//! Call ────────┐
+//! Chart ───────┤
+//! Rules ───────┼─> Book ──rows()──> Row { call, account, tags, groups, work }
+//! Label ───────┤
+//! Made ────────┤
+//! MadeIn ──────┤
+//! MadeInSkill ─┤
+//! WorkedOn ────┤
+//! Group ───────┘
 //! ```
 //!
 //! `domain` is pure (`#[allow_effects()]`). `app` reaches the outside through the ports only.
@@ -1117,6 +1118,8 @@ pub mod domain {
 
         use crate::domain::site::{MadeIn, Sites, WorkedOn, Works};
 
+        use crate::domain::skill::{MadeInSkill, Skills};
+
         use crate::domain::words::{
             AgentId, CallId, Digest, GroupName, PromptId, RuleName, SessionId, ToolCallId,
         };
@@ -1134,6 +1137,8 @@ pub mod domain {
             Made(Made),
             /// Where a call was made.
             MadeIn(MadeIn),
+            /// The skill a call was made in.
+            MadeInSkill(MadeInSkill),
             /// A place a tool call worked on.
             WorkedOn(WorkedOn),
             /// Of the charts of accounts.
@@ -1214,6 +1219,7 @@ pub mod domain {
             routes: Routes,
             makings: Makings,
             sites: Sites,
+            skills: Skills,
             works: Works,
             charts: Charts,
             /// The provided ones, until others are put in place.
@@ -1238,6 +1244,7 @@ pub mod domain {
                     routes: Routes::default(),
                     makings: Makings::default(),
                     sites: Sites::default(),
+                    skills: Skills::default(),
                     works: Works::default(),
                     charts: Charts::default(),
                     rules: provided::rules(),
@@ -1306,6 +1313,7 @@ pub mod domain {
                     // Held whether or not the call that asked for the tool call is.
                     Entry::Made(made) => self.makings.take(made),
                     Entry::MadeIn(made) => self.sites.take(made),
+                    Entry::MadeInSkill(made) => self.skills.take(made),
                     Entry::WorkedOn(worked) => self.works.take(worked),
                     Entry::Chart(entry) => self.charts.take(entry).map_err(Refused::Chart)?,
                     Entry::Rules(rules) => {
@@ -1452,6 +1460,10 @@ pub mod domain {
 
             pub fn works(&self) -> &Works {
                 &self.works
+            }
+
+            pub fn skills(&self) -> &Skills {
+                &self.skills
             }
 
             pub fn charts(&self) -> &Charts {
@@ -5161,6 +5173,34 @@ pub mod domain {
                 line
             }
 
+            pub fn started_by(&self, call: &Call) -> Option<&ToolCallId> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_started_by(call);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none()
+                            || self.starts.0.iter().any(|((session, agent), told)| {
+                                *session == call.session
+                                    && matches!(&call.run, Run::Agent { id, .. } if id == agent)
+                                    && told.len() == 1
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.is_none() || self.starts.0.iter().any(|((session, agent), told)| {\n            *session == call.session\n                && matches!(&call.run, Run::Agent { id, .. } if id == agent)\n                && told.len() == 1\n        })"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_started_by(&self, call: &Call) -> Option<&ToolCallId> {
+                let Run::Agent { id, .. } = &call.run else {
+                    return None;
+                };
+                let of_agent = (call.session.clone(), id.clone());
+                let started = self.starts.one(&of_agent, Stop::StartNotSeen).ok()?;
+                started.as_ref().map(|(tool_call, _)| tool_call)
+            }
+
             pub fn served<'a>(
                 &self,
                 call: &Call,
@@ -5576,6 +5616,21 @@ pub mod domain {
             }
 
             #[test]
+            fn what_started_the_subagent_is_told_when_no_two_records_differ() {
+                let told = |links: &[Link]| {
+                    let mut routes = Routes::default();
+                    links.iter().cloned().for_each(|link| routes.take(link));
+                    routes.started_by(&call("b")).cloned()
+                };
+                let mut links = vec![started("a", "t1", Place::Main)];
+                assert_eq!(told(&links), None);
+                links.push(started("b", "t2", Place::Agent(agent("a"))));
+                assert_eq!(told(&links), Some(tool("t2")));
+                links.push(started("b", "t3", Place::Main));
+                assert_eq!(told(&links), None);
+            }
+
+            #[test]
             fn a_lineage_that_leads_back_ends() {
                 let links = [
                     started("a", "t1", Place::Agent(agent("b"))),
@@ -5668,6 +5723,8 @@ pub mod domain {
         use crate::domain::rules::{Field, Said, When};
 
         use crate::domain::site::Site;
+
+        use crate::domain::skill::Ran;
 
         use crate::domain::tag::Tag;
 
@@ -5806,6 +5863,8 @@ pub mod domain {
             pub served: Served,
             /// Where it was made, as far as the records say.
             pub site: Site,
+            /// The skill it was made in, as far as the records say.
+            pub skill: Option<Ran>,
             /// The piece of work it served.
             pub work: Aim,
             /// What it cost, on every line.
@@ -5884,11 +5943,13 @@ pub mod domain {
                             labels,
                         );
                         let site = book.sites().of(&whole.call.id);
+                        let skill = book.skills().of(&whole.call.id);
                         let costs = book.prices().costs(&whole);
                         Row::Call(CallRow {
                             whole,
                             served,
                             site,
+                            skill,
                             work,
                             costs,
                             marks,
@@ -6533,7 +6594,7 @@ pub mod domain {
         }
 
         /// The one value all of them are, if they are one.
-        fn agreed<'a, T: Clone + PartialEq + 'a>(
+        pub(crate) fn agreed<'a, T: Clone + PartialEq + 'a>(
             mut said: impl Iterator<Item = &'a T>,
         ) -> Option<T> {
             let first = said.next()?;
@@ -6602,6 +6663,170 @@ pub mod domain {
                         ]));
                         assert!(facts.iter().all(|three| {
                             prop_the_order_of_the_facts_changes_nothing(vec![*one, *two, *three])
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    pub mod skill {
+        //! The skill a call was made in, and the tool call that loaded it, as the records say.
+        //!
+        //! ```text
+        //! MadeInSkill { call, ran: Ran { name, by } } ──take──> Skills ──of──> Ran { name, by }
+        //! ```
+        //!
+        //! These are facts and no labels. One skill can be loaded many times: the tool call tells one of
+        //! these times from another. A skill that the user began has none, and neither does one that was
+        //! begun in the run that started the subagent of the call.
+
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use crate::domain::site::agreed;
+
+        use crate::domain::words::{CallId, SkillName, ToolCallId};
+
+        /// A skill that is run.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ran {
+            /// Its name.
+            pub name: SkillName,
+            /// The tool call that loaded it, when the record leads to one.
+            pub by: Option<ToolCallId>,
+        }
+
+        /// That a call was made while a skill was run.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct MadeInSkill {
+            /// The call.
+            pub call: CallId,
+            /// The skill.
+            pub ran: Ran,
+        }
+
+        /// The skill of each call, with everything that was said of it.
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct Skills(BTreeMap<CallId, BTreeSet<Ran>>);
+
+        impl Skills {
+            pub fn holds(&self, made: &MadeInSkill) -> bool {
+                self.0
+                    .get(&made.call)
+                    .is_some_and(|said| said.contains(&made.ran))
+            }
+
+            pub fn take(&mut self, made: MadeInSkill) {
+                self.0.entry(made.call).or_default().insert(made.ran);
+            }
+
+            pub fn of(&self, call: &CallId) -> Option<Ran> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_of(call);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none()
+                            || self.0.get(call).into_iter().flatten().all(|said| {
+                                Some(&said.name) == result.as_ref().map(|ran| &ran.name)
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.is_none() || self.0.get(call).into_iter().flatten().all(|said| {\n            Some(&said.name) == result.as_ref().map(|ran| &ran.name)\n        })"
+                    );
+                    assert!(
+                        result.as_ref().is_none_or(|ran| ran.by.is_none())
+                            || self.0.get(call).into_iter().flatten().all(|said| {
+                                said.by.is_none()
+                                    || said.by.as_ref()
+                                        == result.as_ref().and_then(|ran| ran.by.as_ref())
+                            }),
+                        "{}",
+                        "rsfx ensures failed: result.as_ref().is_none_or(|ran| ran.by.is_none())\n            || self.0.get(call).into_iter().flatten().all(|said| {\n                said.by.is_none() || said.by.as_ref() == result.as_ref().and_then(|ran| ran.by.as_ref())\n            })"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of(&self, call: &CallId) -> Option<Ran> {
+                let said = || self.0.get(call).into_iter().flatten();
+                let name = agreed(said().map(|ran| &ran.name))?;
+                Some(Ran {
+                    name,
+                    by: agreed(said().filter_map(|ran| ran.by.as_ref())),
+                })
+            }
+        }
+
+        #[cfg(test)]
+        fn ran(name: u8, by: u8) -> Ran {
+            let name = if name.is_multiple_of(2) {
+                "draft"
+            } else {
+                "review"
+            };
+            let by = ["t1", "t2"].get(usize::from(by % 3)).copied();
+            Ran {
+                name: SkillName::known(name),
+                by: by.map(ToolCallId::known),
+            }
+        }
+
+        /// The order and the number of times facts come in change nothing. The skill is told when all name
+        /// one, and its tool call when all that say one say the same, and else they are not.
+        #[cfg(test)]
+        fn prop_what_all_agree_on_is_told_whatever_the_order(said: Vec<(u8, u8)>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_what_all_agree_on_is_told_whatever_the_order(said);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[cfg(test)]
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_prop_what_all_agree_on_is_told_whatever_the_order(
+            said: Vec<(u8, u8)>,
+        ) -> bool {
+            let call = CallId::known("c");
+            let made = |(name, by): &(u8, u8)| MadeInSkill {
+                call: call.clone(),
+                ran: ran(*name, *by),
+            };
+            let mut there = Skills::default();
+            said.iter().map(made).for_each(|made| there.take(made));
+            let mut back = Skills::default();
+            said.iter()
+                .rev()
+                .chain(&said)
+                .map(made)
+                .for_each(|made| back.take(made));
+            let names: BTreeSet<SkillName> = said.iter().map(|one| made(one).ran.name).collect();
+            let tools: BTreeSet<ToolCallId> =
+                said.iter().filter_map(|one| made(one).ran.by).collect();
+            let told = there.of(&call);
+            there == back
+                && told.is_some() == (names.len() == 1)
+                && told.is_none_or(|ran| ran.by.is_some() == (tools.len() == 1))
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            #[test]
+            fn the_property_holds_for_every_two_and_three_facts() {
+                let facts: Vec<(u8, u8)> = (0..6).map(|n| (n / 3, n % 3)).collect();
+                for one in &facts {
+                    for two in &facts {
+                        assert!(prop_what_all_agree_on_is_told_whatever_the_order(vec![
+                            *one, *two
+                        ]));
+                        assert!(facts.iter().all(|three| {
+                            prop_what_all_agree_on_is_told_whatever_the_order(vec![
+                                *one, *two, *three,
+                            ])
                         }));
                     }
                 }
@@ -7454,6 +7679,11 @@ pub mod domain {
         );
 
         word!(
+            /// The name of a skill, as the record gives it.
+            SkillName, checked
+        );
+
+        word!(
             /// The id of a subagent.
             AgentId, checked
         );
@@ -7660,6 +7890,8 @@ pub mod app {
 
     use crate::domain::site::{MadeIn, WorkedOn};
 
+    use crate::domain::skill::MadeInSkill;
+
     use crate::domain::words::{
         AccountId, Basis, ChartId, ChartName, LabelId, LineId, Moment, RulesId, VersionId, Writer,
     };
@@ -7808,6 +8040,8 @@ pub mod app {
         pub made: u64,
         /// Places calls were made in, each not held before for its call.
         pub sites: u64,
+        /// Skills calls were made in, each not held before for its call.
+        pub skills: u64,
         /// Places tool calls worked on, each not held before for its tool call.
         pub worked: u64,
         /// Inputs that could not be read, not held before.
@@ -7825,14 +8059,16 @@ pub mod app {
         pub made: Vec<Made>,
         /// Where calls were made.
         pub sites: Vec<MadeIn>,
+        /// The skills calls were made in.
+        pub skills: Vec<MadeInSkill>,
         /// What tool calls worked on.
         pub worked: Vec<WorkedOn>,
         /// What could not be read.
         pub unread: Vec<Unread>,
     }
 
-    /// Keeps the calls, the links, the commits tool calls made, where calls were made, what tool calls
-    /// worked on and the record of what could not be read that are not held yet.
+    /// Keeps the calls, the links, the commits tool calls made, where and in which skill calls were
+    /// made, what tool calls worked on and the record of what could not be read that are not held yet.
     ///
     /// It goes on from a book that is open and gives it back with what was kept, so that one who
     /// imports again and again reads only what is new. When it stops, the book is to be opened again.
@@ -7847,6 +8083,7 @@ pub mod app {
             links,
             made,
             sites,
+            skills,
             worked,
             unread,
         } = brought;
@@ -7900,6 +8137,15 @@ pub mod app {
             imported.sites += 1;
         }
         // As the places: of a call the ledger does not hold nothing is kept.
+        for made in skills {
+            if book.call(&made.call).is_none() || book.skills().holds(&made) {
+                continue;
+            }
+            let entry = Entry::MadeInSkill(made);
+            book.take(entry.clone()).map_err(Stopped::Refused)?;
+            entries.push(entry);
+            imported.skills += 1;
+        }
         for worked in worked {
             if book.call(&worked.call).is_none() || book.works().holds(&worked) {
                 continue;
@@ -8231,7 +8477,9 @@ pub mod app {
 
         use crate::domain::site::WorkPlace;
 
-        use crate::domain::words::{CallId, RepoName, SessionId, ToolCallId};
+        use crate::domain::skill::Ran;
+
+        use crate::domain::words::{CallId, RepoName, SessionId, SkillName, ToolCallId};
 
         /// A ledger that holds nothing.
         struct Empty;
@@ -8260,9 +8508,10 @@ pub mod app {
             }
         }
 
-        /// Of a call the ledger does not hold, what its tool calls worked on is not kept.
+        /// Of a call the ledger does not hold, neither what its tool calls worked on nor its skill is
+        /// kept.
         #[test]
-        fn what_was_worked_on_is_kept_of_a_call_that_is_held_alone() {
+        fn what_was_worked_on_and_the_skill_are_kept_of_a_call_that_is_held_alone() {
             let __eff_LedgerRead = &(Empty);
             let __eff_LedgerWrite = &mut (Counting);
             let id = CallId::new("c").unwrap();
@@ -8270,6 +8519,14 @@ pub mod app {
                 call: id.clone(),
                 tool_call: ToolCallId::new("t").unwrap(),
                 place: WorkPlace::Repo(RepoName::new("r/a").unwrap()),
+            };
+            let ran = Ran {
+                name: SkillName::known("draft"),
+                by: None,
+            };
+            let in_skill = MadeInSkill {
+                call: id.clone(),
+                ran,
             };
             let call = Call {
                 id,
@@ -8293,10 +8550,12 @@ pub mod app {
                 call,
                 tokens,
             };
-            for (calls, kept, written) in [(Vec::new(), 0, 0), (vec![received], 1, 2)] {
+            for (calls, kept, written) in [(Vec::new(), 0, 0), (vec![received], 1, 3)] {
+                let (skills, worked_on) = (vec![in_skill.clone()], vec![worked.clone()]);
                 let brought = Brought {
                     calls,
-                    worked: vec![worked.clone()],
+                    skills,
+                    worked: worked_on,
                     ..Brought::default()
                 };
                 let (imported, open) = import(
@@ -8306,7 +8565,8 @@ pub mod app {
                     &mut *__eff_LedgerWrite,
                 )
                 .unwrap_or_else(|why| panic!("{why}"));
-                assert_eq!((imported.worked, open.position), (kept, Position(written)));
+                assert_eq!((imported.worked, imported.skills), (kept, kept));
+                assert_eq!(open.position, Position(written));
                 assert_eq!(open.book.works().holds(&worked), kept == 1);
             }
         }
