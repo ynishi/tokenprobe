@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - The branch, the worktree and the repository of a call are seen while the work goes on,
@@ -32,7 +34,6 @@ and this project adheres to
 - Of a subagent of the type `fork`, `import` no longer says what its calls answer when its
   record does not hold the tool call that started it. It took the first message of the
   copied conversation for the one the subagent was started with.
-
 - What was seen of the place while a call was made counts before what the session record
   says of it. The record fills what was not seen.
 - A call that two records put on `main` and on another branch is no longer tagged with the
@@ -369,7 +370,8 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ynishi/tokenprobe/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ynishi/tokenprobe/compare/v0.2.0...v0.3.0
