@@ -193,16 +193,35 @@ impl Place {
     }
 }
 
-/// The commands of the hooks of an event.
-fn commands(settings: &Value, event: &str) -> Vec<String> {
+/// What the hooks of an event hold in this member, of those that have it.
+fn held(settings: &Value, event: &str, member: &str) -> Vec<String> {
     let groups = settings["hooks"][event].as_array().into_iter().flatten();
     groups
         .flat_map(|group| group["hooks"].as_array().unwrap())
-        .map(|hook| hook["command"].as_str().unwrap().to_string())
+        .filter_map(|hook| hook.get(member))
+        .map(|text| text.as_str().unwrap().to_string())
         .collect()
 }
 
+/// The commands of the hooks of an event.
+fn commands(settings: &Value, event: &str) -> Vec<String> {
+    held(settings, event, "command")
+}
+
+/// The addresses the hooks of an event send to.
+fn urls(settings: &Value, event: &str) -> Vec<String> {
+    held(settings, event, "url")
+}
+
+/// The events of the hooks that run a command.
 const EVENTS: [&str; 4] = ["UserPromptSubmit", "SubagentStart", "Stop", "PostToolUse"];
+/// The events of the hooks that send to `listen`.
+const SENDING: [&str; 3] = ["PreToolUse", "Stop", "SubagentStop"];
+
+/// The address the hooks of a place are sent to.
+fn address(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/v1/hooks/claude-code")
+}
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tokenprobe");
 const INSTALL: [&str; 3] = ["setup", "install", "--yes"];
 const UNINSTALL: [&str; 3] = ["setup", "uninstall", "--yes"];
@@ -217,6 +236,9 @@ fn what_is_installed_is_taken_out_and_the_rest_stays() {
     assert_eq!(set["env"]["OTHER"], "kept");
     assert_eq!(set["env"]["OTEL_LOGS_EXPORTER"], "otlp");
     assert_eq!(commands(&set, "Stop")[0], "notify-me");
+    for event in SENDING {
+        assert_eq!(urls(&set, event), [address(4318)], "{event}");
+    }
     assert!(place.asked().contains("mcp add --scope user tokenprobe --"));
     assert!(place.record().is_file());
 
@@ -274,6 +296,9 @@ fn another_ledger_and_port_take_the_place_of_those_before() {
         let commands = commands(&set, event);
         assert_eq!(commands.len(), 1, "{event}");
         assert!(commands[0].contains("other.jsonl"), "{commands:?}");
+    }
+    for event in SENDING {
+        assert_eq!(urls(&set, event), [address(4999)], "{event}");
     }
 
     place.ok(&["setup", "uninstall", "--yes"]);
@@ -333,8 +358,75 @@ fn a_permission_that_was_there_before_stays() {
     assert_eq!(place.value(), before);
 }
 
-/// What the version before put in: no permission, hooks that name no port, and a record that knows
-/// of neither.
+/// Takes out of the settings and of the record what a version that sends nothing to `listen` did not
+/// put in.
+fn without_sending(settings: &mut Value, record: &mut Value) {
+    let hooks = settings["hooks"].as_object_mut().unwrap();
+    for groups in hooks.values_mut() {
+        let groups = groups.as_array_mut().unwrap();
+        groups.retain(|group| group["hooks"][0]["type"] != "http");
+    }
+    hooks.retain(|_, groups| !groups.as_array().unwrap().is_empty());
+    record.as_object_mut().unwrap().remove("http");
+}
+
+/// The record of what was installed.
+fn recorded(place: &Place) -> Value {
+    serde_json::from_str(&fs::read_to_string(place.record()).unwrap()).unwrap()
+}
+
+#[test]
+fn an_install_of_a_version_that_sends_nothing_gets_the_hooks_that_send() {
+    let place = Place::new("upgraded");
+    fs::write(place.settings(), BEFORE).unwrap();
+    place.ok(&INSTALL);
+    let wanted = place.value();
+    let (mut settings, mut record) = (wanted.clone(), recorded(&place));
+    without_sending(&mut settings, &mut record);
+    fs::write(place.settings(), settings.to_string()).unwrap();
+    fs::write(place.record(), record.to_string()).unwrap();
+
+    let said = place.ok(&INSTALL);
+    for line in [
+        "hook PreToolUse: add",
+        "hook Stop: there",
+        "hook Stop: add",
+        "hook SubagentStop: add",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert_eq!(place.value(), wanted);
+    place.ok(&UNINSTALL);
+    let before: Value = serde_json::from_str(BEFORE).unwrap();
+    assert_eq!(place.value(), before);
+}
+
+#[test]
+fn a_hook_of_another_program_that_sends_stays() {
+    let place = Place::new("sent_elsewhere");
+    let other = "http://127.0.0.1:4318/other";
+    let far = "http://example.com:4318/v1/hooks/claude-code";
+    let sent = |url: &str| json!({ "hooks": [{ "type": "http", "url": url }] });
+    let before = json!({ "hooks": { "PreToolUse": [sent(other)], "Stop": [sent(far)] } });
+    let before = before.to_string();
+    let parsed: Value = serde_json::from_str(&before).unwrap();
+    fs::write(place.settings(), &before).unwrap();
+    place.ok(&INSTALL);
+    assert_eq!(urls(&place.value(), "PreToolUse"), [other, &address(4318)]);
+    assert_eq!(urls(&place.value(), "Stop"), [far, &address(4318)]);
+    place.ok(&UNINSTALL);
+    assert_eq!(place.value(), parsed);
+
+    place.ok(&INSTALL);
+    fs::remove_file(place.record()).unwrap();
+    place.ok(&UNINSTALL);
+    assert_eq!(urls(&place.value(), "PreToolUse"), [other]);
+    assert_eq!(urls(&place.value(), "Stop"), [far]);
+    assert!(urls(&place.value(), "SubagentStop").is_empty());
+}
+
+/// What the version before put in: no permission, hooks that name no port, none that sends, and a
+/// record that knows of none of these.
 #[test]
 fn what_an_earlier_version_put_in_is_gone_on_from() {
     let place = Place::new("earlier");
@@ -343,11 +435,10 @@ fn what_an_earlier_version_put_in_is_gone_on_from() {
     let wanted = place.value();
 
     let of_earlier = |text: String| text.replace(" hook --port 4318 ||", " hook ||");
-    let mut settings = wanted.clone();
+    let (mut settings, mut record) = (wanted.clone(), recorded(&place));
+    without_sending(&mut settings, &mut record);
     settings["permissions"]["allow"] = json!([]);
     let settings = of_earlier(settings.to_string());
-    let mut record: Value =
-        serde_json::from_str(&fs::read_to_string(place.record()).unwrap()).unwrap();
     record.as_object_mut().unwrap().remove("permissions");
     let record = of_earlier(record.to_string());
     assert!(!settings.contains("--port") && !record.contains("--port"));
@@ -359,6 +450,7 @@ fn what_an_earlier_version_put_in_is_gone_on_from() {
         "env OTEL_LOGS_EXPORTER=otlp: there",
         "permission mcp__tokenprobe__label: add",
         "hook Stop: replace ",
+        "hook PreToolUse: add",
         "MCP server tokenprobe: there",
     ] {
         assert!(said.contains(line), "{line}: {said}");
@@ -459,6 +551,11 @@ fn without_yes_and_without_a_terminal_nothing_is_changed() {
         let command = commands(&set, event).pop().unwrap();
         assert!(shown.contains(&format!("hook {event}")), "{shown}");
         assert!(shown.contains(&command), "{command}: {shown}");
+    }
+    for event in SENDING {
+        let url = urls(&set, event).pop().unwrap();
+        assert!(shown.contains(&format!("hook {event}")), "{shown}");
+        assert!(shown.contains(&url), "{url}: {shown}");
     }
     let rules = allowed(&set);
     assert_eq!(rules.len(), 2, "{rules:?}");
@@ -576,6 +673,7 @@ fn a_hook_of_another_program_is_not_tokenprobes() {
     fs::remove_file(place.record()).unwrap();
     place.ok(&UNINSTALL);
     assert_eq!(commands(&place.value(), "Stop"), [alike]);
+    assert!(urls(&place.value(), "Stop").is_empty());
 }
 
 #[test]
@@ -583,11 +681,22 @@ fn an_own_hook_of_another_timeout_is_replaced() {
     let place = Place::new("timeout");
     place.ok(&INSTALL);
     let wanted = place.value();
-    let mut old = wanted.clone();
-    old["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 99.into();
-    fs::write(place.settings(), old.to_string()).unwrap();
-    place.ok(&INSTALL);
-    assert_eq!(place.value(), wanted);
+    let replaced = |groups: &[usize]| {
+        let mut old = wanted.clone();
+        for group in groups {
+            old["hooks"]["Stop"][*group]["hooks"][0]["timeout"] = 99.into();
+        }
+        fs::write(place.settings(), old.to_string()).unwrap();
+        place.ok(&INSTALL);
+        place.value()
+    };
+    // The command and the hook that sends, both and then the one that sends alone.
+    assert_eq!(replaced(&[0, 1]), wanted);
+    assert_eq!(replaced(&[1]), wanted);
+    // The command alone: what takes its place follows the hook that sends, which stays.
+    let mut turned = wanted.clone();
+    turned["hooks"]["Stop"].as_array_mut().unwrap().swap(0, 1);
+    assert_eq!(replaced(&[0]), turned);
 }
 
 #[test]
@@ -793,6 +902,9 @@ fn without_a_record_the_hooks_of_tokenprobe_alone_are_taken_out() {
     assert_eq!(commands(&left, "Stop"), ["notify-me"]);
     for event in ["UserPromptSubmit", "SubagentStart", "PostToolUse"] {
         assert!(commands(&left, event).is_empty(), "{event}");
+    }
+    for event in SENDING {
+        assert!(urls(&left, event).is_empty(), "{event}");
     }
     assert_eq!(left["env"]["OTEL_LOGS_EXPORTER"], "otlp");
     assert!(!place.asked().contains("mcp remove"));

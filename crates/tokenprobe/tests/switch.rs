@@ -105,6 +105,8 @@ impl Running {
             .arg("--ledger")
             .arg(root.join("ledger.jsonl"))
             .args(["listen", "--port", "0"])
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -573,6 +575,9 @@ fn a_check_tells_whether_the_ledger_can_be_read_and_changes_nothing() {
         let ledger = root.join("ledger.jsonl");
         let mut command = Command::new(PROGRAM);
         command.arg("--ledger").arg(ledger).args(args);
+        // The settings of whoever runs the test name no repository here.
+        command.env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
+        command.env("HOME", env!("CARGO_TARGET_TMPDIR"));
         command.output().unwrap()
     };
     let check = ["listen", "--port", &port, "--check"];
@@ -613,6 +618,8 @@ fn refused(test: &str, first: &TcpListener, count: &str) -> String {
         .args(["listen", "--port", "0"])
         .env("LISTEN_FDS", count)
         .env("LISTEN_FDS_FIRST_FD", first.as_raw_fd().to_string())
+        .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

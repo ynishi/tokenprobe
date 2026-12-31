@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798707738508,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "50051d49afd90aa4a076b4516c27a77f5832c480",
+      "hash": "sha256:7431998e3ee72275614e5783e00d4d538faf127d46782a7b57ffd891ab5a5288",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "71"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c4b8-88e7-700d-9ee4-7b706fc4740d"
+    }
+  ],
+  "id": "01a2cb55-f8a2-75ef-9b01-ff8e6a086a3c",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read again after REQ-70 and REQ-71 changed: each still holds as written, those on the place of a call as ADR-180 and ADR-181 amend them",
+  "revision": "14afc0453c39a65c4fa05e1bcab623d580bea931",
+  "seen": "sha256:d2cb6c2ebb8f2bd832cf31978ce12308e27c302db7c457057181a932c8ea3790",
+  "seen_address": "26412da93cf4fda9c759af2123cfe6f4d30dd4a5",
+  "subject": "01a2c4b8-88e7-700d-9ee4-7b716480b95e",
+  "v": 1,
+  "verb": "approve"
+}

@@ -169,6 +169,8 @@ impl Telling {
             subagents: self.subagents.into_values().collect(),
             unread: self.unread,
             read_since: self.read_since,
+            // A record and an event say nothing of what was looked at.
+            seen: BTreeSet::new(),
         }
     }
 }

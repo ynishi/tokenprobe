@@ -1,6 +1,7 @@
 //! `setup`: what Claude Code is to be set to, so that it sends its events to `listen`, has the
-//! tool `label`, lets the agent use it without asking, and has its agent label every message
-//! (`hook`).
+//! tool `label`, lets the agent use it without asking, has its agent label every message
+//! (`hook`), and tells `listen` by hooks of the type `http` where each tool call runs and where a
+//! run ends.
 //!
 //! ```text
 //! setup ────────────> wanted ─> written out (show); nothing is changed

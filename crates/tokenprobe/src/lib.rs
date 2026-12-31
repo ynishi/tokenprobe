@@ -35,7 +35,8 @@
 //!
 //! ```text
 //! session records ─ import ─┐
-//! events ────────── listen ─┼─> the calls, the subagents ──┐
+//! events ────────── listen ─┤
+//! where it runs ─── listen ─┼─> the calls, the subagents ──┐
 //! the client ────── hook ───┘                              │
 //! an agent ──────── mcp ────┐                              ├─> rows | spans | report
 //! you ───────────── label ──┴─> the labels ────────────────┤
@@ -52,11 +53,12 @@
 //! | `store` | how the ledger is kept |
 //! | `command` | the commands, one module each |
 //! | `mcp` | labels, as an agent gives them |
-//! | `listen` | the receiver of the events |
+//! | `listen` | the receiver of the events, and of the hooks that say where a tool call runs |
+//! | `branch` | the branch checked out in a directory, as git says it |
 //! | `hook` | what has the agent label every message |
 //! | `setup` | what Claude Code is set to, shown, put in and taken out |
 //! | `view` | what the rows and the spans look like, and which fields of them are handed over |
-//! | `settings` | what the user says each tool is handed |
+//! | `settings` | what the user says each tool is handed, and which directory is which repository |
 //! | `system` | the time, ids, and the places of the ledger and of the settings |
 //! | `taking` | the way of what `listen` received into the calls and the subagents |
 //! | `update` | the going over to a later version |
@@ -125,13 +127,19 @@
 //! The session records, the events and what an agent asks of `mcp` are not trusted: an input that
 //! cannot be read is kept by its digest and never quoted. `listen` takes connections on the loopback
 //! address alone, and refuses a request a page of a browser could have made; any program of this
-//! machine can still send it events. No prompt text, tool input or tool output is kept: of the
+//! machine can still send it events, and hooks that name any directory. No prompt text, tool input or tool output is kept: of the
 //! result of a tool call, the hash of a commit it names and how that came about alone, and of the
 //! members of its input that say a place (a path, or the command of a shell) the names of
 //! worktrees and of repositories alone. The names of the branch and of the worktree a call was made
-//! in are kept and written on its row. No path and no command is kept, and neither is what the file
-//! of `import --repos` says of the directories: the name you give a repository there is, and stands
-//! on the rows.
+//! in are kept and written on its row. No path and no command is kept, and neither is what the
+//! settings or the file of `import --repos` say of the directories: the name you give a repository
+//! there is, and stands on the rows.
+//!
+//! Of the input of a hook that is sent to it, `listen` reads the name of the event, the ids of the
+//! session, the prompt, the subagent and the tool call, and the directory. It starts `git`, the one
+//! `PATH` leads to, to ask which branch is checked out in that directory, and asks it nothing else: no
+//! commit, no remote and no history is read. The directory is used for that and to name the worktree
+//! and the repository, and is not kept. The answer to a hook tells the agent nothing.
 //!
 //! The settings of the user say which fields of the rows a tool is handed (`rows --help`), and
 //! `rows` and `spans` write no more than that. Settings that cannot be read, or that name a field or a
@@ -163,8 +171,9 @@
 //! signed by a key that this program holds, and the file is the one of that list. `tokenprobe update
 //! --off` ends what is done by itself, and a build from source does none of it.
 //!
-//! The environment is read for the place of the ledger, by `rows`, `spans` and `fields` for that of
-//! the settings (`XDG_CONFIG_HOME`, else the home directory), by `hook` for whether a person is there
+//! The environment is read for the place of the ledger, by `rows`, `spans`, `fields`, `listen` and
+//! `import` for that of the settings (`XDG_CONFIG_HOME`, else the home directory), by `listen` to
+//! find `git` (`PATH`), by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
 //! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
 //! directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
@@ -189,6 +198,14 @@
 //! Programs of several versions use one ledger. A newer one adds tables, and columns that may be
 //! empty, and an older one goes on beside it. A file in a form it would misread it refuses, says how
 //! to install the latest, and goes on with the others.
+//!
+//! An earlier version refuses settings that name repositories (`[[repos]]`), and its `rows` and
+//! `spans` stop at them. What `setup install` of an earlier version put in has no hook that sends the
+//! place to `listen`: run it again, and it adds them. These hooks were checked with Claude Code
+//! 2.1.358; what an earlier one makes of them is not known.
+//!
+//! `import` without `--repos` reads the settings, which earlier versions did not. When they cannot be
+//! used, or no directory for them can be told, it stops before it reads a record.
 //!
 //! After an update a `listen` that runs goes over to the new program by itself, with its port open,
 //! and there is nothing to start again. It goes on as the older one, and says why, when the new one
@@ -221,10 +238,23 @@
 //!   and so does one whose path stands in quoted text of a command, where a name with a space is
 //!   read up to the space. A path written with a variable or a pattern names none. What follows a `<<` in quoted text of a command is sometimes not
 //!   read. A default branch of another name than `main` or `master` is taken for a piece of work.
-//! - The repository of the work is told only of the directories `import --repos` names. A repository
-//!   inside one of them counts as that one unless it is named itself. A repository that is given
-//!   another name, and one inside another that is named later, is two from then on for the calls
-//!   that were imported under both: none is chosen for them.
+//! - The repository of the work is told only of the directories the settings or `import --repos`
+//!   name. A repository inside one of them counts as that one unless it is named itself. A repository
+//!   that is given another name, and one inside another that is named later, is two from then on for
+//!   the calls that were imported under both: none is chosen for them.
+//! - A repository that was given a wrong name keeps it on the calls that were seen under it: what
+//!   was seen counts before the record, so an import after the correction does not change it.
+//! - What is seen of a place is what `listen` receives from the hooks. The record alone says where a
+//!   call was made when the hooks of all its tool calls were lost, and where a call asks for no tool
+//!   and a hook of its run was lost. Settings of Claude Code that limit where hooks may send, or a
+//!   sandbox, can keep the hooks from `listen`.
+//! - After a run changed its directory or its branch, its last response has no place until its record
+//!   is read, and has no branch where the worktree was on several and the record names none of them.
+//!   A response that asks for several tool calls, the first of which moves, has no place of its own.
+//! - Where a stop that was held is followed by a tool call that changes the branch, and the run is
+//!   then interrupted, the last response can have the branch of before. In a run that was on several
+//!   branches of one worktree, a branch of the record that is one of them is taken as it is, and can
+//!   be the one before.
 //! - A path that a call only read names its repository all the same. A call that stands in a
 //!   worktree and reads files of another repository alone is taken for work on that one.
 //! - Of a relative path in a command, the repository is told where a `cd` or a `-C` goes and where the
@@ -283,6 +313,7 @@
 //!   keeps no path.
 
 pub mod adapters;
+mod branch;
 mod command;
 mod hook;
 mod listen;
@@ -336,8 +367,9 @@ enum Command {
         /// A session record (`.jsonl`), or a directory: every record below it is read.
         path: PathBuf,
         /// Which directory is which repository, for the rows to say which one a call worked for: a
-        /// JSON list of `{"repo": "acme/demo", "path": "/work/demo"}`. No path is kept. Importing
-        /// again with it adds the repositories for the calls that are there.
+        /// JSON list of `{"repo": "acme/demo", "path": "/work/demo"}`. It takes the place of the
+        /// `[[repos]]` of the settings for this import alone; without it those are read. No path is
+        /// kept. Importing again with it adds the repositories for the calls that are there.
         #[arg(long, value_name = "FILE")]
         repos: Option<PathBuf>,
     },
@@ -416,7 +448,9 @@ enum Command {
     ///   `started_by`
     /// - asked_by, tool: the call that asked for the tool call, and the name of the tool
     /// - skill: its `name`, and the tool call it was `loaded_by`
-    /// - branch, worktree, repo: the names of where the call was made
+    /// - branch, worktree, repo: the names of where the call was made, as seen while it was made,
+    ///   else as the session record says; none where that is not told, or two that count the same
+    ///   differ
     /// - work: the piece of work it served: `worktree` or `branch`, `repo`, what that `rests_on`, the
     ///   `prompt` that told of it, and its `strength`; or `several`
     /// - made: the hash of each `commit` the tool call made, and `how`

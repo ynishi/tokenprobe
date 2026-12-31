@@ -1,8 +1,10 @@
-//! Which directory is which repository, as the user says it: the file for `import --repos`, and the
-//! asking of it.
+//! Which directory is which repository, as the user says it: the file for `import --repos` or the
+//! settings of the user, the checking of it and the asking of it.
 //!
 //! ```text
 //! [{"repo": "acme/demo", "path": "/work/demo"}, ..]    any other member is passed over
+//! the same from the settings ─┐
+//! the file ───────────────────┴─> of ─> Repos
 //! a directory ─> the deepest one named that holds it ─> the name of its repository
 //! ```
 //!
@@ -73,10 +75,18 @@ impl Repos {
     }
 }
 
-#[derive(Deserialize)]
-struct RepoDto {
+/// One directory and the name of the repository in it, as the user writes them: not checked yet.
+#[derive(Debug, Deserialize)]
+pub struct Named {
     repo: String,
     path: String,
+}
+
+impl Named {
+    /// This name for this path.
+    pub fn new(repo: String, path: String) -> Named {
+        Named { repo, path }
+    }
 }
 
 /// Why the file is not used.
@@ -114,12 +124,16 @@ pub fn read(file: &Path) -> Result<Repos, BadRepos> {
 }
 
 fn of_text(text: &str) -> Result<Repos, BadRepos> {
-    let mut all: Vec<(Dir, RepoName)> = Vec::new();
-    let read: Vec<RepoDto> = serde_json::from_str(text).map_err(|why| BadRepos::Form {
+    of(serde_json::from_str(text).map_err(|why| BadRepos::Form {
         line: why.line(),
         column: why.column(),
-    })?;
-    for (number, RepoDto { repo, path }) in (1..).zip(read) {
+    })?)
+}
+
+/// The repositories of these, wherever the user wrote them: each name and path is checked.
+pub fn of(named: Vec<Named>) -> Result<Repos, BadRepos> {
+    let mut all: Vec<(Dir, RepoName)> = Vec::new();
+    for (number, Named { repo, path }) in (1..).zip(named) {
         let stands_in_a_tag = Tag::new(&format!("repo:{repo}")).is_ok();
         let name = match RepoName::new(&repo) {
             Ok(name) if stands_in_a_tag && Dir::absolute(&repo).is_none() => name,

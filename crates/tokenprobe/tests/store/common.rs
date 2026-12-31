@@ -35,8 +35,14 @@ pub fn store(ledger: &Path) -> Store {
 /// Takes these calls in, and nothing else.
 pub fn take(store: &Store, calls: Vec<Call>) {
     let mut held = store.calls();
-    held.take(calls, Unasked::default(), Vec::new(), BTreeSet::new())
-        .unwrap();
+    held.take(
+        calls,
+        Unasked::default(),
+        Vec::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    )
+    .unwrap();
 }
 
 pub fn call(id: &str) -> CallId {

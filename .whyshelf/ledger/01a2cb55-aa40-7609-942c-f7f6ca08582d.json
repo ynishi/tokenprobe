@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798707718507,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "0f53953a4f0d77b3bb1a27431e54315315ebd991",
+      "hash": "sha256:c15ed423860a9d564730cb6a4af4db7f792c1e34fe7803befb24b3f5833e4d67",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "62e2a3f64607a3ec3e0ac3a78a0b290d84ef13a8",
+      "hash": "sha256:7e143dc74c166e5b552f788f613ad07d23dff5c2e8fb3ddb399e349a855e8670",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "70"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2c177-e9a6-72eb-ba36-8579b88244f2"
+    }
+  ],
+  "id": "01a2cb55-aa40-7609-942c-f7f6ca08582d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-31 that what was seen of the place while a call was made counts before what the record says of it, with the sentence before and after it shown; the other lines that named the record alone are worded to say the same",
+  "revision": "14afc0453c39a65c4fa05e1bcab623d580bea931",
+  "seen": "sha256:7431998e3ee72275614e5783e00d4d538faf127d46782a7b57ffd891ab5a5288",
+  "seen_address": "50051d49afd90aa4a076b4516c27a77f5832c480",
+  "subject": "01a2c4b8-88e7-700d-9ee4-7b706fc4740d",
+  "v": 1,
+  "verb": "approve"
+}

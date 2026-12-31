@@ -8,6 +8,26 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- The branch, the worktree and the repository of a call are seen while the work goes on,
+  and are on the rows without an import. `setup install` adds hooks that send `listen`
+  the directory before each tool call and at the stop of the session and of a subagent;
+  `listen` asks `git` for the branch checked out there, and nothing else, and keeps names
+  alone. Run `setup install` again after the update to have them.
+- Which directory is which repository can be said in `settings.toml` (`[[repos]]`).
+  `listen` reads it at each hook, and `import` when no `--repos` is given. An earlier
+  version refuses settings that have these, and its `rows` and `spans` stop.
+
+### Changed
+
+- What was seen of the place while a call was made counts before what the session record
+  says of it. The record fills what was not seen.
+- A call that two records put on `main` and on another branch is no longer tagged with the
+  other one: the row left the branch unsaid already.
+- `import` without `--repos` stops before it reads a record when the settings cannot be
+  used, or no directory for them can be told. It did not read them before.
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798707718507,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "4f10904a907df0bd13d04cb127e2bf626e245c90",
+      "hash": "sha256:a42c030418fea49e05737d925a11b3e0570a7fca5ff40417346a7fd5d03252c5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "63"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2b490-198c-76e6-b0c6-b14eadf7871a"
+    }
+  ],
+  "id": "01a2cb55-aa31-73bf-9ea6-d442bf7008e7",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided on 2026-12-31 that what was seen of the place while a call was made counts before what the record says of it, with the sentence before and after it shown; the other lines that named the record alone are worded to say the same",
+  "revision": "14afc0453c39a65c4fa05e1bcab623d580bea931",
+  "seen": "sha256:7e143dc74c166e5b552f788f613ad07d23dff5c2e8fb3ddb399e349a855e8670",
+  "seen_address": "62e2a3f64607a3ec3e0ac3a78a0b290d84ef13a8",
+  "subject": "01a2c177-e9a6-72eb-ba36-8579b88244f2",
+  "v": 1,
+  "verb": "approve"
+}

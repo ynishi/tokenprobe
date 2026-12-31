@@ -74,8 +74,9 @@ tokenprobe does not update itself on Windows.
 
    It writes the variables that make Claude Code send its events to your machine,
    the command that receives them (`tokenprobe listen`), the one that gives the
-   agent the tool it labels its work with (`tokenprobe mcp`), and the hooks that
-   have the agent use it (`tokenprobe hook`). The events are what says the cost
+   agent the tool it labels its work with (`tokenprobe mcp`), the hooks that
+   have the agent use it (`tokenprobe hook`), and those that send `listen` the
+   directory each tool call runs in. The events are what says the cost
    of a call and what it was for; without them the tokens are still there, from
    the session records.
 
@@ -186,10 +187,14 @@ tokenprobe does not update itself on Windows.
    call made (`made`), by its hash. It is a fact and not a tag: a `null` there
    does not say that no commit was made.
 
-   The row of a call has the `branch` and the `worktree` the session record says
-   it was made in: names, and never a path. The branch can be the one the session
-   was on before, so where both are there the worktree is the surer one. `repo` is
-   the repository of that directory, when you name it at the import (`--repos`).
+   The row of a call has the `branch` and the `worktree` it was made in: names,
+   and never a path. What was seen while the call was made counts first: the hooks
+   send `listen` the directory, and it asks `git` which branch is checked out
+   there, and nothing else. What was not seen is as the session record says, and
+   the branch of a record can be the one the session was on before. `repo` is the
+   repository of that directory, when your settings name it, or a file you give
+   the import (`--repos`); see
+   [below](#which-directory-is-which-repository).
 
    `skill` is the skill a call was made in, with the tool call that loaded it
    (`loaded_by`), and `run` names the subagent, with the tool call that started it
@@ -200,8 +205,8 @@ tokenprobe does not update itself on Windows.
 
    What a call was for is in `work`, on the rows of calls and of tool calls, and
    as a tag that tokenprobe gives: `#worktree:<name>`, or `#branch:<name>` where
-   no worktree is known, with `#repo:<name>` for its repository when you say at the
-   import which directory is which repository (`--repos`). It is told from what the tool calls worked on, then where
+   no worktree is known, with `#repo:<name>` for its repository when you say which
+   directory is which repository. It is told from what the tool calls worked on, then where
    the call was made, then what the other calls of the same prompt worked on, then
    the branch (`main` and `master` aside). It is an estimate. Where one step has
    several candidates, none is chosen and `work` lists them. Of the input of a
@@ -288,6 +293,23 @@ tokenprobe prices set agreed prices.json
 ```
 
 `show` writes a table in the form `set` reads.
+
+## Which directory is which repository
+
+A row names a repository only as you named it. Say it once in
+`tokenprobe/settings.toml`, in the directory where your platform keeps the
+settings of programs:
+
+```toml
+[[repos]]
+repo = "acme/demo"
+path = "/work/demo"
+```
+
+`listen` reads it at each hook, so a correction counts from the next one, and
+`import` reads it when it starts. A file given to `import --repos`, a JSON list of
+the same two members, takes its place for that import alone. No path is kept. An
+earlier version of tokenprobe refuses settings that have these.
 
 ## What a tool is handed
 

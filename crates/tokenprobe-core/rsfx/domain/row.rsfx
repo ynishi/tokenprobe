@@ -174,13 +174,13 @@ struct Making<'a> {
 impl Making<'_> {
     fn call_row(&self, settled: Settled) -> Row {
         let served = self.served(&settled);
-        let work = self.aims.of_call(&settled.call, &served);
+        let work = self.aims.of_call(&settled, &served);
         let marks = self.marks(Vec::new(), Some((&settled, &served)), &work);
-        let Settled { call, whole } = settled;
+        let Settled { call, whole, stood } = settled;
         Row::Call(Box::new(CallRow {
             carried: carried(&whole).cloned(),
             started_by: started_by(self.scope, &whole).cloned(),
-            site: call.site(),
+            site: stood.site(),
             skill: call.skill(),
             costs: costs(&whole, &self.desk.prices),
             whole,
@@ -195,7 +195,7 @@ impl Making<'_> {
         let call = if let Ok(call) = self.scope.asked_by(&id) { self.scope.call(call) } else { None };
         let asked_by = call.map(|settled| (settled, self.served(settled)));
         let of = asked_by.as_ref().map(|(settled, served)| (*settled, served));
-        let work = self.aims.of_tool_call(&id, of.map(|(settled, served)| (&settled.call, served)));
+        let work = self.aims.of_tool_call(&id, of);
         let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
         let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
         let asked_by = asked_by.map(|(settled, served)| {
@@ -389,6 +389,8 @@ use super::rules::{Placing, Rules, Wanted};
 #[cfg(test)]
 use super::scope::{families, Family, Records};
 #[cfg(test)]
+use super::seen::Sightings;
+#[cfg(test)]
 use super::standing::{Given, Waiting};
 #[cfg(test)]
 use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId};
@@ -422,7 +424,7 @@ fn shipped_desk() -> Option<Desk> {
 /// The rows of a scope as texts, and what they leave waiting.
 #[cfg(test)]
 fn texts(calls: Vec<Call>, unasked: Unasked, given: &Given, desk: &Desk, waiting: &mut Waiting) -> Vec<String> {
-    let scope = Scope::of(calls, unasked, Vec::new());
+    let scope = Scope::of(calls, unasked, Vec::new(), Sightings::default());
     let standing = Standing::of(given, &scope);
     waiting.without(&standing);
     rows(owed(&scope), &scope, &standing, desk).into_iter().map(|row| format!("{:?}", row.write())).collect()

@@ -22,6 +22,7 @@ use crate::domain::price::{PriceTable, Sound};
 use crate::domain::row::{Desk, Unwritten};
 use crate::domain::rules::Rules;
 use crate::domain::scope::Family;
+use crate::domain::seen::Sighting;
 use crate::domain::subagent::Subagent;
 use crate::domain::unkept::Unkept;
 use crate::domain::words::{CallId, ChartId, Digest, Moment, PromptId, SessionId, ToolCallId};
@@ -143,7 +144,9 @@ pub trait CallRepository {
     fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed>;
     /// Joins these to what is held, all or none. `read_since` names inputs that could not be read once
     /// and were read now: that they were stays, whatever is told of them later.
-    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>, read_since: BTreeSet<Digest>) -> Result<(), RepositoryFailed>;
+    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>, read_since: BTreeSet<Digest>, seen: BTreeSet<Sighting>) -> Result<(), RepositoryFailed>;
+    /// What was seen while the work of these sessions went on.
+    fn seen_in(&self, sessions: &BTreeSet<SessionId>) -> Result<BTreeSet<Sighting>, RepositoryFailed>;
     /// Every session a call is told in.
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
     /// The prompts a session itself made a call in at this moment or later, the one of the last call

@@ -19,6 +19,7 @@ use tokenprobe_core::domain::provided;
 use tokenprobe_core::domain::row::{Desk, Placed as Account, Row, ToolCallRow, Unwritten};
 use tokenprobe_core::domain::rules::{Rules, Wanted as Rule, When};
 use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::seen::Sighting;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::tag::Tag;
 use tokenprobe_core::domain::unkept::Unkept;
@@ -195,6 +196,7 @@ struct Calls {
     unasked: Unasked,
     unread: BTreeSet<Unread>,
     read_since: BTreeSet<Digest>,
+    seen: BTreeSet<Sighting>,
 }
 
 fn sessions_of(call: &Call) -> BTreeSet<SessionId> {
@@ -222,7 +224,9 @@ impl CallRepository for Calls {
         unasked: Unasked,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
+        seen: BTreeSet<Sighting>,
     ) -> Kept<()> {
+        self.seen.extend(seen);
         self.read_since.extend(read_since);
         self.unasked.join(unasked);
         for call in calls {
@@ -262,6 +266,11 @@ impl CallRepository for Calls {
     }
     fn unasked(&self) -> Kept<Unasked> {
         Ok(self.unasked.clone())
+    }
+    fn seen_in(&self, sessions: &BTreeSet<SessionId>) -> Kept<BTreeSet<Sighting>> {
+        let seen = self.seen.iter();
+        let seen = seen.filter(|one| sessions.contains(&one.session));
+        Ok(seen.cloned().collect())
     }
     fn unread(&self) -> Kept<Vec<Unread>> {
         let left = self.unread.iter();

@@ -7,6 +7,7 @@
 //!                             ├─> facts ─> intake::Told ─> the use cases of the core
 //! a body of events ─> event ──┘
 //! the input of a hook ─> hook ─> what happened, by ids alone     what to answer ─> hook ─> JSON
+//! the input of a hook sent to `listen` ─> stand ─> where it ran, by names alone ─> intake::Told
 //! what is wanted ─> settings ─> the settings file, the MCP server
 //! ```
 //!
@@ -17,6 +18,7 @@
 //! | [`facts`] | what one source told, put together as calls and subagents |
 //! | [`provider`] | what is known of Claude Code and stands in none of these |
 //! | [`hook`] | the input and the answer of a hook |
+//! | [`stand`] | what a hook that is sent to `listen` says of a place |
 //! | [`settings`] | what is wanted in Claude Code, and the changing of it |
 //! | [`repos`] | which directory is which repository |
 //! | [`time`] | times as text |
@@ -52,6 +54,11 @@
 //! Of a directory and of the input of a tool the names of worktrees, and those the user gave the
 //! repositories, are handed on, and no path and no command.
 //!
+//! # What is read of a hook sent to `listen`
+//!
+//! `hook_event_name`, `session_id`, `prompt_id`, `agent_id`, `tool_use_id` and `cwd`; of the
+//! directory the names of the worktree and of the repository alone are handed on ([`stand`]).
+//!
 //! # What is read of an event
 //!
 //! Of a record of the log export the key of each attribute is read, and the value only of those that
@@ -66,4 +73,5 @@ pub mod provider;
 pub mod record;
 pub mod repos;
 pub mod settings;
+pub mod stand;
 pub mod time;

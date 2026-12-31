@@ -3,6 +3,7 @@
 //! what is new.
 //!
 //! ```text
+//! --repos, else the settings ─> which directory is which repository
 //! path ─> files ─ each ─> read ─> what it tells ─> Counting ─> the store
 //!                          │                          └─ what was not held before
 //!                          └─ cannot be read: the path itself ─> stops   one below it ─> named
@@ -26,6 +27,7 @@ use tokenprobe_core::app::intake::Taken;
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::call::{Call, Path as CameBy, ToolUse, Unasked, Unread};
 use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::seen::Sighting;
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{
     AgentKey, CallId, CommitHash, Digest, Moment, PromptId, Reason, SessionId,
@@ -36,7 +38,11 @@ use crate::system::{self, SystemClock};
 use crate::{Outcome, taking};
 
 pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
-    let repos = named.map(repos::read).transpose()?.unwrap_or_default();
+    // Before a record is read: with settings that cannot be used none is.
+    let repos = match named {
+        Some(file) => repos::read(file)?,
+        None => system::repos()?,
+    };
     let at = SystemClock::started()?.now();
     let source = TranscriptFiles::new(path, repos);
     let listed = source.files()?;
@@ -355,6 +361,7 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         unasked: Unasked,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
+        seen: BTreeSet<Sighting>,
     ) -> Result<(), RepositoryFailed> {
         let mut new = New::default();
         let mut tools = calls.iter().flat_map(|call| call.tool_calls().values());
@@ -374,9 +381,16 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         }
         drop(held);
         new.count_unasked(&unasked, &alone);
-        self.calls.take(calls, unasked, unread, read_since)?;
+        self.calls.take(calls, unasked, unread, read_since, seen)?;
         self.new.add(new);
         Ok(())
+    }
+
+    fn seen_in(
+        &self,
+        sessions: &BTreeSet<SessionId>,
+    ) -> Result<BTreeSet<Sighting>, RepositoryFailed> {
+        self.calls.seen_in(sessions)
     }
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {

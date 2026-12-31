@@ -9,6 +9,9 @@
 //!                                   worktrees, each with its repository, and repositories alone
 //! ```
 //!
+//! The directory of a hook that is sent to `listen` gives its names by the same two rules, of the
+//! worktree and of the repository ([`crate::adapters::claude_code::stand`]).
+//!
 //! Of a directory and of an input the names of worktrees and the names the user gave the
 //! repositories alone are handed on, and no path and no command goes further than this module. A
 //! session that works outside such a directory gives no name of a worktree. A
@@ -518,7 +521,7 @@ pub(super) fn site_of(
     Site {
         branch: branch.and_then(Result::ok),
         worktree: worktree.and_then(Result::ok),
-        repo: repo_of(cwd, repos).cloned(),
+        repo: cwd.value().and_then(|cwd| repo_of(cwd, repos)).cloned(),
     }
 }
 
@@ -528,9 +531,11 @@ fn branch_of(git_branch: &Member<String>) -> Option<&str> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
-/// The repository the directory of a line is in: that of the worktree, when it is in one.
-fn repo_of<'a>(cwd: &Member<String>, repos: &'a Repos) -> Option<&'a RepoName> {
-    let cwd = cwd.value()?;
+/// The repository a directory is in: that of the worktree, when it is in one.
+pub(in crate::adapters::claude_code) fn repo_of<'a>(
+    cwd: &str,
+    repos: &'a Repos,
+) -> Option<&'a RepoName> {
     let dir = match worktree_in(cwd) {
         Some((_, end)) => cwd.get(..end)?,
         None => cwd,
@@ -544,7 +549,7 @@ fn worktree_of(cwd: &Member<String>) -> Option<&str> {
 }
 
 /// The name of the innermost worktree a directory is in, and where the name ends.
-fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
+pub(in crate::adapters::claude_code) fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
     let mut last = None;
     let mut before = "";
     let mut from = 0;
@@ -780,11 +785,7 @@ mod tests {
             ("/srv/x/.worktrees/own/src", Some("own")),
             ("/srv/none", None),
         ] {
-            assert_eq!(
-                repo_of(&is(cwd), &repos).map(RepoName::as_str),
-                name,
-                "{cwd}"
-            );
+            assert_eq!(repo_of(cwd, &repos).map(RepoName::as_str), name, "{cwd}");
             let input = json!({ "file_path": cwd }).to_string();
             let input: PlaceInput = serde_json::from_str(&input).expect("an input");
             let place = input.named(&repos, &Member::Missing).into_iter().next();

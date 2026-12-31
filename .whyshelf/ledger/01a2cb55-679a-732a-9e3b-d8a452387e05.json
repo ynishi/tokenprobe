@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798707701451,
+  "expires": null,
+  "frame": [
+    {
+      "address": "62e2a3f64607a3ec3e0ac3a78a0b290d84ef13a8",
+      "hash": "sha256:7e143dc74c166e5b552f788f613ad07d23dff5c2e8fb3ddb399e349a855e8670",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "70"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c177-e9a6-72eb-ba36-8579b88244f2"
+    },
+    {
+      "address": "50051d49afd90aa4a076b4516c27a77f5832c480",
+      "hash": "sha256:7431998e3ee72275614e5783e00d4d538faf127d46782a7b57ffd891ab5a5288",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "71"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c4b8-88e7-700d-9ee4-7b706fc4740d"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2cb55-679a-732a-9e3b-d8a452387e05",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Reviewed before the first commit of the branch: the design by one independent agent, the text beside the code by another; what they found is put right",
+  "revision": "14afc0453c39a65c4fa05e1bcab623d580bea931",
+  "seen": "sha256:bbae282a71770b142c6f35dd71534a3aa2b68bdc76771d77ba191fdfe6c5c46a",
+  "seen_address": "6c58b2e93788154747443b37ab17f674cca6cf91",
+  "subject": "01a2cb44-c3e5-721c-aa3d-a2dac34b9c40",
+  "v": 1,
+  "verb": "approve"
+}

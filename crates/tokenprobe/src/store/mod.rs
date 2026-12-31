@@ -137,6 +137,7 @@ static CALL: Kind = Kind {
         OLD,
         include_str!("../../migrations/call/0001.sql"),
         include_str!("../../migrations/call/0002.sql"),
+        include_str!("../../migrations/call/0003.sql"),
     ],
     old: old::CALL,
     loss: Loss {

@@ -19,10 +19,12 @@ use tokenprobe_core::domain::call::{
     Answers, CacheWriteSplit, Call, How, Notice, Path, Ran, Run, Site, Source, Statement, Tokens,
     ToolUse, Unasked, Unread, WorkPlace,
 };
+use tokenprobe_core::domain::label::Placed;
 use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
 use tokenprobe_core::domain::words::{
-    AgentId, AgentKey, AgentName, BranchName, CallId, CommitHash, Digest, Model, Moment, PromptId,
-    Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId, ToolName,
+    AgentId, AgentKey, AgentName, BranchName, CallId, CommitHash, Digest, Model, Moment, NotAWord,
+    PromptId, Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId, ToolName,
     WorktreeName,
 };
 use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
@@ -49,16 +51,30 @@ impl CallRepository for CallStore {
         unasked: Unasked,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
+        seen: BTreeSet<Sighting>,
     ) -> Result<(), RepositoryFailed> {
-        if calls.is_empty() && unasked.is_empty() && unread.is_empty() && read_since.is_empty() {
+        let tells_nothing = calls.is_empty() && unasked.is_empty() && seen.is_empty();
+        if tells_nothing && unread.is_empty() && read_since.is_empty() {
             return self.0.let_go();
         }
         self.0.write(|db| {
             each_fact(&calls, &unasked, &unread, &mut |fact| fact.keep(db))?;
+            seen.iter()
+                .try_for_each(|one| sighting_fact(one).keep(db))?;
             read_since
                 .iter()
                 .try_for_each(|digest| insert(db, "read_since", vec![("digest", text(digest))]))
         })
+    }
+
+    fn seen_in(
+        &self,
+        sessions: &BTreeSet<SessionId>,
+    ) -> Result<BTreeSet<Sighting>, RepositoryFailed> {
+        let seen = self
+            .0
+            .read_on(|db| read_seen(db, sessions.iter().map(SessionId::as_str)))?;
+        Ok(seen.unwrap_or_default())
     }
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
@@ -447,6 +463,111 @@ pub(crate) fn sent(call: &CallId, id: &ToolCallId, to: &AgentId) -> Fact {
         call: call.to_string(),
         tool_call: id.to_string(),
         agent: to.to_string(),
+    }
+}
+
+/// The word of the column `look` for a tool call before it ran.
+const ASKED: &str = "asked";
+/// The word of the column `look` for a run at its end.
+const ENDED: &str = "ended";
+
+/// What was looked at, as a fact.
+pub(crate) fn sighting_fact(one: &Sighting) -> Fact {
+    let (look, tool_call, within) = match &one.look {
+        Look::Asked { tool_call, within } => (ASKED, Some(tool_call), within.as_ref()),
+        Look::Ended(within) => (ENDED, None, Some(within)),
+    };
+    let (agent, prompt) = match within {
+        Some(Placed::InAgent(id)) => (Some(id), None),
+        Some(Placed::InPrompt(id)) => (None, Some(id)),
+        None => (None, None),
+    };
+    let (head, branch) = columns_of(&one.stand.branch);
+    let (tree, worktree) = columns_of(&one.stand.worktree);
+    Fact::Seen {
+        session: one.session.to_string(),
+        tool_call: maybe_text(tool_call),
+        agent: maybe_text(agent),
+        prompt: maybe_text(prompt),
+        look: look.to_string(),
+        head,
+        branch,
+        tree,
+        worktree,
+        repo: maybe_text(one.stand.repo.as_ref()),
+    }
+}
+
+/// What is said of one thing of a place, as two columns hold it: that there is none, and the name.
+fn columns_of(say: &Say<impl ToString>) -> (Option<String>, Option<String>) {
+    match say {
+        Say::Is(name) => (None, Some(name.to_string())),
+        Say::Isnt => (Some(NONE.to_string()), None),
+        Say::Unsaid => (None, None),
+    }
+}
+
+/// The word of the column that says there is none.
+const NONE: &str = "none";
+
+/// What was looked at in these sessions.
+pub(crate) fn read_seen<'a>(
+    db: &Connection,
+    sessions: impl Iterator<Item = &'a str>,
+) -> Result<BTreeSet<Sighting>, Fault> {
+    let sessions = list(sessions)?;
+    let mut read = db.prepare_cached(
+        "SELECT session, tool_call, agent, prompt, look, head, branch, tree, worktree, repo
+         FROM seen WHERE session IN (SELECT value FROM json_each(?1))",
+    )?;
+    let mut rows = read.query([&sessions])?;
+    let mut all = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        all.insert(sighting(row)?);
+    }
+    Ok(all)
+}
+
+/// One row of `seen`. Columns that do not go together are a value that is none of its kind.
+fn sighting(row: &Row) -> Result<Sighting, Fault> {
+    let tool_call = maybe(row.get::<_, Option<String>>(1)?, ToolCallId::kept)?;
+    let agent = maybe(row.get::<_, Option<String>>(2)?, AgentId::kept)?;
+    let prompt = maybe(row.get::<_, Option<String>>(3)?, PromptId::kept)?;
+    let within = match (agent, prompt) {
+        (Some(agent), None) => Some(Placed::InAgent(agent)),
+        (None, Some(prompt)) => Some(Placed::InPrompt(prompt)),
+        (None, None) => None,
+        (Some(_), Some(_)) => return Err(no("sighting")(&"it has a prompt and a subagent")),
+    };
+    let look = match (row.get::<_, String>(4)?.as_str(), tool_call, within) {
+        (ASKED, Some(tool_call), within) => Look::Asked { tool_call, within },
+        (ENDED, None, Some(within)) => Look::Ended(within),
+        (..) => return Err(no("sighting")(&"its look and its ids do not go together")),
+    };
+    Ok(Sighting {
+        session: word(row.get::<_, String>(0)?, SessionId::kept)?,
+        look,
+        stand: Stand {
+            branch: said(row, 5, BranchName::kept)?,
+            worktree: said(row, 7, WorktreeName::kept)?,
+            repo: maybe(row.get::<_, Option<String>>(9)?, RepoName::kept)?,
+        },
+    })
+}
+
+/// What two columns from `column` on say of one thing of a place.
+fn said<T>(
+    row: &Row,
+    column: usize,
+    made: impl Fn(&str) -> Result<T, NotAWord>,
+) -> Result<Say<T>, Fault> {
+    let none = row.get::<_, Option<String>>(column)?;
+    let name = maybe(row.get::<_, Option<String>>(column + 1)?, made)?;
+    match (none.as_deref(), name) {
+        (None, Some(name)) => Ok(Say::Is(name)),
+        (Some(NONE), None) => Ok(Say::Isnt),
+        (None, None) => Ok(Say::Unsaid),
+        (Some(other), _) => Err(no("sighting")(&other)),
     }
 }
 
