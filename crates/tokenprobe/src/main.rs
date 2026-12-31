@@ -55,6 +55,7 @@
 //! | `view` | what the rows and the spans look like, and which fields of them are handed over |
 //! | `settings` | what the user says each tool is handed |
 //! | `system` | the time, ids, and the places of the ledger and of the settings |
+//! | `taking` | the way of what `listen` received into the calls and the subagents |
 //! | `update` | the going over to a later version |
 //!
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
@@ -67,6 +68,10 @@
 //! opens the charts and the labels and no more, so it takes as long with a long ledger as with a
 //! short one, and does not wait for an import. The rows are made for the sessions that hang together,
 //! one such family after the other, and are written as they are made.
+//!
+//! Beside them is an event log of what `listen` received. A delivery is answered once it is in there,
+//! whatever else writes the calls at that time, and what it tells is taken into the calls and the
+//! subagents a moment later: by `listen`, or by a command that is about to read them.
 //!
 //! # Security
 //!
@@ -185,7 +190,8 @@
 //! - `rules set` puts the rules of the file in place of all those before, the ones tokenprobe
 //!   provides too.
 //! - The events sent while `listen` is not running do not come again: what only they say of a
-//!   call is not recovered.
+//!   call is not recovered. Neither are the last few that `listen` received before the machine lost
+//!   its power.
 //! - The `list` line is what the tokens cost at the public prices for standard speed and global
 //!   routing. What else changes a price (fast mode, a batch, a region, a fee for a search) is not in
 //!   it, and neither is a discount or a subscription. A model that is not on the list, as
@@ -228,6 +234,7 @@ mod mcp;
 mod settings;
 mod setup;
 mod system;
+mod taking;
 mod update;
 mod view;
 

@@ -152,6 +152,8 @@ tokenprobe does not update itself on Windows.
    at the default of your platform: that of `ledger.jsonl` is `ledger.store` beside
    it. Up to 0.3.0 `ledger.jsonl` itself was the ledger. What it holds is taken in
    when a command needs it, and the file stays as it is; there is nothing to run.
+   What `listen` receives is in a log of its own there first (`events.db`), and in
+   the calls a moment later; a command that reads the calls takes it in before.
 
 - See what was taken in, what could not be read, and what is left without an
    account:
@@ -319,7 +321,7 @@ The documentation of the code and the known limits is the crate documentation
 | `tokenprobe` | The command: what is asked on the command line, by an agent, by the hooks and by the events, and what is written out. |
 | `tokenprobe-core` | What a call, an account, a label and a row are, and the use cases on them. It touches no file, no clock and no network. |
 | `tokenprobe-claude` | What Claude Code writes, sends and is set to: the one crate that knows its words. |
-| `tokenprobe-store` | How the ledger is kept: a file for each kind of thing, and the way out of the ledger of before. |
+| `tokenprobe-store` | How the ledger is kept: a file for each kind of thing, the log of what was received, and the way out of the ledger of before. |
 
 The core is written in rsfx, a language that extends Rust, under
 `crates/tokenprobe-core/rsfx`. The Rust made from it is in the repository, so

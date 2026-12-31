@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798669543895,
+  "expires": null,
+  "frame": [
+    {
+      "address": "965761905d9193962c8e21395ec83a104611b228",
+      "hash": "sha256:00f5714da9d504d6318a6c9bf9983bd884d3c397deae337355fff5cd7de3c74f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa0a1fd38cb"
+    },
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2c90f-2acf-71f1-b7d4-b75cc67f4258",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer decided that what listen receives goes into eventsdb, and answered the question about the loss at a power cut with yes. The text was read against the code, the design review and the review of the code.",
+  "revision": "b6de2b2a90f348ce7b1f1bb23e82ef6e226fd96e",
+  "seen": "sha256:0749f4b1076f78dd7de707e5605fa160ac7e97840d7b29ccd3592f211eaa9ed4",
+  "seen_address": "5fc8d7aca0e6348d92f14b2e189867cdac45be66",
+  "subject": "01a2c8f8-22d9-77f9-bcb4-5a80888a6ea8",
+  "v": 1,
+  "verb": "approve"
+}

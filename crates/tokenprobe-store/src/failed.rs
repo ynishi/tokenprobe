@@ -1,5 +1,6 @@
 //! Why a file of the store cannot be used, and what to do about it.
 
+use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 
@@ -35,8 +36,8 @@ pub enum StoreFailed {
         holds: &'static str,
         /// How to come by that again.
         back: &'static str,
-        /// What SQLite says.
-        source: rusqlite::Error,
+        /// What SQLite says, or the event log.
+        source: Box<dyn Error + Send + Sync>,
     },
     /// A newer tokenprobe gave the file a form this one would misread.
     #[error(
@@ -50,7 +51,15 @@ pub enum StoreFailed {
         /// The file.
         path: PathBuf,
         /// What SQLite says.
-        source: rusqlite::Error,
+        source: Box<rusqlite::Error>,
+    },
+    /// Any other failure of the event log.
+    #[error("{path}: {source}")]
+    EventLog {
+        /// The file.
+        path: PathBuf,
+        /// What the event log says.
+        source: Box<dyn Error + Send + Sync>,
     },
     /// Something in the file, or something to be kept in it, is not of the form.
     #[error("{path}: {fault}")]
@@ -58,7 +67,7 @@ pub enum StoreFailed {
         /// The file.
         path: PathBuf,
         /// What is wrong.
-        fault: Fault,
+        fault: Box<Fault>,
     },
 }
 
@@ -103,7 +112,7 @@ pub enum Fault {
     Shipped,
 }
 
-/// What the file of an aggregate holds, for whoever loses it.
+/// What a file of the store holds, for whoever loses it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Loss {
     pub holds: &'static str,
@@ -120,7 +129,12 @@ impl StoreFailed {
             | Fault::Value { .. }
             | Fault::Chart { .. }
             | Fault::Prices(_)
-            | Fault::Shipped) => return StoreFailed::Form { path, fault },
+            | Fault::Shipped) => {
+                return StoreFailed::Form {
+                    path,
+                    fault: Box::new(fault),
+                };
+            }
         };
         match source.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StoreFailed::Locked(path),
@@ -128,9 +142,12 @@ impl StoreFailed {
                 path,
                 holds: loss.holds,
                 back: loss.back,
-                source,
+                source: Box::new(source),
             },
-            Some(_) | None => StoreFailed::Sqlite { path, source },
+            Some(_) | None => StoreFailed::Sqlite {
+                path,
+                source: Box::new(source),
+            },
         }
     }
 }

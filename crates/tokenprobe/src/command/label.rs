@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Instant;
 
 use clap::Args;
 use tokenprobe_core::app;
@@ -30,7 +31,8 @@ use tokenprobe_core::ports::CallRepository;
 use tokenprobe_store::{Step, Store};
 
 use crate::Outcome;
-use crate::system::{self, NewIds, SystemClock, tried};
+use crate::system::{self, LOCK_WAIT, NewIds, SystemClock, tried};
+use crate::taking::{TakenIn, Taking};
 
 #[derive(Args)]
 pub struct LabelArgs {
@@ -172,8 +174,8 @@ fn name_the_unheard(store: &Store, calls: &BTreeSet<CallId>) {
     let _ = writeln!(io::stderr(), "tokenprobe: {said}");
 }
 
-/// Those of these calls nothing told of. None are named while an older ledger that may tell of them
-/// still comes in.
+/// Those of these calls nothing told of. None are named while an older ledger, or what `listen`
+/// received, may tell of them and is not all taken in.
 fn unheard(store: &Store, calls: &BTreeSet<CallId>) -> Result<BTreeSet<CallId>, Stopped> {
     let not_told = || -> Result<BTreeSet<CallId>, Stopped> {
         let held = store.calls().held(calls)?;
@@ -186,12 +188,17 @@ fn unheard(store: &Store, calls: &BTreeSet<CallId>) -> Result<BTreeSet<CallId>, 
             .collect())
     };
     let first = not_told()?;
-    if first.is_empty() || !store.old().is_file() {
+    if first.is_empty() {
         return Ok(first);
     }
-    match store.migration().step()? {
-        Step::Done => not_told(),
-        Step::More => Ok(BTreeSet::new()),
+    // Where there is no older ledger, nothing of one is left. One that cannot be looked at fails.
+    if store.migration().step()? == Step::More {
+        return Ok(BTreeSet::new());
+    }
+    let until = Instant::now() + LOCK_WAIT;
+    match Taking::default().take_in(store, || Some(until)) {
+        TakenIn::All | TakenIn::Unknown { .. } => not_told(),
+        TakenIn::Left { .. } => Ok(BTreeSet::new()),
     }
 }
 

@@ -32,7 +32,7 @@ use crate::call::{
     tool_use, worked_on,
 };
 use crate::failed::Fault;
-use crate::value::{Fact, absent, maybe, no, text, word};
+use crate::value::{absent, keep_said, maybe, no, text, word};
 
 pub(crate) const CALL: Old = Old {
     follow: Follow::InSteps,
@@ -230,18 +230,14 @@ fn wait(db: &Connection, what: &Waits, tool_call: &ToolCallId) -> Result<(), Fau
         Waits::Message(to) => ("message", Some(to), None),
         Waits::Notice(session, prompt) => ("notice", None, Some((session, prompt))),
     };
-    let waits = Fact {
-        add: "INSERT OR IGNORE INTO old_waiting (said, kind, tool_call, agent, session, prompt) \
-              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        columns: [
-            ("kind", text(kind)),
-            ("tool_call", text(tool_call)),
-            ("agent", absent(agent)),
-            ("session", absent(at.map(|(session, _)| session))),
-            ("prompt", absent(at.map(|(_, prompt)| prompt))),
-        ],
-    };
-    waits.keep(db)
+    let columns = vec![
+        ("kind", text(kind)),
+        ("tool_call", text(tool_call)),
+        ("agent", absent(agent)),
+        ("session", absent(at.map(|(session, _)| session))),
+        ("prompt", absent(at.map(|(_, prompt)| prompt))),
+    ];
+    keep_said(db, "old_waiting", columns)
 }
 
 /// Gives what waits to the calls that came. The tool calls have no index of their ids, which would

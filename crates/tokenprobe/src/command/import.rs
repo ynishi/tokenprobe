@@ -25,8 +25,8 @@ use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{AgentKey, CallId, CommitHash, Reason, SessionId};
 use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed, SubagentRepository};
 
-use crate::Outcome;
 use crate::system::{self, SystemClock};
+use crate::{Outcome, taking};
 
 pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
     let repos = named.map(repos::read).transpose()?.unwrap_or_default();
@@ -35,6 +35,8 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
     let listed = source.files()?;
     let store = system::store_of_import(ledger);
     store.migration().finish().map_err(Stopped::from)?;
+    // What the events told is then held from them, and is counted so.
+    taking::before_reading(&store);
     let (mut calls, mut subagents) = (store.calls(), store.subagents());
     let mut told = Told {
         unopened: listed.unopened,

@@ -138,8 +138,14 @@ fn events_and_records_make_one_call_in_either_order() {
     assert_eq!(listener.events(&events("two_prompts_events")), "200");
     assert_eq!(listener.events(&events("two_prompts_events")), "200");
     let said = listener.stop();
+    // Whether the two were taken in as one is for the clock to say.
     assert!(
-        said.starts_with("calls: 5 new, 0 held from the records, 5 held already, 0"),
+        said.starts_with("calls: 5 new, 0 held from the records, "),
+        "{said}"
+    );
+    assert!(said.contains("received: 10 calls told of, "), "{said}");
+    assert!(
+        said.contains("not taken in yet, left for later: 0\n"),
         "{said}"
     );
     ok(&first, &["import", &records]);
@@ -353,10 +359,103 @@ fn it_goes_on_from_what_others_wrote_and_begins_anew_with_another_ledger() {
     assert_eq!(told.len(), 5);
     assert!(told.iter().all(|row| row["received"]["by"] == "events"));
     let said = listener.stop();
+    assert!(said.contains("received: 20 calls told of, "), "{said}");
+}
+
+/// A delivery waits for none that writes the calls, and a command that reads them meanwhile says what
+/// is not in them yet.
+#[test]
+fn a_delivery_is_received_while_another_process_writes_the_calls() {
+    let ledger = ledger("calls_locked");
+    let records = format!("{FIXTURES}/claude_code/two_prompts");
+    ok(&ledger, &["import", &records]);
+    let recorded = rows(&ledger);
+    let listener = Listener::start(&ledger);
+
+    let other = rusqlite::Connection::open(store_of(&ledger).join("call.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(listener.events(&events("two_prompts_events")), "200");
+    let out = program(&ledger).arg("rows").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("not taken in yet: 1"), "{said}");
+    let lines = String::from_utf8(out.stdout).unwrap();
+    let calls = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["row"] == "call");
+    assert_eq!(calls.collect::<Vec<_>>(), recorded);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    let told = |row: &&Value| row["received"]["by"] != "records";
+    assert_eq!(rows(&ledger).iter().filter(told).count(), 5);
+    listener.stop();
+}
+
+/// What was answered as received is on the next rows also when `listen` ended before it took it in.
+#[test]
+fn what_waits_when_listen_is_ended_by_force_is_taken_in_by_who_comes_next() {
+    let records = format!("{FIXTURES}/claude_code/two_prompts");
+    let by_rows = |ledger: &Path| assert_eq!(rows(ledger).len(), 5);
+    let by_import = |ledger: &Path| {
+        let said = ok(ledger, &["import", &records]);
+        assert!(
+            said.starts_with("calls: 2 new, 4 held from the events"),
+            "{said}"
+        );
+    };
+    let by_listen = |ledger: &Path| {
+        let said = Listener::start(ledger).stop();
+        assert!(said.contains("received: 0 calls told of, "), "{said}");
+    };
+    type ComesNext<'a> = &'a dyn Fn(&Path);
+    let next: [(&str, ComesNext); 3] = [
+        ("rows", &by_rows),
+        ("import", &by_import),
+        ("listen", &by_listen),
+    ];
+    for (name, comes_next) in next {
+        let ledger = ledger(&format!("ended_{name}"));
+        let mut listener = Listener::start(&ledger);
+        assert_eq!(listener.events(&events("two_prompts_events")), "200");
+        listener.child.kill().unwrap();
+        listener.child.wait().unwrap();
+        comes_next(&ledger);
+        let rows = rows(&ledger);
+        let told = rows.iter().filter(|row| row["received"]["by"] != "records");
+        assert_eq!(told.count(), 5, "{name}");
+    }
+}
+
+#[test]
+fn a_damaged_event_log_stops_the_start_and_says_what_to_do() {
+    let ledger = ledger("events_damaged");
+    let listener = Listener::start(&ledger);
+    assert_eq!(listener.events(&events("two_prompts_events")), "200");
+    listener.stop();
+    let file = store_of(&ledger).join("events.db");
+    std::fs::write(&file, "no database ".repeat(1000)).unwrap();
+    let out = program(&ledger)
+        .args(["listen", "--port", "0", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
     assert!(
-        said.starts_with("calls: 11 new, 4 held from the records, 5 held already, 0"),
+        said.contains("events.db is damaged") && said.contains("`import`"),
         "{said}"
     );
+    // What was taken in before is not in it any more, and a command that reads goes on.
+    assert_eq!(rows(&ledger).len(), 5);
+}
+
+#[test]
+fn a_listen_that_receives_nothing_makes_nothing() {
+    let ledger = ledger("idle");
+    let listener = Listener::start(&ledger);
+    sleep(Duration::from_millis(500));
+    listener.stop();
+    assert!(!store_of(&ledger).exists());
 }
 
 /// Puts a text beside the attributes of every record of a delivery, and in its body.
@@ -761,9 +860,10 @@ fn a_label_given_while_the_session_runs_is_on_the_rows_with_no_import() {
             assert_eq!(listener.events(body), "200");
         }
         assert_eq!(ok(&ledger, &["rows"]), before, "{test}");
+        // The commands took in some of it, so what came of it is not all counted here.
         let said = listener.stop();
         assert!(
-            said.contains("tool calls tied to the calls that asked for them: 2 new\n")
+            said.contains("received: 8 calls told of, 4 tool calls told of with the call")
                 && said.contains("results of tool calls that tied nothing: 0\n"),
             "{said}"
         );
