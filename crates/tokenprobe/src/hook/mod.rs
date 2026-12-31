@@ -42,10 +42,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::adapters;
 use crate::adapters::claude_code::hook::{
     ATTENDED, Answer, Happened, Input, Labelled, On, ToAgent, Within,
 };
-use crate::adapters::claude_code::provider::never_recorded;
 use crate::adapters::claude_code::settings::wanted::{Wanted, Work};
 use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
@@ -174,7 +174,7 @@ impl Hook {
     /// The accounts offered; none when there is not one, or they cannot be read.
     fn accounts(&self) -> Option<Vec<Account>> {
         let (charts, rules) = (self.store.charts(), self.store.rules());
-        let offered = label::offered(&never_recorded(), &charts, &rules);
+        let offered = label::offered(&adapters::around_the_work(), &charts, &rules);
         or_said(offered.map_err(Box::from)).filter(|accounts| !accounts.is_empty())
     }
 

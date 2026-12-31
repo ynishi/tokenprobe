@@ -187,6 +187,10 @@ fn events_and_records_make_one_call_in_either_order() {
         let has_event = row["received"]["by"] != "records";
         assert_eq!(row["reported_cost"].is_string(), has_event, "{row}");
         assert_eq!(row["received"]["differences"], json!([]), "{row}");
+        // Whether a record is ever written is asked of a call the events alone told of.
+        if row["received"]["by"] != "events" {
+            assert_eq!(row["received"]["never_recorded"], Value::Null, "{row}");
+        }
         // The prompt the event lacks is the one the record names.
         if let Some(before) = recorded.iter().find(|before| before["call"] == row["call"]) {
             assert_eq!(row["prompt"], before["prompt"]);
@@ -1034,6 +1038,8 @@ fn a_hook_of_a_place_tells_the_agent_nothing_and_keeps_names_alone() {
     let json = "Content-Type: application/json\r\n";
     let origin = format!("{json}Origin: http://example.test\r\n");
     assert_eq!(listener.send(HOOKS, &origin, &asked), "403");
+    // Hooks are taken at the path of an agent and at no other.
+    assert_eq!(listener.send("/v1/hooks/other", json, &asked), "404");
     for body in [
         asked.as_str(),
         &place_hook("UserPromptSubmit", &worktree, None),

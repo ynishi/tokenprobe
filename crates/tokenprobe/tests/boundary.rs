@@ -1,4 +1,5 @@
-//! What each part may know: the names of a provider are in its adapter alone, the store and each
+//! What each part may know: the words of a provider are in its adapter alone, the rest of the
+//! program names a module of an adapter where it is listed and nowhere else, the store and each
 //! adapter name the core and themselves, and the crates depend on one another in one direction.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,11 +8,72 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const NAMES: [&str; 4] = [
+/// Words Claude Code writes or reads, as they stand in the code of its adapter. The list is kept
+/// by hand and not made from the constants of the adapter, so that it is a check of its own: a
+/// word taken out of the adapter would else be looked for no more, and here the test fails.
+const WORDS: [&str; 17] = [
+    "git_operation",
+    "tool_use_result",
+    "git_branch",
+    "attribution_skill",
+    "claudecode/toolUseId",
+    "toolUseId",
+    "tool_use_id",
+    "query_source",
+    "hook_event_name",
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
+    // Quoted, to tell the value from the word in a text or the name of a field.
+    "\"custom\"",
+    "\"anthropic\"",
+    "\"agent.name\"",
+    "\"/v1/hooks/claude-code\"",
+    // The purposes of the calls it writes no record of.
+    "generate_session_title",
+    "agent_summary",
+    "\"compact\"",
+];
+
+/// The first four as the records have them. The code of the adapter names its fields otherwise, so
+/// they are looked for outside of it alone: what reads a record without its types would hold them.
+const AS_WRITTEN: [&str; 4] = [
     "gitOperation",
     "toolUseResult",
     "gitBranch",
     "attributionSkill",
+];
+
+const PROVIDED: &str = "../tokenprobe-core/rsfx/domain/provided.rsfx";
+/// Made from the rsfx files.
+const MADE: &str = "../tokenprobe-core/src/lib.rs";
+
+/// Where else a word stands, and there alone.
+const ELSEWHERE: [(&str, &[&str]); 3] = [
+    // The provided rules compare the purpose of a call with these, as a rule of a user does.
+    ("generate_session_title", &[PROVIDED, MADE]),
+    ("agent_summary", &[PROVIDED, MADE]),
+    // And tests of the last two need a purpose whose calls have no record.
+    (
+        "\"compact\"",
+        &[
+            PROVIDED,
+            MADE,
+            "../tokenprobe-core/rsfx/domain/rules.rsfx",
+            "src/view/tests.rs",
+        ],
+    ),
+];
+
+/// The modules of the adapter of Claude Code that what is outside of the adapters names, each with
+/// the files and directories of `src` that do. A module that is not listed is asked through `Agent`.
+const NAMED: [(&str, &[&str]); 5] = [
+    ("time", &["view/", "command/"]),
+    (
+        "repos",
+        &["settings.rs", "system.rs", "listen/", "command/import.rs"],
+    ),
+    ("record", &["listen/", "command/import.rs"]),
+    ("settings", &["setup/", "hook/", "mcp.rs"]),
+    ("hook", &["hook/"]),
 ];
 
 /// Which crates of this repository each may depend on.
@@ -34,13 +96,17 @@ fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn names_one(file: &Path) -> bool {
+/// Whether the code of a file holds the word: a line of a comment does not count.
+fn codes(file: &Path, word: &str) -> bool {
     let text = std::fs::read_to_string(file).unwrap();
-    NAMES.iter().any(|name| text.contains(name))
+    let mut code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"));
+    code.any(|line| line.contains(word))
 }
 
 #[test]
-fn the_names_of_the_provider_are_in_its_adapter_alone() {
+fn the_words_of_the_provider_are_in_its_adapter_alone() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for below in [
@@ -54,10 +120,69 @@ fn the_names_of_the_provider_are_in_its_adapter_alone() {
     let adapter = own.join("src/adapters/claude_code");
     let (inside, outside): (Vec<_>, Vec<_>) =
         files.iter().partition(|file| file.starts_with(&adapter));
-    let naming: Vec<_> = outside.iter().filter(|file| names_one(file)).collect();
+    let listed = |word: &str| {
+        let found = ELSEWHERE.iter().find(|(listed, _)| *listed == word);
+        found.map_or(&[][..], |(_, at)| *at)
+    };
+    let mut naming = Vec::new();
+    for file in &outside {
+        // In a comment too.
+        let text = std::fs::read_to_string(file).unwrap();
+        for word in WORDS.into_iter().chain(AS_WRITTEN) {
+            let may = listed(word).iter().any(|at| **file == own.join(at));
+            if !may && text.contains(word) {
+                naming.push((word, file));
+            }
+        }
+    }
     assert!(naming.is_empty(), "{naming:?}");
-    // The names looked for are the ones the adapter reads.
-    assert!(inside.iter().any(|file| names_one(file)));
+    // Each word looked for is one the adapter has, and each file listed for a word still has it.
+    for word in WORDS {
+        assert!(inside.iter().any(|file| codes(file, word)), "{word}");
+    }
+    for (word, at) in ELSEWHERE {
+        assert!(WORDS.contains(&word), "{word}");
+        for at in at {
+            let text = std::fs::read_to_string(own.join(at)).unwrap();
+            assert!(text.contains(word), "{word} is not in {at}");
+        }
+    }
+}
+
+fn of_a_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+#[test]
+fn a_module_of_an_adapter_is_named_where_it_is_listed_alone() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let adapters = src.join("adapters");
+    let adapter = "claude_code";
+    let mut naming = Vec::new();
+    for file in files.iter().filter(|file| !file.starts_with(&adapters)) {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (at, _) in text.match_indices(adapter) {
+            let before = text[..at].chars().next_back();
+            let after = &text[at + adapter.len()..];
+            // A part of a longer name, such as that of a directory of fixtures.
+            if before.is_some_and(of_a_name) || after.starts_with(of_a_name) {
+                continue;
+            }
+            // None for the adapter taken in without a module, in a group or under another name.
+            let module = after.strip_prefix("::").unwrap_or_default();
+            let module = module.split(|c| !of_a_name(c)).next().unwrap_or_default();
+            let is_listed = NAMED.iter().any(|(named, by)| {
+                *named == module && by.iter().any(|by| file.starts_with(src.join(by)))
+            });
+            if !is_listed {
+                let line = text[at..].lines().next().unwrap_or_default();
+                naming.push(format!("{}: {line}", file.display()));
+            }
+        }
+    }
+    assert!(naming.is_empty(), "{naming:#?}");
 }
 
 /// One is changed, or added beside the others, without a look at the rest of the program.

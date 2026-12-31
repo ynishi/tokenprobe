@@ -1948,6 +1948,7 @@ fn a_span_has_the_cache_in_its_input_and_the_labels_of_the_call() {
     };
     for (span, row) in spans.iter().zip(&rows) {
         assert_eq!(value(span, "tokenprobe.call.id").unwrap(), row["call"]);
+        assert_eq!(value(span, "gen_ai.provider.name").unwrap(), "anthropic");
         let of = |kind: &str| row["tokens"][kind].as_u64().unwrap();
         let input = (of("input") + of("cache_read") + of("cache_write")).to_string();
         assert_eq!(value(span, "gen_ai.usage.input_tokens").unwrap(), *input);

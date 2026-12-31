@@ -8,6 +8,11 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- When a client hands the label tool an id of the tool call that is no text, the answer says so. It
+  said that the client sent none.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

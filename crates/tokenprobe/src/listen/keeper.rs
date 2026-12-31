@@ -28,9 +28,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
-use crate::adapters::claude_code::event::{Decoded, decode};
-use crate::adapters::claude_code::facts::Unused;
 use crate::adapters::claude_code::record::follow::Records;
+use crate::adapters::{Agent, Decoded, Unused};
 use crate::store::{Received, Store};
 use axum::body::Bytes;
 use tokenprobe_core::app::intake::Told;
@@ -46,6 +45,8 @@ use crate::taking::{TakenIn, Taking};
 pub(super) enum Message {
     /// The body of a request that passed the guard.
     Delivery {
+        /// Whose events it holds.
+        from: Agent,
         body: Bytes,
         /// When it was handed over.
         since: Instant,
@@ -129,8 +130,14 @@ pub(super) fn run(
     };
     while let Ok(message) = from.recv() {
         match message {
-            Message::Delivery { body, since, kept } => {
-                let is_kept = keeper.take(&body, since);
+            // Its own name: `from` is the channel.
+            Message::Delivery {
+                from: agent,
+                body,
+                since,
+                kept,
+            } => {
+                let is_kept = keeper.take(agent, &body, since);
                 // The request can be gone; what was kept of it stays.
                 let _ = kept.send(is_kept);
                 if is_kept {
@@ -258,8 +265,8 @@ impl Keeper {
         }
     }
 
-    /// Keeps what a delivery that came at `since` tells. Whether the event log took it.
-    fn take(&mut self, body: &[u8], since: Instant) -> bool {
+    /// Keeps what a delivery of `from` that came at `since` tells. Whether the event log took it.
+    fn take(&mut self, from: Agent, body: &[u8], since: Instant) -> bool {
         // Without the time, what cannot be read would be kept as received at a time that is not so.
         let at = match (self.clock)() {
             Ok(at) => at,
@@ -270,7 +277,7 @@ impl Keeper {
             unused,
             without_id,
             untied,
-        } = decode(body, at);
+        } = from.decode(body, at);
         for input in &told.unread {
             say(&format!("a record could not be read: {}", input.why));
         }
@@ -341,10 +348,10 @@ mod tests {
         let Some(since) = Instant::now().checked_sub(LOCK_WAIT) else {
             return;
         };
-        assert!(!keeper.take(b"no json", since));
+        assert!(!keeper.take(Agent::ClaudeCode, b"no json", since));
         assert_eq!(keeper.tally.failed, 1);
         assert!(!store.exists());
-        assert!(keeper.take(b"no json", Instant::now()));
+        assert!(keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 2));
         done(&store);
     }
@@ -354,11 +361,11 @@ mod tests {
     fn a_delivery_is_not_kept_while_the_clock_cannot_be_read() {
         let (mut keeper, store) = keeper("clock");
         keeper.clock = || Err("the clock cannot be read");
-        assert!(!keeper.take(b"no json", Instant::now()));
+        assert!(!keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 0));
         assert!(!store.exists());
         keeper.clock = now;
-        assert!(keeper.take(b"no json", Instant::now()));
+        assert!(keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 1));
         done(&store);
     }

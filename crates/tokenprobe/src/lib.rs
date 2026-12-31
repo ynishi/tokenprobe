@@ -50,7 +50,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `adapters` | what is known of each agent, such as Claude Code: a module for each |
+//! | `adapters` | what is known of each agent, such as Claude Code: a module for each, and the list of them that the rest asks |
 //! | `store` | how the ledger is kept |
 //! | `command` | the commands, one module each |
 //! | `mcp` | labels, as an agent gives them |
@@ -67,7 +67,9 @@
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
 //! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network. What
 //! Claude Code writes, sends and reads is known to its module of `adapters` alone, and how the ledger
-//! is kept to `store` alone; neither knows the other, nor the commands.
+//! is kept to `store` alone; neither knows the other, nor the commands. For its events, its hooks of
+//! a place and its words the rest of the program asks `adapters::Agent`. `adapters` says what names the
+//! module itself.
 //!
 //! There is one program for all of it, with every adapter in it and no feature to choose. This crate is
 //! that program: what of it is public is so for its own tests, and changes without notice.
