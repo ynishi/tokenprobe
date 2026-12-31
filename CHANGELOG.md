@@ -90,7 +90,8 @@ and this project adheres to
 - `tokenprobe label --correct` puts an account right that was given by mistake while the
   work happened. The rows say in `corrects` that a label did.
 - `tokenprobe hook` asks for the account of a message that was interrupted before its
-  label, at the next message of the session and at the stop after it.
+  label, at the next message of the session and at the stop after it. It looks at the
+  last three messages.
 - The documentation says which calls no agent can label, and how a program labels its
   own.
 
