@@ -8,8 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
+- `scripts/install.sh` installs the program of a release on Linux and macOS, for this user
+  alone, and nothing that is not signed by a key of tokenprobe. Without Rust.
 - Which fields a tool is handed can be chosen, for each destination, with a list to allow
   and one to deny in `settings.toml` (`[export.<name>]`). `tokenprobe rows` and
   `tokenprobe spans` take the destination with `--for`, else the one named `default`, and
@@ -64,8 +68,9 @@ and this project adheres to
   and tokenprobe gives it as the tag `#worktree:<name>`, or `#branch:<name>` where
   no worktree is known. It is an estimate, told from what the tool calls worked
   on, where the call was made, what the calls of the same prompt worked on, and
-  the branch. When there are several candidates none is chosen. Of the input of a
-  tool call the names of worktrees are kept, and no path and no command.
+  the branch; `main` and `master` name no piece of work. When there are several
+  candidates none is chosen. Of the input of a tool call the names of worktrees, and
+  of the repositories you name, are kept, and no path and no command.
   `tokenprobe import` says how many are new, and importing records again adds
   them for calls that were imported before.
 - `tokenprobe import --repos <FILE>` says which directory is which repository, and
@@ -76,7 +81,9 @@ and this project adheres to
   the repositories for calls that were imported before.
 - The row of a call says in `skill` the skill the session record says it was made
   in, and in `loaded_by` the tool call that loaded it, which tells one use of a
-  skill from another. It is null for a skill that a person began. `run` says in
+  skill from another. `loaded_by` is null for a skill that a person began, for the
+  calls of a subagent that was started in the skill, and where the record does not
+  lead to the tool call. `run` says in
   `started_by` the tool call that started a subagent, on the rows of calls and of
   tool calls, and `repo` is the repository of the directory a call was made in, by
   the name the user gave it. Importing records again adds the skills for calls that
@@ -85,7 +92,9 @@ and this project adheres to
   by the provider, at the public `list` prices of the day of the call, and at each
   table you register with `tokenprobe prices set`. A line has the exact amount in
   USD (`usd`) or says why it has none (`absent`). `cost_lines` on the first line
-  says the ground of each. `reported_cost` stays as it was.
+  says the ground of each. The `list` line is for standard speed and global routing.
+  None of the lines is a bill, and they are not to be added to each other.
+  `reported_cost` stays as it was.
 - `tokenprobe prices list`, `show` and `set`.
 - `tokenprobe label --correct` puts an account right that was given by mistake while the
   work happened. The rows say in `corrects` that a label did.
@@ -170,6 +179,12 @@ and this project adheres to
   `--correct`. What came of the work is better added as tags.
 - `tokenprobe report` no longer names an input that could not be read once and that an
   import read since.
+- The rows and the spans have tags that tokenprobe gives, beside those of people,
+  agents and rules, so sums by tag and groups can have more in them. `label --no-tag`
+  and `no_tags` of the tool `label` take back those a person or an agent gave alone.
+- `tokenprobe-core` holds the rules alone, and is another library than before. What
+  reads the records and keeps the ledger is in the program now, and is no library for
+  others.
 
 ## [0.3.0] - 2026-12-27
 
@@ -307,7 +322,8 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ynishi/tokenprobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ynishi/tokenprobe/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ynishi/tokenprobe/releases/tag/v0.1.0
