@@ -3,15 +3,18 @@
 //!
 //! ```text
 //! a delivery ─> waited too long? ─> read ─> the event log ─> counted ─> whether it is kept
-//!                                              └─ taker ─> the calls, the subagents
+//!                                              ├─ taker ─> the calls, the subagents
+//!                                              └─ follower ─> the records of its session, as above
 //! a place seen ─> the event log ─> counted ─> whether it is kept     as of a delivery
 //! a refusal, a hook that cannot be read ──> counted, and said when it is the first of its reason
-//! every sender is gone ─> what was handed over is finished ─> the taker ends ─> the counts
+//! every sender is gone ─> what was handed over is finished ─> both threads end ─> the counts
 //! ```
 //!
 //! - A delivery is kept once it is in the event log. What it tells is taken into the calls and the
 //!   subagents after that, by a thread of its own (`taker`), so no delivery waits for a process that
 //!   writes them.
+//! - Which sessions a delivery or a place told of is handed to another thread (`follower`), which
+//!   looks at their session records. No delivery waits for a record.
 //! - The connection to the database of the event log stays open. Before each delivery it is looked
 //!   whether that database is still the one in the store: so a store that is put in the place of
 //!   another while this runs is the one that is written to, and none is written to that was taken
@@ -27,14 +30,15 @@ use std::time::Instant;
 
 use crate::adapters::claude_code::event::{Decoded, decode};
 use crate::adapters::claude_code::facts::Unused;
+use crate::adapters::claude_code::record::follow::Records;
 use crate::store::{Received, Store};
 use axum::body::Bytes;
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::seen::{Say, Sighting};
-use tokenprobe_core::domain::words::Moment;
+use tokenprobe_core::domain::words::{Moment, SessionId};
 use tokenprobe_core::ports::Clock;
 
-use super::{Refusal, say, taker};
+use super::{Refusal, follower, say, taker};
 use crate::system::{LOCK_WAIT, SystemClock};
 use crate::taking::{TakenIn, Taking};
 
@@ -99,13 +103,30 @@ pub(super) struct Counts {
     pub(super) taken: Taking,
     /// How that ended.
     pub(super) ended: TakenIn,
+    /// What came of the session records.
+    pub(super) followed: follower::Tally,
 }
 
-/// Keeps what is handed over until no one can hand over more, and gives what was counted.
-pub(super) fn run(store: Store, from: &Receiver<Message>) -> Counts {
+/// Keeps what is handed over until no one can hand over more, and gives what was counted. `records`
+/// are the session records of this machine, or why it cannot be told where they are.
+pub(super) fn run(
+    store: Store,
+    records: Result<Records, String>,
+    from: &Receiver<Message>,
+) -> Counts {
     let mut keeper = Keeper::of(&store, now);
     let (came, received) = mpsc::channel();
+    let (of_sessions, sessions) = mpsc::channel();
+    let followed = store.clone();
     let taker = thread::spawn(move || taker::run(store, &received));
+    let follower = thread::spawn(move || follower::run(followed, records, &sessions));
+    // That another thread is gone is said at the end: what is received is kept.
+    let tell = |sessions: BTreeSet<SessionId>| {
+        let _ = came.send(());
+        if !sessions.is_empty() {
+            let _ = of_sessions.send(sessions);
+        }
+    };
     while let Ok(message) = from.recv() {
         match message {
             Message::Delivery { body, since, kept } => {
@@ -113,8 +134,7 @@ pub(super) fn run(store: Store, from: &Receiver<Message>) -> Counts {
                 // The request can be gone; what was kept of it stays.
                 let _ = kept.send(is_kept);
                 if is_kept {
-                    // That the other thread is gone is said at the end: what is received is kept.
-                    let _ = came.send(());
+                    tell(std::mem::take(&mut keeper.came));
                 }
             }
             Message::Place {
@@ -128,24 +148,37 @@ pub(super) fn run(store: Store, from: &Receiver<Message>) -> Counts {
                 // As of a delivery.
                 let _ = kept.send(is_kept);
                 if is_kept {
-                    let _ = came.send(());
+                    tell(std::mem::take(&mut keeper.came));
                 }
             }
             Message::UnreadHook => keeper.unread_hook(),
             Message::Refused(why) => keeper.refuse(why),
         }
     }
+    // Both end at the same time, so the stop waits for the longer of the two alone.
     drop(came);
+    drop(of_sessions);
     let Keeper { events, tally, .. } = keeper;
     events.close();
-    match taker.join() {
-        Ok(taker) => Counts {
+    match (taker.join(), follower.join()) {
+        (Ok(taker), Ok(follower)) => Counts {
             received: tally,
             taken: taker.taking,
             ended: taker.ended,
+            followed: follower.tally,
         },
-        Err(panic) => std::panic::resume_unwind(panic),
+        (Err(panic), _) | (_, Err(panic)) => std::panic::resume_unwind(panic),
     }
+}
+
+/// The sessions something is told of: whose records are to be looked at.
+fn sessions_of(told: &Told) -> BTreeSet<SessionId> {
+    let of_calls = told.calls.iter().flat_map(|call| call.statements());
+    let of_calls = of_calls.map(|said| &said.session);
+    let of_subagents = told.subagents.iter().map(|one| &one.key().session);
+    let of_places = told.seen.iter().map(|one| &one.session);
+    let all = of_calls.chain(of_subagents).chain(of_places);
+    all.cloned().collect()
 }
 
 /// The time now, or why it cannot be told.
@@ -159,6 +192,8 @@ struct Keeper {
     events: Received,
     clock: Now,
     tally: Tally,
+    /// The sessions of what was kept and not handed on yet.
+    came: BTreeSet<SessionId>,
     /// Why no repository could be named when the last place was seen.
     no_repos: Option<String>,
 }
@@ -170,6 +205,7 @@ impl Keeper {
             events: store.received(),
             clock,
             tally: Tally::default(),
+            came: BTreeSet::new(),
             no_repos: None,
         }
     }
@@ -272,7 +308,9 @@ impl Keeper {
         if since.elapsed() >= LOCK_WAIT {
             return Err("it waited too long behind other deliveries".into());
         }
-        Ok(self.events.append(told)?)
+        self.events.append(told)?;
+        self.came.extend(sessions_of(told));
+        Ok(())
     }
 }
 

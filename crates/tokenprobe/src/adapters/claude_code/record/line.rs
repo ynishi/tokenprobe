@@ -216,7 +216,7 @@ impl Response {
 }
 
 /// Reads one line of the file `placement` is of.
-pub(super) fn read_line(line: &[u8], placement: &mut Placement) -> Read {
+pub(super) fn read_line(line: &[u8], placement: &Placement) -> Read {
     let head = match read_head(line) {
         Ok(head) => head,
         Err(reason) => return Read::Refused(reason),
@@ -403,7 +403,7 @@ fn checked(line: &AssistantLine, message: &Message, usage: &Usage) -> Result<(),
 
 // ---- a response ----------------------------------------------------------
 
-fn read_assistant(line: &[u8], placement: &mut Placement) -> Kind {
+fn read_assistant(line: &[u8], placement: &Placement) -> Kind {
     let Ok(assistant) = serde_json::from_slice::<AssistantLine>(line) else {
         return Kind::Unread("a member of the line has an unexpected shape".to_owned());
     };
@@ -444,7 +444,7 @@ fn response_of(
     line: &AssistantLine,
     message: &Message,
     usage: &Usage,
-    placement: &mut Placement,
+    placement: &Placement,
 ) -> Result<Response, String> {
     let call = word(&line.request_id, "requestId", CallId::new)?;
     // It is compared alone, and takes the rule of a word from the id beside it.
@@ -565,8 +565,8 @@ mod tests {
     use super::*;
 
     fn kind_of(line: &str) -> Kind {
-        let mut placement = Placement::of(std::path::Path::new("s.jsonl"));
-        match read_line(line.as_bytes(), &mut placement) {
+        let placement = Placement::of(std::path::Path::new("s.jsonl"));
+        match read_line(line.as_bytes(), &placement) {
             Read::Line { kind, .. } => kind,
             Read::Refused(reason) => panic!("the line is refused: {reason}"),
         }
@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_line_is_refused_for_what_is_wrong_with_it_and_without_quoting_it() {
-        let mut placement = Placement::of(std::path::Path::new("s.jsonl"));
+        let placement = Placement::of(std::path::Path::new("s.jsonl"));
         for (line, wrong) in [
             (&b"secret-text {"[..], "not valid JSON"),
             (&b"[\"secret-text\"]"[..], "not an object"),
@@ -605,7 +605,7 @@ mod tests {
             (&b"{\"secret-text\":1}"[..], "`type`"),
             (&b"{\"type\":7,\"secret-text\":1}"[..], "`type`"),
         ] {
-            let reason = match read_line(line, &mut placement) {
+            let reason = match read_line(line, &placement) {
                 Read::Refused(reason)
                 | Read::Line {
                     kind: Kind::Unread(reason),

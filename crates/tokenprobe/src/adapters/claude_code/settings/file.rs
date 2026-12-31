@@ -103,11 +103,15 @@ impl<'a> HeldHook<'a> {
 
 /// The file the settings of the user are in.
 pub fn place() -> Result<PathBuf, SettingsError> {
-    let directory = match named_directory() {
-        Some(named) => named,
-        None => home()?.join(".claude"),
-    };
-    Ok(directory.join("settings.json"))
+    Ok(directory()?.join("settings.json"))
+}
+
+/// The directory Claude Code keeps its settings and its session records in.
+pub fn directory() -> Result<PathBuf, SettingsError> {
+    match named_directory() {
+        Some(named) => Ok(named),
+        None => Ok(home()?.join(".claude")),
+    }
 }
 
 /// The directory `CLAUDE_CONFIG_DIR` names for what Claude Code keeps.

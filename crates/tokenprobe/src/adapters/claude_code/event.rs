@@ -788,11 +788,11 @@ fn read_body(body: &[u8]) -> Result<Vec<Obj<ResourceLogs>>, String> {
 
 /// Reads one request body of the provider's log export, received at `at`.
 pub fn decode(body: &[u8], at: Moment) -> Decoded {
-    let mut telling = Telling::new(Path::Event, at);
+    let mut telling = Telling::new(Path::Event);
     let mut unused = Unused::default();
     let (mut without_id, mut untied) = (0, 0);
     let resource_logs = read_body(body).unwrap_or_else(|why| {
-        telling.unread(body, &why);
+        telling.unread(body, &why, at);
         Vec::new()
     });
     for Obj(ResourceLogs {
@@ -823,7 +823,7 @@ pub fn decode(body: &[u8], at: Moment) -> Decoded {
                 Ok(Kind::Other) => {}
                 Ok(Kind::WithoutId) => count(&mut without_id),
                 Ok(Kind::Untied) => count(&mut untied),
-                Err(why) => telling.unread(record.get().as_bytes(), &why),
+                Err(why) => telling.unread(record.get().as_bytes(), &why, at),
             }
         }
     }

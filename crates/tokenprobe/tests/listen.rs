@@ -18,6 +18,8 @@ fn program(ledger: &Path) -> Command {
     // The settings of whoever runs the test limit nothing here.
     command.env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
     command.env("HOME", env!("CARGO_TARGET_TMPDIR"));
+    // Nor are the session records of whoever runs it read.
+    command.env_remove("CLAUDE_CONFIG_DIR");
     command
 }
 
@@ -1217,4 +1219,423 @@ fn hooks_events_and_records_make_the_same_rows_in_every_order() {
             "{order:?}"
         );
     }
+}
+
+// ---- the session records (ADR-182) -----------------------------------------
+
+/// The name of the project directory, which is to stand in nothing that is kept or said.
+const PROJECT: &str = "-srv-place-9d41";
+/// Sessions beside that of [`call_event`].
+const OTHER: &str = "c6000000-0000-4000-8000-000000000000";
+const THIRD: &str = "c7000000-0000-4000-8000-000000000000";
+
+/// Waits until it is so. The records are looked at a moment after an event, and once more later.
+fn wait_for(what: &str, is_so: impl Fn() -> bool) {
+    let since = Instant::now();
+    while !is_so() {
+        assert!(since.elapsed() < Duration::from_secs(40), "{what}");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+/// Every line of the rows but the first.
+fn all_rows(ledger: &Path) -> Vec<Value> {
+    let lines = ok(ledger, &["rows"]);
+    let lines = lines.lines().skip(1);
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The row of a call; null when there is none.
+fn row_of(ledger: &Path, call: &str) -> Value {
+    let mut rows = rows(ledger).into_iter();
+    rows.find(|row| row["call"] == call).unwrap_or_default()
+}
+
+/// The directory of Claude Code of a test, and beside it that of the settings of tokenprobe.
+struct Home(PathBuf);
+
+impl Home {
+    fn of(test: &str) -> Home {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("listen_home_{test}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = Home(root);
+        std::fs::create_dir_all(home.project()).unwrap();
+        std::fs::create_dir_all(home.settings()).unwrap();
+        home
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.0.join("settings")
+    }
+
+    fn project(&self) -> PathBuf {
+        self.0.join("claude/projects").join(PROJECT)
+    }
+
+    fn record(&self, session: &str) -> PathBuf {
+        self.project().join(format!("{session}.jsonl"))
+    }
+
+    fn add(&self, session: &str, lines: &[String]) {
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = options
+            .append(true)
+            .create(true)
+            .open(self.record(session))
+            .unwrap();
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        file.write_all(lines.as_bytes()).unwrap();
+    }
+
+    fn command(&self, ledger: &Path) -> Command {
+        let mut command = under(ledger, &self.settings());
+        command.env("CLAUDE_CONFIG_DIR", self.0.join("claude"));
+        command
+    }
+
+    fn listen(&self, ledger: &Path, stderr: Stdio) -> Listener {
+        Listener::of(self.command(ledger), stderr)
+    }
+}
+
+/// A line of the session of [`call_event`], by its number and that of its parent.
+fn work_line(number: u32, parent: Option<u32>, more: Value) -> Value {
+    let id = |n: u32| format!("c5000000-0000-4000-8000-{n:012x}");
+    let mut line = json!({
+        "type": "user",
+        "uuid": id(number),
+        "parentUuid": parent.map(id),
+        "promptId": PROMPT,
+        "sessionId": SESSION,
+        "timestamp": "2026-12-02T05:00:00.000Z",
+        "cwd": "/srv/demo/.worktrees/wt",
+        "gitBranch": "feat/x",
+        "message": { "role": "user", "content": "placeholder" },
+    });
+    for (name, value) in more.as_object().unwrap() {
+        line[name] = value.clone();
+    }
+    line
+}
+
+/// The members of a response with one block, in a skill or in none.
+fn responds(request: &str, block: Value, skill: Option<&str>) -> Value {
+    let mut more = json!({ "type": "assistant", "requestId": request, "message": {
+        "id": format!("msg_{request}"), "model": "model-a", "role": "assistant",
+        "content": [block], "stop_reason": "end_turn",
+        "usage": { "input_tokens": 1, "output_tokens": 2,
+            "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4 },
+    }});
+    if let Some(skill) = skill {
+        more["attributionSkill"] = json!(skill);
+    }
+    more
+}
+
+fn asks(id: &str, tool: &str, input: Value) -> Value {
+    json!({ "type": "tool_use", "id": id, "name": tool, "input": input })
+}
+
+fn results(id: &str) -> Value {
+    json!({ "message": { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": id, "content": "placeholder" }] } })
+}
+
+/// A session that loads a skill, in it starts AGENT and makes a commit, and then goes on elsewhere.
+fn work() -> Vec<String> {
+    let text = json!({ "type": "text", "text": "placeholder" });
+    let mut committed = results("toolu_commit");
+    committed["toolUseResult"] =
+        json!({ "gitOperation": { "commit": { "sha": "a1b2c3d", "kind": "committed" } } });
+    let mut last = responds("req_last", text, Some("draft"));
+    last["cwd"] = json!("/srv/demo/.worktrees/other");
+    last["gitBranch"] = json!("fix/y");
+    let load = asks("toolu_load", "Skill", json!({ "skill": "draft" }));
+    let start = asks("toolu_start", "Agent", json!({}));
+    let commit = asks("toolu_commit", "Bash", json!({}));
+    let lines = [
+        work_line(1, None, json!({})),
+        work_line(2, Some(1), responds("req_load", load, None)),
+        work_line(3, Some(2), results("toolu_load")),
+        work_line(4, Some(3), responds("req_start", start, Some("draft"))),
+        work_line(5, Some(4), results("toolu_start")),
+        work_line(6, Some(5), responds("req_commit", commit, Some("draft"))),
+        work_line(7, Some(6), committed),
+        work_line(8, Some(7), last),
+    ];
+    lines.iter().map(Value::to_string).collect()
+}
+
+/// Writes the record of AGENT, which that session started.
+fn add_agent(home: &Home) {
+    let text = json!({ "type": "text", "text": "placeholder" });
+    let lines = [
+        work_line(11, None, json!({})),
+        work_line(12, Some(11), responds("req_agent", text, None)),
+    ];
+    let lines = lines.map(|mut line| {
+        line["agentId"] = json!(AGENT);
+        line["isSidechain"] = json!(true);
+        format!("{line}\n")
+    });
+    let below = home.project().join(SESSION).join("subagents");
+    std::fs::create_dir_all(&below).unwrap();
+    let meta = json!({ "agentType": "general-purpose", "toolUseId": "toolu_start" });
+    let meta_file = below.join(format!("agent-{AGENT}.meta.json"));
+    std::fs::write(meta_file, meta.to_string()).unwrap();
+    std::fs::write(below.join(format!("agent-{AGENT}.jsonl")), lines.concat()).unwrap();
+}
+
+/// The events of that session.
+fn work_events() -> String {
+    delivery(&[
+        call_event("req_load", None),
+        call_event("req_start", None),
+        call_event("req_commit", None),
+        call_event("req_last", None),
+        call_event("req_agent", Some(AGENT)),
+        result_event("toolu_load", Some("req_load"), &[]),
+        result_event("toolu_start", Some("req_start"), &[]),
+        result_event("toolu_commit", Some("req_commit"), &[]),
+    ])
+}
+
+/// A record of one response, in another session.
+fn one_response(session: &str, request: &str) -> Vec<String> {
+    let text = json!({ "type": "text", "text": "placeholder" });
+    let mut line = work_line(1, None, responds(request, text, None));
+    line["sessionId"] = json!(session);
+    vec![line.to_string()]
+}
+
+fn one_event(session: &str, request: &str) -> String {
+    delivery(&[call_event(request, None)]).replace(SESSION, session)
+}
+
+fn is_by_both(ledger: &Path, call: &str) -> bool {
+    row_of(ledger, call)["received"]["by"] == "both"
+}
+
+#[test]
+fn what_the_records_alone_say_is_on_the_rows_after_an_event_with_no_import() {
+    let home = Home::of("followed");
+    name_repository(&home.settings(), "/srv/demo");
+    home.add(SESSION, &work());
+    add_agent(&home);
+
+    // The same by an import, with a `listen` that finds no record.
+    let imported = ledger("followed_imported");
+    let listener = Listener::start(&imported);
+    assert_eq!(listener.events(&work_events()), "200");
+    listener.stop();
+    let projects = home.project();
+    let mut import = home.command(&imported);
+    let import = import.arg("import").arg(projects).output().unwrap();
+    assert!(import.status.success(), "{import:?}");
+    let expected = all_rows(&imported);
+
+    let ledger = ledger("followed");
+    let mut listener = home.listen(&ledger, Stdio::piped());
+    let mut stderr = listener.child.stderr.take().unwrap();
+    assert_eq!(listener.events(&work_events()), "200");
+    wait_for("the rows of an import", || all_rows(&ledger) == expected);
+    let said = listener.stop();
+    let mut complained = String::new();
+    stderr.read_to_string(&mut complained).unwrap();
+    assert!(said.contains("session records read: 2\n"), "{said}");
+    assert!(!complained.contains("session record"), "{complained}");
+
+    let start = row_of(&ledger, "req_start");
+    assert_eq!(
+        start["skill"],
+        json!({ "name": "draft", "loaded_by": "toolu_load" })
+    );
+    assert_eq!(
+        row_of(&ledger, "req_agent")["run"]["started_by"],
+        "toolu_start"
+    );
+    assert_eq!(
+        stood(&ledger, "req_last"),
+        [json!("fix/y"), json!("other"), json!("acme/demo")]
+    );
+    let is_commit = |row: &&Value| row["tool_call"] == "toolu_commit";
+    let rows = all_rows(&ledger);
+    let commit = rows.iter().find(is_commit).unwrap();
+    assert_eq!(
+        commit["made"],
+        json!([{ "commit": "a1b2c3d", "how": "new" }])
+    );
+    for text in [&kept(&ledger), &said, &complained] {
+        assert!(!text.contains(PROJECT) && !text.contains("/srv/demo"));
+    }
+}
+
+#[test]
+fn what_was_written_while_no_listen_ran_is_read_at_the_next_start_and_nothing_else() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::of("stopped");
+    let ledger = ledger("followed_stopped");
+    let work = work();
+    home.add(SESSION, &work[..2]);
+    home.add(THIRD, &one_response(THIRD, "req_third"));
+    // It did not change since the first start, and nothing comes of it.
+    home.add(OTHER, &one_response(OTHER, "req_before"));
+    let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).open(home.record(OTHER)).unwrap();
+    file.set_modified(before).unwrap();
+
+    let listener = home.listen(&ledger, Stdio::inherit());
+    let event = delivery(&[call_event("req_load", None)]);
+    assert_eq!(listener.events(&event), "200");
+    assert_eq!(listener.events(&one_event(THIRD, "req_third")), "200");
+    wait_for("the first lines", || {
+        is_by_both(&ledger, "req_load") && is_by_both(&ledger, "req_third")
+    });
+    listener.stop();
+
+    home.add(SESSION, &work[2..]);
+    add_agent(&home);
+    // Whoever reads what did not change is refused, and says so.
+    let closed = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(home.record(THIRD), closed).unwrap();
+    let mut listener = home.listen(&ledger, Stdio::piped());
+    let mut stderr = listener.child.stderr.take().unwrap();
+    wait_for("the lines added since", || {
+        row_of(&ledger, "req_last")["received"]["by"] == "records"
+            && row_of(&ledger, "req_agent")["run"]["started_by"] == "toolu_start"
+    });
+    listener.stop();
+    let mut complained = String::new();
+    stderr.read_to_string(&mut complained).unwrap();
+    assert!(!complained.contains("session record"), "{complained}");
+    assert_eq!(row_of(&ledger, "req_before"), Value::Null);
+}
+
+#[test]
+fn a_listen_that_received_nothing_leaves_since_when_the_next_one_reads() {
+    let home = Home::of("nothing");
+    let ledger = ledger("followed_nothing");
+    ok(
+        &ledger,
+        &["import", &format!("{FIXTURES}/claude_code/two_prompts")],
+    );
+    home.listen(&ledger, Stdio::inherit()).stop();
+    home.add(OTHER, &one_response(OTHER, "req_after"));
+    let listener = home.listen(&ledger, Stdio::inherit());
+    wait_for("the record", || {
+        row_of(&ledger, "req_after")["received"]["by"] == "records"
+    });
+    listener.stop();
+}
+
+#[test]
+fn a_line_that_is_written_after_its_event_is_read_at_the_second_look() {
+    let home = Home::of("late");
+    let ledger = ledger("followed_late");
+    let work = work();
+    home.add(SESSION, &work[..1]);
+    let listener = home.listen(&ledger, Stdio::inherit());
+    let event = delivery(&[call_event("req_load", None)]);
+    assert_eq!(listener.events(&event), "200");
+    // Well after the first look.
+    sleep(Duration::from_millis(1500));
+    assert_eq!(row_of(&ledger, "req_load")["received"]["by"], "events");
+    home.add(SESSION, &work[1..2]);
+    wait_for("the late line", || is_by_both(&ledger, "req_load"));
+    listener.stop();
+}
+
+#[test]
+fn an_event_is_answered_while_what_its_record_tells_waits_for_another_process() {
+    let home = Home::of("calls_locked");
+    let ledger = ledger("followed_locked");
+    ok(
+        &ledger,
+        &["import", &format!("{FIXTURES}/claude_code/two_prompts")],
+    );
+    home.add(SESSION, &work());
+    let mut listener = home.listen(&ledger, Stdio::piped());
+    let mut stderr = BufReader::new(listener.child.stderr.take().unwrap());
+    let other = rusqlite::Connection::open(store_of(&ledger).join("call.db")).unwrap();
+    other.busy_timeout(Duration::from_secs(20)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let since = Instant::now();
+    assert_eq!(listener.events(&work_events()), "200");
+    assert!(since.elapsed() < Duration::from_secs(4));
+    let mut said = String::new();
+    while !said.contains("what the session records tell is not taken in yet") {
+        said.clear();
+        assert!(stderr.read_line(&mut said).unwrap() > 0);
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    wait_for("the record", || is_by_both(&ledger, "req_last"));
+    listener.stop();
+}
+
+#[test]
+fn no_record_is_read_while_the_settings_cannot_be_used() {
+    let home = Home::of("settings");
+    let ledger = ledger("followed_settings");
+    // No directory: the settings cannot be used.
+    name_repository(&home.settings(), "demo");
+    home.add(SESSION, &work());
+    let mut listener = home.listen(&ledger, Stdio::piped());
+    let mut stderr = BufReader::new(listener.child.stderr.take().unwrap());
+    assert_eq!(listener.events(&work_events()), "200");
+    let mut said = String::new();
+    while !said.contains("what the session records tell is not taken in yet") {
+        said.clear();
+        assert!(stderr.read_line(&mut said).unwrap() > 0);
+    }
+    assert_eq!(row_of(&ledger, "req_last")["received"]["by"], "events");
+    name_repository(&home.settings(), "/srv/demo");
+    wait_for("the record", || is_by_both(&ledger, "req_last"));
+    // Nothing was read without the repositories.
+    for call in ["req_load", "req_start", "req_commit", "req_last"] {
+        assert_eq!(row_of(&ledger, call)["repo"], "acme/demo", "{call}");
+    }
+    listener.stop();
+}
+
+#[test]
+fn a_store_put_in_the_place_of_another_gets_the_records_of_the_sessions_that_go_on() {
+    let home = Home::of("replaced");
+    let ledger = ledger("followed_replaced");
+    let work = work();
+    home.add(SESSION, &work[..6]);
+    home.add(OTHER, &one_response(OTHER, "req_other"));
+    let listener = home.listen(&ledger, Stdio::inherit());
+    let first = delivery(&[call_event("req_load", None)]);
+    assert_eq!(listener.events(&first), "200");
+    assert_eq!(listener.events(&one_event(OTHER, "req_other")), "200");
+    wait_for("both sessions", || {
+        is_by_both(&ledger, "req_load") && is_by_both(&ledger, "req_other")
+    });
+
+    let away = store_of(&ledger).with_extension("away");
+    let _ = std::fs::remove_dir_all(&away);
+    std::fs::rename(store_of(&ledger), &away).unwrap();
+    home.add(SESSION, &work[6..]);
+    let last = delivery(&[call_event("req_last", None)]);
+    assert_eq!(listener.events(&last), "200");
+    // What was read into the store before is in this one, too.
+    wait_for("all of the session", || {
+        is_by_both(&ledger, "req_last")
+            && row_of(&ledger, "req_load")["received"]["by"] == "records"
+    });
+    listener.stop();
+
+    // The other session changed while no `listen` ran, and the next start reads all of it.
+    let more = one_response(OTHER, "req_more")[0].replace("00000001\"", "00000002\"");
+    home.add(OTHER, &[more]);
+    let listener = home.listen(&ledger, Stdio::inherit());
+    wait_for("the other session", || {
+        let is_in = |call: &str| row_of(&ledger, call)["received"]["by"] == "records";
+        is_in("req_other") && is_in("req_more")
+    });
+    listener.stop();
 }

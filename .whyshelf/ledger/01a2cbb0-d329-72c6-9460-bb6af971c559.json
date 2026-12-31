@@ -1,0 +1,153 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798713692509,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29ecc5d044f0be0f2dae1c17c7e9ea0bf164c580",
+      "hash": "sha256:661d994a8e588ef2b0b43cd7653e71f888eeb46c5dd77c460306c6b36d1ce076",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa699efd46d"
+    },
+    {
+      "address": "0f53953a4f0d77b3bb1a27431e54315315ebd991",
+      "hash": "sha256:c15ed423860a9d564730cb6a4af4db7f792c1e34fe7803befb24b3f5833e4d67",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "b614013420a3d7709de97ffaba75c58a17a7e7e1",
+      "hash": "sha256:e702ba1cc582b72ebb4c47602f14c6685b73ff7fceb31524691fd7549225dca6",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "43"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb023cc2f849"
+    },
+    {
+      "address": "7ad9a6cbbbfdce00b6efc98a85f5f0c15e801810",
+      "hash": "sha256:79dc1be8b9096ed8c1f181e2d7ebd02418c5bcfbb89d9ce5e5cb4505451d04c8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "69"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c0ca-eb4c-759a-bdf5-df70b6e71642"
+    },
+    {
+      "address": "62e2a3f64607a3ec3e0ac3a78a0b290d84ef13a8",
+      "hash": "sha256:7e143dc74c166e5b552f788f613ad07d23dff5c2e8fb3ddb399e349a855e8670",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "70"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c177-e9a6-72eb-ba36-8579b88244f2"
+    },
+    {
+      "address": "50051d49afd90aa4a076b4516c27a77f5832c480",
+      "hash": "sha256:7431998e3ee72275614e5783e00d4d538faf127d46782a7b57ffd891ab5a5288",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "71"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c4b8-88e7-700d-9ee4-7b706fc4740d"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2cbb0-d329-72c6-9460-bb6af971c559",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Reviewed before the first commit of the branch: the design by one independent agent, the text beside the code by another; what they found is put right. That a copy without its end tells no answer amends ADR-113 and was decided by the manager: no requirement is touched",
+  "revision": "d4c6b20d59e5b9b26fe61efc5f173688c6c81885",
+  "seen": "sha256:aad1426c6d3372c1ac4080ff4e49ac12df9c857cccf1d41323c410b74167dd2a",
+  "seen_address": "f1702c9ec20a03cf9fa7515a80f5e485bbd89de9",
+  "subject": "01a2cb92-ea02-7c2c-8deb-94a7606dab16",
+  "v": 1,
+  "verb": "approve"
+}

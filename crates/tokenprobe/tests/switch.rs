@@ -107,6 +107,7 @@ impl Running {
             .args(["listen", "--port", "0"])
             .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
             .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -578,6 +579,7 @@ fn a_check_tells_whether_the_ledger_can_be_read_and_changes_nothing() {
         // The settings of whoever runs the test name no repository here.
         command.env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
         command.env("HOME", env!("CARGO_TARGET_TMPDIR"));
+        command.env_remove("CLAUDE_CONFIG_DIR");
         command.output().unwrap()
     };
     let check = ["listen", "--port", &port, "--check"];
@@ -620,6 +622,7 @@ fn refused(test: &str, first: &TcpListener, count: &str) -> String {
         .env("LISTEN_FDS_FIRST_FD", first.as_raw_fd().to_string())
         .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env_remove("CLAUDE_CONFIG_DIR")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

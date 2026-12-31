@@ -34,6 +34,13 @@
 //! taken in. What it tells is a set, so two that take in the same at once change nothing. When it is
 //! damaged, what was not taken in yet is lost and no aggregate.
 //!
+//! # How far the session records were read
+//!
+//! `call.db` holds beside the calls how far `listen` read each session record: by the ids it is named
+//! for, its size and its time, and never by its path. What a record tells and how far it was read are
+//! one write ([`Store::calls_with`]). So where the second is held the first is too, also when a store
+//! is put in the place of another, and a file of the calls that is gone has the records read again.
+//!
 //! # The ledger of JSON lines
 //!
 //! There is no command to move a ledger. Each file takes the entries of its own aggregate out of
@@ -48,6 +55,7 @@ mod chart;
 mod db;
 mod fact;
 mod failed;
+mod followed;
 mod group;
 mod label;
 mod old;
@@ -68,6 +76,7 @@ pub use call::CallStore;
 pub use chart::ChartStore;
 pub use chart::form::{NotAChart, file_of, of_file};
 pub use failed::{Fault, StoreFailed};
+pub use followed::{Followed, Mark};
 pub use group::GroupStore;
 pub use label::LabelStore;
 pub use old::{Damaged, PassedOver};
@@ -138,6 +147,7 @@ static CALL: Kind = Kind {
         include_str!("../../migrations/call/0001.sql"),
         include_str!("../../migrations/call/0002.sql"),
         include_str!("../../migrations/call/0003.sql"),
+        include_str!("../../migrations/call/0004.sql"),
     ],
     old: old::CALL,
     loss: Loss {
@@ -195,6 +205,14 @@ impl Store {
         }
     }
 
+    /// The same store, for one who waits for a lock no longer than this.
+    pub(crate) fn waiting(&self, wait: Duration) -> Store {
+        Store {
+            place: self.place.clone(),
+            wait,
+        }
+    }
+
     /// The directory of the files, whether or not it is there.
     pub fn path(&self) -> &Path {
         &self.place.store
@@ -222,7 +240,17 @@ impl Store {
 
     /// The calls.
     pub fn calls(&self) -> CallStore {
-        CallStore(self.file(&CALL))
+        CallStore(self.file(&CALL), None)
+    }
+
+    /// The calls, for what a session record tells: `take` keeps it and the mark in one write.
+    pub fn calls_with(&self, mark: Mark) -> CallStore {
+        CallStore(self.file(&CALL), Some(mark))
+    }
+
+    /// How far the session records were read.
+    pub fn followed(&self) -> Followed {
+        Followed(self.file(&CALL))
     }
 
     /// The subagents.

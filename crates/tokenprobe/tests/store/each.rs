@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::common::*;
-use tokenprobe::store::{Position, Store};
+use tokenprobe::store::{Mark, Position, Store};
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::app::rows;
 use tokenprobe_core::domain::call::{
@@ -935,6 +935,100 @@ fn a_file_of_a_newer_form_is_refused_and_one_with_more_steps_is_not() {
         assert!(failed.contains("group.db"), "{failed}");
     }
     assert!(store.prices().all().unwrap().is_empty());
+}
+
+/// How a record stood, in the session `s`.
+fn mark(of: Option<&str>, size: u64) -> Mark {
+    Mark {
+        session: session("s"),
+        agent: of.map(agent),
+        size,
+        modified: Moment::at(size.cast_signed()),
+        beside: 1,
+    }
+}
+
+fn take_with(store: &Store, mark: Mark, calls: Vec<Call>) -> Result<(), String> {
+    let nothing = (Unasked::default(), Vec::new());
+    let taken = store.calls_with(mark).take(
+        calls,
+        nothing.0,
+        nothing.1,
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    taken.map_err(|failed| failed.why.to_string())
+}
+
+#[test]
+fn what_a_record_told_and_how_far_it_was_read_are_kept_together_or_not_at_all() {
+    let ledger = ledger("followed");
+    let store = store(&ledger);
+    let marks = || store.followed().of(&session("s")).unwrap();
+    assert!(marks().is_empty() && !store.path().exists());
+
+    take_with(&store, mark(None, 5), vec![full("c")]).unwrap();
+    take_with(&store, mark(Some("a"), 6), vec![full("d")]).unwrap();
+    assert_eq!(marks(), [mark(None, 5), mark(Some("a"), 6)]);
+    assert_eq!(held(&store, "c"), [full("c")]);
+    // A record that says nothing more is read all the same, and the last mark is the one.
+    take_with(&store, mark(None, 7), Vec::new()).unwrap();
+    assert_eq!(marks(), [mark(None, 7), mark(Some("a"), 6)]);
+    assert_eq!(store.followed().all().unwrap(), marks());
+    assert!(store.followed().of(&session("other")).unwrap().is_empty());
+
+    // The last thing the write does fails, and the calls before it are not kept either.
+    let db = rusqlite::Connection::open(store.path().join("call.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refused BEFORE INSERT ON followed
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .unwrap();
+    assert!(take_with(&store, mark(None, 8), vec![full("e")]).is_err());
+    assert!(held(&store, "e").is_empty());
+    assert_eq!(marks(), [mark(None, 7), mark(Some("a"), 6)]);
+}
+
+#[test]
+fn since_when_records_are_followed_is_said_once() {
+    let ledger = ledger("followed_since");
+    let store = store(&ledger);
+    let at = Moment::at;
+    // Asking makes nothing; beginning does.
+    assert_eq!(store.followed().since(at(1)).unwrap(), None);
+    assert!(!store.path().exists());
+    assert_eq!(store.followed().begin(at(2)).unwrap(), at(2));
+    assert_eq!(store.followed().begin(at(3)).unwrap(), at(2));
+    assert_eq!(store.followed().since(at(4)).unwrap(), Some(at(2)));
+    // A file that something else made says it from when it is first asked.
+    std::fs::remove_dir_all(store.path()).unwrap();
+    take(&store, vec![full("c")]);
+    assert_eq!(store.followed().since(at(5)).unwrap(), Some(at(5)));
+    assert_eq!(store.followed().since(at(6)).unwrap(), Some(at(5)));
+    // Who asks for what is said waits for no other process that writes.
+    let other = rusqlite::Connection::open(store.path().join("call.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(store.followed().begin(at(7)).unwrap(), at(5));
+    assert_eq!(store.followed().since(at(8)).unwrap(), Some(at(5)));
+}
+
+#[test]
+fn a_file_of_the_calls_from_before_the_marks_gets_them() {
+    let ledger = ledger("before_followed");
+    let store = store(&ledger);
+    take(&store, vec![full("c")]);
+    let db = rusqlite::Connection::open(store.path().join("call.db")).unwrap();
+    db.execute_batch("DROP TABLE followed; DROP TABLE followed_since;")
+        .unwrap();
+    let form: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "user_version", form - 1).unwrap();
+    drop(db);
+    assert!(store.followed().all().unwrap().is_empty());
+    take_with(&store, mark(None, 5), Vec::new()).unwrap();
+    assert_eq!(store.followed().all().unwrap(), [mark(None, 5)]);
+    assert_eq!(held(&store, "c"), [full("c")]);
 }
 
 #[cfg(unix)]

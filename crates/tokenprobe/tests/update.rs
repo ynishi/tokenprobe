@@ -158,6 +158,7 @@ impl Place {
             .arg(self.root.join("ledger.jsonl"))
             .args(args)
             .env("HOME", self.root.join("home"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
             .env("PATH", std::env::join_paths(places).unwrap())

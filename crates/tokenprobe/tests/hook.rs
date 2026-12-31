@@ -413,6 +413,7 @@ impl Listening {
             .args(["listen", "--port", "0"])
             .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
             .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

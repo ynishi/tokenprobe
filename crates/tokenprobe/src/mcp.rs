@@ -4,7 +4,8 @@
 //! The agent does not know the id of the prompt it is in. The client sends the id of the tool
 //! call, the label is kept on that, and what it was made in is found when the rows are made: the
 //! prompt, when the session itself made it; the subagent, when one did. The hook says it at once,
-//! and so do an event of its result that `listen` receives and the record at the import.
+//! and so do an event of its result that `listen` receives and the record of the session when it is
+//! read.
 //!
 //! ```text
 //! a line in ─> initialize | ping | tools/list | tools/call ─> a line out

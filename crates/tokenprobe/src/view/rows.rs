@@ -237,7 +237,7 @@ struct Ending<'a> {
 }
 
 /// The last line: a reader that does not find it did not get every row. `labels_waiting` counts
-/// the labels of what neither an event nor an import has told of yet; they reach no row above.
+/// the labels of what neither an event nor a session record has told of yet; they reach no row above.
 /// `passed_over` counts what the ledger of before could not give (`lines`) and the entries of a
 /// kind this tokenprobe does not know (`unknown`): when the first is not zero, a call or a label
 /// may be missing above.
