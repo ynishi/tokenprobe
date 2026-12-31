@@ -33,10 +33,15 @@ const HANDED: [&str; 4] = [
 const LONGEST: Duration = Duration::from_secs(90);
 
 /// Waits until something is so.
-fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+fn until(what: &str, is_so: impl FnMut() -> bool) {
+    until_or(|| what.to_string(), is_so);
+}
+
+/// Waits until something is so, and fails with what `else_said` gives when it does not come.
+fn until_or(else_said: impl Fn() -> String, mut is_so: impl FnMut() -> bool) {
     let since = Instant::now();
     while !is_so() {
-        assert!(since.elapsed() < LONGEST, "{what}");
+        assert!(since.elapsed() < LONGEST, "{}", else_said());
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -141,7 +146,8 @@ impl Running {
 
     /// Waits until another program went on in its place.
     fn switched(&self) {
-        until("another program goes on", || self.listening().len() > 1);
+        let missing = || format!("no other program goes on: {}", self.complained());
+        until_or(missing, || self.listening().len() > 1);
     }
 
     /// Has it keep a call. One that a busy disk kept from being written in time is sent again, as the

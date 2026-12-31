@@ -40,6 +40,13 @@ and this project adheres to
 - `import` without `--repos` stops before it reads a record when the settings cannot be
   used, or no directory for them can be told. It did not read them before.
 
+### Fixed
+
+- `listen` tries a program that was put in its place and failed its check again: after a
+  minute, and then after twice as long each time, up to an hour. A check that failed for a
+  reason that passes, such as another process that held the ledger for long, left the old
+  program running until `listen` was started again.
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed

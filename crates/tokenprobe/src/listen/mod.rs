@@ -19,7 +19,7 @@
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
-//! After an update it goes over to the new program by itself (ADR-169):
+//! After an update it goes over to the new program by itself (ADR-169, ADR-183):
 //!
 //! ```text
 //! the socket: handed on to it, or bound; it is held to the end
@@ -149,6 +149,12 @@ const HEAD_WAIT: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(5);
 /// The longest another program is given for its check: it can wait for others that write.
 const CHECK_WAIT: Duration = Duration::from_secs(60);
+/// How long a program that failed its check is left alone. A reason that passes is mostly over soon,
+/// and a program that cannot work costs next to nothing when it is tried once an hour.
+const AGAIN: Again = Again {
+    first: Duration::from_secs(60),
+    longest: Duration::from_secs(60 * 60),
+};
 /// The longest the requests that came are answered before another program goes on: the headers and
 /// the body of one, then its turn behind the deliveries before it, and its own append to the event
 /// log; of a hook of a place also the wait for git. What is taken into the calls after that keeps no
@@ -158,12 +164,25 @@ const GRACE: Duration = HEAD_WAIT
     .saturating_add(branch::WAIT)
     .saturating_add(system::LOCK_WAIT.saturating_mul(2));
 
+/// How long a program that failed its check is left alone: after the first time, and at most. It is
+/// twice as long each time.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "no other program is looked for there")
+)]
+struct Again {
+    first: Duration,
+    longest: Duration,
+}
+
 /// How long is waited for what.
 #[derive(Clone, Copy)]
 struct Waits {
     head: Duration,
     look: Duration,
     check: Duration,
+    again: Again,
     grace: Duration,
 }
 
@@ -171,6 +190,7 @@ const WAITS: Waits = Waits {
     head: HEAD_WAIT,
     look: LOOK,
     check: CHECK_WAIT,
+    again: AGAIN,
     grace: GRACE,
 };
 
@@ -558,7 +578,11 @@ async fn serve(
     let mut serving = tokio::spawn(receive(listener, shared, waits.head, leaving));
     let replacement = async {
         match followed {
-            Some(followed) => followed.replacement(waits.look, waits.check).await,
+            Some(followed) => {
+                followed
+                    .replacement(waits.look, waits.check, waits.again)
+                    .await
+            }
             None => pending().await,
         }
     };
@@ -992,6 +1016,7 @@ mod tests {
             head: WAIT,
             look: Duration::from_millis(20),
             check: Duration::from_secs(10),
+            again: AGAIN,
             grace: Duration::from_secs(10),
         };
 
@@ -1055,13 +1080,32 @@ mod tests {
         }
 
         #[test]
-        fn one_that_fails_its_check_is_checked_once() {
+        fn one_that_fails_its_check_is_left_alone_for_a_while() {
             let text = r#"echo checked >> "$0.log"; exit 1"#;
             let longest = Duration::from_secs(2);
             let (ended, (), root) = receiving("failed", text, SHORT, longest, false, |_| ());
             assert!(ended.is_none());
             let log = fs::read_to_string(root.join("program.log")).unwrap();
             assert_eq!(log, "checked\n");
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn one_that_failed_its_check_goes_on_when_it_passes_a_later_one() {
+            // The first check does not end in time, the second fails, and the third passes.
+            let text = r#"echo checked >> "$0.log"
+case "$(wc -l < "$0.log" | tr -d ' ')" in 1) exec sleep 600;; 2) exit 1;; esac"#;
+            let waits = Waits {
+                check: Duration::from_secs(2),
+                again: Again {
+                    first: Duration::from_millis(50),
+                    longest: Duration::from_millis(100),
+                },
+                ..SHORT
+            };
+            let longest = Duration::from_secs(60);
+            let (ended, (), root) = receiving("later", text, waits, longest, false, |_| ());
+            assert!(matches!(ended, Some(Ended::Replaced(_))));
             let _ = fs::remove_dir_all(root);
         }
 

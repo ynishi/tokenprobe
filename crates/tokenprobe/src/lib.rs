@@ -222,8 +222,9 @@
 //!
 //! After an update a `listen` that runs goes over to the new program by itself, with its port open,
 //! and there is nothing to start again. It goes on as the older one, and says why, when the new one
-//! cannot read the ledger or does not know its arguments. The `mcp` of an open session stays the
-//! older program until the session ends. On Windows `listen` too has to be started again.
+//! cannot read the ledger or does not know its arguments, and tries that one again later. The `mcp`
+//! of an open session stays the older program until the session ends. On Windows `listen` too has to
+//! be started again.
 //!
 //! A program that the installer put in place updates itself. The versions before stay beside the new
 //! one, and `sh install.sh <version>` goes back to one; while a later one is the latest, the next look
@@ -405,8 +406,8 @@ enum Command {
     /// those of before.
     ///
     /// When another program is put at the path it was started by, as an update does, it goes over
-    /// to that one by itself, once that one passed `--check`. The process and the port stay the
-    /// same. On Windows it has to be started again.
+    /// to that one by itself, once that one passed `--check`. One that fails it is tried again
+    /// later. The process and the port stay the same. On Windows it has to be started again.
     Listen {
         /// The port of this machine to listen on; zero for any that is free. A socket handed on by
         /// a service manager (`LISTEN_FDS`) is used in its place.

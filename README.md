@@ -133,7 +133,8 @@ tokenprobe does not update itself on Windows.
 
    After an update there is nothing to start again: it goes over to the new program
    by itself, and loses no event it said it received. When the new one cannot
-   take over, it goes on as it is and says why. On Windows, start it again.
+   take over, it goes on as it is, says why and tries it again later, at last once an
+   hour. On Windows, start it again.
 
 - Work in Claude Code as you always do. The agent puts an account and tags on
    what it is doing, while it does it. A label it gives holds for all the calls
