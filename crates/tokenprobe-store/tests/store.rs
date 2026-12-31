@@ -1134,6 +1134,23 @@ fn events_that_were_taken_in_are_removed_once_there_are_enough_and_no_others() {
     assert_eq!(waiting.last.since(waiting.checkpoint), 1);
 }
 
+/// The event log tries for a part of the time alone; the delivery has all of it.
+#[test]
+fn a_delivery_waits_for_the_event_log_as_long_as_it_says() {
+    let ledger = ledger("events_locked");
+    let mut received = Store::of(&ledger, Duration::from_secs(4)).received();
+    received.append(&one_call("one")).unwrap();
+    let other = rusqlite::Connection::open(store(&ledger).path().join("events.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let holds = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2300));
+        other.execute_batch("ROLLBACK").unwrap();
+    });
+    received.append(&one_call("two")).unwrap();
+    holds.join().unwrap();
+    received.close();
+}
+
 #[test]
 fn a_damaged_event_log_is_said_with_what_to_do_and_costs_no_aggregate() {
     let ledger = ledger("event_log_damaged");

@@ -24,10 +24,10 @@
 //! - The form of `events.db` is the one the event log gives a new database, and it stays that one for
 //!   as long as the name stays: an older program refuses a later form. A test holds it to its number.
 //! - A connection is closed by [`Received::close`], and by an append that finds another database in
-//!   its place or fails. Nothing is lost with one that is only dropped: see there.
+//!   its place or fails for another reason than a lock. Nothing is lost with one that is only dropped: see there.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eventsdb::sqlite::{Guard, OpenOptions, Plan, SqliteEventLog};
 use eventsdb::{EventLog, EventStore, Filter, Recorded};
@@ -197,7 +197,8 @@ impl Received {
         }
     }
 
-    /// Keeps what a delivery tells. One that tells nothing leaves no event.
+    /// Keeps what a delivery tells. One that tells nothing leaves no event. While another process
+    /// has the lock it is tried again, for as long as there is time for one more try.
     pub fn append(&mut self, told: &Told) -> Result<(), StoreFailed> {
         let facts = facts_of(told).map_err(|fault| self.fault(fault))?;
         if facts.is_empty() {
@@ -205,6 +206,28 @@ impl Received {
         }
         let event = Event::told(facts).written();
         let event = event.map_err(|fault| self.fault(fault))?;
+        let since = Instant::now();
+        loop {
+            match self.try_to_append(event.clone()) {
+                Err(StoreFailed::Locked(_))
+                    if since.elapsed() + self.longest_try() <= self.wait => {}
+                done => return done,
+            }
+        }
+    }
+
+    /// How long a lock is waited for at once.
+    fn at_once(&self) -> Duration {
+        self.wait.saturating_sub(PAUSES) / WAITS
+    }
+
+    /// The longest the next try of an append can take: more when it has to connect first.
+    fn longest_try(&self) -> Duration {
+        let waits = if self.open.is_some() { TRIES } else { WAITS };
+        self.at_once() * waits + PAUSES
+    }
+
+    fn try_to_append(&mut self, event: Map<String, Value>) -> Result<(), StoreFailed> {
         if self.is_replaced()? {
             self.let_go();
         }
@@ -221,8 +244,13 @@ impl Received {
                 self.open = Some(open);
                 Ok(())
             }
+            // The connection is as good as before.
+            Err(locked @ StoreFailed::Locked(_)) => {
+                self.open = Some(open);
+                Err(locked)
+            }
             Err(failed) => {
-                // One that failed is not used again.
+                // One that failed otherwise is not used again.
                 open.close();
                 Err(failed)
             }
@@ -364,7 +392,7 @@ impl Received {
                 source,
             })?;
         let options = OpenOptions::default()
-            .busy_timeout(self.wait.saturating_sub(PAUSES) / WAITS)
+            .busy_timeout(self.at_once())
             // One, so that what is read keeps no append waiting.
             .readers(1);
         let log = runtime
