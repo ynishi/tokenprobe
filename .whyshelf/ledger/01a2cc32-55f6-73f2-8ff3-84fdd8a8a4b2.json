@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798722180403,
+  "expires": null,
+  "frame": [
+    {
+      "address": "965761905d9193962c8e21395ec83a104611b228",
+      "hash": "sha256:00f5714da9d504d6318a6c9bf9983bd884d3c397deae337355fff5cd7de3c74f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa0a1fd38cb"
+    },
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    }
+  ],
+  "id": "01a2cc32-55f6-73f2-8ff3-84fdd8a8a4b2",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer asked on 2026-12-31 for this to be put right before the next release; the review of the change found nothing against it, and what it asked for in the text is in",
+  "revision": "d38742f54d0aab755b50211675a9976a035144d1",
+  "seen": "sha256:47d61becce33f31d1d3f29db6c2318dc64ad1142e9c0a89fba9c0c3e916071fd",
+  "seen_address": "e1882b32856a04f39a48c8ae3f46075077007698",
+  "subject": "01a2cc2a-c618-725e-a85c-56408b962d42",
+  "v": 1,
+  "verb": "approve"
+}

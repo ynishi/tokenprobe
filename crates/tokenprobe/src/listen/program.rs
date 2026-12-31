@@ -1,16 +1,16 @@
 //! The program at the path this one was started by, and how `listen` goes over to another that is put
-//! there (ADR-169).
+//! there (ADR-169, ADR-183).
 //!
 //! ```text
 //! started    the name it was given ─┬─ names a directory ─> that path, from where it was started
 //!                                   ├─ found over PATH, and it is this program ─> the path found
 //!                                   └─ else ─> where the system says this program is
 //!
-//! every look ─> what is at the path ─┬─ as at the start, or refused before ─> nothing to do
+//! every look ─> what is at the path ─┬─ as at the start, or refused and not due ─> nothing to do
 //!                                    ├─ not there, or not as at the last look ─> look again
 //!                                    └─ another, twice the same ─> <path> <the same arguments> --check
 //!                 ┌──────────────────────────────────────────────────┘
-//!                 ├─ it fails ─> why is said, and that one is refused
+//!                 ├─ it fails ─> why is said if it is new, and that one is refused for a while
 //!                 └─ it ends well, and is still there ─> the requests are answered ─> still there?
 //!                      ─> put in the place of this one ─ failed ─> why is said, and no more looks
 //! ```
@@ -20,6 +20,9 @@
 //! - What is told apart is the file (its device, its number there, its size and the time it was
 //!   written), and not a version: a build between two releases has no later one.
 //! - A path that cannot be looked at stops nothing. Why is said once.
+//! - A check can fail for a reason that passes, such as a machine that is too busy for it to end in
+//!   time, and it cannot be told from one that does not. So a program that was refused is checked
+//!   again, after twice as long each time and at last once in the longest of these waits.
 //! - What is taken for this program at the start is what is at the path then. One that is put there
 //!   between the start and that first look is not gone over to; the next one is.
 //! - On Windows a process cannot put another in its place, so nothing is looked at there.
@@ -95,7 +98,7 @@ fn is_same(one: &Path, other: &Path) -> bool {
 
 #[cfg(unix)]
 mod on_unix {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::ffi::OsString;
     use std::fs;
@@ -106,12 +109,12 @@ mod on_unix {
     use std::path::{Path, PathBuf};
     use std::process::{self, Stdio};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use signal_hook::consts::SIGPIPE;
     use tokio::io::{AsyncRead, AsyncReadExt};
 
-    use crate::listen::{handed, say};
+    use crate::listen::{Again, handed, say};
 
     /// How much of the end of what a program says is kept, in bytes.
     const TAIL: usize = 4 * 1024;
@@ -143,7 +146,8 @@ mod on_unix {
     /// What a look tells.
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
-        /// Nothing to go over to: the program of the start, or one that was refused.
+        /// Nothing to go over to: the program of the start, or one that was refused and is not to be
+        /// checked again yet.
         Same,
         /// Something is being put there.
         Changing,
@@ -151,10 +155,20 @@ mod on_unix {
         Replaced(Identity),
     }
 
+    /// A program that failed its check.
+    struct Refused {
+        /// Why, the last time.
+        why: String,
+        /// How long it is left alone after that time.
+        wait: Duration,
+        /// When it is to be checked again; none when no clock reaches so far.
+        due: Option<Instant>,
+    }
+
     /// Tells from one look after the other whether another program was put there.
     struct Watch {
         started: Identity,
-        refused: BTreeSet<Identity>,
+        refused: BTreeMap<Identity, Refused>,
         /// What the last look found.
         last: Option<Identity>,
     }
@@ -163,24 +177,43 @@ mod on_unix {
         fn of(started: Identity) -> Watch {
             Watch {
                 started,
-                refused: BTreeSet::new(),
+                refused: BTreeMap::new(),
                 last: Some(started),
             }
         }
 
-        fn look(&mut self, found: Option<Identity>) -> Seen {
+        fn look(&mut self, found: Option<Identity>, now: Instant) -> Seen {
             let last = std::mem::replace(&mut self.last, found);
             match found {
                 None => Seen::Changing,
-                Some(found) if found == self.started || self.refused.contains(&found) => Seen::Same,
+                Some(found) if found == self.started || self.is_left_alone(found, now) => {
+                    Seen::Same
+                }
                 Some(found) if last == Some(found) => Seen::Replaced(found),
                 Some(_) => Seen::Changing,
             }
         }
 
-        /// Has this one not told of again.
-        fn refuse(&mut self, refused: Identity) {
-            self.refused.insert(refused);
+        fn is_left_alone(&self, found: Identity, now: Instant) -> bool {
+            let refused = self.refused.get(&found);
+            refused.is_some_and(|refused| refused.due.is_none_or(|due| now < due))
+        }
+
+        /// Has this one not told of for a while, which is twice as long each time. Whether it was
+        /// refused for another reason the last time, or never.
+        fn refuse(&mut self, refused: Identity, why: &str, again: Again, now: Instant) -> bool {
+            let before = self.refused.get(&refused);
+            let is_new = before.is_none_or(|before| before.why != why);
+            let wait = before.map_or(again.first, |before| {
+                before.wait.saturating_mul(2).min(again.longest)
+            });
+            let held = Refused {
+                why: why.to_string(),
+                wait,
+                due: now.checked_add(wait),
+            };
+            self.refused.insert(refused, held);
+            is_new
         }
     }
 
@@ -226,22 +259,24 @@ mod on_unix {
         }
 
         /// Waits for another program that passes its check, and is at the path after it. It looks
-        /// each time `look` went by, and gives a check no longer than `check`.
+        /// each time `look` went by, and gives a check no longer than `check`. One that failed it is
+        /// checked again after the waits of `again`.
         pub(in crate::listen) async fn replacement(
             &mut self,
             look: Duration,
             check: Duration,
+            again: Again,
         ) -> Identity {
             loop {
                 tokio::time::sleep(look).await;
                 let Some(found) = self.looked().await else {
                     continue;
                 };
-                let Seen::Replaced(by) = self.watch.look(found) else {
+                let Seen::Replaced(by) = self.watch.look(found, Instant::now()) else {
                     continue;
                 };
                 if let Err(why) = checked(&self.path, &self.args, check).await {
-                    self.refuse(by, &why);
+                    self.refuse(by, &why, again);
                     continue;
                 }
                 // Else another was put there meanwhile, and is looked at in its turn.
@@ -294,13 +329,14 @@ mod on_unix {
             }
         }
 
-        fn refuse(&mut self, refused: Identity, why: &str) {
-            say(&format!(
-                "another program is at {}, and it cannot take the place of this one, which goes \
-                 on: {why}",
-                self.path.display()
-            ));
-            self.watch.refuse(refused);
+        fn refuse(&mut self, refused: Identity, why: &str, again: Again) {
+            if self.watch.refuse(refused, why, again, Instant::now()) {
+                say(&format!(
+                    "another program is at {}, and it cannot take the place of this one, which \
+                     goes on and tries it again later: {why}",
+                    self.path.display()
+                ));
+            }
         }
     }
 
@@ -408,50 +444,84 @@ mod on_unix {
             }
         }
 
+        const AGAIN: Again = Again {
+            first: Duration::from_secs(1),
+            longest: Duration::from_secs(5),
+        };
+
         #[test]
         fn another_program_is_told_of_when_two_looks_find_it() {
             let mut watch = Watch::of(file(1));
-            assert_eq!(watch.look(Some(file(1))), Seen::Same);
-            assert_eq!(watch.look(Some(file(2))), Seen::Changing);
-            assert_eq!(watch.look(Some(file(2))), Seen::Replaced(file(2)));
+            let now = Instant::now();
+            assert_eq!(watch.look(Some(file(1)), now), Seen::Same);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Changing);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Replaced(file(2)));
         }
 
         #[test]
         fn one_that_goes_on_changing_is_not_told_of() {
             let mut watch = Watch::of(file(1));
             for ino in 2..6 {
-                assert_eq!(watch.look(Some(file(ino))), Seen::Changing);
+                assert_eq!(watch.look(Some(file(ino)), Instant::now()), Seen::Changing);
             }
         }
 
         #[test]
         fn one_that_was_gone_has_to_be_found_twice_again() {
             let mut watch = Watch::of(file(1));
-            assert_eq!(watch.look(Some(file(2))), Seen::Changing);
-            assert_eq!(watch.look(None), Seen::Changing);
-            assert_eq!(watch.look(Some(file(2))), Seen::Changing);
-            assert_eq!(watch.look(Some(file(2))), Seen::Replaced(file(2)));
+            let now = Instant::now();
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Changing);
+            assert_eq!(watch.look(None, now), Seen::Changing);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Changing);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Replaced(file(2)));
         }
 
         #[test]
         fn one_that_was_refused_is_not_told_of_and_another_after_it_is() {
             let mut watch = Watch::of(file(1));
+            let now = Instant::now();
             for ino in [2, 3] {
-                assert_eq!(watch.look(Some(file(ino))), Seen::Changing);
-                assert_eq!(watch.look(Some(file(ino))), Seen::Replaced(file(ino)));
-                watch.refuse(file(ino));
-                assert_eq!(watch.look(Some(file(ino))), Seen::Same);
+                assert_eq!(watch.look(Some(file(ino)), now), Seen::Changing);
+                assert_eq!(watch.look(Some(file(ino)), now), Seen::Replaced(file(ino)));
+                assert!(watch.refuse(file(ino), "why", AGAIN, now));
+                assert_eq!(watch.look(Some(file(ino)), now), Seen::Same);
             }
-            assert_eq!(watch.look(Some(file(2))), Seen::Same);
-            assert_eq!(watch.look(Some(file(2))), Seen::Same);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Same);
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Same);
+        }
+
+        #[test]
+        fn one_that_was_refused_is_told_of_again_after_twice_as_long_each_time() {
+            let mut watch = Watch::of(file(1));
+            let mut now = Instant::now();
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Changing);
+            for wait in [1, 2, 4, 5, 5].map(Duration::from_secs) {
+                assert_eq!(watch.look(Some(file(2)), now), Seen::Replaced(file(2)));
+                watch.refuse(file(2), "why", AGAIN, now);
+                let early = now + wait - Duration::from_millis(1);
+                assert_eq!(watch.look(Some(file(2)), early), Seen::Same, "{wait:?}");
+                now += wait;
+            }
+        }
+
+        #[test]
+        fn a_reason_is_new_when_the_one_before_it_was_another() {
+            let mut watch = Watch::of(file(1));
+            let now = Instant::now();
+            let mut is_new = |ino, why| watch.refuse(file(ino), why, AGAIN, now);
+            assert!(is_new(2, "one"));
+            assert!(!is_new(2, "one"));
+            assert!(is_new(2, "two"));
+            assert!(is_new(3, "two"));
         }
 
         #[test]
         fn the_program_of_the_start_is_the_same_when_it_is_back() {
             let mut watch = Watch::of(file(1));
-            assert_eq!(watch.look(Some(file(2))), Seen::Changing);
-            assert_eq!(watch.look(Some(file(1))), Seen::Same);
-            assert_eq!(watch.look(Some(file(1))), Seen::Same);
+            let now = Instant::now();
+            assert_eq!(watch.look(Some(file(2)), now), Seen::Changing);
+            assert_eq!(watch.look(Some(file(1)), now), Seen::Same);
+            assert_eq!(watch.look(Some(file(1)), now), Seen::Same);
         }
 
         #[test]
@@ -506,6 +576,8 @@ mod on_windows {
     use std::net::TcpListener;
     use std::time::Duration;
 
+    use crate::listen::Again;
+
     pub(in crate::listen) enum Identity {}
 
     pub(in crate::listen) enum Followed {}
@@ -519,6 +591,7 @@ mod on_windows {
             &mut self,
             _: Duration,
             _: Duration,
+            _: Again,
         ) -> Identity {
             match *self {}
         }
