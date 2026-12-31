@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798680491052,
+  "expires": null,
+  "frame": [
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "0e78307defa4c0a822688da56302c5b9aaf56e70",
+      "hash": "sha256:0cb8b0c72428fc663f92a529291c7175e18018ed4ad209c899f68e7c25c885bd",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c9b6-3613-7142-917f-e270fe06743a",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The lookback is narrowed to the last three messages, as naming those that lack a label however far back held the agent at every stop. Read against ADR-171 and the code.",
+  "revision": "d282abdffc2a1f26c41711f7ec6f6d295a93d333",
+  "seen": "sha256:306fcca01c5b2464534e837789ffa18ada1bad7b1b39332d54c6601ab7a15734",
+  "seen_address": "31ac027c4eaa32aa28723b3e1fdb353022204b2e",
+  "subject": "01a2c976-679c-7030-89a6-98632f4256e8",
+  "v": 1,
+  "verb": "approve"
+}

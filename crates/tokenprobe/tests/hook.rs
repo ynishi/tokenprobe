@@ -329,9 +329,9 @@ fn a_message_before_that_has_no_account_is_asked_for_at_the_next_one() {
     }
     let label = labelled("p4", json!({ "account": "fix" }));
     assert_eq!(label_by_tool(&ledger, "toolu_1", label), None);
-    // The last three, without the one that is asked and the one that has its label.
+    // Of the last three before it, those that have no label.
     let text = at("p9");
-    assert_eq!(named(&text), ["p9", "p5", "p3", "p2"]);
+    assert_eq!(named(&text), ["p9", "p5", "p3"]);
     // Their work is over, so what is said of it now is no record.
     let of_before = text.split('`').find(|part| part.contains("--prompt p5"));
     assert!(!of_before.unwrap().contains("--record"), "{text}");
@@ -344,15 +344,17 @@ fn a_message_before_that_has_no_account_is_asked_for_at_the_next_one() {
         ran(&ledger, &given, b"", None);
     };
     named(&text).iter().for_each(|prompt| label(prompt));
-    assert_eq!(named(&at("p9")), ["p9", "p1"]);
+    assert_eq!(named(&at("p9")), ["p9"]);
 
     // One the agent passed over is asked for at the stop, though the message itself has its label.
     let stop = |person| hook(&ledger, event("Stop", "p9"), person);
+    assert_eq!(stop(Some("1")), None);
+    made(&ledger, "c6", "p6", 1);
     let held = stop(Some("1")).expect("an answer");
     assert_eq!(held["decision"], "block");
-    assert_eq!(named(held["reason"].as_str().unwrap()), ["p1"]);
+    assert_eq!(named(held["reason"].as_str().unwrap()), ["p6"]);
     assert_eq!(stop(None), None);
-    label("p1");
+    label("p6");
     assert_eq!(stop(Some("1")), None);
 
     // What is before cannot be told: the message is answered all the same, and one line says why.

@@ -14644,17 +14644,19 @@ pub mod app {
             Ok(())
         }
 
-        /// The prompts a session itself made a call in since a moment and that have no account, the last one
-        /// first and `most` of them. `but` is the one that is being worked on.
+        /// Of the `last` prompts a session itself made a call in since a moment, those that have no account,
+        /// the last one first. `but` is the one that is being worked on, and is not among them. What is before
+        /// these is not looked at, so one who asks again and again is not led back through the session.
         ///
         /// The labels on a prompt are looked at first. Where they give none, the rows of the calls the session
-        /// itself made in it say it, by their own rules. No call of another prompt is read whole: a prompt that goes on from an earlier one is told by its own labels, those of its
-        /// session and its calls, and the rules, though its rows can take the account of the earlier one.
+        /// itself made in it say it, by their own rules. No call of another prompt is read whole: a prompt that
+        /// goes on from an earlier one is told by its own labels, those of its session and its calls, and the
+        /// rules, though its rows can take the account of the earlier one.
         pub fn without_an_account(
             session: &SessionId,
             since: Moment,
             but: Option<&PromptId>,
-            most: usize,
+            last: usize,
             __eff_CallRepository: &dyn CallRepository,
             __eff_ChartRepository: &dyn ChartRepository,
             __eff_LabelRepository: &dyn LabelRepository,
@@ -14667,7 +14669,7 @@ pub mod app {
                 session,
                 since,
                 but,
-                most,
+                last,
                 __eff_CallRepository,
                 __eff_ChartRepository,
                 __eff_LabelRepository,
@@ -14679,9 +14681,9 @@ pub mod app {
                 assert!(
                     result
                         .as_ref()
-                        .map_or(true, |prompts| prompts.len() <= most),
+                        .map_or(true, |prompts| prompts.len() <= last),
                     "{}",
-                    "rsfx ensures failed: result.as_ref().map_or(true, |prompts| prompts.len() <= most)"
+                    "rsfx ensures failed: result.as_ref().map_or(true, |prompts| prompts.len() <= last)"
                 );
                 assert!(
                     result.as_ref().map_or(true, |prompts| prompts
@@ -14698,7 +14700,7 @@ pub mod app {
             session: &SessionId,
             since: Moment,
             but: Option<&PromptId>,
-            most: usize,
+            last: usize,
             __eff_CallRepository: &dyn CallRepository,
             __eff_ChartRepository: &dyn ChartRepository,
             __eff_LabelRepository: &dyn LabelRepository,
@@ -14706,11 +14708,13 @@ pub mod app {
         ) -> Result<Vec<PromptId>, Stopped> {
             let mut without = Vec::new();
             let mut read = None;
-            for prompt in __eff_CallRepository.prompts_since(session, since)? {
-                if without.len() >= most {
-                    break;
-                }
-                if Some(&prompt) == but || has_account(&prompt, &*__eff_LabelRepository)? {
+            let prompts = __eff_CallRepository.prompts_since(session, since)?;
+            for prompt in prompts
+                .into_iter()
+                .filter(|prompt| Some(prompt) != but)
+                .take(last)
+            {
+                if has_account(&prompt, &*__eff_LabelRepository)? {
                     continue;
                 }
                 let desk = match read.take() {
