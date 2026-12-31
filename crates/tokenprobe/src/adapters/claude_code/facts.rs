@@ -85,10 +85,9 @@ pub(crate) fn count(count: &mut u64) {
 }
 
 /// What one source tells, as it is put together.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Telling {
     path: Path,
-    at: Moment,
     calls: BTreeMap<CallId, Call>,
     unasked: Unasked,
     subagents: BTreeMap<AgentKey, Subagent>,
@@ -97,11 +96,10 @@ pub(crate) struct Telling {
 }
 
 impl Telling {
-    /// Nothing yet, of a source of this path that is read at `at`.
-    pub(crate) fn new(path: Path, at: Moment) -> Telling {
+    /// Nothing yet, of a source of this path.
+    pub(crate) fn new(path: Path) -> Telling {
         Telling {
             path,
-            at,
             calls: BTreeMap::new(),
             unasked: Unasked::default(),
             subagents: BTreeMap::new(),
@@ -140,9 +138,9 @@ impl Telling {
             .or_insert_with(|| Subagent::named(key.clone()))
     }
 
-    /// An input that cannot be read: the digest and the size of its bytes, and why. The reason never
-    /// quotes it.
-    pub(crate) fn unread(&mut self, bytes: &[u8], why: &str) {
+    /// An input that cannot be read, met at `at`: the digest and the size of its bytes, and why. The
+    /// reason never quotes it.
+    pub(crate) fn unread(&mut self, bytes: &[u8], why: &str, at: Moment) {
         // A digest is a word, and so is every reason the readers give.
         let (Ok(digest), Ok(why)) = (digest_of(bytes), Reason::new(shortened(why))) else {
             return;
@@ -152,7 +150,7 @@ impl Telling {
             size: size_of(bytes),
             path: self.path,
             why,
-            at: self.at,
+            at,
         });
     }
 
@@ -250,7 +248,7 @@ mod tests {
 
     #[test]
     fn what_is_said_of_one_id_is_of_one_call() {
-        let mut telling = Telling::new(Path::Record, Moment::at(0));
+        let mut telling = Telling::new(Path::Record);
         let id = CallId::new("r").expect("a word");
         for tool in ["t", "u", "t"] {
             let tool = tokenprobe_core::domain::words::ToolCallId::new(tool).expect("a word");
@@ -262,8 +260,8 @@ mod tests {
 
     #[test]
     fn an_unread_input_is_named_by_its_bytes_and_a_long_reason_is_cut_at_a_character() {
-        let mut telling = Telling::new(Path::Event, Moment::at(7));
-        telling.unread(b"abc", &"é".repeat(MOST_BYTES));
+        let mut telling = Telling::new(Path::Event);
+        telling.unread(b"abc", &"é".repeat(MOST_BYTES), Moment::at(7));
         let told = telling.told();
         let [unread] = told.unread.as_slice() else {
             panic!("one input: {told:?}")

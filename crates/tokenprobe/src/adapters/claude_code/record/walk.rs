@@ -30,6 +30,10 @@
 //!
 //! - When the line that holds the starting `tool_use` has an id of its own that cannot be used, the copy
 //!   cannot be told from the lines of the subagent: no response of the file is walked from (ADR-161).
+//! - The record of a subagent of the type that begins with a copy is written with the copy first. While
+//!   it holds no line with the starting `tool_use`, or its meta file does not name that yet, a line of
+//!   the copy would pass for the opening: what its calls answer is not told, and counts as nothing that
+//!   could not be used (ADR-182).
 //! - A line whose `uuid` or `parentUuid` is there and is no text, or is blank, makes the links of the file
 //!   unreadable: a walk that then ends on a parent the file does not hold cannot be used.
 
@@ -275,16 +279,30 @@ pub(super) struct FileShape {
     openings_unsure: bool,
 }
 
+/// What can be told of which lines of a subagent's file are a copy, and which its opening.
+pub(super) enum Shape {
+    Is(FileShape),
+    /// A line whose own id cannot be used holds the copy (ADR-161): one of its responses would pass for
+    /// one of the subagent.
+    Unusable,
+    /// It begins with a copy, and the line that ends this is not in the file, or cannot be told
+    /// because the tool call that started the subagent is not (ADR-182).
+    NotWhole,
+}
+
 /// The kind of a line the provider writes beside the instructions, that can stand above the opening
 /// one (ADR-113).
 const ATTACHMENT: &str = "attachment";
 const USER: &str = "user";
 
 impl FileShape {
-    /// The sets of the file of a subagent this tool call started (none: that is not told). None when a
-    /// line whose own id cannot be used holds the copy: one of its responses would pass for one of the
-    /// subagent.
-    pub(super) fn of(chain: &Chain, started_by: Option<&ToolCallId>) -> Option<FileShape> {
+    /// The sets of the file of a subagent this tool call started (none: that is not told).
+    /// `begins_with_copy` says that its type is one whose record begins with a copy.
+    pub(super) fn of(
+        chain: &Chain,
+        started_by: Option<&ToolCallId>,
+        begins_with_copy: bool,
+    ) -> Shape {
         let started_by = started_by.map(ToolCallId::as_str);
         let names = |ids: &[String]| ids.iter().any(|id| Some(id.as_str()) == started_by);
         if chain
@@ -292,7 +310,7 @@ impl FileShape {
             .iter()
             .any(|link| names(&link.shape.tool_uses))
         {
-            return None;
+            return Shape::Unusable;
         }
         let mut copy: HashSet<String> = HashSet::new();
         for (uuid, link) in &chain.index {
@@ -312,6 +330,9 @@ impl FileShape {
             }
         }
         let is_fork = !copy.is_empty();
+        if begins_with_copy && !is_fork {
+            return Shape::NotWhole;
+        }
         let opens = |link: &Link| {
             link.shape.is_of(USER)
                 && if is_fork {
@@ -331,7 +352,7 @@ impl FileShape {
         let openings_unsure =
             chain.unplaced.iter().any(opens) || (!is_fork && openings.values().any(may_be_summary));
         let openings = openings.into_keys().cloned().collect();
-        Some(FileShape {
+        Shape::Is(FileShape {
             copy,
             openings,
             openings_unsure,

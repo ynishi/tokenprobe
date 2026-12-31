@@ -1,7 +1,8 @@
 //! `listen`: receives the events Claude Code sends while it works, at this machine's loopback
-//! address alone, and keeps the calls they tell of and which call asked for which tool call. So a
-//! label an agent gives through `mcp` while the session runs is on the rows with no import
-//! (ADR-170).
+//! address alone, and keeps the calls they tell of and which call asked for which tool call. After
+//! each it reads on in the session records of that session. So a label an agent gives through `mcp`
+//! while the session runs is on the rows with no import (ADR-170), and so is what the records alone
+//! say (ADR-182).
 //!
 //! ```text
 //! a connection ─> headers of a request, within HEAD_WAIT of their first bytes ─> what is asked for
@@ -9,6 +10,7 @@
 //! POST /v1/logs ─> guard ─> body, at most MAX_BODY, within BODY_WAIT ─> keeper ─> kept ─> received
 //!                    └─ refused        └─ refused                          └─ not kept: sent again
 //! what is kept, in the event log ─> taker ─> the calls, the subagents
+//! the session of what is kept ─> follower ─> what was added to its records ─> the same
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
 //! POST /v1/hooks/claude-code ─> guard ─> body, as of the logs ─> what it says of a place
 //!      ├─ a hook of no place, or one that cannot be read ─> counted if it cannot ─> received
@@ -34,6 +36,7 @@
 //!
 //! | module | holds |
 //! |---|---|
+//! | `follower` | the thread that reads on in the session records of the sessions something came of |
 //! | `handed` | the socket that is handed from one program to the next |
 //! | `head` | the wait for the headers of a request |
 //! | `keeper` | the one thread that keeps what is received, in the event log, and counts it |
@@ -54,7 +57,9 @@
 //! - A delivery cut off by the stop was not answered; sent again, what was kept of it adds nothing.
 //! - Every refusal is counted by its reason. A reason is written when it first comes and, with its
 //!   count, when the command stops.
-//! - No delivery waits for a process that writes the calls, such as an import.
+//! - No delivery waits for a process that writes the calls, such as an import, and none for a session
+//!   record.
+//! - What is said of a session record names no path of it, and none is kept.
 //! - The answer to a hook tells the agent nothing. A hook is not sent again: one that is not kept is
 //!   counted among the deliveries that were not, and its place is left to the record.
 //! - The directory a hook names is used to ask for the branch and to name the repository, and is not
@@ -62,14 +67,17 @@
 //! - The stop ends: an append to the event log waits for its lock for [`LOCK_WAIT`] at most, and a
 //!   delivery that waited that long behind others is not kept; events are sent again. Then what
 //!   waits in the event log is taken in for as long at most; what was begun by then is finished, and
-//!   the rest stays there for the next start.
+//!   the rest stays there for the next start. A session record that is being read is left at the next
+//!   line, and read again after the next start; what one tells and was begun to be taken in waits for
+//!   as long at most, too, at the same time.
 //! - That what it says cannot be written is no reason to stop receiving.
 //! - The counts said at the stop are of two kinds. Those of what was received are of the deliveries,
 //!   added up. Those of the calls that are new, held or differ, and of the tool calls that are newly
 //!   tied, are of what this `listen` took in itself: deliveries that gathered are taken in as one,
 //!   what another command took in first is not among them, and a call that an older ledger holds
 //!   counts as new while that ledger is still being taken in. They are written too before another
-//!   program goes on, which begins its own.
+//!   program goes on, which begins its own. Those of the session records stand apart: what was not
+//!   used of each record is counted as it was read last, and a call that differs once.
 //! - While one program follows another the socket stays open: connections made meanwhile wait, and
 //!   the new program answers them. The process, its arguments and its port stay the same.
 //! - Before another program goes on, a request that came is answered, unless that takes longer than
@@ -84,6 +92,7 @@
 //!
 //! [`LOCK_WAIT`]: crate::system::LOCK_WAIT
 
+mod follower;
 #[cfg(unix)]
 mod handed;
 mod head;
@@ -106,6 +115,7 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::adapters::claude_code::record::follow;
 use crate::adapters::claude_code::repos::Repos;
 use crate::adapters::claude_code::stand;
 use crate::store::Store;
@@ -358,8 +368,9 @@ fn received(
         .enable_all()
         .build()?;
     let place = store.path().to_path_buf();
+    let records = follow::records().map_err(|why| why.to_string());
     let (to, from) = mpsc::channel();
-    let keeper = thread::spawn(move || keeper::run(store, &from));
+    let keeper = thread::spawn(move || keeper::run(store, records, &from));
     let shared = Arc::new(Shared {
         keeper: to,
         store: place,
@@ -398,6 +409,7 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
         received: tally,
         taken,
         ended,
+        followed,
     } = counts;
     let calls = &taken.calls;
     writeln!(
@@ -466,7 +478,52 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
         let count = tally.refused[why as usize];
         writeln!(out, "requests refused for {}: {count}", why.why())?;
     }
-    Ok(())
+    of_records(followed, out)
+}
+
+/// What came of the session records, as it is written at the stop.
+fn of_records(followed: &follower::Tally, out: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "calls the session records told of: {} new, {} held from the events",
+        followed.new, followed.joined
+    )?;
+    writeln!(
+        out,
+        "calls they told something new of, on which what was received differs: {}",
+        followed.differing()
+    )?;
+    writeln!(out, "session records read: {}", followed.records())?;
+    let read = followed.as_read();
+    let lines = [
+        ("lines that could not be read", read.unread),
+        (
+            "records whose last line was still being written",
+            read.unfinished,
+        ),
+    ];
+    let all = lines
+        .into_iter()
+        .chain(read.no_calls())
+        .chain(read.left_out());
+    for (what, count) in all {
+        writeln!(out, "  {what}: {count}")?;
+    }
+    writeln!(
+        out,
+        "ids of subagents that could not be used, their records not read: {}",
+        followed.unusable()
+    )?;
+    writeln!(
+        out,
+        "records of subagents that wait for their meta file: {}",
+        followed.without_meta()
+    )?;
+    writeln!(
+        out,
+        "sessions something came of and no record was found of: {}",
+        followed.without_record()
+    )
 }
 
 /// Why it receives no more.
@@ -787,7 +844,9 @@ mod tests {
             .build()
             .unwrap();
         let (to, from) = mpsc::channel();
-        let keeper = thread::spawn(move || keeper::run(store, &from));
+        // Nothing is there: the records of whoever runs the test are not read.
+        let records = follow::Records::below(place.with_extension("records"));
+        let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
         let of_shared = place.clone();
         runtime.block_on(async {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -972,7 +1031,8 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let (to, from) = mpsc::channel();
-            let keeper = thread::spawn(move || keeper::run(store, &from));
+            let records = follow::Records::below(root.join("records"));
+            let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
             let shared = Arc::new(Shared {
                 keeper: to,
                 store: place,

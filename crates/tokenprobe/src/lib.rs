@@ -34,7 +34,8 @@
 //! # How it fits together
 //!
 //! ```text
-//! session records ─ import ─┐
+//! records of before import ─┐
+//! session records ─ listen ─┤
 //! events ────────── listen ─┤
 //! where it runs ─── listen ─┼─> the calls, the subagents ──┐
 //! the client ────── hook ───┘                              │
@@ -53,7 +54,7 @@
 //! | `store` | how the ledger is kept |
 //! | `command` | the commands, one module each |
 //! | `mcp` | labels, as an agent gives them |
-//! | `listen` | the receiver of the events, and of the hooks that say where a tool call runs |
+//! | `listen` | the receiver of the events, and of the hooks that say where a tool call runs; after each it reads on in the session records |
 //! | `branch` | the branch checked out in a directory, as git says it |
 //! | `hook` | what has the agent label every message |
 //! | `setup` | what Claude Code is set to, shown, put in and taken out |
@@ -80,6 +81,13 @@
 //! Beside them is an event log of what `listen` received. A delivery is answered once it is in there,
 //! whatever else writes the calls at that time, and what it tells is taken into the calls and the
 //! subagents a moment later: by `listen`, or by a command that is about to read them.
+//!
+//! After it kept something of a session, `listen` looks at the session records of that session, soon
+//! and once more a little later, and reads the lines that were added. What they tell goes into the
+//! calls and the subagents as an import has it, and how far each record was read is kept with it. When
+//! it starts, it reads the records that changed while it did not run. `import` is for the records of
+//! another machine, and for those from before a `listen` that reads them first ran for the ledger:
+//! versions up to 0.4.1 read none, so one import is needed after an update from one of these.
 //!
 //! # Which account holds
 //!
@@ -141,6 +149,11 @@
 //! commit, no remote and no history is read. The directory is used for that and to name the worktree
 //! and the repository, and is not kept. The answer to a hook tells the agent nothing.
 //!
+//! `listen` also reads the session records of this machine, below the directory of Claude Code
+//! (`CLAUDE_CONFIG_DIR`, else `.claude` in the home directory), and nothing else there but the meta
+//! files beside those of subagents. It finds them by the id of the session, which has to be a UUID,
+//! and opens no path that a hook or an event names. No path of a record is kept or said.
+//!
 //! The settings of the user say which fields of the rows a tool is handed (`rows --help`), and
 //! `rows` and `spans` write no more than that. Settings that cannot be read, or that name a field or a
 //! destination there is none of, stop them before the first line. It limits what these commands write
@@ -175,8 +188,8 @@
 //! `import` for that of the settings (`XDG_CONFIG_HOME`, else the home directory), by `listen` to
 //! find `git` (`PATH`), by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
-//! the settings and of the MCP servers of Claude Code (`CLAUDE_CONFIG_DIR`, else the home
-//! directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
+//! the settings and of the MCP servers of Claude Code and by `listen` for that of its session
+//! records (`CLAUDE_CONFIG_DIR`, else the home directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
 //! by `listen` for a socket that is handed to it (`LISTEN_FDS` and what goes with it), and by
 //! `listen`, `mcp` and `update` for the home directory (`HOME`)
 //! and, in a test, takes them from (`TOKENPROBE_RELEASES`). What `curl` reads of it, such as a proxy,
@@ -280,11 +293,20 @@
 //!   id made of that of the call: who knows the id of a call can tell its span.
 //! - The reported cost and the purpose of a call come with the events only; the row of a call
 //!   `listen` did not see has `null` for both.
-//! - Until the record of a subagent is imported, its calls are taken for work on the prompt it was
+//! - Until the record of a subagent is read, its calls are taken for work on the prompt it was
 //!   started in, as the hook tells it, and `way` on their rows says so. One that answers a later
-//!   message of the session is then under the wrong prompt until the import. Without the hook they
-//!   have no prompt before the import. What a prompt that a finished tool call began goes on from,
-//!   the records alone say.
+//!   message of the session is then under the wrong prompt until that. Without the hook they have no
+//!   prompt before it. What a prompt that a finished tool call began goes on from, the records alone
+//!   say. `listen` reads them a moment after an event of the session, and `import` when it is run.
+//! - What is written to a record after the last event of its session, and later than `listen` looks a
+//!   second time, waits for the next message of that session or the next start of `listen`.
+//! - `listen` finds the records by its own `CLAUDE_CONFIG_DIR`. Those of a Claude Code that was given
+//!   another directory it does not read: it counts at its stop the sessions that had events and no
+//!   record.
+//! - The calls of a session that sends no events come into the ledger too, when `listen` starts the
+//!   next time.
+//! - Of a subagent that begins with a copy of the conversation before it, and whose record does not
+//!   hold the tool call that started it, no row says what its calls answer.
 //! - `rows`, `spans` and `report` read all there is, so a long ledger makes them slower.
 //! - A new version is looked for only while `listen` or `mcp` runs. It takes `sh`, `curl`, `tar` and
 //!   the `ssh-keygen` of OpenSSH; `listen` says when one is missing, and `mcp` says nothing.
@@ -308,9 +330,10 @@
 //!   `report` name the line. A version of a chart that follows a lost one is passed over too.
 //! - `report` shows what the ledger keeps. The files and directories that could not be read, the
 //!   files that were gone, the lines still being written and what was passed over, such as a
-//!   response without an id, are said by the `import` that met them only.
-//! - So are the file and the line of a record that could not be read, on standard error: the ledger
-//!   keeps no path.
+//!   response without an id, are said only by the `import` that met them, and by `listen`, which
+//!   counts them at its stop as each record was read last.
+//! - The file and the line of a record that could not be read are said by `import` alone, on standard
+//!   error: the ledger keeps no path, and `listen` says the reason without one.
 
 pub mod adapters;
 mod branch;
@@ -376,6 +399,11 @@ enum Command {
     /// Receive the events Claude Code sends while it works, until it is stopped. They say what a
     /// call was for and what it cost, which the session records do not.
     ///
+    /// After an event it reads what was added to the session records of that session, and when it
+    /// starts, what was added while it did not run. The records are those of this machine, in the
+    /// directory `CLAUDE_CONFIG_DIR` names, else in `.claude` of the home directory. `import` is for
+    /// those of before.
+    ///
     /// When another program is put at the path it was started by, as an update does, it goes over
     /// to that one by itself, once that one passed `--check`. The process and the port stay the
     /// same. On Windows it has to be started again.
@@ -424,13 +452,13 @@ enum Command {
     Label(LabelArgs),
     /// Serve the tool `label`, which an agent labels its own work with while it works, over the
     /// Model Context Protocol on standard input and output. What it gives reaches the rows once
-    /// the hook, an event `listen` receives, or the record of the session at the import, tells
+    /// the hook, an event `listen` receives, or the record of the session, when it is read, tells
     /// where the tool call that gave it was made.
     Mcp,
     /// Show the state of the intake: the calls and the inputs that could not be read, and what is
     /// left without an account. No token and no cost is added up. The files that could not
-    /// be read or were gone, the lines still being written and what was passed over are said by
-    /// `import` only, when it runs.
+    /// be read or were gone, the lines still being written and what was passed over are said only by
+    /// `import`, when it runs, and by `listen`, when it stops.
     Report,
     /// Write a JSON line for each call, with its tokens and its labels, and one for each tool call
     ///

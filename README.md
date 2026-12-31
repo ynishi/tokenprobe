@@ -143,11 +143,18 @@ tokenprobe does not update itself on Windows.
    labels its own calls and those of the subagents it started. With the hooks, and
    while `listen` runs, the label is on the rows without an import, also for the
    subagents: a call of one is taken for work on the message it was started for,
-   as an estimate, until its session record is imported and says it for sure
-   (`way` in `serves`). What a message that a finished tool call began goes on
-   from, the session records alone say.
+   as an estimate, until its session record is read and says it for sure
+   (`way` in `serves`).
 
-- Read the session records into the ledger. Claude Code keeps them under
+   What the session records alone say, such as the commit a tool call made, the
+   skill of a call and what started a subagent, `listen` reads from the records of
+   a session a moment after an event of it came. When it starts, it reads what was
+   added while it did not run.
+
+- Read into the ledger the session records that `listen` does not: those of before
+   it first ran in a version that reads them, and those of another machine.
+   Versions up to 0.4.1 do not read them, so do this once after an update from
+   one, also when you did it before. Claude Code keeps them under
    `$HOME/.claude/projects/`, one directory for each project, named after the
    project's absolute path with every character other than a letter or a digit
    written as `-` (`ls $HOME/.claude/projects/` shows them):
@@ -306,7 +313,8 @@ repo = "acme/demo"
 path = "/work/demo"
 ```
 
-`listen` reads it at each hook, so a correction counts from the next one, and
+`listen` reads it at each hook and when it looks at a session record, so a
+correction counts from the next one, and
 `import` reads it when it starts. A file given to `import --repos`, a JSON list of
 the same two members, takes its place for that import alone. No path is kept. An
 earlier version of tokenprobe refuses settings that have these.

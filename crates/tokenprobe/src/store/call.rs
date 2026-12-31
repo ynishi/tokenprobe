@@ -32,10 +32,12 @@ use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
 use crate::store::db::File;
 use crate::store::fact::Fact;
 use crate::store::failed::Fault;
+use crate::store::followed::{self, Mark};
 use crate::store::value::{insert, list, maybe, no, text, word};
 
-/// The calls of a store.
-pub struct CallStore(pub(crate) File);
+/// The calls of a store. With a mark, what is taken in is what a session record told as it stood so,
+/// and the mark is kept in the same write.
+pub struct CallStore(pub(crate) File, pub(crate) Option<Mark>);
 
 impl CallRepository for CallStore {
     fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed> {
@@ -54,7 +56,9 @@ impl CallRepository for CallStore {
         seen: BTreeSet<Sighting>,
     ) -> Result<(), RepositoryFailed> {
         let tells_nothing = calls.is_empty() && unasked.is_empty() && seen.is_empty();
-        if tells_nothing && unread.is_empty() && read_since.is_empty() {
+        // That a record told nothing up to there is to be known, too.
+        let is_marked = self.1.is_some();
+        if tells_nothing && unread.is_empty() && read_since.is_empty() && !is_marked {
             return self.0.let_go();
         }
         self.0.write(|db| {
@@ -63,7 +67,8 @@ impl CallRepository for CallStore {
                 .try_for_each(|one| sighting_fact(one).keep(db))?;
             read_since
                 .iter()
-                .try_for_each(|digest| insert(db, "read_since", vec![("digest", text(digest))]))
+                .try_for_each(|digest| insert(db, "read_since", vec![("digest", text(digest))]))?;
+            self.1.iter().try_for_each(|mark| followed::keep(db, mark))
         })
     }
 

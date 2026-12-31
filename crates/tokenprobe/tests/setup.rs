@@ -487,6 +487,9 @@ fn an_install_says_when_no_one_receives_the_events_and_nothing_of_it_when_one_do
         .arg("--ledger")
         .arg(place.root.join("ledger.jsonl"))
         .args(["listen", "--port", "0"])
+        // The session records of whoever runs the test are not read.
+        .env("CLAUDE_CONFIG_DIR", place.root.join("config"))
+        .env("HOME", place.root.join("home"))
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

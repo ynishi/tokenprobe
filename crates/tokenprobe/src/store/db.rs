@@ -183,14 +183,18 @@ impl File {
         if self.open.get().is_some() {
             return Ok(true);
         }
-        let is_there = self.path.try_exists().map_err(|source| {
+        Ok(self.is_there()? || self.has_old()?)
+    }
+
+    /// Whether the file itself is there. It is not made by asking.
+    pub fn is_there(&self) -> Result<bool, RepositoryFailed> {
+        self.path.try_exists().map_err(|source| {
             self.fails(StoreFailed::Io {
                 doing: "reading",
                 path: self.path.clone(),
                 source,
             })
-        })?;
-        Ok(is_there || self.has_old()?)
+        })
     }
 
     /// Whether there is a ledger of JSON lines.

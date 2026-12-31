@@ -13,7 +13,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | [`record`] | the session records, read one file at a time |
+//! | [`record`] | the session records, read one file at a time, or on as they grow |
 //! | [`event`] | one body of the log export |
 //! | [`facts`] | what one source told, put together as calls and subagents |
 //! | [`provider`] | what is known of Claude Code and stands in none of these |

@@ -18,8 +18,20 @@ and this project adheres to
 - Which directory is which repository can be said in `settings.toml` (`[[repos]]`).
   `listen` reads it at each hook, and `import` when no `--repos` is given. An earlier
   version refuses settings that have these, and its `rows` and `spans` stop.
+- What the session records alone say (the commit a tool call made, the skill of a call,
+  what started a subagent, what a message that a notice began goes on from) is on the
+  rows without an import. `listen` reads on in the records of a session after an event or
+  a hook of it came, and at its start in those that changed while it did not run. `import`
+  is for the records of before `listen` of this version first ran, and for those of another
+  machine. Run it once after the update: what was written between your last import and the
+  update is not read otherwise, unless the session goes on. The calls of a session that
+  sends no events come into the ledger with the next start of `listen`, too.
 
 ### Changed
+
+- Of a subagent of the type `fork`, `import` no longer says what its calls answer when its
+  record does not hold the tool call that started it. It took the first message of the
+  copied conversation for the one the subagent was started with.
 
 - What was seen of the place while a call was made counts before what the session record
   says of it. The record fills what was not seen.

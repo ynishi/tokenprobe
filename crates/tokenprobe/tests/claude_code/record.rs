@@ -1,5 +1,7 @@
 //! One file of session records, read as a whole: what it tells of calls and of subagents.
 
+mod follow;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

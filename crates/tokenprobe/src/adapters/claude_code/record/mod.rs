@@ -6,8 +6,10 @@
 //!             │                                                     of a workflow, are passed over
 //!             └─ each ─> read_one() ─> Read { told, .. } ─> the use case that takes it in
 //!
+//! a session `listen` was told of ─> follow ─> the same reader, a file read on as it grows
+//!
 //! one file, its lines in order
-//!   │  a last piece with no line break after it ──> counted: the next import finds the whole line
+//!   │  a last piece with no line break after it ──> counted: who reads the file next finds the whole line
 //!   ├─ each line ─> what it says of tool calls (see `calls`)
 //!   │           └─> its place in the chain (see `walk`), and the response it is (see `line`)
 //!   v
@@ -23,6 +25,7 @@
 //!
 //! | module | holds |
 //! |---|---|
+//! | [`follow`] | where the records of a session are, and one that is read on as it grows |
 //! | `placement` | whose a file is, and the meta file beside it |
 //! | `line` | one line, and the response it is |
 //! | `walk` | the chain of lines, to a prompt and to an instruction |
@@ -34,7 +37,10 @@
 //!
 //! Invariants:
 //!
-//! - One file is read and told at a time, and nothing of it is held for the next.
+//! - An import reads and tells one file at a time, a line at a time, and holds nothing of it for the
+//!   next. A file that is read on is held as its lines are put together.
+//! - Any number of lines tell what a file that ends there tells an import. So a file that is read in
+//!   pieces and one that is read whole say the same (ADR-182).
 //! - Every line is a response, a line of another kind, one without an id, the answer to a request that
 //!   failed, or an unread input. Nothing is dropped unseen.
 //! - Nothing is chosen here: a line of a response that says something else than the first, but for the
@@ -58,6 +64,7 @@
 //! ([`TranscriptFiles::looking_for`]).
 
 mod calls;
+pub mod follow;
 mod line;
 mod placement;
 mod result;
@@ -67,22 +74,20 @@ mod tied;
 mod walk;
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path as FilePath, PathBuf};
 
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran, Unread};
 use tokenprobe_core::domain::subagent::Parent;
-use tokenprobe_core::domain::words::{
-    AgentKey, CallId, Moment, PromptId, SessionId, SkillName, ToolCallId,
-};
+use tokenprobe_core::domain::words::{AgentKey, CallId, Moment, PromptId, SessionId, SkillName};
 
 use calls::{Later, read_calls};
 use line::{Kind, Response, read_line};
-use placement::{AgentsIn, Placement, agents_in, dir_of_workflow, is_journal};
+use placement::{AgentsIn, EXTENSION, Placement, agents_in, dir_of_workflow, is_journal};
 use skill::{Lines, SkillWays};
-use walk::{Chain, FileShape, Found, Start, Walks};
+use walk::{Chain, FileShape, Found, Shape, Start, Walks};
 
 // The same directory names the same worktree and repository, whether a line or a hook gives it.
 pub(super) use site::{repo_of, worktree_in};
@@ -159,7 +164,7 @@ pub struct Read {
     pub told: Told,
     /// The lines that could not be read.
     pub unread_at: Vec<UnreadAt>,
-    /// The file ends with a line that is still being written: the next import reads it.
+    /// The file ends with a line that is still being written: who reads the file next reads it.
     pub unfinished: bool,
     /// The file was listed and is gone. There is nothing to read, and that is no error (ADR-132).
     pub gone: bool,
@@ -173,6 +178,104 @@ pub struct Read {
     pub unused: Unused,
     /// The directories of workflows that could not be listed: what started their subagents is not told.
     pub unopened: Vec<Unopened>,
+}
+
+/// What records held beside what they told, in counts. An import and `listen` say the same of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AsRead {
+    /// Lines that could not be read.
+    pub unread: u64,
+    /// The records whose last line was still being written.
+    pub unfinished: u64,
+    /// As [`Read::without_id`].
+    pub without_id: u64,
+    /// As [`Read::error_responses`].
+    pub error_responses: u64,
+    /// As [`Read::blocks_passed_over`].
+    pub blocks_passed_over: u64,
+    /// As [`Read::unused`].
+    pub unused: Unused,
+}
+
+impl AsRead {
+    /// Of one record.
+    pub fn of(read: &Read) -> AsRead {
+        AsRead {
+            unread: read.unread_at.len() as u64,
+            unfinished: u64::from(read.unfinished),
+            without_id: read.without_id,
+            error_responses: read.error_responses,
+            blocks_passed_over: read.blocks_passed_over,
+            unused: read.unused,
+        }
+    }
+
+    /// Adds the counts of `other`.
+    pub fn add(&mut self, other: &AsRead) {
+        let AsRead {
+            unread,
+            unfinished,
+            without_id,
+            error_responses,
+            blocks_passed_over,
+            unused,
+        } = *other;
+        self.unread += unread;
+        self.unfinished += unfinished;
+        self.without_id += without_id;
+        self.error_responses += error_responses;
+        self.blocks_passed_over += blocks_passed_over;
+        self.unused.add(unused);
+    }
+
+    /// The lines that are no call, each count after what it is of.
+    pub fn no_calls(&self) -> [(&'static str, u64); 2] {
+        [
+            (
+                "response lines without an id or a usage, no call",
+                self.without_id,
+            ),
+            (
+                "lines that answer a failed request, no call",
+                self.error_responses,
+            ),
+        ]
+    }
+
+    /// What is not known or could not be used of the calls, each count after what it is of.
+    pub fn left_out(&self) -> [(&'static str, u64); 8] {
+        let Unused {
+            agent_names,
+            agent_ids,
+            addressees,
+            // An event alone tells these two.
+            costs: _,
+            purposes: _,
+            ways,
+            commits,
+            sites,
+            skills,
+        } = self.unused;
+        [
+            (
+                "blocks of responses passed over, their form not known",
+                self.blocks_passed_over,
+            ),
+            ("subagent names that could not be used", agent_names),
+            (
+                "ids of subagents of workflows that could not be used",
+                agent_ids,
+            ),
+            ("message addressees that could not be used", addressees),
+            ("calls whose way to a prompt could not be used", ways),
+            ("commits that could not be used", commits),
+            (
+                "names of branches and worktrees that could not be used",
+                sites,
+            ),
+            ("names of skills that could not be used", skills),
+        ]
+    }
 }
 
 /// The session records below a path.
@@ -233,17 +336,30 @@ impl TranscriptFiles {
 
     /// Reads one of the files, at `at`.
     pub fn read_one(&self, file: &FilePath, at: Moment) -> Result<Read, SourceError> {
-        match fs::read(file) {
-            Ok(bytes) => {
-                let reading = Reading::new(file, at);
-                Ok(reading.read(&bytes, &self.repos, &self.unread_before))
+        let failed = |error| io_error("reading a transcript file", file, error);
+        let mut from = match File::open(file) {
+            Ok(opened) => BufReader::new(opened),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Read {
+                    gone: true,
+                    ..Read::default()
+                });
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Read {
-                gone: true,
-                ..Read::default()
-            }),
-            Err(error) => Err(io_error("reading a transcript file", file, error)),
-        }
+            Err(error) => return Err(failed(error)),
+        };
+        let mut reading = Reading::of(file);
+        let mut held = Vec::new();
+        let unfinished = loop {
+            match next_piece(&mut from, &mut held).map_err(failed)? {
+                Piece::Line(line) => reading.line(line, at, &self.repos, &self.unread_before),
+                Piece::Unfinished => break true,
+                Piece::End => break false,
+            }
+        };
+        Ok(Read {
+            unfinished,
+            ..reading.told()
+        })
     }
 }
 
@@ -251,7 +367,7 @@ impl TranscriptFiles {
 
 fn is_jsonl(path: &FilePath) -> bool {
     path.extension()
-        .is_some_and(|extension| extension == "jsonl")
+        .is_some_and(|extension| extension == EXTENSION)
 }
 
 /// Whether this is the name of what a file manager or an archive tool leaves in a directory: Finder's
@@ -295,113 +411,131 @@ struct Group {
     skills: Vec<Member<String>>,
 }
 
+/// What stands next in a file.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece<'b> {
+    /// A line, without its line break.
+    Line(&'b [u8]),
+    /// The last piece, with no line break after it: it is still being written, and no line yet
+    /// (ADR-132).
+    Unfinished,
+    End,
+}
+
+/// Reads the next piece into `into`, which holds it with its line break until the next one is read.
+fn next_piece<'b>(from: &mut impl BufRead, into: &'b mut Vec<u8>) -> io::Result<Piece<'b>> {
+    into.clear();
+    from.read_until(b'\n', into)?;
+    Ok(match into.strip_suffix(b"\n") {
+        Some(line) => Piece::Line(line.strip_suffix(b"\r").unwrap_or(line)),
+        None if into.is_empty() => Piece::End,
+        None => Piece::Unfinished,
+    })
+}
+
 /// One file, as its lines are put together.
-struct Reading<'a> {
-    file: &'a FilePath,
+struct Reading {
+    file: PathBuf,
     placement: Placement,
+    /// What each line tells by itself.
     telling: Telling,
     chain: Chain,
     later: Later,
-    read: Read,
+    /// The responses, in the order these begin.
+    groups: Vec<Group>,
+    /// Where each of them is, by its message and its call.
+    group_of: HashMap<(String, CallId), usize>,
+    /// How many lines there were.
+    lines: u64,
+    unread_at: Vec<UnreadAt>,
+    without_id: u64,
+    error_responses: u64,
+    /// The values of the lines, each by itself, that could not be used.
+    unused: Unused,
 }
 
-/// The pieces of a file that are lines, and whether a last one is still being written: it has no line
-/// break after it, and is no line yet (ADR-132).
-fn lines_of(bytes: &[u8]) -> (impl Iterator<Item = &[u8]>, bool) {
-    let end = bytes.iter().rposition(|byte| *byte == b'\n');
-    let whole = end.and_then(|end| bytes.get(..end));
-    let is_unfinished = end.map_or(0, |end| end + 1) < bytes.len();
-    let lines = whole
-        .into_iter()
-        .flat_map(|whole| whole.split(|byte| *byte == b'\n'));
-    (
-        lines.map(|line| line.strip_suffix(b"\r").unwrap_or(line)),
-        is_unfinished,
-    )
-}
-
-impl Reading<'_> {
-    fn new(file: &FilePath, at: Moment) -> Reading<'_> {
+impl Reading {
+    /// None of its lines yet. The meta file of a subagent is read here, once.
+    fn of(file: &FilePath) -> Reading {
         Reading {
-            file,
+            file: file.to_path_buf(),
             placement: Placement::of(file),
-            telling: Telling::new(Path::Record, at),
+            telling: Telling::new(Path::Record),
             chain: Chain::default(),
             later: Later::default(),
-            read: Read::default(),
+            groups: Vec::new(),
+            group_of: HashMap::new(),
+            lines: 0,
+            unread_at: Vec::new(),
+            without_id: 0,
+            error_responses: 0,
+            unused: Unused::default(),
         }
     }
 
-    fn read(mut self, bytes: &[u8], repos: &Repos, unread_before: &UnreadBefore) -> Read {
-        let (lines, unfinished) = lines_of(bytes);
-        self.read.unfinished = unfinished;
-        let groups = self.responses(lines, repos, unread_before);
-        let asked_by = self.telling.asked_by();
-        self.start();
-        let first_of = self.tell(groups);
-        self.tell_notices(&first_of);
-        self.tell_commits(&asked_by);
-        self.tell_workflows();
-        self.read.blocks_passed_over = self.later.blocks_passed_over;
-        self.read.told = self.telling.told();
-        self.read
+    /// Everything the lines so far say: what the whole file says when it ends here. A last piece that
+    /// is still being written is for who reads the file to tell.
+    fn told(&self) -> Read {
+        let mut telling = self.telling.clone();
+        let mut read = Read {
+            unread_at: self.unread_at.clone(),
+            without_id: self.without_id,
+            error_responses: self.error_responses,
+            blocks_passed_over: self.later.blocks_passed_over,
+            unused: self.unused,
+            ..Read::default()
+        };
+        self.tell_start(&mut telling);
+        let first_of = self.tell(&mut telling, &mut read.unused);
+        self.tell_notices(&first_of, &mut telling);
+        self.tell_commits(&mut telling);
+        self.tell_workflows(&mut telling, &mut read);
+        read.told = telling.told();
+        read
     }
 
-    /// Reads the lines, and gathers those of each response, in the order these begin.
-    fn responses<'l>(
-        &mut self,
-        lines: impl Iterator<Item = &'l [u8]>,
-        repos: &Repos,
-        unread_before: &UnreadBefore,
-    ) -> Vec<Group> {
-        let mut groups: Vec<Group> = Vec::new();
-        let mut held: HashMap<(String, CallId), usize> = HashMap::new();
-        for (number, line) in (1u64..).zip(lines) {
-            let unused = &mut self.read.unused;
-            read_calls(line, repos, &mut self.telling, &mut self.later, unused);
-            let (start, kind) = match read_line(line, &mut self.placement) {
-                line::Read::Refused(why) => {
-                    self.unread(number, line, why);
-                    continue;
-                }
-                line::Read::Line { start, kind } => (*start, kind),
-            };
-            self.chain.add(&start);
-            match kind {
-                Kind::NoCall => {}
-                Kind::WithoutId => count(&mut self.read.without_id),
-                Kind::ErrorResponse => count(&mut self.read.error_responses),
-                Kind::Unread(why) => {
-                    self.unread(number, line, why);
-                    continue;
-                }
-                Kind::Response(response) => {
-                    let key = (response.message.clone(), response.call.clone());
-                    let at = *held.entry(key).or_insert(groups.len());
-                    if at == groups.len() {
-                        groups.push(Group {
-                            start,
-                            says: Vec::new(),
-                            skills: Vec::new(),
-                        });
-                    }
-                    self.take(&mut groups[at], *response);
-                }
-            }
-            self.telling.read(line, unread_before);
+    /// Takes in the next line, which is read at `at`.
+    fn line(&mut self, line: &[u8], at: Moment, repos: &Repos, before: &UnreadBefore) {
+        count(&mut self.lines);
+        let unused = &mut self.unused;
+        read_calls(line, repos, &mut self.telling, &mut self.later, unused);
+        let (start, kind) = match read_line(line, &self.placement) {
+            line::Read::Refused(why) => return self.unread(line, why, at),
+            line::Read::Line { start, kind } => (*start, kind),
+        };
+        self.chain.add(&start);
+        match kind {
+            Kind::NoCall => {}
+            Kind::WithoutId => count(&mut self.without_id),
+            Kind::ErrorResponse => count(&mut self.error_responses),
+            Kind::Unread(why) => return self.unread(line, why, at),
+            Kind::Response(response) => self.take(start, *response),
         }
-        groups
+        self.telling.read(line, before);
     }
 
-    fn unread(&mut self, line: u64, bytes: &[u8], why: String) {
-        self.telling.unread(bytes, &why);
-        self.read.unread_at.push(UnreadAt { line, why });
+    fn unread(&mut self, bytes: &[u8], why: String, at: Moment) {
+        self.telling.unread(bytes, &why, at);
+        self.unread_at.push(UnreadAt {
+            line: self.lines,
+            why,
+        });
     }
 
     /// Takes in a line of a response. A response writes each of its blocks on a line of its own, so the
     /// messages of one that says nothing else are read too.
-    fn take(&mut self, group: &mut Group, response: Response) {
-        let addressees = &mut self.read.unused.addressees;
+    fn take(&mut self, start: Start, response: Response) {
+        let key = (response.message.clone(), response.call.clone());
+        let at = *self.group_of.entry(key).or_insert(self.groups.len());
+        if at == self.groups.len() {
+            self.groups.push(Group {
+                start,
+                says: Vec::new(),
+                skills: Vec::new(),
+            });
+        }
+        let group = &mut self.groups[at];
+        let addressees = &mut self.unused.addressees;
         *addressees = addressees.saturating_add(response.unused_addressees);
         // Of a subagent, the ones it sent say nothing of what that one was asked by the session.
         if self.placement.is_of_session() {
@@ -417,14 +551,14 @@ impl Reading<'_> {
             return;
         }
         if response.unused_agent_name {
-            count(&mut self.read.unused.agent_names);
+            count(&mut self.unused.agent_names);
         }
         group.says.push(response);
     }
 
     /// Tells of the subagent the file is the record of. It is known by the session that the first line
     /// that names one names.
-    fn start(&mut self) {
+    fn tell_start(&self, telling: &mut Telling) {
         let Some((agent, meta)) = self.placement.agent() else {
             return;
         };
@@ -435,7 +569,7 @@ impl Reading<'_> {
             session: session.clone(),
             agent: agent.clone(),
         };
-        let subagent = self.telling.subagent(&key);
+        let subagent = telling.subagent(&key);
         // One that names no tool call says that the subagent is there, and no more.
         if let Some((tool_call, parent)) = &meta.started_by {
             subagent.started_by(tool_call.clone());
@@ -444,21 +578,25 @@ impl Reading<'_> {
     }
 
     /// Tells of the responses. Gives the first of each prompt of the session itself.
-    fn tell(&mut self, groups: Vec<Group>) -> HashMap<(SessionId, PromptId), CallId> {
+    fn tell(
+        &self,
+        telling: &mut Telling,
+        unused: &mut Unused,
+    ) -> HashMap<(SessionId, PromptId), CallId> {
         let agent = self.placement.agent().map(|(agent, meta)| {
             let started_by = meta.started_by.as_ref().map(|(tool_call, _)| tool_call);
-            (agent.clone(), FileShape::of(&self.chain, started_by))
+            let shape = FileShape::of(&self.chain, started_by, meta.begins_with_copy);
+            (agent.clone(), shape)
         });
         let lines = match &agent {
             None => Lines::Session,
-            Some((_, Some(shape))) => Lines::Agent { copy: &shape.copy },
-            Some((_, None)) => Lines::Unsure,
+            Some((_, Shape::Is(shape))) => Lines::Agent { copy: &shape.copy },
+            Some((_, Shape::Unusable | Shape::NotWhole)) => Lines::Unsure,
         };
         let mut skills = SkillWays::new(&self.chain, lines);
         let mut prompts: Walks<'_, Option<PromptId>> = Walks::new(&self.chain);
         let mut answers: Walks<'_, Answers> = Walks::new(&self.chain);
         let mut first_of = HashMap::new();
-        let unused = &mut self.read.unused;
         for load in self.chain.links().flat_map(|link| &link.shape.loads) {
             if load.skill.is_none() {
                 count(&mut unused.skills);
@@ -468,19 +606,20 @@ impl Reading<'_> {
             start,
             says,
             skills: named,
-        } in groups
+        } in &self.groups
         {
             let Some(first) = says.first() else {
                 continue;
             };
             let (id, session) = (first.call.clone(), first.statement.session.clone());
-            let call = self.telling.call(&id);
+            let call = telling.call(&id);
 
-            let prompt = prompts.prompt(&start);
+            let prompt = prompts.prompt(start);
             let answer = agent.as_ref().map(|(agent, shape)| {
                 let answer = match shape {
-                    Some(shape) => answers.answer(&start, shape),
-                    None => Found::Unusable,
+                    Shape::Is(shape) => Some(answers.answer(start, shape)),
+                    Shape::Unusable => Some(Found::Unusable),
+                    Shape::NotWhole => None,
                 };
                 (
                     AgentKey {
@@ -491,7 +630,7 @@ impl Reading<'_> {
                 )
             });
             // Once for the response, whichever of its ways it was, or both.
-            if prompt == Found::Unusable || matches!(answer, Some((_, Found::Unusable))) {
+            if prompt == Found::Unusable || matches!(answer, Some((_, Some(Found::Unusable)))) {
                 count(&mut unused.ways);
             }
             let prompt = match prompt {
@@ -499,8 +638,10 @@ impl Reading<'_> {
                 Found::Unusable => None,
             };
             match (answer, &prompt) {
-                (Some((key, Found::Is(answer))), _) => call.answered(key, answer),
-                (Some((key, Found::Unusable)), _) => call.answered(key, Answers::Untold),
+                (Some((key, Some(Found::Is(answer)))), _) => call.answered(key, answer),
+                (Some((key, Some(Found::Unusable))), _) => call.answered(key, Answers::Untold),
+                // Nothing at all, so that what is estimated of it stands meanwhile.
+                (Some((_, None)), _) => {}
                 (None, Some(prompt)) => {
                     first_of
                         .entry((session, prompt.clone()))
@@ -522,69 +663,75 @@ impl Reading<'_> {
                     Ok(name) => {
                         call.ran_in(Ran {
                             name,
-                            by: skills.loaded_by(&start, skill),
+                            by: skills.loaded_by(start, skill),
                         });
                     }
                     Err(_) => count(&mut unused.skills),
                 }
             }
-            for mut line in says {
-                line.statement.prompt.clone_from(&prompt);
-                call.says(line.statement);
+            for line in says {
+                let mut statement = line.statement.clone();
+                statement.prompt.clone_from(&prompt);
+                call.says(statement);
             }
         }
         first_of
     }
 
     /// A notice is told of one response of the prompt it began. Of a prompt that has none yet, no row
-    /// tells: the import that finds one finds the notice again.
-    fn tell_notices(&mut self, first_of: &HashMap<(SessionId, PromptId), CallId>) {
-        for begun in std::mem::take(&mut self.later.notices) {
-            let key = (begun.session, begun.prompt);
+    /// tells: who finds one finds the notice again.
+    fn tell_notices(
+        &self,
+        first_of: &HashMap<(SessionId, PromptId), CallId>,
+        telling: &mut Telling,
+    ) {
+        for begun in &self.later.notices {
+            let key = (begun.session.clone(), begun.prompt.clone());
             let Some(call) = first_of.get(&key) else {
                 continue;
             };
-            for of in begun.tool_calls {
+            for of in &begun.tool_calls {
                 let (session, prompt) = key.clone();
-                self.telling.call(call).noticed(Notice {
+                telling.call(call).noticed(Notice {
                     session,
                     prompt,
-                    of,
+                    of: of.clone(),
                 });
             }
         }
     }
 
-    fn tell_commits(&mut self, asked_by: &HashMap<ToolCallId, CallId>) {
-        for (tool_call, commit) in std::mem::take(&mut self.later.made) {
-            let Commit { hash, how } = commit;
-            match asked_by.get(&tool_call) {
-                Some(call) => self.telling.call(call).asked_for(tool_call).made(hash, how),
-                None => self.telling.unasked().made(tool_call, hash, how),
+    fn tell_commits(&self, telling: &mut Telling) {
+        let asked_by = self.telling.asked_by();
+        for (tool_call, commit) in &self.later.made {
+            let (id, Commit { hash, how }) = (tool_call.clone(), commit.clone());
+            match asked_by.get(tool_call) {
+                Some(call) => telling.call(call).asked_for(id).made(hash, how),
+                None => telling.unasked().made(id, hash, how),
             }
         }
     }
 
     /// The record of a session says which tool call ran a workflow, and the directory of this which
-    /// subagents it started.
-    fn tell_workflows(&mut self) {
+    /// subagents it started. It is looked at each time, as their records come after that is said.
+    fn tell_workflows(&self, telling: &mut Telling, read: &mut Read) {
         if !self.placement.is_of_session() {
             return;
         }
-        for workflow in std::mem::take(&mut self.later.workflows) {
-            let dir = dir_of_workflow(self.file, &workflow.run);
+        for workflow in &self.later.workflows {
+            let dir = dir_of_workflow(&self.file, &workflow.run);
             let found = agents_in(&dir).unwrap_or_else(|error| {
-                self.read.unopened.push(Unopened::new(&dir, &error));
+                read.unopened.push(Unopened::new(&dir, &error));
                 AgentsIn::default()
             });
-            let unused = &mut self.read.unused.agent_ids;
+            let unused = &mut read.unused.agent_ids;
             *unused = unused.saturating_add(found.unused);
             for agent in found.agents {
                 let key = AgentKey {
                     session: workflow.session.clone(),
                     agent,
                 };
-                let subagent = self.telling.subagent(&key);
+                let subagent = telling.subagent(&key);
                 subagent.started_by(workflow.tool_call.clone());
                 subagent.is_under(Parent::Main);
             }
@@ -605,12 +752,17 @@ mod tests {
             (b"a\r\nb", vec![b"a"], true),
             (b"a\n\nb\n", vec![b"a", b"", b"b"], false),
         ] {
-            let (read, is_unfinished) = lines_of(bytes);
-            assert_eq!(
-                (read.collect::<Vec<_>>(), is_unfinished),
-                (lines, unfinished),
-                "{bytes:?}"
-            );
+            let (mut from, mut held) = (bytes, Vec::new());
+            let mut read = Vec::new();
+            let is_unfinished = loop {
+                match next_piece(&mut from, &mut held).expect("it is read") {
+                    Piece::Line(line) => read.push(line.to_vec()),
+                    Piece::Unfinished => break true,
+                    Piece::End => break false,
+                }
+            };
+            assert_eq!(read, lines, "{bytes:?}");
+            assert_eq!(is_unfinished, unfinished, "{bytes:?}");
         }
     }
 

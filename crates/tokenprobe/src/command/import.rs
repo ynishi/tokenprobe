@@ -17,9 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::adapters::claude_code::facts::Unused;
 use crate::adapters::claude_code::record::{
-    Read, SourceError, TranscriptFiles, Unopened, UnreadAt,
+    AsRead, Read, SourceError, TranscriptFiles, Unopened, UnreadAt,
 };
 use crate::adapters::claude_code::repos;
 use tokenprobe_core::app;
@@ -98,39 +97,27 @@ struct Told {
     new: New,
     unread: Vec<Reason>,
     unread_at: Vec<(PathBuf, UnreadAt)>,
-    unfinished: u64,
-    without_id: u64,
-    error_responses: u64,
+    as_read: AsRead,
     gone: u64,
-    blocks_passed_over: u64,
-    unused: Unused,
     unopened: Vec<Unopened>,
 }
 
 impl Told {
     /// Counts what was read of a file, and gives on what it tells.
     fn read(&mut self, file: PathBuf, read: Read) -> app::intake::Told {
+        self.as_read.add(&AsRead::of(&read));
         let Read {
             told,
             unread_at,
-            unfinished,
             gone,
-            without_id,
-            error_responses,
-            blocks_passed_over,
-            unused,
             unopened,
+            ..
         } = read;
         self.unread
             .extend(told.unread.iter().map(|one| one.why.clone()));
         let at = unread_at.into_iter().map(|at| (file.clone(), at));
         self.unread_at.extend(at);
-        self.unfinished += u64::from(unfinished);
         self.gone += u64::from(gone);
-        self.without_id += without_id;
-        self.error_responses += error_responses;
-        self.blocks_passed_over += blocks_passed_over;
-        self.unused.add(unused);
         self.unopened.extend(unopened);
         told
     }
@@ -177,7 +164,7 @@ impl Told {
         writeln!(
             out,
             "lines still being written, left for the next import: {}",
-            self.unfinished
+            self.as_read.unfinished
         )?;
         writeln!(out, "records that could not be read: {}", self.unread.len())?;
         for why in &self.unread {
@@ -189,38 +176,9 @@ impl Told {
                 file.display()
             );
         }
-        let unused = &self.unused;
-        for (what, count) in [
-            (
-                "response lines without an id or a usage, no call",
-                self.without_id,
-            ),
-            (
-                "lines that answer a failed request, no call",
-                self.error_responses,
-            ),
-            ("files gone before they were read", self.gone),
-            (
-                "blocks of responses passed over, their form not known",
-                self.blocks_passed_over,
-            ),
-            ("subagent names that could not be used", unused.agent_names),
-            (
-                "ids of subagents of workflows that could not be used",
-                unused.agent_ids,
-            ),
-            (
-                "message addressees that could not be used",
-                unused.addressees,
-            ),
-            ("calls whose way to a prompt could not be used", unused.ways),
-            ("commits that could not be used", unused.commits),
-            (
-                "names of branches and worktrees that could not be used",
-                unused.sites,
-            ),
-            ("names of skills that could not be used", unused.skills),
-        ] {
+        let no_calls = self.as_read.no_calls().into_iter();
+        let gone = [("files gone before they were read", self.gone)];
+        for (what, count) in no_calls.chain(gone).chain(self.as_read.left_out()) {
             writeln!(out, "{what}: {count}")?;
         }
         writeln!(
