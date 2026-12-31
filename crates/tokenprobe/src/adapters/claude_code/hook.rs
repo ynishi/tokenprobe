@@ -223,7 +223,9 @@ pub struct Answer {
 pub enum ToAgent {
     /// It is told this beside what it reads.
     Tell(On, String),
-    /// It does not stop, and is told why.
+    /// It does not stop, and is told why. Claude Code goes on for the context a stop is answered with,
+    /// as it does for `"decision": "block"`, but shows the user that one as a problem. The stop after
+    /// it says that the agent was held before.
     Hold(String),
 }
 
@@ -255,10 +257,6 @@ struct AnswerDto<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     hook_specific_output: Option<Told<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    decision: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     system_message: Option<&'a str>,
 }
 
@@ -279,19 +277,14 @@ impl Answer {
             system_message: self.user.as_deref(),
             ..AnswerDto::default()
         };
-        match &self.agent {
-            Some(ToAgent::Tell(on, text)) => {
-                dto.hook_specific_output = Some(Told {
-                    hook_event_name: on.event(),
-                    additional_context: text,
-                });
-            }
-            Some(ToAgent::Hold(why)) => {
-                dto.decision = Some("block");
-                dto.reason = Some(why);
-            }
-            None => {}
-        }
+        let told = self.agent.as_ref().map(|agent| match agent {
+            ToAgent::Tell(on, text) => (on.event(), text),
+            ToAgent::Hold(why) => (event::STOP, why),
+        });
+        dto.hook_specific_output = told.map(|(hook_event_name, text)| Told {
+            hook_event_name,
+            additional_context: text,
+        });
         serde_json::to_value(dto).map(Some)
     }
 }
@@ -416,7 +409,8 @@ mod tests {
         }
         assert_eq!(
             written(Some(ToAgent::Hold("b".to_owned())), Some("c")),
-            Some(json!({ "decision": "block", "reason": "b", "systemMessage": "c" }))
+            Some(json!({ "hookSpecificOutput":
+                { "hookEventName": "Stop", "additionalContext": "b" }, "systemMessage": "c" }))
         );
         assert_eq!(
             written(None, Some("c")),
