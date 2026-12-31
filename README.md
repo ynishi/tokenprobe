@@ -96,8 +96,9 @@ tokenprobe does not update itself on Windows.
    person is there, an agent that would stop while the message has no account is
    held once and asked for it; the next time it stops all the same. A message that
    you interrupt before it has its label is asked for at your next one, and when the
-   agent stops after that. A program that runs Claude Code without hooks and tools
-   can label its own calls (the crate documentation, "Calls no agent can label"). An
+   agent stops after that; the last three messages are looked at. A program that runs
+   Claude Code without hooks and tools can label its own calls (the crate
+   documentation, "Calls no agent can label"). An
    agent that does not have the tool is told the command that gives the label. When
    `listen` does not run for this ledger, you are told so at your next message: `hook`
    asks the port of `listen` on this machine who is there, and says nothing of your

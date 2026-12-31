@@ -60,8 +60,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How far back the messages without an account are looked for, in nanoseconds: a day. Those of a
 /// session that is gone on with later are not asked for again.
 const BEFORE: i64 = 24 * 60 * 60 * 1_000_000_000;
-/// The most of them the agent is told of at once.
-const MOST_BEFORE: usize = 3;
+/// How many messages before this one are looked at. So a session from before the hooks were set, with
+/// many that have no account, does not hold the agent for each of them.
+const LAST: usize = 3;
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -188,7 +189,7 @@ impl Hook {
                 session,
                 Moment::at(now.saturating_sub(BEFORE)),
                 input.prompt.as_ref(),
-                MOST_BEFORE,
+                LAST,
                 &self.store.calls(),
                 &self.store.charts(),
                 &self.store.labels(),

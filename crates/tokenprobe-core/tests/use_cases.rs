@@ -698,6 +698,8 @@ fn the_prompts_without_an_account_are_told_by_the_labels_on_them_and_the_rules()
         [prompt("last"), prompt("none")]
     );
     assert_eq!(without(&ledger, Some("now"), 1), [prompt("last")]);
+    // Those that have an account count as well.
+    assert_eq!(without(&ledger, Some("now"), 3), [prompt("last")]);
     assert_eq!(without(&ledger, None, 1), [prompt("now")]);
 
     let session = Subject::Session(SessionId::new("s").unwrap());
