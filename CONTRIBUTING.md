@@ -89,9 +89,10 @@ whyshelf the specification checks are written against.
 - `just pre-push` is run after the last commit, over the tree that is pushed.
 
 CI runs, for each event, what `ci-for` in the `Justfile` chooses. Linting the
-shell scripts (`script-lint`) is run there and not by the recipes above, so that
-a setup without shellcheck can still use them; `just script-lint` runs it by
-hand.
+shell scripts (`script-lint`) and checking the core against its rsfx files
+(`rsfx-check`) are run there and not by the recipes above, so that a setup
+without shellcheck or rsfx can still use them. Both can be run by hand, and
+`just rsfx-check` is after a change of the core.
 
 Report what was actually run; "I did not verify X" is a usable report, a green
 claim resting on a recipe nobody ran is not.
@@ -134,8 +135,9 @@ What goes where:
   written beside its arguments in the code.
 - **The core** (`crates/tokenprobe-core`) is written in rsfx, under `rsfx/`, and
   its comments are written there. `src/lib.rs` is made from it by `just rsfx-gen`
-  and is never edited by hand; a change of the core holds both. Only that recipe
-  needs rsfx, so `just check` runs without it.
+  and is never edited by hand; a change of the core holds both. `just rsfx-check`
+  finds out whether they belong together, and CI runs it. Only these two recipes
+  need rsfx, so `just check` runs without it.
 
 The command is one package, so that users have one name for `cargo install`. A
 daemon of the same user is a subcommand; a server that someone hosts for others

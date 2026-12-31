@@ -11,7 +11,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # against. The scripts take it as an argument and CI installs this version.
 whyshelf_version := "0.5.0"
 
-# The rsfx the Rust of the core is generated with (`rsfx-gen`).
+# The rsfx the Rust of the core is generated with (`rsfx-gen`, `rsfx-check`).
 rsfx_version := "0.3.0"
 
 default:
@@ -72,10 +72,28 @@ spec-gate-pushed $before:
 script-lint:
     shellcheck scripts/*.sh
 
-# Checks the rsfx files of the core, tries their properties, and generates
-# the Rust of the crate from them, with the rsfx of `rsfx_version`, which it
-# installs for this checkout alone.
-rsfx-gen:
+# Generates the Rust of the core from its rsfx files, once these are found to
+# be sound.
+rsfx-gen: _rsfx-made
+    cp target/rsfx-work/lib.rs crates/tokenprobe-core/src/lib.rs
+
+# The rsfx files of the core are sound, and the Rust of the crate is what comes
+# of them. It changes no file of the repository. It is run from `ci-for` and by
+# hand: `check` needs no rsfx.
+rsfx-check: _rsfx-made
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! diff -u crates/tokenprobe-core/src/lib.rs target/rsfx-work/lib.rs; then
+        echo "rsfx-check: crates/tokenprobe-core/src/lib.rs is not what its rsfx files give;" \
+            "change those, never the Rust, and run 'just rsfx-gen'" >&2
+        exit 1
+    fi
+    echo "rsfx-check: ok"
+
+# Checks the rsfx files of the core, tries their properties, and makes the Rust
+# from them beside the build, with the rsfx of `rsfx_version`, which it installs
+# for this checkout alone.
+_rsfx-made:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo install rsfx --version {{rsfx_version}} --locked --root target/rsfx-tool
@@ -85,7 +103,6 @@ rsfx-gen:
     "$rsfx" --work-dir target/rsfx-work test "$core/rsfx/lib.rsfx"
     "$rsfx" emit-rust "$core/rsfx/lib.rsfx" > target/rsfx-work/lib.rs
     rustfmt --edition 2024 target/rsfx-work/lib.rs
-    cp target/rsfx-work/lib.rs "$core/src/lib.rs"
 
 # One worktree per issue, cut from a freshly fetched origin/main.
 worktree-new type slug:
@@ -133,14 +150,14 @@ ci-for $event $before="":
     # Both arrive as environment variables, not as text pasted into the script.
     case "$event" in
         pull_request)
-            just script-lint ci
+            just script-lint rsfx-check ci
             ;;
         push)
-            just script-lint check
+            just script-lint rsfx-check check
             just spec-gate-pushed "$before"
             ;;
         workflow_dispatch)
-            just script-lint check
+            just script-lint rsfx-check check
             echo "ci-for: dispatch: the branch gate runs on a pull request and on a push" >&2
             ;;
         *)
