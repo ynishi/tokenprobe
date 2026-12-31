@@ -213,8 +213,8 @@ Refs #<issue>
   line, in a last paragraph of its own: `Whyshelf-Within: <doc>, <doc>`. Git
   reads a trailer only there, and a line that shares its paragraph with another
   is not read, so `just spec-gate` refuses it. The documents named, and what
-  they stand on (a document one replaces apart), are approved with the approval
-  holding.
+  they stand on, are approved with the approval holding. A document one replaces,
+  amends or is related to is not what it stands on.
 - No AI attribution of any kind — no `Co-Authored-By`, no "Generated with", no
   `Signed-off-by`. `just commit-msg-check` looks for them.
 - `cargo fmt` output and clippy fixes go in their own commits, separate from

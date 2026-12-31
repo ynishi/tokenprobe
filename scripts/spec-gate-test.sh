@@ -278,7 +278,7 @@ expect "5 replaces does not excuse a pending upstream" 1 "adr:ADR-2"
 begin
 gate_names ADR-1
 status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-0 deprecated fresh" "adr:ADR-9 retired fresh"
-trace_of ADR-1 adr:ADR-1 adr:ADR-2=informs "adr:ADR-2>adr:ADR-0=replaces" "adr:ADR-0>adr:ADR-9=informs"
+trace_of ADR-1 adr:ADR-1 adr:ADR-2 "adr:ADR-2>adr:ADR-0=replaces" "adr:ADR-0>adr:ADR-9"
 commit "past replaced" "Refs #1" "Whyshelf-Within: ADR-1"
 run branch 0.5.0
 expect "5 what a replaced document stood on is not owed" 0
@@ -291,6 +291,33 @@ trace_of ADR-1 adr:ADR-1 adr:ADR-0=replaces "adr:ADR-0>adr:ADR-9" adr:ADR-2 "adr
 commit "past replaced and not" "Refs #1" "Whyshelf-Within: ADR-1"
 run branch 0.5.0
 expect "5 what another way leads to is owed" 1 "adr:ADR-9"
+
+# A document a link only informs of, such as one the named one amends, is not
+# what its approval stands on: neither it nor what it stood on is owed.
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-8 retired retired" "adr:ADR-9 retired retired"
+trace_of ADR-1 adr:ADR-1 adr:ADR-2 adr:ADR-8=informs "adr:ADR-8>adr:ADR-9"
+commit "amends" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 what a link informs of is not owed, nor what that stood on" 0
+
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 approved fresh" "adr:ADR-8 approved fresh" "adr:ADR-9 pending none"
+trace_of ADR-1 adr:ADR-1 adr:ADR-8=informs "adr:ADR-8>adr:ADR-9" adr:ADR-2 "adr:ADR-2>adr:ADR-9"
+commit "amends and stands on" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 informs does not excuse what another way leads to" 1 "adr:ADR-9"
+
+# A link of a meaning the gate does not know is walked, never left out.
+begin
+gate_names ADR-1
+status_docs "adr:ADR-1 approved fresh" "adr:ADR-2 pending none"
+trace_of ADR-1 adr:ADR-1 adr:ADR-2=other
+commit "a meaning not known" "Refs #1" "Whyshelf-Within: ADR-1"
+run branch 0.5.0
+expect "5 link of a meaning not known" 1 "adr:ADR-2"
 
 # An approval is asked of the whole way up, not of the first step.
 begin
