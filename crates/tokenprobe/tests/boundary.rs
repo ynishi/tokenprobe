@@ -65,13 +65,12 @@ const ELSEWHERE: [(&str, &[&str]); 3] = [
 
 /// The modules of the adapter of Claude Code that what is outside of the adapters names, each with
 /// the files and directories of `src` that do. A module that is not listed is asked through `Agent`.
-const NAMED: [(&str, &[&str]); 5] = [
+const NAMED: [(&str, &[&str]); 4] = [
     ("time", &["view/", "command/"]),
     (
         "repos",
         &["settings.rs", "system.rs", "listen/", "command/import.rs"],
     ),
-    ("record", &["listen/", "command/import.rs"]),
     ("settings", &["setup/", "hook/", "mcp.rs"]),
     ("hook", &["hook/"]),
 ];

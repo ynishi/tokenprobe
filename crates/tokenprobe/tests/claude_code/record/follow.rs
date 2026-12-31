@@ -4,9 +4,8 @@
 use std::process::Command;
 use std::time::Duration;
 
-use tokenprobe::adapters::claude_code::record::follow::{
-    Beside, Following, Found, ReadOn, Records,
-};
+use tokenprobe::adapters::claude_code::record::places::Beside;
+use tokenprobe::records::{Following, Found, ReadOn, Records};
 use tokenprobe::store::{Mark, Store};
 use tokenprobe_core::app::intake;
 use tokenprobe_core::domain::words::SessionId;
@@ -52,7 +51,7 @@ impl Home {
     }
 
     fn records(&self) -> Records {
-        Records::below(self.0.clone())
+        Records::below(Agent::ClaudeCode, self.0.clone())
     }
 
     /// Where the record of an agent is, or that of the session.
@@ -74,9 +73,9 @@ impl Home {
     }
 
     fn found(&self, agent: Option<&str>) -> Found {
-        let looked = self.records().of(&session(SESSION));
+        let looked = self.records().of(Agent::ClaudeCode, &session(SESSION));
         assert!(looked.refused.is_empty(), "{:?}", looked.refused);
-        let is_it = |found: &Found| found.of.agent.as_ref().map(AgentId::as_str) == agent;
+        let is_it = |found: &Found| found.of.run.as_ref().map(AgentId::as_str) == agent;
         looked.found.into_iter().find(is_it).expect("it is found")
     }
 }
@@ -91,7 +90,7 @@ fn read_on(following: &mut Following, found: &Found) -> ReadOn {
 fn told(following: &mut Following, found: &Found) -> Read {
     match read_on(following, found) {
         ReadOn::Told(read) => *read,
-        ReadOn::NoMeta | ReadOn::Gone | ReadOn::Stopped => panic!("it tells"),
+        ReadOn::NotReady | ReadOn::Gone | ReadOn::Stopped => panic!("it tells"),
     }
 }
 
@@ -101,8 +100,7 @@ fn whole(lines: &[String]) -> String {
 
 /// The files of the fixtures, but for the one that has no meta file.
 fn fixtures() -> Vec<Growing> {
-    let listed = TranscriptFiles::new(Path::new(FIXTURES), Repos::default());
-    let files = listed.files().expect("listed").files;
+    let files = list(Path::new(FIXTURES)).expect("listed").files;
     let all = files.iter().filter_map(|file| {
         let name = file.file_name()?.to_str()?;
         let agent = name.strip_prefix("agent-").map(|id| {
@@ -243,7 +241,7 @@ fn take(ledger: &Path, found: &Found, read: Read) {
     let store = Store::of(ledger, Duration::from_secs(20));
     let mark = Mark {
         session: found.of.session.clone(),
-        agent: found.of.agent.clone(),
+        agent: found.of.run.clone(),
         size: found.stamp.size,
         modified: found.stamp.modified,
         // No mark is asked for here.
@@ -398,7 +396,11 @@ fn a_record_named_for_an_id_that_cannot_be_used_is_counted_and_not_found() {
     // These are no records of subagents.
     fs::write(run.join("journal.jsonl"), &text).expect("written");
     fs::write(run.join("agent-.meta.json"), "{}").expect("written");
-    for looked in [home.records().of(&session(SESSION)), home.records().all()] {
+    let records = home.records();
+    for looked in [
+        records.of(Agent::ClaudeCode, &session(SESSION)),
+        records.all(),
+    ] {
         assert_eq!(looked.found.len(), 1);
         assert!(looked.refused.is_empty(), "{:?}", looked.refused);
         assert_eq!(looked.unusable, BTreeMap::from([(session(SESSION), 2)]));
@@ -416,8 +418,11 @@ fn a_meta_file_is_waited_for_and_read_again_when_it_is_written_anew() {
     .expect("written");
     let mut following = Following::begun();
     let without = home.found(Some("a1"));
-    assert_eq!(without.stamp.beside, Beside::Meta(None));
-    assert!(matches!(read_on(&mut following, &without), ReadOn::NoMeta));
+    assert_eq!(without.stamp.beside, Beside::Meta(None).number());
+    assert!(matches!(
+        read_on(&mut following, &without),
+        ReadOn::NotReady
+    ));
 
     // One that is there and cannot be read makes the lines unread, as at an import.
     home.put_meta("a1", "no json");
@@ -495,7 +500,7 @@ fn the_records_of_a_workflow_that_come_after_it_was_run_change_how_the_session_s
     // The record of the subagent itself is found where it is.
     assert!(matches!(
         read_on(&mut Following::begun(), &home.found(Some("a1"))),
-        ReadOn::NoMeta
+        ReadOn::NotReady
     ));
 }
 
@@ -561,7 +566,7 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
         // As long as a UUID.
         "../../../../../../../../../../../etc",
     ] {
-        let looked = records.of(&session(id));
+        let looked = records.of(Agent::ClaudeCode, &session(id));
         assert!(looked.found.is_empty() && looked.refused.is_empty(), "{id}");
     }
     assert_eq!(records.all().found.len(), 1);
@@ -572,14 +577,15 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
         let link = home.project().join(format!("{LINKED}.jsonl"));
         symlink(home.0.join("outside.jsonl"), link).expect("linked");
         symlink(home.project(), home.0.join("projects/q")).expect("linked");
-        assert!(records.of(&session(LINKED)).found.is_empty());
+        let linked = records.of(Agent::ClaudeCode, &session(LINKED));
+        assert!(linked.found.is_empty());
         assert_eq!(records.all().found.len(), 1);
     }
 }
 
 #[test]
 fn a_directory_that_is_not_there_has_no_records_and_is_no_failure() {
-    let looked = Records::below(fresh("nowhere").join("gone")).all();
+    let looked = Records::below(Agent::ClaudeCode, fresh("nowhere").join("gone")).all();
     assert!(looked.found.is_empty() && looked.refused.is_empty());
 }
 

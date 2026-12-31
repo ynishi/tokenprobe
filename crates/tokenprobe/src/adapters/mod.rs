@@ -17,42 +17,50 @@
 //! changes none; a test sees to it.
 //!
 //! This module is no adapter: it is the list of them. What is outside of the adapters asks an
-//! [`Agent`] for its events, its hooks of a place and its words, and does not name the module for
-//! them. Which agent is meant is said here alone:
+//! [`Agent`] for its events, its hooks of a place, its session records and its words, and does not
+//! name the module for them. Which agent is meant is said here alone:
 //!
 //! - whose a delivery of the log export is: [`Agent::of_logs`];
 //! - whose the calls of the ledger are: [`Agent::of_calls`];
+//! - whose the records are that `import` is given: [`Agent::of_import`];
 //! - what does not know which agent it serves asks all of them: [`around_the_work`],
-//!   [`names_no_type`] and [`tool_call_in`].
+//!   [`names_no_type`] and [`tool_call_in`]. So do `records`, where session records are looked for,
+//!   and `listen`, which is told a session alone.
 //!
 //! # Adding an agent
 //!
 //! It gets a module here and a line in the list of [`Agent`]. The build then stops at every `match`
-//! on an agent, and at [`Agent::of_logs`] and [`Agent::of_calls`], whose answers hold while there is
-//! one agent alone. It does not stop at what names a module by itself: the reader of the session
-//! records, the import, the setup, the command `hook`, and what takes the text of a time, the names of
-//! the repositories or those of the MCP server and its tool. These have to be looked for; the test of
-//! the borders lists them.
+//! on an agent, and at [`Agent::of_logs`], [`Agent::of_calls`] and [`Agent::of_import`], whose answers
+//! hold while there is one agent alone. What reads a session record takes the types of one adapter
+//! for it ([`Reading`], [`Read`]). It does not stop at what names a module by itself: the setup, the
+//! command `hook`, and what takes the text of a time, the names of the repositories or those of the
+//! MCP server and its tool. These have to be looked for; the test of the borders lists them.
 
 use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use tokenprobe_core::domain::words::{Moment, Purpose};
+use tokenprobe_core::domain::words::{Moment, Purpose, SessionId};
 
-use self::claude_code::{event, provider, stand};
+use self::claude_code::{event, provider, record, settings, stand};
 
 pub mod claude_code;
 
 pub use claude_code::event::Decoded;
-pub use claude_code::facts::Unused;
+pub use claude_code::facts::{UnreadBefore, Unused};
 pub use claude_code::hook::NotAnInput;
+pub use claude_code::record::places::{Looked, Record};
+pub use claude_code::record::{AsRead, Listed, Read, Reading, SourceError, Unopened, UnreadAt};
+pub use claude_code::repos::Repos;
+pub use claude_code::settings::file::SettingsError;
 pub use claude_code::stand::Noticed;
 
 /// Declares the agents from one list, so that [`Agent::ALL`] cannot lack one.
 macro_rules! agents {
     ($($(#[$doc:meta])* $agent:ident,)+) => {
         /// An agent whose work is labelled.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum Agent {
             $($(#[$doc])* $agent,)+
         }
@@ -82,6 +90,55 @@ impl Agent {
         // Holds for a list of one alone: with another, the ledger has to say whose a call is.
         let [only] = Agent::ALL;
         only
+    }
+
+    /// Whose the records are that `import` is given.
+    pub fn of_import() -> Agent {
+        // Holds for a list of one alone: with another, the import has to be told whose they are.
+        let [only] = Agent::ALL;
+        only
+    }
+
+    /// The directory it keeps its settings and its session records in, or why that cannot be told.
+    pub fn records_directory(self) -> Result<PathBuf, SettingsError> {
+        match self {
+            Agent::ClaudeCode => settings::file::directory(),
+        }
+    }
+
+    /// Its records of a session and of its subagents below that directory.
+    pub fn records_of(self, directory: &Path, session: &SessionId) -> Looked {
+        match self {
+            Agent::ClaudeCode => record::places::of(directory, session),
+        }
+    }
+
+    /// Its records of every session below that directory.
+    pub fn all_records(self, directory: &Path) -> Looked {
+        match self {
+            Agent::ClaudeCode => record::places::all(directory),
+        }
+    }
+
+    /// Its records that a path names.
+    pub fn record_files(self, path: &Path) -> Result<Listed, SourceError> {
+        match self {
+            Agent::ClaudeCode => record::list(path),
+        }
+    }
+
+    /// What the lines of its record at `path` are read into, when all of it is read.
+    pub fn reading(self, path: &Path) -> Reading {
+        match self {
+            Agent::ClaudeCode => Reading::of(path),
+        }
+    }
+
+    /// The same, when it is read on as it grows. None while what it is read by is not there.
+    pub fn reading_on(self, path: &Path) -> io::Result<Option<Reading>> {
+        match self {
+            Agent::ClaudeCode => Reading::begun(path),
+        }
     }
 
     /// Reads one body of its log export, received at `at`.

@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokenprobe::adapters::claude_code::record::{Read, SourceError, TranscriptFiles};
+use tokenprobe::adapters::claude_code::record::{Read, SourceError, list};
 use tokenprobe::adapters::claude_code::repos::Repos;
+use tokenprobe::adapters::{Agent, UnreadBefore};
+use tokenprobe::records::read_file;
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{AgentId, Digest, Moment, PromptId, ToolCallId};
@@ -145,9 +147,14 @@ fn write(file: &Path, lines: &[String]) {
     .expect("the file is written");
 }
 
+/// All of one file, read at the first moment, with these inputs looked for.
+fn read_with(file: &Path, before: &[Unread]) -> Result<Read, SourceError> {
+    let (repos, before) = (Repos::default(), UnreadBefore::of(before));
+    read_file(Agent::ClaudeCode, file, Moment::at(0), &repos, &before)
+}
+
 fn read(file: &Path) -> Read {
-    let source = TranscriptFiles::new(file, Repos::default());
-    let read = source.read_one(file, Moment::at(0)).expect("it is read");
+    let read = read_with(file, &[]).expect("it is read");
     let told = format!("{read:?}");
     assert!(!told.contains(SECRET), "{told}");
     read
@@ -251,9 +258,7 @@ fn a_directory_gives_its_records_and_nothing_else_of_it() {
     ] {
         write(&dir.join(name), &[]);
     }
-    let listed = TranscriptFiles::new(&dir, Repos::default())
-        .files()
-        .expect("listed");
+    let listed = list(&dir).expect("listed");
     let names: Vec<_> = listed
         .files
         .iter()
@@ -269,7 +274,7 @@ fn a_directory_gives_its_records_and_nothing_else_of_it() {
     );
     assert!(listed.unopened.is_empty());
 
-    let of = |name: &str| TranscriptFiles::new(&dir.join(name), Repos::default()).files();
+    let of = |name: &str| list(&dir.join(name));
     assert_eq!(
         of("s.jsonl").expect("one file").files,
         [dir.join("s.jsonl")]
@@ -333,8 +338,7 @@ fn a_line_that_could_not_be_read_before_is_told_when_it_is_read() {
 
     write(&file, &[line.clone(), "not json".to_owned()]);
     let before = [still.clone(), now.clone(), other];
-    let source = TranscriptFiles::new(&file, Repos::default()).looking_for(&before);
-    let told = source.read_one(&file, Moment::at(0)).expect("read").told;
+    let told = read_with(&file, &before).expect("read").told;
     assert_eq!(told.read_since, [now.digest].into_iter().collect());
     assert_eq!(told.unread, [still]);
     assert!(read(&file).told.read_since.is_empty());
@@ -344,13 +348,12 @@ fn a_line_that_could_not_be_read_before_is_told_when_it_is_read() {
 
 /// What every file of a case told.
 fn case(name: &str) -> Vec<Read> {
-    let source = TranscriptFiles::new(&Path::new(FIXTURES).join(name), Repos::default());
-    let listed = source.files().expect("listed");
+    let listed = list(&Path::new(FIXTURES).join(name)).expect("listed");
     assert!(!listed.files.is_empty(), "{name}");
     listed
         .files
         .iter()
-        .map(|file| source.read_one(file, Moment::at(0)).expect("read"))
+        .map(|file| read_with(file, &[]).expect("read"))
         .collect()
 }
 

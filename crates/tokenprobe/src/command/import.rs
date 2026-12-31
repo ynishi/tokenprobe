@@ -17,10 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::adapters::claude_code::record::{
-    AsRead, Read, SourceError, TranscriptFiles, Unopened, UnreadAt,
-};
 use crate::adapters::claude_code::repos;
+use crate::adapters::{Agent, AsRead, Read, SourceError, Unopened, UnreadAt, UnreadBefore};
+use crate::records::read_file;
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake::Taken;
 use tokenprobe_core::app::stopped::Stopped;
@@ -43,20 +42,20 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
         None => system::repos()?,
     };
     let at = SystemClock::started()?.now();
-    let source = TranscriptFiles::new(path, repos);
-    let listed = source.files()?;
+    let agent = Agent::of_import();
+    let listed = agent.record_files(path)?;
     let store = system::store_of_import(ledger);
     store.migration().finish().map_err(Stopped::from)?;
     // What the events told is then held from them, and is counted so.
     taking::before_reading(&store);
     let (mut calls, mut subagents) = (store.calls(), store.subagents());
-    let source = source.looking_for(&app::rows::unread(&calls)?);
+    let before = UnreadBefore::of(&app::rows::unread(&calls)?);
     let mut told = Told {
         unopened: listed.unopened,
         ..Told::default()
     };
     for file in listed.files {
-        let read = match source.read_one(&file, at) {
+        let read = match read_file(agent, &file, at, &repos, &before) {
             Ok(read) => read,
             // Nothing else was asked for.
             Err(error) if file == path => return Err(error.into()),
