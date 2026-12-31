@@ -7,6 +7,9 @@
 //!                          │                          └─ what was not held before
 //!                          └─ cannot be read: the path itself ─> stops   one below it ─> named
 //! ```
+//!
+//! An input that an import before could not read, and that this one reads, is told as read since: the
+//! report names it no more.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +25,9 @@ use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::call::{Call, Path as CameBy, ToolUse, Unasked, Unread};
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::subagent::Subagent;
-use tokenprobe_core::domain::words::{AgentKey, CallId, CommitHash, Reason, SessionId};
+use tokenprobe_core::domain::words::{
+    AgentKey, CallId, CommitHash, Digest, Moment, PromptId, Reason, SessionId,
+};
 use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed, SubagentRepository};
 
 use crate::system::{self, SystemClock};
@@ -38,6 +43,7 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
     // What the events told is then held from them, and is counted so.
     taking::before_reading(&store);
     let (mut calls, mut subagents) = (store.calls(), store.subagents());
+    let source = source.looking_for(&app::rows::unread(&calls)?);
     let mut told = Told {
         unopened: listed.unopened,
         ..Told::default()
@@ -346,6 +352,7 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         calls: Vec<Call>,
         unasked: Unasked,
         unread: Vec<Unread>,
+        read_since: BTreeSet<Digest>,
     ) -> Result<(), RepositoryFailed> {
         let mut new = New::default();
         let mut tools = calls.iter().flat_map(|call| call.tool_calls().values());
@@ -365,13 +372,29 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         }
         drop(held);
         new.count_unasked(&unasked, &alone);
-        self.calls.take(calls, unasked, unread)?;
+        self.calls.take(calls, unasked, unread, read_since)?;
         self.new.add(new);
         Ok(())
     }
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
         self.calls.sessions()
+    }
+
+    fn prompts_since(
+        &self,
+        session: &SessionId,
+        at: Moment,
+    ) -> Result<Vec<PromptId>, RepositoryFailed> {
+        self.calls.prompts_since(session, at)
+    }
+
+    fn made_in(
+        &self,
+        session: &SessionId,
+        prompt: &PromptId,
+    ) -> Result<Vec<Call>, RepositoryFailed> {
+        self.calls.made_in(session, prompt)
     }
 
     fn shared(&self) -> Result<Vec<Family>, RepositoryFailed> {

@@ -381,10 +381,11 @@ fn span<'a>(
     })
 }
 
-/// The strings of a source, each named by its place in it.
+/// The strings of a source and what is true or false in it, each named by its place.
 fn flat(key: &str, value: &Value, texts: &mut Vec<(String, String)>) {
     match value {
         Value::String(value) => texts.push((key.to_string(), value.clone())),
+        Value::Bool(value) => texts.push((key.to_string(), value.to_string())),
         Value::Object(fields) => {
             for (field, value) in fields {
                 flat(&format!("{key}.{field}"), value, texts);

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798677519751,
+  "expires": null,
+  "frame": [
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "0e78307defa4c0a822688da56302c5b9aaf56e70",
+      "hash": "sha256:0cb8b0c72428fc663f92a529291c7175e18018ed4ad209c899f68e7c25c885bd",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c988-f055-77a4-bb9e-ea8871dfc8fd",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer asked for the gap to be closed. Read against ADR-171, the code, the review of the code and trials with the client.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:b6105a7ccbc6ab7d5748fe28e64142382eb25dfa5adafe0538911cff2bd5719d",
+  "seen_address": "c3658a390529284d43548776477b73f52fc4460f",
+  "subject": "01a2c976-679c-7030-89a6-98632f4256e8",
+  "v": 1,
+  "verb": "approve"
+}

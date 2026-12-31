@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676577201,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2c97a-8780-75a5-bf65-18660c8a6828",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read again after REQ-59 and REQ-60 changed. What ADR-148 and ADR-172 say of the last label and of the nearest subject is amended by ADR-177; the others say nothing the change touches.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:8bfc4e05f2ce1eb979730b091b2891c5c5091f5cbeff3f6020d2471c6289859e",
+  "seen_address": "6bcc517448c01266d371f686f235ef135dc633a4",
+  "subject": "01a2b805-f978-761c-8e44-601e3be99d28",
+  "v": 1,
+  "verb": "approve"
+}

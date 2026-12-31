@@ -1,6 +1,7 @@
 //! The use cases on repositories that hold everything in memory, by what the crate gives to others.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tokenprobe_core::app::label::{AccountAsked, Labelled, Wanted};
@@ -23,7 +24,8 @@ use tokenprobe_core::domain::tag::Tag;
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
     AccountId, AccountName, AgentId, AgentKey, Basis, CallId, ChartId, ChartName, CommitHash,
-    GroupName, LineId, Model, Moment, PromptId, Purpose, RuleName, SessionId, ToolCallId, Writer,
+    Digest, GroupName, LineId, Model, Moment, PromptId, Purpose, RuleName, SessionId, ToolCallId,
+    Writer,
 };
 use tokenprobe_core::ports::{
     Aggregate, CallRepository, ChartRepository, Clock, End, GroupRepository, Ids, LabelRepository,
@@ -192,6 +194,7 @@ struct Calls {
     held: BTreeMap<CallId, Call>,
     unasked: Unasked,
     unread: BTreeSet<Unread>,
+    read_since: BTreeSet<Digest>,
 }
 
 fn sessions_of(call: &Call) -> BTreeSet<SessionId> {
@@ -213,7 +216,14 @@ impl CallRepository for Calls {
             .filter_map(|id| self.held.get(id).cloned())
             .collect())
     }
-    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>) -> Kept<()> {
+    fn take(
+        &mut self,
+        calls: Vec<Call>,
+        unasked: Unasked,
+        unread: Vec<Unread>,
+        read_since: BTreeSet<Digest>,
+    ) -> Kept<()> {
+        self.read_since.extend(read_since);
         self.unasked.join(unasked);
         for call in calls {
             let named = || Call::named(call.id().clone());
@@ -254,7 +264,33 @@ impl CallRepository for Calls {
         Ok(self.unasked.clone())
     }
     fn unread(&self) -> Kept<Vec<Unread>> {
-        Ok(self.unread.iter().cloned().collect())
+        let left = self.unread.iter();
+        let left = left.filter(|one| !self.read_since.contains(&one.digest));
+        Ok(left.cloned().collect())
+    }
+    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Kept<Vec<Call>> {
+        let made = |said: &Statement| {
+            &said.session == session
+                && said.run == Run::Main
+                && said.prompt.as_ref() == Some(prompt)
+        };
+        let calls = self.held.values();
+        let calls = calls.filter(|call| call.statements().any(made));
+        Ok(calls.cloned().collect())
+    }
+    fn prompts_since(&self, session: &SessionId, at: Moment) -> Kept<Vec<PromptId>> {
+        let said = self.held.values().flat_map(Call::statements);
+        let said = said.filter(|said| &said.session == session && said.run == Run::Main);
+        let mut last: BTreeMap<&PromptId, Moment> = BTreeMap::new();
+        for (prompt, made) in said.filter_map(|said| said.prompt.as_ref().zip(said.at)) {
+            if made >= at {
+                let last = last.entry(prompt).or_insert(made);
+                *last = made.max(*last);
+            }
+        }
+        let mut each: Vec<_> = last.into_iter().collect();
+        each.sort_by_key(|(prompt, at)| (Reverse(*at), *prompt));
+        Ok(each.into_iter().map(|(prompt, _)| prompt.clone()).collect())
     }
 }
 
@@ -448,6 +484,7 @@ fn wanted(on: Subject, account: AccountAsked) -> Wanted {
     Wanted {
         on: BTreeSet::from([on]),
         account,
+        corrects: false,
         tags: BTreeSet::new(),
         no_tags: BTreeSet::new(),
     }
@@ -572,6 +609,114 @@ fn an_account_a_tool_call_gave_and_a_hand_took_back_is_none() {
     place(&mut ledger, "p");
     place(&mut ledger, "q");
     assert!(!has(&ledger, "p") && !has(&ledger, "q"));
+}
+
+/// An estimate is kept and said not to hold where another account was stated, also with a tool call; a
+/// correction holds.
+#[test]
+fn an_estimate_that_does_not_hold_is_kept_and_counted() {
+    let mut ledger = Ledger::default();
+    let given = |ledger: &mut Ledger, wanted| {
+        let Ledger {
+            charts,
+            labels,
+            ids,
+            ..
+        } = ledger;
+        let estimate = Strength::Estimate;
+        let given = label::give(wanted, me(), estimate, &Noon, charts, ids, labels).unwrap();
+        (given.new, given.outweighed)
+    };
+    let on = || Subject::Prompt(prompt("p"));
+    let back = || wanted(on(), AccountAsked::TakeBack);
+    assert_eq!(given(&mut ledger, back()), (1, 0));
+    let with_a_tool = wanted(Subject::MadeWith(tool("t")), AccountAsked::Name(name()));
+    ledger.give(with_a_tool).unwrap();
+    label::placed(tool("t"), Placed::InPrompt(prompt("p")), &mut ledger.labels).unwrap();
+    // It is held already, and does not hold.
+    assert_eq!(given(&mut ledger, back()), (0, 1));
+    assert!(label::has_account(&prompt("p"), &ledger.labels).unwrap());
+    let correction = Wanted {
+        corrects: true,
+        ..back()
+    };
+    assert_eq!(given(&mut ledger, correction).1, 0);
+}
+
+/// The prompts before the one that is worked on, as the rows see them: what a label on the prompt, on
+/// its call, on the session or a rule gives an account is not among them.
+#[test]
+fn the_prompts_without_an_account_are_told_by_the_labels_on_them_and_the_rules() {
+    let mut ledger = Ledger::default();
+    let made = |id: &str, prompt: &str, at: i64, agent: Option<&str>| {
+        let mut made = Call::named(CallId::new(id).unwrap());
+        for mut said in call(id, RECORD, "s", agent, prompt).statements().cloned() {
+            said.at = Some(Moment::at(at));
+            made.says(said);
+        }
+        made
+    };
+    ledger.take(vec![
+        made("old", "too_old", 1, None),
+        made("a", "none", 10, None),
+        made("b", "by_prompt", 11, None),
+        made("c", "by_call", 12, None),
+        made("d", "by_tool", 13, None),
+        made("e", "of_an_agent", 14, Some("agent")),
+        made("f", "last", 15, None),
+        made("g", "now", 16, None),
+    ]);
+    label::placed(
+        tool("t"),
+        Placed::InPrompt(prompt("by_tool")),
+        &mut ledger.labels,
+    )
+    .unwrap();
+    for on in [
+        Subject::Prompt(prompt("by_prompt")),
+        Subject::Call(CallId::new("c").unwrap()),
+        Subject::MadeWith(tool("t")),
+    ] {
+        ledger.give(wanted(on, AccountAsked::Name(name()))).unwrap();
+    }
+    let without = |ledger: &Ledger, but: Option<&str>, most| {
+        let but = but.map(prompt);
+        let found = rows::without_an_account(
+            &SessionId::new("s").unwrap(),
+            Moment::at(10),
+            but.as_ref(),
+            most,
+            &ledger.calls,
+            &ledger.charts,
+            &ledger.labels,
+            &ledger.rules,
+        );
+        found.unwrap()
+    };
+    assert_eq!(
+        without(&ledger, Some("now"), 9),
+        [prompt("last"), prompt("none")]
+    );
+    assert_eq!(without(&ledger, Some("now"), 1), [prompt("last")]);
+    assert_eq!(without(&ledger, None, 1), [prompt("now")]);
+
+    let session = Subject::Session(SessionId::new("s").unwrap());
+    let mut by_session = wanted(session, AccountAsked::Name(name()));
+    ledger.give(by_session.clone()).unwrap();
+    assert!(without(&ledger, None, 9).is_empty());
+    by_session.account = AccountAsked::TakeBack;
+    ledger.give(by_session).unwrap();
+    assert_eq!(without(&ledger, None, 9).len(), 3);
+    // A rule of the user is asked as the rows ask it.
+    let account = provided::chart().unwrap().give_named(&name()).unwrap();
+    ledger
+        .put(vec![Rule {
+            name: RuleName::new("r").unwrap(),
+            when: When::new(Some(Model::new("m").unwrap()), None, None).unwrap(),
+            account: account.at().account,
+        }])
+        .unwrap();
+    assert!(without(&ledger, None, 9).is_empty());
 }
 
 /// Of the labels given with a tool call that nothing places, those are read that can have taken what

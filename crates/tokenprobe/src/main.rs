@@ -24,7 +24,8 @@
 //! - **Group**: a name for some tags, made after the fact.
 //! - **Label**: what someone said of a call, a tool call, a prompt, a subagent or a session: an
 //!   account, tags, or that one of them is taken back. It is a record, made while the work
-//!   happened, or an estimate.
+//!   happened, or an estimate. The account says what the work was meant to be; what is seen of it
+//!   afterwards is added as tags (see [below](#which-account-holds)).
 //! - **Rule**: what gives an account where no label does.
 //! - **Line of cost**: what a call cost on one ground: `reported` by the provider, worked out from
 //!   the public `list` prices of its day, or from a table you registered. A call has an amount or a
@@ -73,6 +74,47 @@
 //! whatever else writes the calls at that time, and what it tells is taken into the calls and the
 //! subagents a moment later: by `listen`, or by a command that is about to read them.
 //!
+//! # Which account holds
+//!
+//! The account of a call says what was meant to be done when it was made. What came of it, as it is
+//! seen afterwards, is added as a tag (`--tag '#reverted'`), and the account stays.
+//!
+//! So an account that was given while the work happened (`--record`, and all that an agent gives with
+//! the tool) holds over an estimate that is given afterwards, also over one on something nearer to
+//! the call: one on its prompt over an estimate on the call itself. An estimate gives an account where
+//! nothing else does. Of two that weigh the same the nearest to the call holds, and of two on one
+//! subject the later. An account that was given by mistake is put right with `--correct`, which weighs
+//! as much as a record and says `corrects` in the `from` of the rows:
+//!
+//! ```text
+//! tokenprobe label --by me --prompt <id> --account fix --correct
+//! ```
+//!
+//! An estimate that does not hold is kept all the same, and `label` says so.
+//!
+//! # Calls no agent can label
+//!
+//! An agent labels its work because the hooks tell it to, and with the tool or the command it is given.
+//! These calls have neither:
+//!
+//! - those of a program that starts Claude Code with the hooks and the tools turned off, such as
+//!   `claude -p --safe-mode --tools ""`;
+//! - the check Claude Code makes by itself when it starts (its purpose is `quota_check`).
+//!
+//! A rule can give the second kind an account, by the purpose (`rules set`). A program of the first
+//! kind labels its own calls: it chooses the id of the session, gives the label for it, and starts
+//! Claude Code with that id. A label waits for what it is on, so it can come first:
+//!
+//! ```sh
+//! session=$(uuidgen)
+//! tokenprobe label --by my-check --session "$session" --record --account test
+//! claude -p --safe-mode --tools "" --session-id "$session" "…"
+//! ```
+//!
+//! The label has to go to the ledger that `listen` keeps the events in. Where that is not the one at
+//! the default place, name it in the program as `listen` was given it (`tokenprobe --ledger <FILE>
+//! label …`, or `TOKENPROBE_LEDGER`).
+//!
 //! # Security
 //!
 //! The session records, the events and what an agent asks of `mcp` are not trusted: an input that
@@ -94,7 +136,8 @@
 //!
 //! `hook` reads of its input the ids of the session, the prompt, the subagent and the tool call and
 //! whether an account was named, never the message, and keeps in the ledger which prompt a subagent
-//! was started in and where a label was given, by these ids alone. `setup install` and
+//! was started in and where a label was given, by these ids alone. At a message it reads the calls of
+//! that session in the ledger, and tells the agent the ids of the messages before that have no account. `setup install` and
 //! `setup uninstall` alone change what is Claude Code's, after they have shown it and asked. What
 //! they let the agent do without asking is to label: the tool, and the command `label` for this
 //! ledger.
@@ -216,6 +259,11 @@
 //! - Hooks are not offered on Windows: `setup` writes none there, and `setup install` refuses.
 //! - Where no person is there, as in a run by a program, the agent is not held at its stop, so a
 //!   message can be left without an account. Where one is, it is held once and no more.
+//! - A message that is interrupted before its label is asked for again at the next message of the
+//!   session: the last three without an account, of the last day. One that no other message follows
+//!   stays without, and so does one whose calls came to the ledger by nothing yet.
+//! - `label` says that an estimate does not hold where the other account is on the same subject. That
+//!   one on a call gives way to the account of its prompt is seen on the rows alone.
 //! - A file of the ledger that is damaged stops the commands that need it, which say what it held
 //!   and what to do; the others go on. Calls come back when their record is imported again; labels,
 //!   charts and rules do not.
@@ -376,8 +424,9 @@ enum Command {
     ///   `path`, with the `value`; and the other sessions it is `copied_in`
     ///
     /// `from` is what gave an account or a tag, `by` whom and `at` what time: a `label`, with what it
-    /// is `on` (`on_id`) and the tool call it was `made_with`; a `rule` of the `rules`, and `when` it
-    /// holds (`model`, `agent`, `purpose`); the account a tag is `of`; or the `work`.
+    /// is `on` (`on_id`), the tool call it was `made_with`, and that it `corrects` an account that was
+    /// given before (label --correct); a `rule` of the `rules`, and `when` it holds (`model`, `agent`,
+    /// `purpose`); the account a tag is `of`; or the `work`.
     ///
     /// No text of a prompt, no command and no path of this machine is among them. What you write
     /// yourself, such as a tag, stands there as you wrote it.

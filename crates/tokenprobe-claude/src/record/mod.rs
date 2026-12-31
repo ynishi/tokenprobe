@@ -53,7 +53,9 @@
 //!   the rest is read. A file that was listed and is gone when it is read is counted ([`Read::gone`]).
 //!
 //! A line that cannot be read is no error: it is an unread input, kept by the digest and the size of its
-//! bytes without the line break, and [`Read::unread_at`] says where it is.
+//! bytes without the line break, and [`Read::unread_at`] says where it is. One that could not be read
+//! before and is read now is told by the same digest, when the source looks for it
+//! ([`TranscriptFiles::looking_for`]).
 
 mod calls;
 mod line;
@@ -70,7 +72,7 @@ use std::io;
 use std::path::{Path as FilePath, PathBuf};
 
 use tokenprobe_core::app::intake::Told;
-use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran};
+use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran, Unread};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{
     AgentKey, CallId, Moment, PromptId, SessionId, SkillName, ToolCallId,
@@ -82,7 +84,7 @@ use placement::{AgentsIn, Placement, agents_in, dir_of_workflow, is_journal};
 use skill::{Lines, SkillWays};
 use walk::{Chain, FileShape, Found, Start, Walks};
 
-use crate::facts::{Telling, Unused, count};
+use crate::facts::{Telling, UnreadBefore, Unused, count};
 use crate::json::Member;
 use crate::repos::Repos;
 
@@ -175,6 +177,7 @@ pub struct Read {
 pub struct TranscriptFiles {
     path: PathBuf,
     repos: Repos,
+    unread_before: UnreadBefore,
 }
 
 impl TranscriptFiles {
@@ -184,6 +187,15 @@ impl TranscriptFiles {
         TranscriptFiles {
             path: path.to_path_buf(),
             repos,
+            unread_before: UnreadBefore::default(),
+        }
+    }
+
+    /// The same source, which also tells of each of these inputs when it reads it now.
+    pub fn looking_for(self, unread: &[Unread]) -> TranscriptFiles {
+        TranscriptFiles {
+            unread_before: UnreadBefore::of(unread),
+            ..self
         }
     }
 
@@ -219,7 +231,10 @@ impl TranscriptFiles {
     /// Reads one of the files, at `at`.
     pub fn read_one(&self, file: &FilePath, at: Moment) -> Result<Read, SourceError> {
         match fs::read(file) {
-            Ok(bytes) => Ok(Reading::new(file, at).read(&bytes, &self.repos)),
+            Ok(bytes) => {
+                let reading = Reading::new(file, at);
+                Ok(reading.read(&bytes, &self.repos, &self.unread_before))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Read {
                 gone: true,
                 ..Read::default()
@@ -314,10 +329,10 @@ impl Reading<'_> {
         }
     }
 
-    fn read(mut self, bytes: &[u8], repos: &Repos) -> Read {
+    fn read(mut self, bytes: &[u8], repos: &Repos, unread_before: &UnreadBefore) -> Read {
         let (lines, unfinished) = lines_of(bytes);
         self.read.unfinished = unfinished;
-        let groups = self.responses(lines, repos);
+        let groups = self.responses(lines, repos, unread_before);
         let asked_by = self.telling.asked_by();
         self.start();
         let first_of = self.tell(groups);
@@ -334,6 +349,7 @@ impl Reading<'_> {
         &mut self,
         lines: impl Iterator<Item = &'l [u8]>,
         repos: &Repos,
+        unread_before: &UnreadBefore,
     ) -> Vec<Group> {
         let mut groups: Vec<Group> = Vec::new();
         let mut held: HashMap<(String, CallId), usize> = HashMap::new();
@@ -352,7 +368,10 @@ impl Reading<'_> {
                 Kind::NoCall => {}
                 Kind::WithoutId => count(&mut self.read.without_id),
                 Kind::ErrorResponse => count(&mut self.read.error_responses),
-                Kind::Unread(why) => self.unread(number, line, why),
+                Kind::Unread(why) => {
+                    self.unread(number, line, why);
+                    continue;
+                }
                 Kind::Response(response) => {
                     let key = (response.message.clone(), response.call.clone());
                     let at = *held.entry(key).or_insert(groups.len());
@@ -366,6 +385,7 @@ impl Reading<'_> {
                     self.take(&mut groups[at], *response);
                 }
             }
+            self.telling.read(line, unread_before);
         }
         groups
     }

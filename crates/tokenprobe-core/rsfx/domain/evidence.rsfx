@@ -37,7 +37,13 @@ impl Strength {
 
 /// What every label carries: it cannot be made without it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Evidence { pub by: Writer, pub at: Moment, pub strength: Strength }
+pub struct Evidence {
+    pub by: Writer,
+    pub at: Moment,
+    pub strength: Strength,
+    /// It was given afterwards to put an account right, and not as a guess at one.
+    pub corrects: bool,
+}
 
 #[cfg(test)]
 mod tests {

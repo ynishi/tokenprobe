@@ -119,7 +119,11 @@ static RULES: Kind = Kind {
 static LABEL: Kind = Kind {
     of: Aggregate::Label,
     file: "label.db",
-    steps: &[OLD, include_str!("../migrations/label/0001.sql")],
+    steps: &[
+        OLD,
+        include_str!("../migrations/label/0001.sql"),
+        include_str!("../migrations/label/0002.sql"),
+    ],
     old: old::LABEL,
     loss: Loss {
         holds: "the labels",
@@ -129,7 +133,11 @@ static LABEL: Kind = Kind {
 static CALL: Kind = Kind {
     of: Aggregate::Call,
     file: "call.db",
-    steps: &[OLD, include_str!("../migrations/call/0001.sql")],
+    steps: &[
+        OLD,
+        include_str!("../migrations/call/0001.sql"),
+        include_str!("../migrations/call/0002.sql"),
+    ],
     old: old::CALL,
     loss: Loss {
         holds: "the calls",

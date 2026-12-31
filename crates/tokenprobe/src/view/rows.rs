@@ -173,7 +173,8 @@ fn conventions() -> BTreeMap<&'static str, String> {
         (
             "from",
             format!(
-                "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work), a `rule` (its `when` is what it asked and what it read of the call), for a tag, the account of the row (`of` says what that one rests on), or, for the tags tokenprobe gives of the work the row served and of its repository, `work` (as `work` of the row, its `rests_on` `{WORKED_ON}`, `{MADE_IN}`, `{PROMPT}` or `{BRANCH}`), whose `at` is null",
+                "what gave it, and on what it rests: a `label` (with `made_with`, the tool call an agent gave it with for its work, and `corrects`, true when it was given afterwards to put an account right; an `{}` without it gives an account only where no label states one), a `rule` (its `when` is what it asked and what it read of the call), for a tag, the account of the row (`of` says what that one rests on), or, for the tags tokenprobe gives of the work the row served and of its repository, `work` (as `work` of the row, its `rests_on` `{WORKED_ON}`, `{MADE_IN}`, `{PROMPT}` or `{BRANCH}`), whose `at` is null",
+                Strength::Estimate.word(),
             ),
         ),
         ("time", "RFC 3339 in UTC".to_string()),
@@ -571,7 +572,11 @@ pub fn source(source: &Source, handed: &Handed) -> Value {
 fn given_by(source: &Source) -> form::GivenBy<'_> {
     let ground = match &source.ground {
         Ground::ByLabel {
-            id, on, made_with, ..
+            id,
+            on,
+            made_with,
+            corrects,
+            ..
         } => form::GroundOf::Label(form::ByLabel {
             label: uuid(id.number()),
             on: on.kind(),
@@ -580,6 +585,7 @@ fn given_by(source: &Source) -> form::GivenBy<'_> {
                 held: on.id(),
             },
             made_with: made_with.as_ref().map(|id| id.as_str()),
+            corrects: corrects.then_some(true),
         }),
         Ground::ByRule {
             name, rules, read, ..

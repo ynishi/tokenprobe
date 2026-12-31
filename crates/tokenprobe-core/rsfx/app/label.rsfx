@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::domain::chart::Account;
 use crate::domain::evidence::{Evidence, Strength};
-use crate::domain::label::{holding, Asked, Batch, Placed, Slot, Subject};
+use crate::domain::label::{estimates_an_account, holding_on, is_outweighed, Asked, Batch, Label, Placed, Slot, Subject};
 use crate::domain::ruling::offered as offered_of;
 use crate::domain::tag::Tag;
 use crate::domain::words::{LabelId, PromptId, Purpose, ToolCallId, Writer};
@@ -34,6 +34,9 @@ pub struct Wanted {
     pub on: BTreeSet<Subject>,
     /// The account.
     pub account: AccountAsked,
+    /// Whether that puts an account right that was given before, also one that was stated while the
+    /// work happened. Of tags it says nothing.
+    pub corrects: bool,
     /// The tags to give.
     pub tags: BTreeSet<Tag>,
     /// The tags to take back.
@@ -47,6 +50,9 @@ pub struct Labelled {
     pub new: usize,
     /// Held already, by the same writer and as sure.
     pub already: usize,
+    /// The subjects on which the account does not hold: it is an estimate, and another one was stated
+    /// there. What is stated on what they belong to is not looked at.
+    pub outweighed: usize,
 }
 
 /// Gives every label asked for, or none.
@@ -54,7 +60,7 @@ pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, 
     with Labelling
     ensures result.as_ref().map_or(true, |labelled| labelled.new + labelled.already > 0)
 {
-    let Wanted { on, account, tags, no_tags } = wanted;
+    let Wanted { on, account, corrects, tags, no_tags } = wanted;
     let mut asked = Vec::new();
     match account {
         AccountAsked::Name(name) => asked.push(Asked::Give(used()?.give_named(&name)?)),
@@ -63,11 +69,18 @@ pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, 
     }
     asked.extend(tags.into_iter().map(Asked::Tag));
     asked.extend(no_tags.into_iter().map(Asked::NoTag));
+    let evidence = Evidence { by, at: Clock::now(), strength, corrects };
     let mut sets = LabelRepository::of(&on)?;
-    // A label given with a tool call matters only where it can have taken what is given again.
-    if let Some(since) = sets.iter().filter_map(|set| set.outdone_since(&asked)).min() {
+    // A label given with a tool call matters only where it can have taken what is given again, or
+    // holds over an estimate.
+    let since = sets.iter().filter_map(|set| set.outdone_since(&asked)).min();
+    let mut placed = Vec::new();
+    if since.is_some() || estimates_an_account(&asked, &evidence) {
         let places: BTreeSet<Placed> = on.iter().filter_map(Subject::place).collect();
-        let placed = LabelRepository::placed_in(&places)?;
+        placed = LabelRepository::placed_in(&places)?;
+    }
+    let outweighed = sets.iter().filter(|set| is_outweighed(set, &placed, &asked, &evidence)).count();
+    if let Some(since) = since {
         for given in placed.iter().chain(&LabelRepository::unplaced_since(since)?) {
             sets.iter_mut().for_each(|set| set.hears_of(given));
         }
@@ -76,9 +89,8 @@ pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, 
     for _ in 0..asked.len() * sets.len() {
         ids.push(LabelId::of(Ids::next()));
     }
-    let evidence = Evidence { by, at: Clock::now(), strength };
     let batch = Batch::give(sets, &asked, ids, &evidence).map_err(Stopped::Label)?;
-    let labelled = Labelled { new: batch.look().labels().len(), already: batch.look().already() };
+    let labelled = Labelled { new: batch.look().labels().len(), already: batch.look().already(), outweighed };
     match LabelRepository::add(batch)? {
         Written::Kept => Ok(labelled),
         Written::Moved => Err(Stopped::Moved(Aggregate::Label)),
@@ -101,12 +113,10 @@ pub fn has_account(prompt: &PromptId) -> Result<bool, Stopped>
     with { LabelRepository }
 {
     let on = BTreeSet::from([Subject::Prompt(prompt.clone())]);
-    let place = Placed::InPrompt(prompt.clone());
-    let mut sets = LabelRepository::placed_in(&BTreeSet::from([place.clone()]))?;
-    // One that the hook places elsewhere too is on neither.
-    sets.retain(|set| set.placed() == Some(&place));
-    sets.extend(LabelRepository::of(&on)?);
-    Ok(holding(sets.iter()).get(&Slot::Account).is_some_and(|label| label.account().is_some()))
+    let given = LabelRepository::placed_in(&BTreeSet::from([Placed::InPrompt(prompt.clone())]))?;
+    let own = LabelRepository::of(&on)?;
+    let gives = |label: &&Label| label.account().is_some();
+    Ok(own.iter().any(|own| holding_on(own, &given).get(&Slot::Account).is_some_and(gives)))
 }
 
 /// Takes in where a tool call that gave a label was made, as the hook tells it.

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! Chart, Rules        kept only when none wrote since the revision that was read
-//! LabelSet            kept only when each label still follows the last of its slot
+//! LabelSet            kept only when each label still follows the one whose place it takes
 //! Call, Subagent      a union: nothing is compared, and nothing is refused
 //! PriceTable, Group   the later one is in place of the one before
 //! ```
@@ -24,7 +24,7 @@ use crate::domain::rules::Rules;
 use crate::domain::scope::Family;
 use crate::domain::subagent::Subagent;
 use crate::domain::unkept::Unkept;
-use crate::domain::words::{CallId, ChartId, Moment, SessionId, ToolCallId};
+use crate::domain::words::{CallId, ChartId, Digest, Moment, PromptId, SessionId, ToolCallId};
 
 /// Which aggregate a repository is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,10 +141,16 @@ pub trait LabelRepository {
 pub trait CallRepository {
     /// Those of these that are held.
     fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed>;
-    /// Joins these to what is held, all or none.
-    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>) -> Result<(), RepositoryFailed>;
+    /// Joins these to what is held, all or none. `read_since` names inputs that could not be read once
+    /// and were read now: that they were stays, whatever is told of them later.
+    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>, read_since: BTreeSet<Digest>) -> Result<(), RepositoryFailed>;
     /// Every session a call is told in.
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
+    /// The prompts a session itself made a call in at this moment or later, the one of the last call
+    /// first. How many calls other sessions made costs nothing.
+    fn prompts_since(&self, session: &SessionId, at: Moment) -> Result<Vec<PromptId>, RepositoryFailed>;
+    /// The calls a session itself made in a prompt. How many others there are costs nothing.
+    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Result<Vec<Call>, RepositoryFailed>;
     /// The calls no path told of: a tool call alone names them.
     fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed>;
     /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
@@ -155,7 +161,7 @@ pub trait CallRepository {
     fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Call>, RepositoryFailed>;
     /// What is told of tool calls beside a call that asked for them. The call can be held.
     fn unasked(&self) -> Result<Unasked, RepositoryFailed>;
-    /// The inputs that could not be read, each once.
+    /// The inputs that could not be read and were not read since, each once.
     fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed>;
 }
 

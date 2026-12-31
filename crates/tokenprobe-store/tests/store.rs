@@ -273,7 +273,9 @@ fn a_commit_told_without_its_call_is_held_once_and_read_back() {
     told.made(tool("u"), hash("c3d4"), None);
     let mut calls = store.calls();
     for _ in 0..2 {
-        calls.take(Vec::new(), told.clone(), Vec::new()).unwrap();
+        calls
+            .take(Vec::new(), told.clone(), Vec::new(), BTreeSet::new())
+            .unwrap();
         assert_eq!(store.calls().unasked().unwrap(), told);
     }
     assert_eq!(rows(store.path(), "call.db", "unasked"), 3);
@@ -316,7 +318,12 @@ fn what_is_read_piece_by_piece_is_of_one_state_until_the_reader_writes() {
     assert_eq!(subagents.of_sessions(&one).unwrap().len(), 1);
     // It took something in, or had nothing to: from then on it reads what is there.
     calls
-        .take(vec![told("e", "a")], Unasked::default(), Vec::new())
+        .take(
+            vec![told("e", "a")],
+            Unasked::default(),
+            Vec::new(),
+            BTreeSet::new(),
+        )
         .unwrap();
     subagents.take(Vec::new()).unwrap();
     assert_eq!(all(&calls), (2, 3));
@@ -394,9 +401,87 @@ fn an_input_that_could_not_be_read_is_held_once() {
     for at in [1, 2] {
         let mut calls = store.calls();
         let one = vec![unread(at)];
-        calls.take(Vec::new(), Unasked::default(), one).unwrap();
+        calls
+            .take(Vec::new(), Unasked::default(), one, BTreeSet::new())
+            .unwrap();
     }
     assert_eq!(store.calls().unread().unwrap(), [unread(1)]);
+}
+
+/// That it was read stays, whichever of the two is told first, and what could not be read is kept.
+#[test]
+fn an_input_that_was_read_since_is_told_no_more_in_either_order() {
+    let unread = |digest: &str| Unread {
+        digest: Digest::new(digest).unwrap(),
+        size: 9,
+        path: Way::Record,
+        why: Reason::new("no JSON").unwrap(),
+        at: Moment::at(1),
+    };
+    let not_read = || (vec![unread("d"), unread("e")], BTreeSet::new());
+    let read = || (Vec::new(), BTreeSet::from([unread("d").digest]));
+    for (test, order) in [
+        ("read_since", vec![not_read(), read(), not_read()]),
+        ("read_first", vec![read(), not_read()]),
+    ] {
+        let store = store(&ledger(test));
+        for (unread, read_since) in order {
+            let mut calls = store.calls();
+            calls
+                .take(Vec::new(), Unasked::default(), unread, read_since)
+                .unwrap();
+        }
+        assert_eq!(store.calls().unread().unwrap(), [unread("e")], "{test}");
+        assert_eq!(rows(store.path(), "call.db", "unread"), 2, "{test}");
+    }
+}
+
+/// Of the calls a session itself made, by the last one of each prompt.
+#[test]
+fn the_prompts_of_a_session_are_told_from_a_moment_on_the_last_first() {
+    let ledger = ledger("prompts_since");
+    let store = store(&ledger);
+    let made = |id: &str, of: &str, at: i64, in_session: &str, run: Run| {
+        let mut made = Call::named(call(id));
+        made.says(Statement {
+            prompt: Some(prompt(of)),
+            at: Some(Moment::at(at)),
+            run,
+            ..says(in_session)
+        });
+        made
+    };
+    let of_agent = Run::Agent {
+        id: agent("a"),
+        name: None,
+    };
+    let since = |at| {
+        let calls = store.calls();
+        calls.prompts_since(&session("s"), Moment::at(at)).unwrap()
+    };
+    assert!(since(0).is_empty());
+    assert!(!store.path().exists());
+    take(
+        &store,
+        vec![
+            made("1", "long", 1, "s", Run::Main),
+            made("2", "short", 2, "s", Run::Main),
+            made("3", "long", 3, "s", Run::Main),
+            made("4", "of_agent", 4, "s", of_agent),
+            made("5", "elsewhere", 5, "t", Run::Main),
+        ],
+    );
+    assert_eq!(since(0), [prompt("long"), prompt("short")]);
+    assert_eq!(since(3), [prompt("long")]);
+    assert!(since(4).is_empty());
+    let made_in = |of: &str| {
+        let made = store.calls().made_in(&session("s"), &prompt(of)).unwrap();
+        let ids = made.iter().map(|made| made.id().as_str().to_string());
+        ids.collect::<BTreeSet<_>>()
+    };
+    let long = ["1", "3"].map(|id| call(id).as_str().to_string());
+    assert_eq!(made_in("long"), BTreeSet::from(long));
+    assert!(made_in("of_agent").is_empty() && made_in("elsewhere").is_empty());
 }
 
 #[test]
@@ -515,6 +600,46 @@ fn an_account_is_read_back_with_the_ids_it_was_given_by() {
     );
     let set = give(Asked::NoTag(tag("#a")), 3);
     assert_eq!(set.holding().count(), 2);
+}
+
+/// An estimate goes beside a record and not in its place, and a correction is read back as one. An
+/// older program writes none, and no such column.
+#[test]
+fn an_estimate_and_a_correction_are_kept_for_what_they_are() {
+    use tokenprobe_core::domain::evidence::{Evidence, Strength};
+    use tokenprobe_core::domain::label::{Asked, Batch};
+    use tokenprobe_core::domain::words::LabelId;
+
+    let ledger = ledger("corrects");
+    let store = store(&ledger);
+    let mut labels = store.labels();
+    let subject = on(&[Subject::Prompt(prompt("p"))]);
+    let given = chart(1).look().give(AccountId::of(3)).unwrap();
+    let mut give = |asked: Asked, id: u128, strength, corrects| {
+        let evidence = Evidence {
+            strength,
+            corrects,
+            ..evidence()
+        };
+        let sets = labels.of(&subject).unwrap();
+        let batch = Batch::give(sets, &[asked], vec![LabelId::of(id)], &evidence);
+        assert_eq!(labels.add(batch.unwrap()).unwrap(), Written::Kept);
+        let set = labels.of(&subject).unwrap().swap_remove(0);
+        let held = set.holding().next().unwrap();
+        (held.id(), held.evidence().corrects)
+    };
+    let (record, estimate) = (Strength::Record, Strength::Estimate);
+    let account = || Asked::Give(given);
+    assert_eq!(give(account(), 1, record, false), (LabelId::of(1), false));
+    let taken = give(Asked::TakeBack, 2, estimate, false);
+    assert_eq!(taken, (LabelId::of(1), false));
+    let taken = give(Asked::TakeBack, 3, estimate, true);
+    assert_eq!(taken, (LabelId::of(3), true));
+
+    let db = rusqlite::Connection::open(store.path().join("label.db")).unwrap();
+    let count = "SELECT COUNT(*) FROM label WHERE corrects IS NULL";
+    let without: i64 = db.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(without, 2);
 }
 
 #[test]
@@ -832,6 +957,8 @@ fn everything() -> Told {
             why: Reason::new("no JSON").unwrap(),
             at: Moment::at(7),
         }],
+        // An import alone tells of one.
+        read_since: BTreeSet::new(),
     }
 }
 

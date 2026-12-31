@@ -57,6 +57,8 @@ fn label(dto: LabelDto) -> Result<Label, Fault> {
             StrengthDto::Record => Strength::Record,
             StrengthDto::Estimate => Strength::Estimate,
         },
+        // No entry of that ledger says it.
+        corrects: false,
     };
     let replaces = dto.replaces.map(|id| LabelId::of(id.as_u128()));
     let id = LabelId::of(dto.id.as_u128());

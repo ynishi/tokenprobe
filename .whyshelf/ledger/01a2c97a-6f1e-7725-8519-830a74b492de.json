@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676572556,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "09ceaf833556072f3c20f7387eacd6c02be539dc",
+      "hash": "sha256:4645518ea4c33105524d0c87e91884c44a2da6a771d102dff33ebfd0a1e15c55",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "61"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb14e87e3a11"
+    }
+  ],
+  "id": "01a2c97a-6f1e-7725-8519-830a74b492de",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "It is the form the maintainer agreed to, read against REQ-59 and REQ-60 as they are now, the code and the review of the code.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:8bb6ceb77cc8fc6f9c85790227aa6762839340aa43653fc28b0967e2720f6678",
+  "seen_address": "c7388645ca1d1ed3f63a9a6410f7e8f174f7e526",
+  "subject": "01a2c947-f56e-727d-bbac-6cee913ffb19",
+  "v": 1,
+  "verb": "approve"
+}

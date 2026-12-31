@@ -118,18 +118,19 @@ fn account_at() -> AccountAt {
     }
 }
 
-/// A label that gave the account.
+/// A label that gave the account, and has every member one can have.
 fn label_of_the_account() -> Source {
     let at = moment(OF_THE_ACCOUNT);
     Source {
         by: word!(Writer, Account, 1),
         at: Some(at),
-        strength: Strength::Record,
+        strength: Strength::Estimate,
         ground: Ground::ByLabel {
             id: LabelId::of(ACCOUNT.start + 3),
             at,
             on: Subject::Prompt(word!(PromptId, Prompt, 1)),
             made_with: Some(word!(ToolCallId, ToolCall, 1)),
+            corrects: true,
         },
     }
 }
@@ -188,6 +189,7 @@ fn marks_of(placed: Placed, work: &Aim) -> Marks {
                 at,
                 on,
                 made_with: Some(word!(ToolCallId, ToolCall, 4)),
+                corrects: false,
             },
         };
         tags.entry(tag_of_a_label(n)).or_default().insert(source);
@@ -601,6 +603,7 @@ fn labelled(on: Subject) -> Placed {
             at,
             on,
             made_with: None,
+            corrects: false,
         },
     })
 }

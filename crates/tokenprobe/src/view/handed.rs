@@ -57,7 +57,7 @@ fields! {
     Tokens, "tokens", "the tokens of the call";
     Costs, "costs", "what the call cost on each line";
     ReportedCost, "reported_cost", "what the provider reported; also a line of `costs`";
-    Account, "account", "the account and what gave it, and the tags it has by itself";
+    Account, "account", "the account and what gave it, also whether that put one right (`corrects`), and the tags it has by itself";
     Tags, "tags", "the tags and what gave them";
     Groups, "groups", "the names of the groups";
     Received, "received", "which way the call was told of, and what differed";

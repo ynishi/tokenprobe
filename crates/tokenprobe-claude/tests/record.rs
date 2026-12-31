@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokenprobe_claude::record::{Read, SourceError, TranscriptFiles};
 use tokenprobe_claude::repos::Repos;
-use tokenprobe_core::domain::call::{Answers, Call, How, Run};
+use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
-use tokenprobe_core::domain::words::{AgentId, Moment, PromptId, ToolCallId};
+use tokenprobe_core::domain::words::{AgentId, Digest, Moment, PromptId, ToolCallId};
 
 /// A value that must be found in nothing that is told.
 const SECRET: &str = "secret-text-5d1c";
@@ -306,6 +307,35 @@ fn an_unread_line_says_where_it_is_and_why() {
     let read = read_lines("unread", None, &lines);
     let at: Vec<u64> = read.unread_at.iter().map(|one| one.line).collect();
     assert_eq!((at, read.told.unread.len()), (vec![2, 3], 2));
+}
+
+/// Of what could not be read before, that is told which is read now, by its bytes: not what still
+/// cannot be, and not another line of the same size.
+#[test]
+fn a_line_that_could_not_be_read_before_is_told_when_it_is_read() {
+    let dir = fresh("read_since");
+    let file = dir.join("session.jsonl");
+    write(&file, &["not json".to_owned()]);
+    let still = read(&file).told.unread.swap_remove(0);
+    let line = instruction("u1", None);
+    let digest = |text: &str| -> String {
+        let digest = Sha256::digest(text.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let named = |digest: &str| Unread {
+        digest: Digest::new(digest).expect("a word"),
+        size: line.len() as u64,
+        ..still.clone()
+    };
+    let (now, other) = (named(&digest(&line)), named(&digest("another line")));
+
+    write(&file, &[line.clone(), "not json".to_owned()]);
+    let before = [still.clone(), now.clone(), other];
+    let source = TranscriptFiles::new(&file, Repos::default()).looking_for(&before);
+    let told = source.read_one(&file, Moment::at(0)).expect("read").told;
+    assert_eq!(told.read_since, [now.digest].into_iter().collect());
+    assert_eq!(told.unread, [still]);
+    assert!(read(&file).told.read_since.is_empty());
 }
 
 // ---- the fixtures ----------------------------------------------------------

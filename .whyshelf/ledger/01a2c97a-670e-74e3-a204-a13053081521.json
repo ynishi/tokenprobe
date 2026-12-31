@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676569705,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    },
+    {
+      "address": "bb9e73ee4615158047149ad087f21ac7e30c0f4d",
+      "hash": "sha256:dc5ab1710374477a458720a36ede197750eb6b6c54b3da0ac857b04ac76cdcdb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "48"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb07f3117d02"
+    }
+  ],
+  "id": "01a2c97a-670e-74e3-a204-a13053081521",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved this text: a label given by hand follows the last label of its subject that weighs the same.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:0cb8b0c72428fc663f92a529291c7175e18018ed4ad209c899f68e7c25c885bd",
+  "seen_address": "0e78307defa4c0a822688da56302c5b9aaf56e70",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de",
+  "v": 1,
+  "verb": "approve"
+}

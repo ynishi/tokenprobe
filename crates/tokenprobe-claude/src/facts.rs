@@ -5,13 +5,14 @@
 //! statement, site, skill, tool calls, answer, notice ─> Telling::call(id) ─────> Call     ┐
 //! a commit of a tool call that no response asked for ─> Telling::unasked ──────> Unasked  ├─> Told
 //! what started it, what it runs under ────────────────> Telling::subagent(key) > Subagent │
-//! what cannot be read ────────────────────────────────> Telling::unread ───────> Unread   ┘
+//! what cannot be read ────────────────────────────────> Telling::unread ───────> Unread   ┤
+//! what is read, and could not be before ──────────────> Telling::read ─────────> Digest   ┘
 //! ```
 //!
 //! Nothing here asks what is held already: the core joins what each source told, and neither the order
 //! nor a source read again changes anything.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sha2::{Digest as _, Sha256};
 use tokenprobe_core::app::intake::Told;
@@ -92,6 +93,7 @@ pub(crate) struct Telling {
     unasked: Unasked,
     subagents: BTreeMap<AgentKey, Subagent>,
     unread: Vec<Unread>,
+    read_since: BTreeSet<Digest>,
 }
 
 impl Telling {
@@ -104,6 +106,7 @@ impl Telling {
             unasked: Unasked::default(),
             subagents: BTreeMap::new(),
             unread: Vec::new(),
+            read_since: BTreeSet::new(),
         }
     }
 
@@ -140,22 +143,22 @@ impl Telling {
     /// An input that cannot be read: the digest and the size of its bytes, and why. The reason never
     /// quotes it.
     pub(crate) fn unread(&mut self, bytes: &[u8], why: &str) {
-        let digest: String = Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         // A digest is a word, and so is every reason the readers give.
-        let (Ok(digest), Ok(why)) = (Digest::new(&digest), Reason::new(shortened(why))) else {
+        let (Ok(digest), Ok(why)) = (digest_of(bytes), Reason::new(shortened(why))) else {
             return;
         };
-        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         self.unread.push(Unread {
             digest,
-            size,
+            size: size_of(bytes),
             path: self.path,
             why,
             at: self.at,
         });
+    }
+
+    /// An input that was read. When it is one of those that could not be read before, that is told.
+    pub(crate) fn read(&mut self, bytes: &[u8], before: &UnreadBefore) {
+        self.read_since.extend(before.is_among(bytes));
     }
 
     /// All of it, for the use case that takes it in.
@@ -165,8 +168,45 @@ impl Telling {
             unasked: self.unasked,
             subagents: self.subagents.into_values().collect(),
             unread: self.unread,
+            read_since: self.read_since,
         }
     }
+}
+
+/// The inputs that could not be read before, by their sizes: only one of the same size is asked for its
+/// digest, so that reading a long record costs no digest of each line.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UnreadBefore(BTreeMap<u64, BTreeSet<Digest>>);
+
+impl UnreadBefore {
+    pub(crate) fn of(unread: &[Unread]) -> UnreadBefore {
+        let mut sizes: BTreeMap<u64, BTreeSet<Digest>> = BTreeMap::new();
+        for one in unread {
+            let of_size = sizes.entry(one.size).or_default();
+            of_size.insert(one.digest.clone());
+        }
+        UnreadBefore(sizes)
+    }
+
+    /// The digest of these bytes, when they are one of them.
+    fn is_among(&self, bytes: &[u8]) -> Option<Digest> {
+        let of_size = self.0.get(&size_of(bytes))?;
+        let digest = digest_of(bytes).ok()?;
+        of_size.contains(&digest).then_some(digest)
+    }
+}
+
+/// The name an input that cannot be read is kept by.
+fn digest_of(bytes: &[u8]) -> Result<Digest, NotAWord> {
+    let digest: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Digest::new(&digest)
+}
+
+fn size_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// The start of a text that is no longer than a word may be.

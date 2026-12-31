@@ -10,6 +10,8 @@
 //! price, group                                         write  write
 //! intake                               write write
 //! rows            read   read   read   read  read      read   read
+//! rows::without_an_account
+//!                 read   read   read   read  read             (of one session)
 //! ```
 
 pub mod stopped;
@@ -44,5 +46,5 @@ pub mod intake;
 pub mod reading;
 
 #[allow_effects(ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, mut RowOutput)]
-#[deps(domain, ports, stopped, reading)]
+#[deps(domain, ports, stopped, reading, label)]
 pub mod rows;

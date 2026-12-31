@@ -94,10 +94,14 @@ tokenprobe does not update itself on Windows.
    With the hooks, the agent is told at every message and at the start of every
    subagent which accounts there are and that the work has no label yet. Where a
    person is there, an agent that would stop while the message has no account is
-   held once and asked for it; the next time it stops all the same. An agent that
-   does not have the tool is told the command that gives the label. When `listen` does
-   not run for this ledger, you are told so at your next message: `hook` asks the port
-   of `listen` on this machine who is there, and says nothing of your work. Of what
+   held once and asked for it; the next time it stops all the same. A message that
+   you interrupt before it has its label is asked for at your next one, and when the
+   agent stops after that. A program that runs Claude Code without hooks and tools
+   can label its own calls (the crate documentation, "Calls no agent can label"). An
+   agent that does not have the tool is told the command that gives the label. When
+   `listen` does not run for this ledger, you are told so at your next message: `hook`
+   asks the port of `listen` on this machine who is there, and says nothing of your
+   work. Of what
    the hooks are given, `tokenprobe hook` reads no message, no result of a tool
    and no path; it keeps in the ledger, by their ids alone, which message a
    subagent was started for and where a label was given. Hooks are not offered on
@@ -229,6 +233,15 @@ session.
 
 ```sh
 tokenprobe label --by me --session <ID> --account research --tag '#refactor'
+```
+
+The account says what the work was meant to be when it was done. Add what you see
+of it afterwards as tags. An account you give afterwards is an estimate: it holds
+where none was given while the work happened, and is kept beside one that was. Put
+an account that was given by mistake right with `--correct`:
+
+```sh
+tokenprobe label --by me --prompt <ID> --account fix --correct
 ```
 
 A label is changed by giving another, never by removing the first, and each row

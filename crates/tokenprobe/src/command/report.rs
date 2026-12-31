@@ -2,7 +2,7 @@
 //!
 //! What was taken in is told in counts, of the rows as they are made. The inputs that could not be
 //! read are counted by why, and each is named under its reason: the path it came by, its size, when
-//! it was received and the digest of its bytes.
+//! it was received and the digest of its bytes. One that an import read since is not among them.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
