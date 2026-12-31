@@ -15,8 +15,17 @@ field they hold, names of branches, worktrees and repositories among them.
 
 ## Install
 
-You need the version of Rust that `rust-toolchain.toml` names, which this project
-is built and tested with (`rustup` installs it; an older one is not checked).
+On Linux and macOS the installer fetches the program for your machine. It installs
+what is signed by a key of tokenprobe and nothing else, for your user alone, and it
+needs `curl`, `tar` and `ssh-keygen`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/ynishi/tokenprobe/main/scripts/install.sh
+sh install.sh
+```
+
+With `cargo` you need the version of Rust that `rust-toolchain.toml` names, which this
+project is built and tested with (`rustup` installs it; an older one is not checked):
 
 ```sh
 cargo install --locked tokenprobe
@@ -42,9 +51,6 @@ starts and can read your ledger. Else the one in use stays, `listen` says why, a
 one that does not start or cannot read the ledger is not tried again by itself.
 The versions before stay, and `sh install.sh <version>` goes back to one; turn the
 updates off as well then, or the next look goes over to the latest again.
-
-No release is signed yet: until the first that is, nothing is looked for and nothing
-is updated.
 
 The connection is to the releases of tokenprobe on GitHub. The request names
 tokenprobe and its version, and nothing of your ledger or of you; GitHub sees what

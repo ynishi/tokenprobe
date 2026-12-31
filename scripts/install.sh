@@ -29,6 +29,8 @@ set -eu
 # The keys that sign a release: the lines of release/allowed_signers.
 signers() {
     cat <<'SIGNERS'
+release@tokenprobe namespaces="tokenprobe-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZ5vSbE6wfdl71dXWWs2F7CtpQMIDi1amA/y/Eeb1xG
+release@tokenprobe namespaces="tokenprobe-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP3UOMVEH8nAFbEGDT2D9dNmpybov9T3jUPb/XKkk0pW
 SIGNERS
 }
 

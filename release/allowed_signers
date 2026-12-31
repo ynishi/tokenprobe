@@ -1,4 +1,6 @@
 # The keys that sign a release, as `ssh-keygen -Y verify` reads them. Every line:
 # release@tokenprobe namespaces="tokenprobe-release" ssh-ed25519 <the public key>
-# There is none yet: until the maintainer adds the first, nothing can be signed or installed.
+# The first one signs. The second is kept apart, for the day the first is lost.
 # `scripts/install.sh` holds the same lines; `scripts/release-test.sh` sees that it does.
+release@tokenprobe namespaces="tokenprobe-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZ5vSbE6wfdl71dXWWs2F7CtpQMIDi1amA/y/Eeb1xG
+release@tokenprobe namespaces="tokenprobe-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP3UOMVEH8nAFbEGDT2D9dNmpybov9T3jUPb/XKkk0pW
