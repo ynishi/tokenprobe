@@ -87,6 +87,12 @@ and this project adheres to
   USD (`usd`) or says why it has none (`absent`). `cost_lines` on the first line
   says the ground of each. `reported_cost` stays as it was.
 - `tokenprobe prices list`, `show` and `set`.
+- `tokenprobe label --correct` puts an account right that was given by mistake while the
+  work happened. The rows say in `corrects` that a label did.
+- `tokenprobe hook` asks for the account of a message that was interrupted before its
+  label, at the next message of the session and at the stop after it.
+- The documentation says which calls no agent can label, and how a program labels its
+  own.
 
 ### Changed
 
@@ -157,6 +163,12 @@ and this project adheres to
 - The README no longer says that nothing is sent anywhere: the rows are made to be
   handed to other tools, which can send them on. `tokenprobe rows --help` lists every
   field they hold. What is kept in the ledger is the same as before.
+- An account given afterwards, without `--record`, no longer takes the place of one that
+  was given while the work happened: it holds where there is none, and the command says
+  when it does not hold. One that was put right that way before has to be given again with
+  `--correct`. What came of the work is better added as tags.
+- `tokenprobe report` no longer names an input that could not be read once and that an
+  import read since.
 
 ## [0.3.0] - 2026-12-27
 
