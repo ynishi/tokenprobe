@@ -28,10 +28,10 @@
 //! - Neither how long a call took nor when a tool call was made is known: a span starts and ends at
 //!   the time of its call, and a tool call is none.
 
+use crate::adapters::claude_code::time::time_text;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokenprobe_claude::time::time_text;
 use tokenprobe_core::domain::call::{Paths, Run, Tokens};
 use tokenprobe_core::domain::price::Absent;
 use tokenprobe_core::domain::route::Served;

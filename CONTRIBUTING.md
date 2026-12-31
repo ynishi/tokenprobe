@@ -120,7 +120,7 @@ warnings denied, so a broken link fails it.
 
 What goes where:
 
-- **Crate doc** of the command (`crates/tokenprobe/src/main.rs`): what the
+- **Crate doc** of the command (`crates/tokenprobe/src/lib.rs`): what the
   project is, a glossary of its words, one worked
   example of use from start to end, a map of which crate and module holds which
   topic, a diagram of the layers and of the dependencies between the crates,
@@ -333,6 +333,6 @@ a published release can be changed.
 The keys that sign are Ed25519 keys of OpenSSH, made with a passphrase
 (`ssh-keygen -t ed25519`) and kept off every server, this repository's secrets
 among them. Their public halves are lines of `release/allowed_signers`, and the
-same lines stand in `scripts/install.sh`. **There is none yet**: until the first
-is added, a draft cannot be published this way, and the installer says so and
-stops. Add two, and keep the second apart, for the day the first is lost.
+same lines stand in `scripts/install.sh`. There are two, and the second is kept
+apart, for the day the first is lost. A program believes the keys it was built
+with, so a new key has to be in a release that an old one signed.

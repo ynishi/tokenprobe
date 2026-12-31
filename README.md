@@ -15,8 +15,17 @@ field they hold, names of branches, worktrees and repositories among them.
 
 ## Install
 
-You need the version of Rust that `rust-toolchain.toml` names, which this project
-is built and tested with (`rustup` installs it; an older one is not checked).
+On Linux and macOS the installer fetches the program for your machine. It installs
+what is signed by a key of tokenprobe and nothing else, for your user alone, and it
+needs `curl`, `tar` and `ssh-keygen`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/ynishi/tokenprobe/main/scripts/install.sh
+sh install.sh
+```
+
+With `cargo` you need the version of Rust that `rust-toolchain.toml` names, which this
+project is built and tested with (`rustup` installs it; an older one is not checked):
 
 ```sh
 cargo install --locked tokenprobe
@@ -42,9 +51,6 @@ starts and can read your ledger. Else the one in use stays, `listen` says why, a
 one that does not start or cannot read the ledger is not tried again by itself.
 The versions before stay, and `sh install.sh <version>` goes back to one; turn the
 updates off as well then, or the next look goes over to the latest again.
-
-No release is signed yet: until the first that is, nothing is looked for and nothing
-is updated.
 
 The connection is to the releases of tokenprobe on GitHub. The request names
 tokenprobe and its version, and nothing of your ledger or of you; GitHub sees what
@@ -326,16 +332,14 @@ This limits what tokenprobe writes out. A program that reads the files of the le
 itself finds everything they hold.
 
 The documentation of the code and the known limits is the crate documentation
-(`cargo doc --open -p tokenprobe`).
+(`cargo doc --open -p tokenprobe --document-private-items`).
 
 ## Crates
 
 | crate | role |
 |---|---|
-| `tokenprobe` | The command: what is asked on the command line, by an agent, by the hooks and by the events, and what is written out. |
+| `tokenprobe` | The program: the commands, what is known of each agent (`adapters`), and how the ledger is kept (`store`). |
 | `tokenprobe-core` | What a call, an account, a label and a row are, and the use cases on them. It touches no file, no clock and no network. |
-| `tokenprobe-claude` | What Claude Code writes, sends and is set to: the one crate that knows its words. |
-| `tokenprobe-store` | How the ledger is kept: a file for each kind of thing, the log of what was received, and the way out of the ledger of before. |
 
 The core is written in rsfx, a language that extends Rust, under
 `crates/tokenprobe-core/rsfx`. The Rust made from it is in the repository, so

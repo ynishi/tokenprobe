@@ -25,7 +25,7 @@
 //! A label that is given so is an estimate: the work is over by then. How long the user waits hangs on
 //! the calls of the session, and not on those of others.
 //!
-//! What is read of the input is what [`tokenprobe_claude::hook`] says: no prompt, no result of a
+//! What is read of the input is what [`crate::adapters::claude_code::hook`] says: no prompt, no result of a
 //! tool and no path. What is kept is ids alone: the prompt a subagent began in, and what a tool call
 //! that gave a label was made in. How `listen` is asked for is in `listen::who`.
 //!
@@ -42,14 +42,16 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tokenprobe_claude::hook::{ATTENDED, Answer, Happened, Input, Labelled, On, ToAgent, Within};
-use tokenprobe_claude::provider::never_recorded;
-use tokenprobe_claude::settings::wanted::{Wanted, Work};
+use crate::adapters::claude_code::hook::{
+    ATTENDED, Answer, Happened, Input, Labelled, On, ToAgent, Within,
+};
+use crate::adapters::claude_code::provider::never_recorded;
+use crate::adapters::claude_code::settings::wanted::{Wanted, Work};
+use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
 use tokenprobe_core::domain::chart::Account;
 use tokenprobe_core::domain::words::{Moment, PromptId};
 use tokenprobe_core::ports::Clock;
-use tokenprobe_store::Store;
 
 use crate::listen::who;
 use crate::setup;

@@ -7,9 +7,9 @@
 //! ```
 //!
 //! The command is the one `setup install` lets the agent run without asking
-//! ([`Wanted::label_command`](tokenprobe_claude::settings::wanted::Wanted::label_command)).
+//! ([`Wanted::label_command`](crate::adapters::claude_code::settings::wanted::Wanted::label_command)).
 
-use tokenprobe_claude::hook::LIMIT;
+use crate::adapters::claude_code::hook::LIMIT;
 use tokenprobe_core::domain::chart::Account;
 use tokenprobe_core::domain::words::PromptId;
 

@@ -16,9 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use tokenprobe_claude::facts::Unused;
-use tokenprobe_claude::record::{Read, SourceError, TranscriptFiles, Unopened, UnreadAt};
-use tokenprobe_claude::repos;
+use crate::adapters::claude_code::facts::Unused;
+use crate::adapters::claude_code::record::{
+    Read, SourceError, TranscriptFiles, Unopened, UnreadAt,
+};
+use crate::adapters::claude_code::repos;
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake::Taken;
 use tokenprobe_core::app::stopped::Stopped;

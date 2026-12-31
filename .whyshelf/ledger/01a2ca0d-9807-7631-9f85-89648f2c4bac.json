@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798686217578,
+  "expires": null,
+  "frame": [
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    }
+  ],
+  "id": "01a2ca0d-9807-7631-9f85-89648f2c4bac",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer agreed to this plan: one program for every agent, and the two crates that are published already. Read against ADR-151, ADR-172 and the code.",
+  "revision": "0cffe8f423ab9fa4729d1c7dfedb3b79ac5361cb",
+  "seen": "sha256:60ce7dfc6aed210b4a94ddd2e4ab09809dd454c999959f5eaa573a886c653cf2",
+  "seen_address": "7d59f65a36da5ddc950df319e1d28c600cf12871",
+  "subject": "01a2ca0d-953d-7264-8190-a8bf4a347d1b",
+  "v": 1,
+  "verb": "approve"
+}

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use tokenprobe_claude::time::time_text;
+use crate::adapters::claude_code::time::time_text;
 use tokenprobe_core::app;
 use tokenprobe_core::domain::call::{Paths, Unread};
 use tokenprobe_core::domain::row::{Desk, Placed, Row, Unwritten};

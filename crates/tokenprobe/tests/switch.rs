@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tokenprobe");
 const RECORDS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../tokenprobe-claude/tests/fixtures/claude_code/two_prompts"
+    "/tests/fixtures/claude_code/two_prompts"
 );
 /// What tells a program of a socket that is handed to it.
 const HANDED: [&str; 4] = [

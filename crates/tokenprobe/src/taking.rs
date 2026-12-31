@@ -24,12 +24,12 @@ use std::error::Error;
 use std::io::{self, Write};
 use std::time::Instant;
 
+use crate::store::{Position, Received, Store, Waiting};
 use tokenprobe_core::app::intake::{self, Taken};
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::call::Call;
 use tokenprobe_core::domain::words::{CallId, ToolCallId};
 use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
-use tokenprobe_store::{Position, Received, Store, Waiting};
 
 /// How taking in ended.
 #[derive(Debug, Default)]
@@ -238,8 +238,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use crate::adapters::claude_code::event::decode;
     use rusqlite::Connection;
-    use tokenprobe_claude::event::decode;
     use tokenprobe_core::app::intake::Told;
     use tokenprobe_core::domain::words::Moment;
     use tokenprobe_core::ports::SubagentRepository;
@@ -270,9 +270,7 @@ mod tests {
 
     /// What a delivery tells, with `call` in the names of its calls.
     fn told(call: &str) -> Told {
-        let events = include_str!(
-            "../../tokenprobe-claude/tests/fixtures/claude_code_events/two_prompts_events.json"
-        );
+        let events = include_str!("../tests/fixtures/claude_code_events/two_prompts_events.json");
         let events = events.replace("req_", &format!("req_{call}_"));
         decode(events.as_bytes(), Moment::at(7)).told
     }
