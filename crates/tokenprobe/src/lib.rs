@@ -264,6 +264,8 @@
 //! - Hooks are not offered on Windows: `setup` writes none there, and `setup install` refuses.
 //! - Where no person is there, as in a run by a program, the agent is not held at its stop, so a
 //!   message can be left without an account. Where one is, it is held once and no more.
+//! - A version of Claude Code that does not take `additionalContext` at a stop yet does not hold the
+//!   agent there.
 //! - A message that is interrupted before its label is asked for again at the next message of the
 //!   session: the last three without an account, of the last day. One that no other message follows
 //!   stays without, and so does one whose calls came to the ledger by nothing yet.

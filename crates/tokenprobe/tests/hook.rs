@@ -120,9 +120,20 @@ fn told(answer: Option<Value>) -> String {
     text.as_str().unwrap().to_string()
 }
 
+/// Whether the answer to a stop has the agent go on, and is not shown to the user as a problem.
+fn holds(answer: &Value) -> bool {
+    let said = &answer["hookSpecificOutput"];
+    said["hookEventName"] == "Stop"
+        && said["additionalContext"].is_string()
+        && answer.get("decision").is_none()
+}
+
 fn is_held(ledger: &Path, prompt: &str) -> bool {
     let answer = hook(ledger, event("Stop", prompt), Some("1"));
-    answer.is_some_and(|answer| answer["decision"] == "block")
+    if let Some(answer) = &answer {
+        assert!(holds(answer), "{answer}");
+    }
+    answer.is_some()
 }
 
 #[test]
@@ -136,7 +147,7 @@ fn each_event_has_its_answer_and_no_prompt_or_path_is_in_it() {
     let subagent = hook(&ledger, event("SubagentStart", "p1"), None);
     assert!(told(subagent).contains("for this subagent"));
     let stop = hook(&ledger, event("Stop", "p1"), Some("1")).unwrap();
-    assert_eq!(stop["decision"], "block");
+    assert!(holds(&stop), "{stop}");
     let label = labelled("p1", json!({ "account": "fix" }));
     assert_eq!(label_by_tool(&ledger, "toolu_1", label), None);
 
@@ -263,8 +274,8 @@ fn the_command_that_is_told_labels_the_work_without_the_tool() {
     assert!(!is_held(&ledger, "p1"));
 
     // The one it is held with is of the prompt it is held for.
-    let held = hook(&ledger, event("Stop", "p2"), Some("1")).unwrap();
-    run(&command_in(held["reason"].as_str().unwrap(), "fix"));
+    let held = told(hook(&ledger, event("Stop", "p2"), Some("1")));
+    run(&command_in(&held, "fix"));
     assert!(!is_held(&ledger, "p2"));
 
     // That of a subagent is of the subagent, and not of the prompt.
@@ -351,10 +362,27 @@ fn a_message_before_that_has_no_account_is_asked_for_at_the_next_one() {
     assert_eq!(stop(Some("1")), None);
     made(&ledger, "c6", "p6", 1);
     let held = stop(Some("1")).expect("an answer");
-    assert_eq!(held["decision"], "block");
-    assert_eq!(named(held["reason"].as_str().unwrap()), ["p6"]);
+    assert!(holds(&held), "{held}");
+    assert_eq!(named(&told(Some(held))), ["p6"]);
     assert_eq!(stop(None), None);
-    label("p6");
+    // Of several, one command is said, and the ids of the others: the user sees all of it.
+    made(&ledger, "c7", "p7", 1);
+    made(&ledger, "c8", "p8", 1);
+    let held = told(stop(Some("1")));
+    assert_eq!(named(&held).len(), 1, "{held}");
+    for prompt in ["p6", "p7", "p8"] {
+        assert_eq!(held.matches(prompt).count(), 1, "{held}");
+    }
+    // The message itself can lack one too: its label is a record, and that of those before is none.
+    let held = told(hook(&ledger, event("Stop", "p10"), Some("1")));
+    let commands: Vec<_> = held
+        .split('`')
+        .filter(|part| part.ends_with(" ACCOUNT"))
+        .collect();
+    assert_eq!(commands.len(), 2, "{held}");
+    assert!(commands[0].contains(" --prompt p10 ") && commands[0].contains(" --record "));
+    assert!(!commands[1].contains("--record"), "{held}");
+    ["p6", "p7", "p8"].into_iter().for_each(label);
     assert_eq!(stop(Some("1")), None);
 
     // What is before cannot be told: the message is answered all the same, and one line says why.

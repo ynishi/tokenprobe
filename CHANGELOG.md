@@ -8,6 +8,14 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-31
+
+### Fixed
+
+- Claude Code no longer shows it as a problem of the stop hook when an agent is held for
+  a message without an account, and what it shows is short: of the messages before, one
+  command and the ids it is run for.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
@@ -322,7 +330,8 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ynishi/tokenprobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ynishi/tokenprobe/compare/v0.1.0...v0.2.0

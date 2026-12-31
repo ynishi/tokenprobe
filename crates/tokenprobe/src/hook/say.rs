@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! which work ─> what it lacks, the tool ─> the command, where the tool is not there
-//!            ─> at a message and at its stop: those before it that lack it too, a command for each
-//!            ─> the accounts
+//!            ─> at a message: those before it that lack it too, a command for each ─> the accounts
+//!            ─> at its stop: the same in short, one command and the ids it is run for
 //! ```
+//!
+//! What is said at a stop is short, as Claude Code shows the user all of it.
 //!
 //! The command is the one `setup install` lets the agent run without asking
 //! ([`Wanted::label_command`](crate::adapters::claude_code::settings::wanted::Wanted::label_command)).
@@ -26,11 +28,14 @@ const OF_A_SUBAGENT: &str = "This subagent's work has no label in tokenprobe yet
     for this subagent. The answer need not mention it.";
 
 /// What the agent is held with when the message it answered has no account.
-const HELD: &str = "The work this message asks for has no account in tokenprobe. Call the tool \
-    `label` of the MCP server tokenprobe with one account.";
+const HELD: &str = "This message has no account in tokenprobe: call its MCP tool `label` with one";
 
 /// What it is told whatever it is held with.
 const NO_REPEAT: &str = "Do not repeat the answer.";
+
+/// What it is held with when messages before have no account.
+const SHORT_OF_THOSE: &str = "Messages before this one have no account in tokenprobe, and the tool \
+    cannot label those";
 
 /// What the agent is told when what it labelled was a subagent.
 const ON_A_SUBAGENT: &str = "That label is on the subagent it names. The work this message asks \
@@ -68,6 +73,22 @@ fn of_those(before: &[(PromptId, String)]) -> Option<String> {
     Some(format!("{OF_THOSE_BEFORE} {each}."))
 }
 
+/// What is said of the messages before at a stop: the command of the first, and the ids of the others.
+fn in_short(before: &[(PromptId, String)]) -> Option<String> {
+    let ((_, command), others) = before.split_first()?;
+    let run = format!("{SHORT_OF_THOSE}: run `{command} ACCOUNT`");
+    if others.is_empty() {
+        return Some(format!("{run}."));
+    }
+    let ids = others
+        .iter()
+        .map(|(prompt, _)| format!("`--prompt {prompt}`"));
+    let ids = ids.collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "{run}, and again with {ids}, each with its own account."
+    ))
+}
+
 fn together<const N: usize>(texts: [Option<String>; N]) -> String {
     texts.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
@@ -80,8 +101,11 @@ pub fn of_a_subagent(command: Option<&str>, accounts: &[Account]) -> String {
 /// What the agent is held with; none when there is no reason to. `lacks` says that the message it
 /// answered has no account, and `before` has those before it that have none.
 pub fn held(lacks: bool, command: Option<&str>, before: &[(PromptId, String)]) -> Option<String> {
-    let of_this = lacks.then(|| with_command(HELD, command));
-    let of_those = of_those(before);
+    let of_this = lacks.then(|| match command {
+        Some(command) => format!("{HELD}, or run `{command} ACCOUNT`."),
+        None => format!("{HELD}."),
+    });
+    let of_those = in_short(before);
     if of_this.is_none() && of_those.is_none() {
         return None;
     }
