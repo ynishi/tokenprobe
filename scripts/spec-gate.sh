@@ -258,12 +258,16 @@ check_approved() {
         problem "whyshelf trace $key failed"
         return
     }
-    # A document a named one replaces is deprecated by that, and is not what the
-    # named one stands on, nor is what that document stood on. The trace holds
-    # both, so the links are walked from the named one, and none that is a
-    # `replaces`. A document another link leads to is in the chain all the same.
+    # What a document stands on is what its approval stands on. In whyshelf that
+    # is neither a document it replaces nor one a link of it only informs of, as
+    # `amends` does: these may be deprecated or retired while the approval holds.
+    # The trace holds them, and what they stood on, so the links are walked from
+    # the named one, and none that is a `replaces` or an `informs`. A document
+    # another link leads to is in the chain all the same, and a link of a meaning
+    # not known here is walked. So a pending document that a named one amends is
+    # not told of here; it is when a commit names it.
     keys="$(printf '%s' "$trace" | jq -r '
-        [.upstream[]? | select(.to.state == "resolved" and .means != "replaces")
+        [.upstream[]? | select(.to.state == "resolved" and .means != "replaces" and .means != "informs")
             | {from: (.from.key // error("a link says not whose it is")), to: .to.doc.key}] as $links
         | {chain: [.root.doc.key], last: [.root.doc.key]}
         | until(.last == [];
