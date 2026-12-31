@@ -10,7 +10,7 @@
 //! POST /v1/logs ─> guard ─> body, at most MAX_BODY, within BODY_WAIT ─> keeper ─> kept ─> received
 //!                    └─ refused        └─ refused                          └─ not kept: sent again
 //! what is kept, in the event log ─> taker ─> the calls, the subagents
-//! the session of what is kept ─> follower ─> what was added to its records ─> the same
+//! the session of what is kept ─> follower ─> records: what was added to them ─> the same
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
 //! POST /v1/hooks/claude-code ─> guard ─> body, as of the logs ─> what it says of a place
 //!      ├─ a hook of no place, or one that cannot be read ─> counted if it cannot ─> received
@@ -40,7 +40,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `follower` | the thread that reads on in the session records of the sessions something came of |
+//! | `follower` | the thread that reads on, through `crate::records`, in the session records of the sessions something came of |
 //! | `handed` | the socket that is handed from one program to the next |
 //! | `head` | the wait for the headers of a request |
 //! | `keeper` | the one thread that keeps what is received, in the event log, and counts it |
@@ -120,8 +120,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::adapters::Agent;
-use crate::adapters::claude_code::record::follow;
 use crate::adapters::claude_code::repos::Repos;
+use crate::records;
 use crate::store::Store;
 use axum::Router;
 use axum::body::Bytes;
@@ -397,7 +397,7 @@ fn received(
         .enable_all()
         .build()?;
     let place = store.path().to_path_buf();
-    let records = follow::records().map_err(|why| why.to_string());
+    let records = records::here().map_err(|why| why.to_string());
     let (to, from) = mpsc::channel();
     let keeper = thread::spawn(move || keeper::run(store, records, &from));
     let shared = Arc::new(Shared {
@@ -889,7 +889,7 @@ mod tests {
             .unwrap();
         let (to, from) = mpsc::channel();
         // Nothing is there: the records of whoever runs the test are not read.
-        let records = follow::Records::below(place.with_extension("records"));
+        let records = records::Records::below(Agent::ClaudeCode, place.with_extension("records"));
         let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
         let of_shared = place.clone();
         runtime.block_on(async {
@@ -1076,7 +1076,7 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let (to, from) = mpsc::channel();
-            let records = follow::Records::below(root.join("records"));
+            let records = records::Records::below(Agent::ClaudeCode, root.join("records"));
             let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
             let shared = Arc::new(Shared {
                 keeper: to,

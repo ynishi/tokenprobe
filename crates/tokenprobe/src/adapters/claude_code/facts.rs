@@ -178,10 +178,11 @@ impl Telling {
 /// The inputs that could not be read before, by their sizes: only one of the same size is asked for its
 /// digest, so that reading a long record costs no digest of each line.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct UnreadBefore(BTreeMap<u64, BTreeSet<Digest>>);
+pub struct UnreadBefore(BTreeMap<u64, BTreeSet<Digest>>);
 
 impl UnreadBefore {
-    pub(crate) fn of(unread: &[Unread]) -> UnreadBefore {
+    /// Those of these inputs.
+    pub fn of(unread: &[Unread]) -> UnreadBefore {
         let mut sizes: BTreeMap<u64, BTreeSet<Digest>> = BTreeMap::new();
         for one in unread {
             let of_size = sizes.entry(one.size).or_default();

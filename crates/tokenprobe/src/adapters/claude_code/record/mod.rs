@@ -1,15 +1,12 @@
 //! The session records of Claude Code, one file at a time (ADR-4, ADR-5, ADR-21, ADR-43, REQ-8, REQ-43).
 //!
 //! ```text
-//! a path ─> files() ─> the `.jsonl` files, in sorted path order     a symlink is not followed; what a
-//!             │                                                     file manager leaves, and the notes
-//!             │                                                     of a workflow, are passed over
-//!             └─ each ─> read_one() ─> Read { told, .. } ─> the use case that takes it in
+//! a path ─> list() ─> the `.jsonl` files, in sorted path order      a symlink is not followed; what a
+//!                                                                   file manager leaves, and the notes
+//!                                                                   of a workflow, are passed over
+//! a session ─> places ─> where its records are
 //!
-//! a session `listen` was told of ─> follow ─> the same reader, a file read on as it grows
-//!
-//! one file, its lines in order
-//!   │  a last piece with no line break after it ──> counted: who reads the file next finds the whole line
+//! one file, its lines in order, as who reads it gives them to a `Reading`
 //!   ├─ each line ─> what it says of tool calls (see `calls`)
 //!   │           └─> its place in the chain (see `walk`), and the response it is (see `line`)
 //!   v
@@ -25,7 +22,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | [`follow`] | where the records of a session are, and one that is read on as it grows |
+//! | [`places`] | where the records of a session are |
 //! | `placement` | whose a file is, and the meta file beside it |
 //! | `line` | one line, and the response it is |
 //! | `walk` | the chain of lines, to a prompt and to an instruction |
@@ -37,10 +34,9 @@
 //!
 //! Invariants:
 //!
-//! - An import reads and tells one file at a time, a line at a time, and holds nothing of it for the
-//!   next. A file that is read on is held as its lines are put together.
-//! - Any number of lines tell what a file that ends there tells an import. So a file that is read in
-//!   pieces and one that is read whole say the same (ADR-182).
+//! - A [`Reading`] is of one file and takes a line at a time: it holds nothing of another file.
+//! - Any number of lines tell what a file that ends there tells. So a file that is read in pieces and
+//!   one that is read whole say the same (ADR-182).
 //! - Every line is a response, a line of another kind, one without an id, the answer to a request that
 //!   failed, or an unread input. Nothing is dropped unseen.
 //! - Nothing is chosen here: a line of a response that says something else than the first, but for the
@@ -60,13 +56,13 @@
 //!
 //! A line that cannot be read is no error: it is an unread input, kept by the digest and the size of its
 //! bytes without the line break, and [`Read::unread_at`] says where it is. One that could not be read
-//! before and is read now is told by the same digest, when the source looks for it
-//! ([`TranscriptFiles::looking_for`]).
+//! before and is read now is told by the same digest, when who reads looks for it
+//! ([`UnreadBefore`]).
 
 mod calls;
-pub mod follow;
 mod line;
 mod placement;
+pub mod places;
 mod result;
 mod site;
 mod skill;
@@ -74,18 +70,18 @@ mod tied;
 mod walk;
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::fs;
+use std::io;
 use std::path::{Path as FilePath, PathBuf};
 
 use tokenprobe_core::app::intake::Told;
-use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran, Unread};
+use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{AgentKey, CallId, Moment, PromptId, SessionId, SkillName};
 
 use calls::{Later, read_calls};
 use line::{Kind, Response, read_line};
-use placement::{AgentsIn, EXTENSION, Placement, agents_in, dir_of_workflow, is_journal};
+use placement::{AgentsIn, EXTENSION, NoMeta, Placement, agents_in, dir_of_workflow, is_journal};
 use skill::{Lines, SkillWays};
 use walk::{Chain, FileShape, Found, Shape, Start, Walks};
 
@@ -113,10 +109,13 @@ pub enum SourceError {
     NotATranscript(&'static str),
 }
 
-fn io_error(what: &str, path: &FilePath, source: io::Error) -> SourceError {
-    SourceError::Io {
-        context: format!("{what} ({})", path.display()),
-        source,
+impl SourceError {
+    /// The operating system refused this step on this file.
+    pub fn io(what: &str, path: &FilePath, source: io::Error) -> SourceError {
+        SourceError::Io {
+            context: format!("{what} ({})", path.display()),
+            source,
+        }
     }
 }
 
@@ -278,92 +277,41 @@ impl AsRead {
     }
 }
 
-/// The session records below a path.
-#[derive(Debug, Clone)]
-pub struct TranscriptFiles {
-    path: PathBuf,
-    repos: Repos,
-    unread_before: UnreadBefore,
-}
-
-impl TranscriptFiles {
-    /// A source over `path`: one `.jsonl` file, or a directory searched recursively for them. The
-    /// repositories of the calls are told by these directories. Nothing is read yet.
-    pub fn new(path: &FilePath, repos: Repos) -> TranscriptFiles {
-        TranscriptFiles {
-            path: path.to_path_buf(),
-            repos,
-            unread_before: UnreadBefore::default(),
-        }
-    }
-
-    /// The same source, which also tells of each of these inputs when it reads it now.
-    pub fn looking_for(self, unread: &[Unread]) -> TranscriptFiles {
-        TranscriptFiles {
-            unread_before: UnreadBefore::of(unread),
-            ..self
-        }
-    }
-
-    /// The files there are to read.
-    pub fn files(&self) -> Result<Listed, SourceError> {
-        let path = self.path.as_path();
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(SourceError::NotATranscript("the path does not exist"));
-            }
-            Err(error) => return Err(io_error("reading the attributes of the path", path, error)),
-        };
-        let mut listed = Listed::default();
-        if metadata.is_dir() {
-            list(path, &mut listed)
-                .map_err(|error| io_error("listing a directory of transcripts", path, error))?;
-            listed.files.sort();
-        } else if !metadata.is_file() {
-            return Err(SourceError::NotATranscript(
-                "the path is neither a file nor a directory",
-            ));
-        } else if is_jsonl(path) {
-            listed.files.push(path.to_path_buf());
-        } else {
-            return Err(SourceError::NotATranscript(
-                "the path is a file whose name does not end in .jsonl",
-            ));
-        }
-        Ok(listed)
-    }
-
-    /// Reads one of the files, at `at`.
-    pub fn read_one(&self, file: &FilePath, at: Moment) -> Result<Read, SourceError> {
-        let failed = |error| io_error("reading a transcript file", file, error);
-        let mut from = match File::open(file) {
-            Ok(opened) => BufReader::new(opened),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Read {
-                    gone: true,
-                    ..Read::default()
-                });
-            }
-            Err(error) => return Err(failed(error)),
-        };
-        let mut reading = Reading::of(file);
-        let mut held = Vec::new();
-        let unfinished = loop {
-            match next_piece(&mut from, &mut held).map_err(failed)? {
-                Piece::Line(line) => reading.line(line, at, &self.repos, &self.unread_before),
-                Piece::Unfinished => break true,
-                Piece::End => break false,
-            }
-        };
-        Ok(Read {
-            unfinished,
-            ..reading.told()
-        })
-    }
-}
-
 // ---- which files ----------------------------------------------------------
+
+/// The records a path names: one `.jsonl` file, or those of a directory searched recursively for them.
+pub fn list(path: &FilePath) -> Result<Listed, SourceError> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(SourceError::NotATranscript("the path does not exist"));
+        }
+        Err(error) => {
+            return Err(SourceError::io(
+                "reading the attributes of the path",
+                path,
+                error,
+            ));
+        }
+    };
+    let mut listed = Listed::default();
+    if metadata.is_dir() {
+        list_below(path, &mut listed)
+            .map_err(|error| SourceError::io("listing a directory of transcripts", path, error))?;
+        listed.files.sort();
+    } else if !metadata.is_file() {
+        return Err(SourceError::NotATranscript(
+            "the path is neither a file nor a directory",
+        ));
+    } else if is_jsonl(path) {
+        listed.files.push(path.to_path_buf());
+    } else {
+        return Err(SourceError::NotATranscript(
+            "the path is a file whose name does not end in .jsonl",
+        ));
+    }
+    Ok(listed)
+}
 
 fn is_jsonl(path: &FilePath) -> bool {
     path.extension()
@@ -378,7 +326,7 @@ fn is_system_file(name: &str) -> bool {
 }
 
 /// Adds the records below `dir`. A symlink is neither a file nor a directory here.
-fn list(dir: &FilePath, listed: &mut Listed) -> io::Result<()> {
+fn list_below(dir: &FilePath, listed: &mut Listed) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name().to_str().is_some_and(is_system_file) {
@@ -387,7 +335,7 @@ fn list(dir: &FilePath, listed: &mut Listed) -> io::Result<()> {
         let path = entry.path();
         let below = entry.file_type().and_then(|kind| {
             if kind.is_dir() {
-                list(&path, listed)?;
+                list_below(&path, listed)?;
             } else if kind.is_file() && is_jsonl(&path) && !is_journal(&path) {
                 listed.files.push(path.clone());
             }
@@ -411,30 +359,8 @@ struct Group {
     skills: Vec<Member<String>>,
 }
 
-/// What stands next in a file.
-#[derive(Debug, PartialEq, Eq)]
-enum Piece<'b> {
-    /// A line, without its line break.
-    Line(&'b [u8]),
-    /// The last piece, with no line break after it: it is still being written, and no line yet
-    /// (ADR-132).
-    Unfinished,
-    End,
-}
-
-/// Reads the next piece into `into`, which holds it with its line break until the next one is read.
-fn next_piece<'b>(from: &mut impl BufRead, into: &'b mut Vec<u8>) -> io::Result<Piece<'b>> {
-    into.clear();
-    from.read_until(b'\n', into)?;
-    Ok(match into.strip_suffix(b"\n") {
-        Some(line) => Piece::Line(line.strip_suffix(b"\r").unwrap_or(line)),
-        None if into.is_empty() => Piece::End,
-        None => Piece::Unfinished,
-    })
-}
-
 /// One file, as its lines are put together.
-struct Reading {
+pub struct Reading {
     file: PathBuf,
     placement: Placement,
     /// What each line tells by itself.
@@ -455,8 +381,8 @@ struct Reading {
 }
 
 impl Reading {
-    /// None of its lines yet. The meta file of a subagent is read here, once.
-    fn of(file: &FilePath) -> Reading {
+    /// None of its lines yet, to read all of the file. The meta file of a subagent is read here, once.
+    pub fn of(file: &FilePath) -> Reading {
         Reading {
             file: file.to_path_buf(),
             placement: Placement::of(file),
@@ -473,9 +399,21 @@ impl Reading {
         }
     }
 
+    /// None of its lines yet, to read the file on as it grows. None at all when the meta file of the
+    /// subagent is not there.
+    pub fn begun(file: &FilePath) -> io::Result<Option<Reading>> {
+        let reading = Reading::of(file);
+        match reading.placement.no_meta() {
+            Some(NoMeta::Missing) => Ok(None),
+            Some(NoMeta::Unopened(error)) => Err(io::Error::new(error.kind(), error.to_string())),
+            // Its lines say what is wrong with it, as when the whole file is read.
+            Some(NoMeta::Form(_)) | None => Ok(Some(reading)),
+        }
+    }
+
     /// Everything the lines so far say: what the whole file says when it ends here. A last piece that
     /// is still being written is for who reads the file to tell.
-    fn told(&self) -> Read {
+    pub fn told(&self) -> Read {
         let mut telling = self.telling.clone();
         let mut read = Read {
             unread_at: self.unread_at.clone(),
@@ -495,7 +433,7 @@ impl Reading {
     }
 
     /// Takes in the next line, which is read at `at`.
-    fn line(&mut self, line: &[u8], at: Moment, repos: &Repos, before: &UnreadBefore) {
+    pub fn line(&mut self, line: &[u8], at: Moment, repos: &Repos, before: &UnreadBefore) {
         count(&mut self.lines);
         let unused = &mut self.unused;
         read_calls(line, repos, &mut self.telling, &mut self.later, unused);
@@ -742,29 +680,6 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_last_piece_with_no_line_break_is_no_line() {
-        for (bytes, lines, unfinished) in [
-            (&b""[..], vec![], false),
-            (b"a", vec![], true),
-            (b"a\n", vec![&b"a"[..]], false),
-            (b"a\r\nb", vec![b"a"], true),
-            (b"a\n\nb\n", vec![b"a", b"", b"b"], false),
-        ] {
-            let (mut from, mut held) = (bytes, Vec::new());
-            let mut read = Vec::new();
-            let is_unfinished = loop {
-                match next_piece(&mut from, &mut held).expect("it is read") {
-                    Piece::Line(line) => read.push(line.to_vec()),
-                    Piece::Unfinished => break true,
-                    Piece::End => break false,
-                }
-            };
-            assert_eq!(read, lines, "{bytes:?}");
-            assert_eq!(is_unfinished, unfinished, "{bytes:?}");
-        }
-    }
 
     #[test]
     fn the_files_of_a_file_manager_are_no_records() {

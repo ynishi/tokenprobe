@@ -35,15 +35,13 @@ use std::time::{Duration, Instant};
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake;
 use tokenprobe_core::domain::call::{Call, Came, Unread};
-use tokenprobe_core::domain::words::{CallId, Moment, SessionId};
+use tokenprobe_core::domain::words::{AgentId, CallId, Moment, SessionId};
 use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed};
 
 use super::say;
-use crate::adapters::claude_code::record::AsRead;
-use crate::adapters::claude_code::record::follow::{
-    Beside, Following, Found, Of, ReadOn, Records, Stamp,
-};
 use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::{Agent, AsRead};
+use crate::records::{Following, Found, Looked, Of, ReadOn, Records, Stamp, Why, is_to_read};
 use crate::store::{Mark, Store};
 use crate::system::{self, LOCK_WAIT, SystemClock};
 
@@ -58,8 +56,6 @@ const WAIT: Duration = match LOCK_WAIT.checked_div(2) {
     Some(half) => half,
     None => Duration::ZERO,
 };
-/// What the store holds for a subagent that has no meta file: a time no file was written at.
-const NO_META: i64 = i64::MIN;
 
 /// Follows the records of the sessions that `came` names until it has no sender any more.
 pub(super) fn run(
@@ -98,25 +94,6 @@ fn now() -> Result<Moment, &'static str> {
 }
 
 // ---- when ----------------------------------------------------------------
-
-/// Why a record is looked at.
-#[derive(Clone, Copy, Debug)]
-enum Why {
-    /// Something of its session came.
-    Came,
-    /// This `listen` started. Records are followed for its ledger since then.
-    Started { since: Moment },
-}
-
-/// Whether there is something of a record to take in, by how it stood when all of it was.
-fn is_to_read(mark: Option<Stamp>, now: Stamp, why: Why) -> bool {
-    match (mark, why) {
-        (Some(mark), Why::Came | Why::Started { .. }) => mark != now,
-        // Also what the session was before.
-        (None, Why::Came) => true,
-        (None, Why::Started { since }) => since <= now.modified,
-    }
-}
 
 /// When a session was looked at, and is to be.
 struct Look {
@@ -320,45 +297,33 @@ fn why(failed: &RepositoryFailed) -> String {
     failed.why.to_string()
 }
 
-/// How the record of a mark stood. The number the store holds is read here alone, and written in
-/// [`mark_of`].
-fn stamp_of(mark: &Mark) -> Stamp {
-    let beside = match (&mark.agent, mark.beside) {
-        (Some(_), NO_META) => Beside::Meta(None),
-        (Some(_), written) => Beside::Meta(Some(Moment::at(written))),
-        (None, count) => Beside::Workflows(count.cast_unsigned()),
-    };
-    Stamp {
-        size: mark.size,
-        modified: mark.modified,
-        beside,
-    }
+/// Whose record a mark is of: a mark names the session and the run, and no agent.
+type Marked = (SessionId, Option<AgentId>);
+
+fn marked(of: &Of) -> Marked {
+    (of.session.clone(), of.run.clone())
 }
 
 /// How the records of these marks stood, by whose they are.
-fn stamps(marks: Vec<Mark>) -> HashMap<Of, Stamp> {
+fn stamps(marks: Vec<Mark>) -> HashMap<Marked, Stamp> {
     let stood = marks.into_iter().map(|mark| {
-        let stamp = stamp_of(&mark);
-        let of = Of {
-            session: mark.session,
-            agent: mark.agent,
+        let stamp = Stamp {
+            size: mark.size,
+            modified: mark.modified,
+            beside: mark.beside,
         };
-        (of, stamp)
+        ((mark.session, mark.agent), stamp)
     });
     stood.collect()
 }
 
 fn mark_of(found: &Found) -> Mark {
-    let Of { session, agent } = found.of.clone();
+    let (session, agent) = marked(&found.of);
     let Stamp {
         size,
         modified,
         beside,
     } = found.stamp;
-    let beside = match beside {
-        Beside::Meta(written) => written.map_or(NO_META, |at| at.nanos()),
-        Beside::Workflows(count) => count.cast_signed(),
-    };
     Mark {
         session,
         agent,
@@ -456,7 +421,10 @@ impl Follower {
         session: &SessionId,
         coming: &mut Coming,
     ) -> Result<(), String> {
-        let looked = records.of(session);
+        let mut looked = Looked::default();
+        for agent in Agent::ALL {
+            looked.add(records.of(agent, session));
+        }
         if looked.found.is_empty() && looked.refused.is_empty() {
             self.tally.no_record.insert(session.clone());
         } else {
@@ -480,7 +448,8 @@ impl Follower {
             if let Some((_, touched)) = self.held.get_mut(&found.of) {
                 *touched = now;
             }
-            if !is_to_read(marks.get(&found.of).copied(), found.stamp, Why::Came) {
+            let mark = marks.get(&marked(&found.of)).copied();
+            if !is_to_read(mark, found.stamp, Why::Came) {
                 continue;
             }
             if with.is_none() {
@@ -544,7 +513,7 @@ impl Follower {
             .into_iter()
             .for_each(|why| self.say_once(why));
         let is_changed = |found: &Found| {
-            let mark = marks.get(&found.of).copied();
+            let mark = marks.get(&marked(&found.of)).copied();
             is_to_read(mark, found.stamp, Why::Started { since })
         };
         let changed = looked.found.into_iter().filter(is_changed);
@@ -562,7 +531,7 @@ impl Follower {
         let With { at, repos, unread } = with;
         let read = match following.read_on(found, *at, repos, unread, &mut || coming.go_on()) {
             Ok(ReadOn::Told(read)) => *read,
-            Ok(ReadOn::NoMeta) => {
+            Ok(ReadOn::NotReady) => {
                 self.tally.no_meta.insert(found.of.clone());
                 return Ok(true);
             }
@@ -675,31 +644,6 @@ mod tests {
     }
 
     #[test]
-    fn a_record_is_read_when_it_stands_otherwise_than_it_was_read() {
-        let stamp = |size, modified, beside| Stamp {
-            size,
-            modified: Moment::at(modified),
-            beside: Beside::Workflows(beside),
-        };
-        let now = stamp(5, 50, 1);
-        let started = |since| Why::Started {
-            since: Moment::at(since),
-        };
-        for (mark, why, expected) in [
-            (Some(now), Why::Came, false),
-            (Some(now), started(0), false),
-            (Some(stamp(4, 50, 1)), Why::Came, true),
-            (Some(stamp(5, 49, 1)), started(90), true),
-            (Some(stamp(5, 50, 0)), started(90), true),
-            (None, Why::Came, true),
-            (None, started(50), true),
-            (None, started(51), false),
-        ] {
-            assert_eq!(is_to_read(mark, now, why), expected, "{mark:?} {why:?}");
-        }
-    }
-
-    #[test]
     fn a_session_that_much_comes_of_is_looked_at_again_and_again_and_once_after_the_last() {
         let begin = Instant::now();
         let mut looks = Looks::default();
@@ -758,7 +702,7 @@ mod tests {
             let store = Store::of(&root.join("ledger.jsonl"), Duration::from_millis(50));
             Place {
                 follower: Follower::of(store, now, no_repos),
-                records: Records::below(root.clone()),
+                records: Records::below(Agent::ClaudeCode, root.clone()),
                 root,
             }
         }
@@ -946,22 +890,16 @@ mod tests {
         for name in ["agent-a1.jsonl", "agent-a2.jsonl", "agent-a2.meta.json"] {
             fs::write(run.join(name), "{}").expect("written");
         }
-        let found = place.records.of(&session(SESSION)).found;
-        let rests_on: Vec<Beside> = found.iter().map(|one| one.stamp.beside).collect();
+        let found = place.records.of(Agent::ClaudeCode, &session(SESSION)).found;
+        let rests_on: Vec<i64> = found.iter().map(|one| one.stamp.beside).collect();
+        // The session has two records of a workflow; one of these has no meta file, and one has one.
         assert!(
-            matches!(
-                rests_on[..],
-                [
-                    Beside::Workflows(2),
-                    Beside::Meta(None),
-                    Beside::Meta(Some(_))
-                ]
-            ),
+            matches!(rests_on[..], [2, i64::MIN, written] if written != i64::MIN),
             "{rests_on:?}"
         );
         for one in &found {
             let stood = stamps(vec![mark_of(one)]);
-            assert_eq!(stood.get(&one.of), Some(&one.stamp));
+            assert_eq!(stood.get(&marked(&one.of)), Some(&one.stamp));
         }
     }
 
