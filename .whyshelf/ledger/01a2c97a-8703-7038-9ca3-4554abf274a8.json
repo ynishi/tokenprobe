@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676577201,
+  "expires": null,
+  "frame": [
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2c97a-8703-7038-9ca3-4554abf274a8",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read again after REQ-59 and REQ-60 changed. What ADR-148 and ADR-172 say of the last label and of the nearest subject is amended by ADR-177; the others say nothing the change touches.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:ecffc2d1717f3e3dc5281b2f4967a930520013d970317a8a27e8feb7bb26ce26",
+  "seen_address": "522dcde89f757cf11f6ae975a9213d624badab41",
+  "subject": "01a28fee-8ead-76b1-8dad-1b0696c684e2",
+  "v": 1,
+  "verb": "approve"
+}

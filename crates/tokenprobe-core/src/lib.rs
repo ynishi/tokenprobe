@@ -616,6 +616,8 @@ pub mod domain {
             pub by: Writer,
             pub at: Moment,
             pub strength: Strength,
+            /// It was given afterwards to put an account right, and not as a guess at one.
+            pub corrects: bool,
         }
 
         #[cfg(test)]
@@ -2810,11 +2812,13 @@ pub mod domain {
         //!
         //! - A subject has one account at most, and each tag once.
         //! - A label is never changed or removed. A later one names the one it takes the place of.
+        //! - Of an account, what was stated holds over what was estimated ([`Grade`]), whichever came
+        //!   later. An estimate that is given after it is kept all the same.
         //! - The labels that hold are the same in whatever order they are read, also when two processes
-        //!   gave one at once: of those no other one replaces, the later holds, and of one moment the
-        //!   greater id.
-        //! - Where the sets of several subjects come to one place, the later label of each slot holds:
-        //!   [`holding`] alone says which.
+        //!   gave one at once: of those of one grade that no other one replaces, the later holds, and of one
+        //!   moment the greater id.
+        //! - Where the sets of several subjects come to one place, the later label of each slot holds, among
+        //!   those of the higher grade: [`holding`] alone says which.
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -2823,10 +2827,7 @@ pub mod domain {
         #[cfg(test)]
         use super::chart::{Change, Chart, Signed};
 
-        use super::evidence::Evidence;
-
-        #[cfg(test)]
-        use super::evidence::Strength;
+        use super::evidence::{Evidence, Strength};
 
         use super::tag::Tag;
 
@@ -2892,6 +2893,23 @@ pub mod domain {
             Tag(Tag),
         }
 
+        /// What a label weighs against another of its slot, the one that holds over the other first.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Grade {
+            /// It was said while the work happened, or to put a label right. Every label of a tag is of this
+            /// grade: tags stand side by side.
+            Stated,
+            /// An account that was only estimated afterwards.
+            Estimated,
+        }
+
+        /// Where a label stands on its subject: the later one takes the place of the one before.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        struct Rank {
+            slot: Slot,
+            grade: Grade,
+        }
+
         /// A label that was given.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct Label {
@@ -2902,17 +2920,17 @@ pub mod domain {
             replaces: Option<LabelId>,
         }
 
-        /// The root: one subject, and the label that holds of each slot.
+        /// The root: one subject, and the last label of each rank.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct LabelSet {
             subject: Subject,
-            holds: BTreeMap<Slot, Label>,
+            last: BTreeMap<Rank, Label>,
             /// Of labels given with a tool call: what the hook says that was made in. A label then finds
             /// its prompt with no call read.
             placed: Told<Placed>,
-            /// The slots a label given with a tool call may have taken since: saying the same again there is
+            /// The ranks a label given with a tool call may have taken since: saying the same again there is
             /// no repeat.
-            outdone: BTreeSet<Slot>,
+            outdone: BTreeSet<Rank>,
         }
 
         /// The labels one command gives, on any number of subjects: all of them are kept, or none.
@@ -3071,6 +3089,19 @@ pub mod domain {
             }
         }
 
+        impl Rank {
+            /// Of a label of this slot that rests on this.
+            fn of(slot: Slot, evidence: &Evidence) -> Rank {
+                let grade = match (&slot, evidence.strength) {
+                    (Slot::Account, Strength::Estimate) if !evidence.corrects => Grade::Estimated,
+                    (Slot::Account | Slot::Tag(_), Strength::Record | Strength::Estimate) => {
+                        Grade::Stated
+                    }
+                };
+                Rank { slot, grade }
+            }
+        }
+
         impl Label {
             /// A label as it was kept.
             pub fn kept(
@@ -3109,7 +3140,30 @@ pub mod domain {
                 self.replaces
             }
 
-            /// What decides between two that no chain orders.
+            fn rank(&self) -> Rank {
+                Rank::of(self.says.slot(), &self.evidence)
+            }
+
+            /// What it weighs against another of its slot.
+            pub fn grade(&self) -> Grade {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_grade();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result == Grade::Stated || self.says.slot() == Slot::Account,
+                        "{}",
+                        "rsfx ensures failed: result == Grade::Stated || self.says.slot() == Slot::Account"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_grade(&self) -> Grade {
+                self.rank().grade
+            }
+
+            /// What decides between two of one grade that no chain orders.
             pub fn later(&self) -> (Moment, LabelId) {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_later();
@@ -3151,8 +3205,8 @@ pub mod domain {
             }
         }
 
-        /// The label that holds of each slot where all of these sets come to one place: the later one, in
-        /// whatever order the sets are read.
+        /// The label that holds of each slot where all of these sets come to one place: of those of the
+        /// higher grade the later one, in whatever order the sets are read.
         pub fn holding<'a>(sets: impl Iterator<Item = &'a LabelSet>) -> BTreeMap<Slot, &'a Label> {
             #[allow(clippy::let_unit_value)]
             let result = __rsfx_body_holding(sets);
@@ -3175,11 +3229,149 @@ pub mod domain {
             let mut holds: BTreeMap<Slot, &'a Label> = BTreeMap::new();
             for label in sets.flat_map(LabelSet::holding) {
                 let held = holds.entry(label.says.slot()).or_insert(label);
-                if label.later() > held.later() {
+                let (grade, of_held) = (label.grade(), held.grade());
+                if grade < of_held || grade == of_held && label.later() > held.later() {
                     *held = label;
                 }
             }
             holds
+        }
+
+        /// The label that holds of each slot on one subject, by its own labels and by those `given` with a
+        /// tool call that the hook places there. One that is placed elsewhere too is on neither.
+        pub fn holding_on<'a>(
+            on: &'a LabelSet,
+            given: &'a [LabelSet],
+        ) -> BTreeMap<Slot, &'a Label> {
+            assert!(
+                given
+                    .iter()
+                    .all(|set| matches!(set.subject, Subject::MadeWith(_))),
+                "{}",
+                "rsfx requires failed: given.iter().all(|set| matches!(set.subject, Subject::MadeWith(_)))"
+            );
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_holding_on(on, given);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    result.len() >= on.holding().count(),
+                    "{}",
+                    "rsfx ensures failed: result.len() >= on.holding().count()"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_holding_on<'a>(
+            on: &'a LabelSet,
+            given: &'a [LabelSet],
+        ) -> BTreeMap<Slot, &'a Label> {
+            let place = on.subject.place();
+            let here = given
+                .iter()
+                .filter(|set| place.is_some() && set.placed() == place.as_ref());
+            holding(std::iter::once(on).chain(here))
+        }
+
+        /// Whether an account is among what is asked for, and rests on an estimate alone.
+        pub fn estimates_an_account(asked: &[Asked], evidence: &Evidence) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_estimates_an_account(asked, evidence);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    !result || !asked.is_empty(),
+                    "{}",
+                    "rsfx ensures failed: !result || !asked.is_empty()"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_estimates_an_account(asked: &[Asked], evidence: &Evidence) -> bool {
+            let mut ranks = asked
+                .iter()
+                .map(|asked| Rank::of(asked.clone().says().slot(), evidence));
+            ranks.any(|rank| rank.grade == Grade::Estimated)
+        }
+
+        /// Whether an account that is asked for would not hold on the subject, since another was stated
+        /// there: by a label of its own, or by one `given` with a tool call that was made in it.
+        pub fn is_outweighed(
+            on: &LabelSet,
+            given: &[LabelSet],
+            asked: &[Asked],
+            evidence: &Evidence,
+        ) -> bool {
+            assert!(
+                given
+                    .iter()
+                    .all(|set| matches!(set.subject, Subject::MadeWith(_))),
+                "{}",
+                "rsfx requires failed: given.iter().all(|set| matches!(set.subject, Subject::MadeWith(_)))"
+            );
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_is_outweighed(on, given, asked, evidence);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    !result || estimates_an_account(asked, evidence),
+                    "{}",
+                    "rsfx ensures failed: !result || estimates_an_account(asked, evidence)"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_is_outweighed(
+            on: &LabelSet,
+            given: &[LabelSet],
+            asked: &[Asked],
+            evidence: &Evidence,
+        ) -> bool {
+            let holds = holding_on(on, given);
+            let Some(held) = holds.get(&Slot::Account) else {
+                return false;
+            };
+            // The same account in another version of the chart is the same one.
+            let account = |says: &Says| match says {
+                Says::Gives(at) => Some(at.account),
+                Says::TakesBack | Says::Tag(_) | Says::NoTag(_) => None,
+            };
+            let mut says = asked.iter().map(|asked| asked.clone().says());
+            says.any(|says| {
+                let rank = Rank::of(says.slot(), evidence);
+                rank.slot == Slot::Account
+                    && held.grade() < rank.grade
+                    && account(&held.says) != account(&says)
+            })
+        }
+
+        /// Those that another one of their rank takes the place of. A chain can go through labels of the
+        /// other grade, as an earlier tokenprobe gave them: what stands before these is replaced as well.
+        fn replaced(labels: &[Label]) -> BTreeSet<LabelId> {
+            let each: BTreeMap<LabelId, &Label> =
+                labels.iter().map(|label| (label.id, label)).collect();
+            let mut replaced = BTreeSet::new();
+            for label in labels {
+                let mut come_by = BTreeSet::from([label.id]);
+                let mut next = label.replaces;
+                while let Some(id) = next {
+                    // Each step comes to another label, so the way ends.
+                    if !come_by.insert(id) {
+                        break;
+                    }
+                    next = match each.get(&id) {
+                        Some(before) if before.rank() != label.rank() => before.replaces,
+                        Some(_) | None => {
+                            replaced.insert(id);
+                            None
+                        }
+                    };
+                }
+            }
+            replaced
         }
 
         impl LabelSet {
@@ -3204,14 +3396,14 @@ pub mod domain {
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.holds.len() <= __rsfx_old_0,
+                        result.last.len() <= __rsfx_old_0,
                         "{}",
-                        "rsfx ensures failed: result.holds.len() <= old(labels.len())"
+                        "rsfx ensures failed: result.last.len() <= old(labels.len())"
                     );
                     assert!(
-                        result.holds.is_empty() == __rsfx_old_1,
+                        result.last.is_empty() == __rsfx_old_1,
                         "{}",
-                        "rsfx ensures failed: result.holds.is_empty() == old(labels.is_empty())"
+                        "rsfx ensures failed: result.last.is_empty() == old(labels.is_empty())"
                     );
                 }
                 result
@@ -3222,22 +3414,21 @@ pub mod domain {
                 labels: Vec<Label>,
                 placed: Told<Placed>,
             ) -> LabelSet {
-                let replaced: BTreeSet<LabelId> =
-                    labels.iter().filter_map(|label| label.replaces).collect();
-                let mut holds: BTreeMap<Slot, Label> = BTreeMap::new();
+                let replaced = replaced(&labels);
+                let mut last: BTreeMap<Rank, Label> = BTreeMap::new();
                 for label in labels {
-                    let slot = label.says.slot();
+                    let rank = label.rank();
                     let first = |label: &Label| (!replaced.contains(&label.id), label.later());
-                    match holds.get(&slot) {
+                    match last.get(&rank) {
                         Some(held) if first(held) >= first(&label) => {}
                         Some(_) | None => {
-                            holds.insert(slot, label);
+                            last.insert(rank, label);
                         }
                     }
                 }
                 LabelSet {
                     subject,
-                    holds,
+                    last,
                     placed,
                     outdone: BTreeSet::new(),
                 }
@@ -3266,9 +3457,21 @@ pub mod domain {
                 self.placed.agreed()
             }
 
-            /// The labels that hold, one of each slot, those that take back among them.
+            /// The labels that hold, one of each slot, those that take back among them: the last that was
+            /// stated, else the last that was estimated.
             pub fn holding(&self) -> impl Iterator<Item = &Label> {
-                self.holds.values()
+                let is_stated = |slot: &Slot| {
+                    self.last.contains_key(&Rank {
+                        slot: slot.clone(),
+                        grade: Grade::Stated,
+                    })
+                };
+                let holds =
+                    move |rank: &Rank| rank.grade == Grade::Stated || !is_stated(&rank.slot);
+                self.last
+                    .iter()
+                    .filter(move |(rank, _)| holds(rank))
+                    .map(|(_, label)| label)
             }
 
             /// The moment from which on a label given with a tool call can have taken a slot that is asked for:
@@ -3287,11 +3490,11 @@ pub mod domain {
                     assert!(
                         result.is_none()
                             || self
-                                .holds
+                                .last
                                 .values()
                                 .any(|label| Some(label.evidence.at) == result),
                         "{}",
-                        "rsfx ensures failed: result.is_none() || self.holds.values().any(|label| Some(label.evidence.at) == result)"
+                        "rsfx ensures failed: result.is_none() || self.last.values().any(|label| Some(label.evidence.at) == result)"
                     );
                 }
                 result
@@ -3299,14 +3502,19 @@ pub mod domain {
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_outdone_since(&self, asked: &[Asked]) -> Option<Moment> {
                 self.subject.place()?;
-                let held = asked
+                let slots: BTreeSet<Slot> = asked
                     .iter()
-                    .filter_map(|asked| self.holds.get(&asked.clone().says().slot()));
-                held.map(|label| label.evidence.at).min()
+                    .map(|asked| asked.clone().says().slot())
+                    .collect();
+                let held = self
+                    .last
+                    .iter()
+                    .filter(|(rank, _)| slots.contains(&rank.slot));
+                held.map(|(_, label)| label.evidence.at).min()
             }
 
             /// Hears of the labels of a tool call that may be on this subject too: one that was made in it, or
-            /// of which nothing says where. Those given later take the slots they are of.
+            /// of which nothing says where. Those given later take the ranks they are of.
             pub fn hears_of(&mut self, given: &LabelSet) {
                 assert!(
                     matches!(given.subject, Subject::MadeWith(_)),
@@ -3337,25 +3545,26 @@ pub mod domain {
                 {
                     return;
                 }
-                for (slot, label) in &given.holds {
+                for (rank, label) in &given.last {
                     if self
-                        .holds
-                        .get(slot)
+                        .last
+                        .get(rank)
                         .is_some_and(|held| held.later() < label.later())
                     {
-                        self.outdone.insert(slot.clone());
+                        self.outdone.insert(rank.clone());
                     }
                 }
             }
 
-            /// Gives one label; none when it would add nothing: the last of its slot says the same, is of
-            /// the same writer and is as sure, or takes back the same.
+            /// Gives one label; none when it would add nothing: the last of its rank, or of the one that
+            /// holds over it, says the same, is of the same writer and is as sure, or takes back the same.
+            /// That a label corrects is said of an account alone.
             ///
             /// Taking back what this subject was not given here is kept: a label given with a tool call can
             /// be on it, and only the rows know.
             pub fn give(&mut self, id: LabelId, asked: Asked, evidence: Evidence) -> Option<Label> {
                 #[cfg(debug_assertions)]
-                let __rsfx_old_0 = self.holds.len();
+                let __rsfx_old_0 = self.last.len();
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_give(id, asked, evidence);
                 #[cfg(debug_assertions)]
@@ -3363,9 +3572,9 @@ pub mod domain {
                     assert!(
                         result
                             .as_ref()
-                            .is_none_or(|label| self.holds.get(&label.says.slot()) == Some(label)),
+                            .is_none_or(|label| self.last.get(&label.rank()) == Some(label)),
                         "{}",
-                        "rsfx ensures failed: result.as_ref().is_none_or(|label| self.holds.get(&label.says.slot()) == Some(label))"
+                        "rsfx ensures failed: result.as_ref().is_none_or(|label| self.last.get(&label.rank()) == Some(label))"
                     );
                     assert!(
                         result
@@ -3375,9 +3584,9 @@ pub mod domain {
                         "rsfx ensures failed: result.as_ref().is_none_or(|label| label.subject == self.subject)"
                     );
                     assert!(
-                        result.is_some() || self.holds.len() == __rsfx_old_0,
+                        result.is_some() || self.last.len() == __rsfx_old_0,
                         "{}",
-                        "rsfx ensures failed: result.is_some() || self.holds.len() == old(self.holds.len())"
+                        "rsfx ensures failed: result.is_some() || self.last.len() == old(self.last.len())"
                     );
                 }
                 result
@@ -3391,18 +3600,26 @@ pub mod domain {
             ) -> Option<Label> {
                 let says = asked.says();
                 let takes_back = matches!(says, Says::TakesBack | Says::NoTag(_));
-                let slot = says.slot();
-                let last = self.holds.get(&slot);
+                let corrects = evidence.corrects && says.slot() == Slot::Account;
+                let evidence = Evidence {
+                    corrects,
+                    ..evidence
+                };
+                let rank = Rank::of(says.slot(), &evidence);
                 let same = |last: &Label| {
                     last.says == says
                         && (takes_back
                             || last.evidence.by == evidence.by
                                 && evidence.strength >= last.evidence.strength)
                 };
-                if last.is_some_and(same) && !self.outdone.contains(&slot) {
+                let mut over = self
+                    .last
+                    .iter()
+                    .filter(|(at, _)| at.slot == rank.slot && at.grade <= rank.grade);
+                if over.any(|(at, last)| same(last) && !self.outdone.contains(at)) {
                     return None;
                 }
-                let replaces = last.map(|last| last.id);
+                let replaces = self.before(&rank);
                 let label = Label {
                     id,
                     subject: self.subject.clone(),
@@ -3410,9 +3627,52 @@ pub mod domain {
                     evidence,
                     replaces,
                 };
-                self.outdone.remove(&slot);
-                self.holds.insert(slot, label.clone());
+                self.outdone.remove(&rank);
+                self.last.insert(rank, label.clone());
                 Some(label)
+            }
+
+            /// The one a label of this rank takes the place of: the last of the rank or, for the first
+            /// account that is stated, the estimate that held until then.
+            fn before(&self, rank: &Rank) -> Option<LabelId> {
+                let last = self.last.get(rank).or_else(|| match rank.grade {
+                    Grade::Stated => self.last.get(&Rank {
+                        slot: rank.slot.clone(),
+                        grade: Grade::Estimated,
+                    }),
+                    Grade::Estimated => None,
+                });
+                last.map(|label| label.id)
+            }
+
+            /// Takes in a label that was given from what this subject held then. False, and nothing is
+            /// changed, when another came since to the place it takes.
+            pub fn follows(&mut self, label: &Label) -> bool {
+                assert!(
+                    label.subject == self.subject,
+                    "{}",
+                    "rsfx requires failed: label.subject == self.subject"
+                );
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_follows(label);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        !result || self.last.get(&label.rank()) == Some(label),
+                        "{}",
+                        "rsfx ensures failed: !result || self.last.get(&label.rank()) == Some(label)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_follows(&mut self, label: &Label) -> bool {
+                let rank = label.rank();
+                let follows = self.before(&rank) == label.replaces;
+                if follows {
+                    self.last.insert(rank, label.clone());
+                }
+                follows
             }
         }
 
@@ -3483,8 +3743,10 @@ pub mod domain {
             }
         }
 
-        /// Two processes give labels to one subject, each from what it read last, and the clock may go back:
-        /// the labels read in any order hold the same, and one process alone reads back what it held.
+        /// Two processes give labels of either grade to one subject, each from what it read last, and the clock
+        /// may go back: the labels read in any order hold the same, also when they are cut into two sets that
+        /// come to one place; an estimate never holds where an account was stated; and one process alone
+        /// reads back what it held.
         #[cfg(test)]
         fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> bool {
             #[allow(clippy::let_unit_value)]
@@ -3520,10 +3782,18 @@ pub mod domain {
                     } else {
                         Asked::Tag(tag)
                     };
+                    // What it says, when and how sure it is are read out of the two numbers apart.
+                    let strength = if at / 4 % 3 == 0 {
+                        Strength::Record
+                    } else {
+                        Strength::Estimate
+                    };
+                    let corrects = at / 4 % 3 == 1;
                     let evidence = Evidence {
                         by: Writer::known("me"),
                         at: Moment::at(i64::from(at % 4)),
-                        strength: Strength::Record,
+                        strength,
+                        corrects,
                     };
                     all.extend(set.give(LabelId::of(number as u128), asked, evidence));
                 }
@@ -3538,7 +3808,19 @@ pub mod domain {
             let alone: Vec<(bool, u8, u8)> =
                 given.iter().map(|one| (false, one.1, one.2)).collect();
             let (of_one, [held, _]) = run(&alone);
-            of(turned) == read && of(of_one) == held
+            let parts = [of(all[..half].to_vec()), of(all[half..].to_vec())];
+            let together = holding(parts.iter()) == holding(parts.iter().rev());
+            let is_stated = |label: &Label| {
+                label.says.slot() == Slot::Account && label.grade() == Grade::Stated
+            };
+            let holds = |sets: &[LabelSet]| {
+                let holds = holding(sets.iter());
+                holds
+                    .get(&Slot::Account)
+                    .is_none_or(|label| label.grade() == Grade::Stated)
+                    || !all.iter().any(is_stated)
+            };
+            of(turned) == read && of(of_one) == held && together && holds(&parts) && holds(&[read])
         }
 
         impl std::fmt::Display for BatchRefused {
@@ -3567,11 +3849,19 @@ pub mod domain {
         mod tests {
             use super::*;
 
-            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`. The last number
+            /// says one of two moments, and one of the three ways a label is given.
             #[test]
             fn the_property_holds_for_every_three_labels() {
-                let each: Vec<(bool, u8, u8)> =
-                    (0..24).map(|n| (n % 2 == 0, n / 2 % 6, n / 12)).collect();
+                let each: Vec<(bool, u8, u8)> = (0..36)
+                    .map(|n| {
+                        (
+                            n % 2 == 0,
+                            [0, 1, 2][n as usize / 2 % 3],
+                            n / 6 % 2 + n / 12 * 4,
+                        )
+                    })
+                    .collect();
                 for one in &each {
                     for two in &each {
                         assert!(each.iter().all(|three| {
@@ -3588,6 +3878,7 @@ pub mod domain {
                     by: Writer::known(by),
                     at: Moment::at(0),
                     strength,
+                    corrects: false,
                 }
             }
 
@@ -3781,16 +4072,17 @@ pub mod domain {
                     Some(LabelId::of(1))
                 );
                 assert_eq!(give(4, "me", Strength::Estimate), None);
+                // An estimate goes on from the last estimate, and not from the record that holds.
                 assert_eq!(
                     give(5, "you", Strength::Estimate).unwrap().replaces(),
-                    Some(LabelId::of(3))
+                    Some(LabelId::of(1))
                 );
                 let back = held.give(
                     LabelId::of(6),
                     Asked::TakeBack,
                     evidence("me", Strength::Record),
                 );
-                assert_eq!(back.unwrap().replaces(), Some(LabelId::of(5)));
+                assert_eq!(back.unwrap().replaces(), Some(LabelId::of(3)));
                 assert!(!gives_account(&held));
                 // There is nothing to take back twice, whoever asks.
                 assert_eq!(
@@ -3801,6 +4093,172 @@ pub mod domain {
                     ),
                     None
                 );
+            }
+
+            /// The label that holds of the account of a set.
+            fn held_of(set: &LabelSet) -> Option<LabelId> {
+                holding([set].into_iter())
+                    .get(&Slot::Account)
+                    .map(|label| label.id())
+            }
+
+            /// Not even when it takes the account back; a correction does, and an estimate holds where nothing
+            /// was stated.
+            #[test]
+            fn an_estimate_takes_no_place_of_what_was_stated_and_a_correction_does() {
+                let on = subject("a");
+                let mut held = set(&on, &[]);
+                let estimate = || evidence("later", Strength::Estimate);
+                let correction = || Evidence {
+                    corrects: true,
+                    ..estimate()
+                };
+                let mut give = |id, asked, evidence| {
+                    assert!(held.give(LabelId::of(id), asked, evidence).is_some());
+                    held_of(&held)
+                };
+                assert_eq!(
+                    give(1, Asked::Give(account()), estimate()),
+                    Some(LabelId::of(1))
+                );
+                assert_eq!(
+                    give(2, Asked::Give(account()), evidence("me", Strength::Record)),
+                    Some(LabelId::of(2))
+                );
+                assert_eq!(give(3, Asked::TakeBack, estimate()), Some(LabelId::of(2)));
+                assert_eq!(give(4, Asked::TakeBack, correction()), Some(LabelId::of(4)));
+                assert_eq!(
+                    give(5, Asked::Give(account()), estimate()),
+                    Some(LabelId::of(4))
+                );
+                // Tags are of one grade: one given later takes its place, whatever it rests on.
+                let tag = || Tag::known("x");
+                let mut held = set(&on, &[]);
+                for (id, asked, evidence) in [
+                    (1, Asked::Tag(tag()), evidence("me", Strength::Record)),
+                    (2, Asked::NoTag(tag()), correction()),
+                ] {
+                    let label = held.give(LabelId::of(id), asked, evidence).unwrap();
+                    assert!(label.grade() == Grade::Stated && !label.evidence().corrects);
+                }
+                assert_eq!(
+                    held.holding().map(Label::id).collect::<Vec<_>>(),
+                    [LabelId::of(2)]
+                );
+            }
+
+            /// An earlier tokenprobe put an estimate in the place of a record, and a record in that of the
+            /// estimate, by a clock that went back meanwhile.
+            #[test]
+            fn a_chain_that_goes_through_the_other_grade_is_read_through() {
+                let on = subject("a");
+                let label = |id: u128, at, strength, replaces: Option<u128>| {
+                    let evidence = Evidence {
+                        at: Moment::at(at),
+                        ..evidence("me", strength)
+                    };
+                    Label::kept(
+                        LabelId::of(id),
+                        on.clone(),
+                        Says::TakesBack,
+                        evidence,
+                        replaces.map(LabelId::of),
+                    )
+                };
+                let first = label(1, 9, Strength::Record, None);
+                let second = label(2, 8, Strength::Estimate, Some(1));
+                let third = label(3, 1, Strength::Record, Some(2));
+                assert_eq!(
+                    held_of(&set(&on, &[first.clone(), second.clone()])),
+                    Some(LabelId::of(1))
+                );
+                let mut all = [first, second, third];
+                assert_eq!(held_of(&set(&on, &all)), Some(LabelId::of(3)));
+                all.reverse();
+                assert_eq!(held_of(&set(&on, &all)), Some(LabelId::of(3)));
+            }
+
+            /// What was stated on the subject, by a label of its own or with a tool call made in it, is
+            /// known before an estimate is given; what was given elsewhere is not looked at.
+            #[test]
+            fn an_estimate_is_outweighed_by_what_was_stated_on_its_subject() {
+                let on = Subject::Prompt(PromptId::known("p"));
+                let with = Subject::MadeWith(ToolCallId::known("t"));
+                let stated = |subject: &Subject| {
+                    Label::kept(
+                        LabelId::of(1),
+                        subject.clone(),
+                        Says::TakesBack,
+                        evidence("me", Strength::Record),
+                        None,
+                    )
+                };
+                let given = |at: &'static str| {
+                    let placed = Placed::InPrompt(PromptId::known(at));
+                    [LabelSet::of(
+                        with.clone(),
+                        vec![stated(&with)],
+                        [placed].into_iter().collect(),
+                    )]
+                };
+                let (asked, estimate) =
+                    ([Asked::Give(account())], evidence("me", Strength::Estimate));
+                let empty = set(&on, &[]);
+                assert!(is_outweighed(&empty, &given("p"), &asked, &estimate));
+                assert!(!is_outweighed(&empty, &given("q"), &asked, &estimate));
+                let own = set(&on, &[stated(&on)]);
+                assert!(is_outweighed(&own, &[], &asked, &estimate));
+                assert!(!is_outweighed(&own, &[], &[Asked::TakeBack], &estimate));
+                assert!(!is_outweighed(
+                    &own,
+                    &[],
+                    &asked,
+                    &Evidence {
+                        corrects: true,
+                        ..estimate.clone()
+                    }
+                ));
+                assert!(!is_outweighed(
+                    &own,
+                    &[],
+                    &[Asked::Tag(Tag::known("x"))],
+                    &estimate
+                ));
+            }
+
+            /// The place is that of the grade: an estimate that came meanwhile keeps back no record that
+            /// follows another. The first that is stated follows the estimate that held, so it is decided anew.
+            #[test]
+            fn a_label_follows_the_last_of_its_grade() {
+                let on = subject("a");
+                let before = set(&on, &[]);
+                let give = |set: &LabelSet, id: u128, strength| {
+                    set.clone()
+                        .give(
+                            LabelId::of(id),
+                            Asked::Give(account()),
+                            evidence("me", strength),
+                        )
+                        .unwrap()
+                };
+                let (record, estimate) = (
+                    give(&before, 1, Strength::Record),
+                    give(&before, 2, Strength::Estimate),
+                );
+                let mut held = before.clone();
+                assert!(held.follows(&record) && held.follows(&estimate));
+                let late = give(&before, 3, Strength::Record);
+                assert!(!held.follows(&late));
+                assert_eq!(held_of(&held), Some(LabelId::of(1)));
+                let next = set(&on, std::slice::from_ref(&record)).give(
+                    LabelId::of(4),
+                    Asked::TakeBack,
+                    evidence("me", Strength::Record),
+                );
+                assert!(held.follows(&next.unwrap()));
+
+                let mut held = before;
+                assert!(held.follows(&estimate) && !held.follows(&record));
             }
 
             #[test]
@@ -11066,11 +11524,11 @@ pub mod domain {
     pub mod standing {
         //! The labels that hold, each on what it reaches in a scope. A label given with a tool call is on what
         //! that was made in: as the call that asked for it says, else as the hook does; when the two differ
-        //! it waits. So two sets can come to one subject, and the later label holds.
+        //! it waits. So two sets can come to one subject, and `label::holding` says which label holds.
 
         use std::collections::{BTreeMap, BTreeSet};
 
-        use super::label::{Label, LabelSet, Placed, Says, Slot, Subject, holding};
+        use super::label::{Grade, Label, LabelSet, Placed, Says, Slot, Subject, holding};
 
         use super::route::made_with;
 
@@ -11194,24 +11652,46 @@ pub mod domain {
                 Standing { on, reached }
             }
 
-            /// The account given to this subject, with its label; none when it was taken back.
-            pub fn account(&self, subject: &Subject) -> Option<(AccountAt, &'a Label)> {
+            /// The account that holds for what stands on these subjects, the nearest first, with the subject
+            /// it is on and its label: that of the nearest one where an account was stated, else that of the
+            /// nearest one where it was estimated. A subject it was taken back from has none.
+            pub fn account<'s>(
+                &self,
+                on: &'s [Subject],
+            ) -> Option<(&'s Subject, AccountAt, &'a Label)> {
                 #[allow(clippy::let_unit_value)]
-                let result = self.__rsfx_body_account(subject);
+                let result = self.__rsfx_body_account(on);
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.is_none() || self.on.contains_key(subject),
+                        result
+                            .as_ref()
+                            .is_none_or(|(subject, ..)| on.contains(subject)
+                                && self.on.contains_key(*subject)),
                         "{}",
-                        "rsfx ensures failed: result.is_none() || self.on.contains_key(subject)"
+                        "rsfx ensures failed: result.as_ref().is_none_or(|(subject, ..)| on.contains(subject) && self.on.contains_key(*subject))"
                     );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
-            fn __rsfx_body_account(&self, subject: &Subject) -> Option<(AccountAt, &'a Label)> {
+            fn __rsfx_body_account<'s>(
+                &self,
+                on: &'s [Subject],
+            ) -> Option<(&'s Subject, AccountAt, &'a Label)> {
+                let each = || on.iter().filter_map(|subject| self.account_on(subject));
+                each()
+                    .find(|(_, _, label)| label.grade() == Grade::Stated)
+                    .or_else(|| each().next())
+            }
+
+            /// The account given to this subject, with its label; none when it was taken back.
+            fn account_on<'s>(
+                &self,
+                subject: &'s Subject,
+            ) -> Option<(&'s Subject, AccountAt, &'a Label)> {
                 let label = *self.on.get(subject)?.get(&Slot::Account)?;
-                label.account().map(|account| (account, label))
+                label.account().map(|account| (subject, account, label))
             }
 
             /// The tags given to this subject, each with its label.
@@ -11347,8 +11827,8 @@ pub mod domain {
         //! The rows: each call, and each tool call, with its account, its tags and what each rests on.
         //!
         //! ```text
-        //! account   the nearest hand: call, its subagent and those above, prompt, session; then the
-        //!           rules; else why there is none
+        //! account   the nearest hand: call, its subagent and those above, prompt, session; one that stated
+        //!           it before one that estimated it; then the rules; else why there is none
         //! tags      all of them: of each of these, of its account, and of the work it served
         //! ```
         //!
@@ -11404,11 +11884,13 @@ pub mod domain {
         /// What a source rests on.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Ground {
+            /// `corrects`: it was given afterwards to put an account right.
             ByLabel {
                 id: LabelId,
                 at: Moment,
                 on: Subject,
                 made_with: Option<ToolCallId>,
+                corrects: bool,
             },
             ByRule {
                 name: RuleName,
@@ -11741,17 +12223,15 @@ pub mod domain {
                 }
             }
 
-            /// The account of the nearest label, else that of the rules.
+            /// The account of the label that holds, else that of the rules.
             fn placed(&self, on: &[Subject], of: Option<(&Settled, &Served)>) -> Placed {
-                for subject in on {
-                    if let Some((named, label)) = self.standing.account(subject) {
-                        // The nearest label decides, also when the chart in use cannot tell its account: one
-                        // farther off would say something it was given over.
-                        let source = by_label(label, subject, of.map(|(_, served)| served));
-                        return self
-                            .given(named, source)
-                            .unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
-                    }
+                if let Some((subject, named, label)) = self.standing.account(on) {
+                    // It decides also when the chart in use cannot tell its account: another one would say
+                    // something it was given over.
+                    let source = by_label(label, subject, of.map(|(_, served)| served));
+                    return self
+                        .given(named, source)
+                        .unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
                 }
                 let Some((settled, _)) = of else {
                     return Placed::Unlabelled(Why::NoCall);
@@ -11859,6 +12339,7 @@ pub mod domain {
                     at: evidence.at,
                     on: on.clone(),
                     made_with,
+                    corrects: evidence.corrects,
                 },
             }
         }
@@ -11936,6 +12417,28 @@ pub mod domain {
             pub fn reported(&self) -> Result<&ReportedCost, Absent> {
                 reported(&self.whole)
             }
+
+            /// The prompt the session itself made the call in, when the row has no account.
+            pub fn prompt_without_an_account(&self) -> Option<&PromptId> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_prompt_without_an_account();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none() || matches!(self.marks.placed, Placed::Unlabelled(_)),
+                        "{}",
+                        "rsfx ensures failed: result.is_none() || matches!(self.marks.placed, Placed::Unlabelled(_))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_prompt_without_an_account(&self) -> Option<&PromptId> {
+                match (&self.whole.run, &self.marks.placed) {
+                    (Run::Main, Placed::Unlabelled(_)) => self.carried.as_ref(),
+                    (Run::Main, Placed::Given { .. }) | (Run::Agent { .. }, _) => None,
+                }
+            }
         }
 
         #[cfg(test)]
@@ -11966,14 +12469,23 @@ pub mod domain {
         /// tool call was made in.
         #[cfg(test)]
         fn set_of(id: u8, subject: Subject, asked: Asked, placed: Option<PlacedIn>) -> LabelSet {
-            let evidence = Evidence {
-                by: Writer::known("me"),
-                at: Moment::at(i64::from(id)),
-                strength: Strength::Record,
-            };
             let mut set = LabelSet::of(subject, Vec::new(), placed.into_iter().collect());
-            set.give(LabelId::of(u128::from(id)), asked, evidence);
+            set.give(
+                LabelId::of(u128::from(id)),
+                asked,
+                evidence_at(id, Strength::Record),
+            );
             set
+        }
+
+        #[cfg(test)]
+        fn evidence_at(at: u8, strength: Strength) -> Evidence {
+            Evidence {
+                by: Writer::known("me"),
+                at: Moment::at(i64::from(at)),
+                strength,
+                corrects: false,
+            }
         }
 
         /// The chart, the rules and the prices tokenprobe ships.
@@ -12342,6 +12854,7 @@ pub mod domain {
                             at,
                             on,
                             made_with: None,
+                            corrects: false,
                         },
                     )
                 };
@@ -12410,12 +12923,11 @@ pub mod domain {
                         None,
                     );
                     let asked = Asked::Tag(tag(["s", "p", "a", "c", "t"][usize::from(id)]));
-                    let evidence = Evidence {
-                        by: Writer::known("me"),
-                        at: Moment::at(0),
-                        strength: Strength::Record,
-                    };
-                    set.give(LabelId::of(u128::from(id) + 100), asked, evidence);
+                    set.give(
+                        LabelId::of(u128::from(id) + 100),
+                        asked,
+                        evidence_at(0, Strength::Record),
+                    );
                     set
                 };
                 let sets: Vec<LabelSet> = (0..).zip(&on).map(gives).collect();
@@ -12436,6 +12948,55 @@ pub mod domain {
                     tags(&row(&records, &sets, "c").marks),
                     ["a", "c", "p", "s", "two"]
                 );
+            }
+
+            /// What was said of the prompt while it was worked on is not outweighed by a guess at one of its
+            /// calls; a guess gives an account where nothing was stated, and a correction puts one right.
+            #[test]
+            fn an_estimate_that_is_nearer_gives_no_account_where_one_was_stated() {
+                let records = Records::new().call("c", None, Some("p"));
+                let by = |id: u8, subject: Subject, account: Asked, strength, corrects| {
+                    let mut set =
+                        LabelSet::of(subject, Vec::new(), Vec::new().into_iter().collect());
+                    let evidence = Evidence {
+                        corrects,
+                        ..evidence_at(id, strength)
+                    };
+                    assert!(
+                        set.give(LabelId::of(u128::from(id)), account, evidence)
+                            .is_some()
+                    );
+                    set
+                };
+                let session = || Subject::Session(SessionId::known("s"));
+                let stated = by(1, session(), given(11), Strength::Record, false);
+                let of_prompt = by(
+                    2,
+                    Subject::Prompt(prompt("p")),
+                    given(12),
+                    Strength::Estimate,
+                    false,
+                );
+                let of_call = by(3, on_call("c"), given(12), Strength::Estimate, false);
+                let right = by(4, on_call("c"), given(12), Strength::Estimate, true);
+                let from = |sets: &[&LabelSet]| {
+                    let sets: Vec<LabelSet> = sets.iter().map(|set| (*set).clone()).collect();
+                    match row(&records, &sets, "c").marks.placed {
+                        Placed::Given { source, .. } => match source.ground {
+                            Ground::ByLabel { id, corrects, .. } => (id.number(), corrects),
+                            other @ (Ground::ByRule { .. }
+                            | Ground::OfAccount { .. }
+                            | Ground::OfWork(_)) => panic!("{other:?}"),
+                        },
+                        Placed::Unlabelled(why) => panic!("{why:?}"),
+                    }
+                };
+                assert_eq!(from(&[&stated, &of_prompt, &of_call]), (1, false));
+                assert_eq!(from(&[&of_prompt, &of_call]), (3, false));
+                assert_eq!(from(&[&stated, &of_prompt, &right]), (4, true));
+                // Taken back where it was stated, it leaves the estimates, the nearest first.
+                let back = by(5, session(), Asked::TakeBack, Strength::Record, false);
+                assert_eq!(from(&[&back, &of_prompt, &of_call]), (3, false));
             }
 
             /// REQ-46: the strength is written beside the label, of a tag as of an account.
@@ -12796,7 +13357,7 @@ pub mod ports {
     //!
     //! ```text
     //! Chart, Rules        kept only when none wrote since the revision that was read
-    //! LabelSet            kept only when each label still follows the last of its slot
+    //! LabelSet            kept only when each label still follows the one whose place it takes
     //! Call, Subagent      a union: nothing is compared, and nothing is refused
     //! PriceTable, Group   the later one is in place of the one before
     //! ```
@@ -12825,7 +13386,7 @@ pub mod ports {
 
     use crate::domain::unkept::Unkept;
 
-    use crate::domain::words::{CallId, ChartId, Moment, SessionId, ToolCallId};
+    use crate::domain::words::{CallId, ChartId, Digest, Moment, PromptId, SessionId, ToolCallId};
 
     /// Which aggregate a repository is of.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12960,15 +13521,30 @@ pub mod ports {
     pub trait CallRepository {
         /// Those of these that are held.
         fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed>;
-        /// Joins these to what is held, all or none.
+        /// Joins these to what is held, all or none. `read_since` names inputs that could not be read once
+        /// and were read now: that they were stays, whatever is told of them later.
         fn take(
             &mut self,
             calls: Vec<Call>,
             unasked: Unasked,
             unread: Vec<Unread>,
+            read_since: BTreeSet<Digest>,
         ) -> Result<(), RepositoryFailed>;
         /// Every session a call is told in.
         fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
+        /// The prompts a session itself made a call in at this moment or later, the one of the last call
+        /// first. How many calls other sessions made costs nothing.
+        fn prompts_since(
+            &self,
+            session: &SessionId,
+            at: Moment,
+        ) -> Result<Vec<PromptId>, RepositoryFailed>;
+        /// The calls a session itself made in a prompt. How many others there are costs nothing.
+        fn made_in(
+            &self,
+            session: &SessionId,
+            prompt: &PromptId,
+        ) -> Result<Vec<Call>, RepositoryFailed>;
         /// The calls no path told of: a tool call alone names them.
         fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed>;
         /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
@@ -12982,7 +13558,7 @@ pub mod ports {
         ) -> Result<Vec<Call>, RepositoryFailed>;
         /// What is told of tool calls beside a call that asked for them. The call can be held.
         fn unasked(&self) -> Result<Unasked, RepositoryFailed>;
-        /// The inputs that could not be read, each once.
+        /// The inputs that could not be read and were not read since, each once.
         fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed>;
     }
 
@@ -13082,6 +13658,8 @@ pub mod app {
     //! price, group                                         write  write
     //! intake                               write write
     //! rows            read   read   read   read  read      read   read
+    //! rows::without_an_account
+    //!                 read   read   read   read  read             (of one session)
     //! ```
 
     pub mod stopped {
@@ -13173,7 +13751,10 @@ pub mod app {
 
         use crate::domain::evidence::{Evidence, Strength};
 
-        use crate::domain::label::{Asked, Batch, Placed, Slot, Subject, holding};
+        use crate::domain::label::{
+            Asked, Batch, Label, Placed, Slot, Subject, estimates_an_account, holding_on,
+            is_outweighed,
+        };
 
         use crate::domain::ruling::offered as offered_of;
 
@@ -13207,6 +13788,9 @@ pub mod app {
             pub on: BTreeSet<Subject>,
             /// The account.
             pub account: AccountAsked,
+            /// Whether that puts an account right that was given before, also one that was stated while the
+            /// work happened. Of tags it says nothing.
+            pub corrects: bool,
             /// The tags to give.
             pub tags: BTreeSet<Tag>,
             /// The tags to take back.
@@ -13220,6 +13804,9 @@ pub mod app {
             pub new: usize,
             /// Held already, by the same writer and as sure.
             pub already: usize,
+            /// The subjects on which the account does not hold: it is an estimate, and another one was stated
+            /// there. What is stated on what they belong to is not looked at.
+            pub outweighed: usize,
         }
 
         /// Gives every label asked for, or none.
@@ -13267,6 +13854,7 @@ pub mod app {
             let Wanted {
                 on,
                 account,
+                corrects,
                 tags,
                 no_tags,
             } = wanted;
@@ -13280,15 +13868,29 @@ pub mod app {
             }
             asked.extend(tags.into_iter().map(Asked::Tag));
             asked.extend(no_tags.into_iter().map(Asked::NoTag));
+            let evidence = Evidence {
+                by,
+                at: __eff_Clock.now(),
+                strength,
+                corrects,
+            };
             let mut sets = __eff_LabelRepository.of(&on)?;
-            // A label given with a tool call matters only where it can have taken what is given again.
-            if let Some(since) = sets
+            // A label given with a tool call matters only where it can have taken what is given again, or
+            // holds over an estimate.
+            let since = sets
                 .iter()
                 .filter_map(|set| set.outdone_since(&asked))
-                .min()
-            {
+                .min();
+            let mut placed = Vec::new();
+            if since.is_some() || estimates_an_account(&asked, &evidence) {
                 let places: BTreeSet<Placed> = on.iter().filter_map(Subject::place).collect();
-                let placed = __eff_LabelRepository.placed_in(&places)?;
+                placed = __eff_LabelRepository.placed_in(&places)?;
+            }
+            let outweighed = sets
+                .iter()
+                .filter(|set| is_outweighed(set, &placed, &asked, &evidence))
+                .count();
+            if let Some(since) = since {
                 for given in placed
                     .iter()
                     .chain(&__eff_LabelRepository.unplaced_since(since)?)
@@ -13300,15 +13902,11 @@ pub mod app {
             for _ in 0..asked.len() * sets.len() {
                 ids.push(LabelId::of(__eff_Ids.next()));
             }
-            let evidence = Evidence {
-                by,
-                at: __eff_Clock.now(),
-                strength,
-            };
             let batch = Batch::give(sets, &asked, ids, &evidence).map_err(Stopped::Label)?;
             let labelled = Labelled {
                 new: batch.look().labels().len(),
                 already: batch.look().already(),
+                outweighed,
             };
             match __eff_LabelRepository.add(batch)? {
                 Written::Kept => Ok(labelled),
@@ -13338,14 +13936,15 @@ pub mod app {
             __eff_LabelRepository: &dyn LabelRepository,
         ) -> Result<bool, Stopped> {
             let on = BTreeSet::from([Subject::Prompt(prompt.clone())]);
-            let place = Placed::InPrompt(prompt.clone());
-            let mut sets = __eff_LabelRepository.placed_in(&BTreeSet::from([place.clone()]))?;
-            // One that the hook places elsewhere too is on neither.
-            sets.retain(|set| set.placed() == Some(&place));
-            sets.extend(__eff_LabelRepository.of(&on)?);
-            Ok(holding(sets.iter())
-                .get(&Slot::Account)
-                .is_some_and(|label| label.account().is_some()))
+            let given = __eff_LabelRepository
+                .placed_in(&BTreeSet::from([Placed::InPrompt(prompt.clone())]))?;
+            let own = __eff_LabelRepository.of(&on)?;
+            let gives = |label: &&Label| label.account().is_some();
+            Ok(own.iter().any(|own| {
+                holding_on(own, &given)
+                    .get(&Slot::Account)
+                    .is_some_and(gives)
+            }))
         }
 
         /// Takes in where a tool call that gave a label was made, as the hook tells it.
@@ -13638,7 +14237,7 @@ pub mod app {
 
         use crate::domain::subagent::Subagent;
 
-        use crate::domain::words::{AgentKey, CallId, PromptId};
+        use crate::domain::words::{AgentKey, CallId, Digest, PromptId};
 
         use crate::ports::{CallRepository, SubagentRepository};
 
@@ -13655,6 +14254,8 @@ pub mod app {
             pub subagents: Vec<Subagent>,
             /// What could not be read of it.
             pub unread: Vec<Unread>,
+            /// The inputs that could not be read once, and that it was read of now.
+            pub read_since: BTreeSet<Digest>,
         }
 
         impl Told {
@@ -13665,8 +14266,13 @@ pub mod app {
                     unasked,
                     subagents,
                     unread,
+                    read_since,
                 } = self;
-                calls.is_empty() && unasked.is_empty() && subagents.is_empty() && unread.is_empty()
+                calls.is_empty()
+                    && unasked.is_empty()
+                    && subagents.is_empty()
+                    && unread.is_empty()
+                    && read_since.is_empty()
             }
         }
 
@@ -13716,6 +14322,7 @@ pub mod app {
                 unasked,
                 subagents,
                 unread,
+                read_since,
             } = told;
             let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
             for call in calls {
@@ -13737,7 +14344,7 @@ pub mod app {
             let taken = count(&held, &each);
             // The subagents first: a call of one then never stands without what is told of its start.
             __eff_SubagentRepository.take(subagents)?;
-            __eff_CallRepository.take(each.into_values().collect(), unasked, unread)?;
+            __eff_CallRepository.take(each.into_values().collect(), unasked, unread, read_since)?;
             Ok(taken)
         }
 
@@ -13915,9 +14522,11 @@ pub mod app {
         //! What is told of tool calls beside the calls that asked for them is little, and is read once: each
         //! family takes out what is of its calls, and the last one has what is left.
 
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeMap, BTreeSet};
 
         use crate::domain::call::{Call, Unasked, Unread};
+
+        use crate::domain::label::{LabelSet, Placed, Subject};
 
         use crate::domain::row::{Desk, Row, owed, rows};
 
@@ -13927,12 +14536,14 @@ pub mod app {
 
         use crate::domain::subagent::Subagent;
 
-        use crate::domain::words::SessionId;
+        use crate::domain::words::{Moment, PromptId, SessionId};
 
         use crate::ports::{
             CallRepository, ChartRepository, End, GroupRepository, LabelRepository,
             PriceRepository, RowOutput, RulesRepository, SubagentRepository,
         };
+
+        use super::label::has_account;
 
         use super::reading::{reading, ruling};
 
@@ -14031,6 +14642,134 @@ pub mod app {
             }
             waiting.without(&standing);
             Ok(())
+        }
+
+        /// The prompts a session itself made a call in since a moment and that have no account, the last one
+        /// first and `most` of them. `but` is the one that is being worked on.
+        ///
+        /// The labels on a prompt are looked at first. Where they give none, the rows of the calls the session
+        /// itself made in it say it, by their own rules. No call of another prompt is read whole: a prompt that goes on from an earlier one is told by its own labels, those of its
+        /// session and its calls, and the rules, though its rows can take the account of the earlier one.
+        pub fn without_an_account(
+            session: &SessionId,
+            since: Moment,
+            but: Option<&PromptId>,
+            most: usize,
+            __eff_CallRepository: &dyn CallRepository,
+            __eff_ChartRepository: &dyn ChartRepository,
+            __eff_LabelRepository: &dyn LabelRepository,
+            __eff_RulesRepository: &dyn RulesRepository,
+        ) -> Result<Vec<PromptId>, Stopped> {
+            #[cfg(debug_assertions)]
+            let __rsfx_kept0 = but.clone();
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_without_an_account(
+                session,
+                since,
+                but,
+                most,
+                __eff_CallRepository,
+                __eff_ChartRepository,
+                __eff_LabelRepository,
+                __eff_RulesRepository,
+            );
+            #[cfg(debug_assertions)]
+            {
+                let but = __rsfx_kept0;
+                assert!(
+                    result
+                        .as_ref()
+                        .map_or(true, |prompts| prompts.len() <= most),
+                    "{}",
+                    "rsfx ensures failed: result.as_ref().map_or(true, |prompts| prompts.len() <= most)"
+                );
+                assert!(
+                    result.as_ref().map_or(true, |prompts| prompts
+                        .iter()
+                        .all(|prompt| Some(prompt) != but)),
+                    "{}",
+                    "rsfx ensures failed: result.as_ref().map_or(true, |prompts| prompts.iter().all(|prompt| Some(prompt) != but))"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_without_an_account(
+            session: &SessionId,
+            since: Moment,
+            but: Option<&PromptId>,
+            most: usize,
+            __eff_CallRepository: &dyn CallRepository,
+            __eff_ChartRepository: &dyn ChartRepository,
+            __eff_LabelRepository: &dyn LabelRepository,
+            __eff_RulesRepository: &dyn RulesRepository,
+        ) -> Result<Vec<PromptId>, Stopped> {
+            let mut without = Vec::new();
+            let mut read = None;
+            for prompt in __eff_CallRepository.prompts_since(session, since)? {
+                if without.len() >= most {
+                    break;
+                }
+                if Some(&prompt) == but || has_account(&prompt, &*__eff_LabelRepository)? {
+                    continue;
+                }
+                let desk = match read.take() {
+                    Some(desk) => desk,
+                    None => {
+                        let reading = reading(&*__eff_ChartRepository)?;
+                        let ruling = ruling(&reading, &*__eff_RulesRepository)?;
+                        // Neither a price nor a group has a say in the account.
+                        Desk {
+                            reading,
+                            ruling,
+                            prices: Vec::new(),
+                            groups: Vec::new(),
+                        }
+                    }
+                };
+                if has_a_row_without(
+                    session,
+                    &prompt,
+                    &desk,
+                    &*__eff_CallRepository,
+                    &*__eff_LabelRepository,
+                )? {
+                    without.push(prompt);
+                }
+                read = Some(desk);
+            }
+            Ok(without)
+        }
+
+        /// Whether a call the session itself made in a prompt has a row with no account.
+        fn has_a_row_without(
+            session: &SessionId,
+            prompt: &PromptId,
+            desk: &Desk,
+            __eff_CallRepository: &dyn CallRepository,
+            __eff_LabelRepository: &dyn LabelRepository,
+        ) -> Result<bool, Stopped> {
+            let calls = __eff_CallRepository.made_in(session, prompt)?;
+            let scope = Scope::of(calls, Unasked::default(), Vec::new());
+            let subjects = scope.subjects();
+            let places: BTreeSet<Placed> = subjects.iter().filter_map(Subject::place).collect();
+            let mut sets: BTreeMap<Subject, LabelSet> = BTreeMap::new();
+            for set in __eff_LabelRepository
+                .of(&subjects)?
+                .into_iter()
+                .chain(__eff_LabelRepository.placed_in(&places)?)
+            {
+                sets.insert(set.subject().clone(), set);
+            }
+            let given = Given::of(sets.into_values().collect());
+            let mut without = false;
+            for row in rows(owed(&scope), &scope, &Standing::of(&given, &scope), desk) {
+                match row.write() {
+                    Row::Call(row) => without |= row.prompt_without_an_account() == Some(prompt),
+                    Row::ToolCall(_) => {}
+                }
+            }
+            Ok(without)
         }
 
         /// The inputs that could not be read.

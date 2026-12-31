@@ -431,6 +431,8 @@ fn facts_of(told: &Told) -> Result<Vec<Value>, Fault> {
         unasked,
         subagents,
         unread,
+        // An import alone looks at what could not be read before, and takes in what it finds itself.
+        read_since: _,
     } = told;
     let mut facts = Vec::new();
     let mut write = |fact: Fact| -> Result<(), Fault> {
@@ -565,6 +567,7 @@ impl Memory {
             unasked: call::read_unasked(&calls)?,
             subagents: subagent::read(&subagents, &sessions)?,
             unread: call::read_unread(&calls)?,
+            ..Told::default()
         })
     }
 }

@@ -1,8 +1,8 @@
 //! The rows: each call, and each tool call, with its account, its tags and what each rests on.
 //!
 //! ```text
-//! account   the nearest hand: call, its subagent and those above, prompt, session; then the
-//!           rules; else why there is none
+//! account   the nearest hand: call, its subagent and those above, prompt, session; one that stated
+//!           it before one that estimated it; then the rules; else why there is none
 //! tags      all of them: of each of these, of its account, and of the work it served
 //! ```
 //!
@@ -44,7 +44,8 @@ pub struct Desk {
 /// What a source rests on.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ground {
-    ByLabel { id: LabelId, at: Moment, on: Subject, made_with: Option<ToolCallId> },
+    /// `corrects`: it was given afterwards to put an account right.
+    ByLabel { id: LabelId, at: Moment, on: Subject, made_with: Option<ToolCallId>, corrects: bool },
     ByRule { name: RuleName, rules: RulesId, at: Moment, read: When },
     OfAccount { named: AccountAt, of: Box<Source> },
     OfWork(One),
@@ -248,15 +249,13 @@ impl Making<'_> {
         Marks { placed, tags, groups }
     }
 
-    /// The account of the nearest label, else that of the rules.
+    /// The account of the label that holds, else that of the rules.
     fn placed(&self, on: &[Subject], of: Option<(&Settled, &Served)>) -> Placed {
-        for subject in on {
-            if let Some((named, label)) = self.standing.account(subject) {
-                // The nearest label decides, also when the chart in use cannot tell its account: one
-                // farther off would say something it was given over.
-                let source = by_label(label, subject, of.map(|(_, served)| served));
-                return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
-            }
+        if let Some((subject, named, label)) = self.standing.account(on) {
+            // It decides also when the chart in use cannot tell its account: another one would say
+            // something it was given over.
+            let source = by_label(label, subject, of.map(|(_, served)| served));
+            return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
         }
         let Some((settled, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
         let ruling = &self.desk.ruling;
@@ -329,7 +328,13 @@ fn by_label(label: &Label, on: &Subject, served: Option<&Served>) -> Source {
         by: evidence.by.clone(),
         at: Some(evidence.at),
         strength: evidence.strength.along(way),
-        ground: Ground::ByLabel { id: label.id(), at: evidence.at, on: on.clone(), made_with },
+        ground: Ground::ByLabel {
+            id: label.id(),
+            at: evidence.at,
+            on: on.clone(),
+            made_with,
+            corrects: evidence.corrects,
+        },
     }
 }
 
@@ -358,6 +363,17 @@ impl CallRow {
     /// The line of what the provider reported, by itself.
     #[no_contract = "`reported` has the contract"]
     pub fn reported(&self) -> Result<&ReportedCost, Absent> { reported(&self.whole) }
+
+    /// The prompt the session itself made the call in, when the row has no account.
+    pub fn prompt_without_an_account(&self) -> Option<&PromptId>
+        ensures result.is_none() || matches!(self.marks.placed, Placed::Unlabelled(_))
+        covers result.is_some()
+    {
+        match (&self.whole.run, &self.marks.placed) {
+            (Run::Main, Placed::Unlabelled(_)) => self.carried.as_ref(),
+            (Run::Main, Placed::Given { .. }) | (Run::Agent { .. }, _) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -381,10 +397,14 @@ use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, Ve
 /// tool call was made in.
 #[cfg(test)]
 fn set_of(id: u8, subject: Subject, asked: Asked, placed: Option<PlacedIn>) -> LabelSet {
-    let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(id)), strength: Strength::Record };
     let mut set = LabelSet::of(subject, Vec::new(), placed.into_iter().collect());
-    set.give(LabelId::of(u128::from(id)), asked, evidence);
+    set.give(LabelId::of(u128::from(id)), asked, evidence_at(id, Strength::Record));
     set
+}
+
+#[cfg(test)]
+fn evidence_at(at: u8, strength: Strength) -> Evidence {
+    Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at)), strength, corrects: false }
 }
 
 /// The chart, the rules and the prices tokenprobe ships.
@@ -634,7 +654,7 @@ mod tests {
         let source = |at, strength, ground| Source { by: Writer::known("w"), at, strength, ground };
         let label = |id, nanos, strength| {
             let (id, at, on) = (LabelId::of(id), Moment::at(nanos), Subject::ToolCall(tool("t")));
-            source(Some(at), strength, Ground::ByLabel { id, at, on, made_with: None })
+            source(Some(at), strength, Ground::ByLabel { id, at, on, made_with: None, corrects: false })
         };
         let early = label(2, 1, Strength::Estimate);
         let late = label(1, 2, Strength::Record);
@@ -688,8 +708,7 @@ mod tests {
         let gives = |(id, subject): (u8, &Subject)| {
             let mut set = set_of(id, subject.clone(), given(if id % 2 == 0 { 11 } else { 12 }), None);
             let asked = Asked::Tag(tag(["s", "p", "a", "c", "t"][usize::from(id)]));
-            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(0), strength: Strength::Record };
-            set.give(LabelId::of(u128::from(id) + 100), asked, evidence);
+            set.give(LabelId::of(u128::from(id) + 100), asked, evidence_at(0, Strength::Record));
             set
         };
         let sets: Vec<LabelSet> = (0..).zip(&on).map(gives).collect();
@@ -700,6 +719,40 @@ mod tests {
         }
         assert_eq!(tags(&tool_row(&records, &sets, "t2").marks), ["a", "c", "one", "p", "s", "t"]);
         assert_eq!(tags(&row(&records, &sets, "c").marks), ["a", "c", "p", "s", "two"]);
+    }
+
+    /// What was said of the prompt while it was worked on is not outweighed by a guess at one of its
+    /// calls; a guess gives an account where nothing was stated, and a correction puts one right.
+    #[test]
+    fn an_estimate_that_is_nearer_gives_no_account_where_one_was_stated() {
+        let records = Records::new().call("c", None, Some("p"));
+        let by = |id: u8, subject: Subject, account: Asked, strength, corrects| {
+            let mut set = LabelSet::of(subject, Vec::new(), Vec::new().into_iter().collect());
+            let evidence = Evidence { corrects, ..evidence_at(id, strength) };
+            assert!(set.give(LabelId::of(u128::from(id)), account, evidence).is_some());
+            set
+        };
+        let session = || Subject::Session(SessionId::known("s"));
+        let stated = by(1, session(), given(11), Strength::Record, false);
+        let of_prompt = by(2, Subject::Prompt(prompt("p")), given(12), Strength::Estimate, false);
+        let of_call = by(3, on_call("c"), given(12), Strength::Estimate, false);
+        let right = by(4, on_call("c"), given(12), Strength::Estimate, true);
+        let from = |sets: &[&LabelSet]| {
+            let sets: Vec<LabelSet> = sets.iter().map(|set| (*set).clone()).collect();
+            match row(&records, &sets, "c").marks.placed {
+                Placed::Given { source, .. } => match source.ground {
+                    Ground::ByLabel { id, corrects, .. } => (id.number(), corrects),
+                    other @ (Ground::ByRule { .. } | Ground::OfAccount { .. } | Ground::OfWork(_)) => panic!("{other:?}"),
+                },
+                Placed::Unlabelled(why) => panic!("{why:?}"),
+            }
+        };
+        assert_eq!(from(&[&stated, &of_prompt, &of_call]), (1, false));
+        assert_eq!(from(&[&of_prompt, &of_call]), (3, false));
+        assert_eq!(from(&[&stated, &of_prompt, &right]), (4, true));
+        // Taken back where it was stated, it leaves the estimates, the nearest first.
+        let back = by(5, session(), Asked::TakeBack, Strength::Record, false);
+        assert_eq!(from(&[&back, &of_prompt, &of_call]), (3, false));
     }
 
     /// REQ-46: the strength is written beside the label, of a tag as of an account.

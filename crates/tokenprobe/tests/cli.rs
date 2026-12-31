@@ -266,6 +266,55 @@ fn the_nearest_label_gives_the_account_and_one_taken_back_leaves_the_next() {
     assert_eq!(account(&shelf), "chore");
 }
 
+/// What was said of a prompt while it was worked on stays its account, whatever is estimated of it or
+/// of its call afterwards, until it is put right; and the command says when what it kept does not hold.
+#[test]
+fn an_estimate_takes_no_place_of_a_record_and_a_correction_does() {
+    let shelf = Shelf::of("estimate", "two_prompts");
+    let rows = shelf.rows();
+    let row = rows.iter().find(|row| row["run"] == "main").unwrap();
+    let (call, prompt) = (text(&row["call"]), text(&row["prompt"]));
+    let account = || {
+        let row = call_row(&shelf, call);
+        let account = &row["account"];
+        let name = account["path"].as_array().unwrap().last().unwrap().clone();
+        (name, account["from"]["corrects"].clone())
+    };
+    let label = |on: &[&str], more: &[&str]| {
+        let out = shelf.run(&[&["label", "--by", "me"], on, more].concat());
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.starts_with(b"labels: 1 new"), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let (of_prompt, of_call) = (["--prompt", prompt], ["--call", call]);
+    assert_eq!(label(&of_prompt, &["--account", "feat", "--record"]), "");
+    let said = label(&of_prompt, &["--account", "fix"]);
+    assert!(
+        said.contains("does not hold on 1 ")
+            && said.contains("--correct")
+            && said.contains("--tag"),
+        "{said}"
+    );
+    label(&of_call, &["--account", "docs"]);
+    label(&of_prompt, &["--no-account"]);
+    assert_eq!(account(), (json!("feat"), Value::Null));
+
+    let right = ["--account", "fix", "--correct"];
+    assert_eq!(label(&of_prompt, &right), "");
+    assert_eq!(account(), (json!("fix"), json!(true)));
+
+    for (more, why) in [
+        (
+            &["--account", "fix", "--correct", "--record"][..],
+            "--record",
+        ),
+        (&["--tag", "a", "--correct"], "--account"),
+    ] {
+        let said = shelf.refused(&[&["label", "--by", "me"], &of_prompt[..], more].concat());
+        assert!(said.contains(why), "{said}");
+    }
+}
+
 #[test]
 fn a_batch_is_kept_whole_or_refused_whole() {
     let shelf = Shelf::of("batch", "two_prompts");
@@ -2053,6 +2102,35 @@ fn the_state_of_the_intake_is_kept_and_an_input_that_was_not_read_counts_once() 
     assert!(before > 0);
     shelf.ok(&["import", &format!("{FIXTURES}/unreadable")]);
     assert_eq!(counted(&shelf), before);
+}
+
+/// An earlier version could not read a line that this one reads: the import finds it again.
+#[test]
+fn an_input_that_an_import_reads_since_is_reported_no_more() {
+    let (shelf, records) = records_of("read_since");
+    let line = response("r1", None, "");
+    write_records(&records, &[line.clone(), "not json".to_string()]);
+    import(&shelf, &records);
+    let calls = common::store(&shelf.ledger).path().join("call.db");
+    let digest: String = Sha256::digest(&line)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let db = rusqlite::Connection::open(calls).unwrap();
+    let kept = "INSERT INTO unread VALUES (?1, ?2, 'record', 'a form not known', 1)";
+    db.execute(kept, (&digest, line.len() as i64)).unwrap();
+    drop(db);
+    let report = || shelf.ok(&["report"]);
+    assert!(report().contains("inputs that could not be read: 2\n"));
+    assert!(report().contains(&digest));
+
+    import(&shelf, &records);
+    let said = report();
+    assert!(
+        said.contains("inputs that could not be read: 1\n"),
+        "{said}"
+    );
+    assert!(!said.contains(&digest), "{said}");
 }
 
 #[test]

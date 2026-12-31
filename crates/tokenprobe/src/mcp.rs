@@ -260,6 +260,8 @@ fn label(
             Some(name) => AccountAsked::Name(name),
             None => AccountAsked::Nothing,
         },
+        // The agent labels while it works: what it says is a record, and the later one holds.
+        corrects: false,
         tags: given,
         no_tags: taken,
     };

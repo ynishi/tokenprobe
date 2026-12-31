@@ -1,14 +1,14 @@
 //! The labels, by subject, and where the tool calls that gave some were made: `label.db`.
 //!
-//! Which label holds is for [`LabelSet`] to say. What is asked here is whether a label that is to be
-//! kept still follows the one that holds now.
+//! Which label holds is for [`LabelSet`] to say, and so is whether a label that is to be kept still
+//! follows what is held now.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params_from_iter};
 use tokenprobe_core::domain::evidence::{Evidence, Strength};
-use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Says, Slot, Subject};
+use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Says, Subject};
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
     AccountAt, AccountId, ChartId, LabelId, Moment, ToolCallId, VersionId, Writer,
@@ -84,17 +84,15 @@ impl LabelRepository for LabelStore {
         }
         self.0.write(|db| {
             let batch = batch.keep();
-            let mut last: BTreeMap<&Subject, BTreeMap<Slot, LabelId>> = BTreeMap::new();
+            let mut sets: BTreeMap<&Subject, LabelSet> = BTreeMap::new();
             for label in batch.labels() {
                 let subject = label.subject();
-                if !last.contains_key(subject) {
-                    let set = set(db, subject)?;
-                    let holding = set.holding().map(|held| (held.says().slot(), held.id()));
-                    last.insert(subject, holding.collect());
+                if !sets.contains_key(subject) {
+                    sets.insert(subject, set(db, subject)?);
                 }
                 // One batch can put two labels on one slot, the later in place of the earlier.
-                let slots = last.entry(subject).or_default();
-                if slots.insert(label.says().slot(), label.id()) != label.replaces() {
+                let set = sets.get_mut(subject);
+                if !set.is_some_and(|set| set.follows(label)) {
                     return Ok(Written::Moved);
                 }
             }
@@ -119,7 +117,7 @@ impl LabelRepository for LabelStore {
 }
 
 const COLUMNS: &str = "id, subject_kind, subject, says, tag, chart, version, account, writer, \
-                       at_unix_nanos, strength, replaces";
+                       at_unix_nanos, strength, replaces, corrects";
 
 /// The tool calls that gave a label at a moment or later and that nothing places. The index is named,
 /// so that no other way through the labels is ever taken: this one passes by what came before.
@@ -192,7 +190,7 @@ pub(crate) fn put(db: &Connection, label: &Label) -> Result<(), Fault> {
     let evidence = label.evidence();
     let mut add = db.prepare_cached(&format!(
         "INSERT INTO label ({COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
     ))?;
     add.execute(params_from_iter([
         bytes(label.id().number()),
@@ -207,6 +205,11 @@ pub(crate) fn put(db: &Connection, label: &Label) -> Result<(), Fault> {
         Value::Integer(evidence.at.nanos()),
         text(evidence.strength.word()),
         of(label.replaces().map(LabelId::number)),
+        if evidence.corrects {
+            Value::Integer(1)
+        } else {
+            Value::Null
+        },
     ]))?;
     Ok(())
 }
@@ -233,6 +236,7 @@ fn label(row: &Row) -> Result<Label, Fault> {
         by: word(text_in("writer")?, Writer::kept)?,
         at: Moment::at(row.get("at_unix_nanos")?),
         strength: Strength::of_word(&strength).ok_or_else(|| no("strength")(&strength))?,
+        corrects: row.get::<_, Option<bool>>("corrects")?.unwrap_or(false),
     };
     let replaces = row.get::<_, Option<Id>>("replaces")?;
     let replaces = replaces.map(|id| LabelId::of(number(id)));
@@ -255,14 +259,16 @@ mod tests {
     /// labels of tool calls that came before it and one that came after.
     fn steps(before: u128) -> i32 {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../migrations/label/0001.sql"))
-            .unwrap();
+        for step in crate::LABEL.steps {
+            db.execute_batch(step).unwrap();
+        }
         for number in 0..=before {
             let subject = Subject::MadeWith(ToolCallId::new(&format!("t{number}")).unwrap());
             let evidence = Evidence {
                 by: Writer::new("me").unwrap(),
                 at: Moment::at(if number == before { 9 } else { 1 }),
                 strength: Strength::Record,
+                corrects: false,
             };
             let says = Says::Tag(tag("#a").unwrap());
             put(

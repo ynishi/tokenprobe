@@ -5,20 +5,20 @@
 //!
 //! - A subject has one account at most, and each tag once.
 //! - A label is never changed or removed. A later one names the one it takes the place of.
+//! - Of an account, what was stated holds over what was estimated ([`Grade`]), whichever came
+//!   later. An estimate that is given after it is kept all the same.
 //! - The labels that hold are the same in whatever order they are read, also when two processes
-//!   gave one at once: of those no other one replaces, the later holds, and of one moment the
-//!   greater id.
-//! - Where the sets of several subjects come to one place, the later label of each slot holds:
-//!   [`holding`] alone says which.
+//!   gave one at once: of those of one grade that no other one replaces, the later holds, and of one
+//!   moment the greater id.
+//! - Where the sets of several subjects come to one place, the later label of each slot holds, among
+//!   those of the higher grade: [`holding`] alone says which.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::chart::Givable;
 #[cfg(test)]
 use super::chart::{Change, Chart, Signed};
-use super::evidence::Evidence;
-#[cfg(test)]
-use super::evidence::Strength;
+use super::evidence::{Evidence, Strength};
 use super::tag::Tag;
 use super::told::Told;
 use super::unkept::Unkept;
@@ -58,6 +58,20 @@ pub enum Says { Gives(AccountAt), TakesBack, Tag(Tag), NoTag(Tag) }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot { Account, Tag(Tag) }
 
+/// What a label weighs against another of its slot, the one that holds over the other first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    /// It was said while the work happened, or to put a label right. Every label of a tag is of this
+    /// grade: tags stand side by side.
+    Stated,
+    /// An account that was only estimated afterwards.
+    Estimated,
+}
+
+/// Where a label stands on its subject: the later one takes the place of the one before.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank { slot: Slot, grade: Grade }
+
 /// A label that was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
@@ -68,17 +82,17 @@ pub struct Label {
     replaces: Option<LabelId>,
 }
 
-/// The root: one subject, and the label that holds of each slot.
+/// The root: one subject, and the last label of each rank.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelSet {
     subject: Subject,
-    holds: BTreeMap<Slot, Label>,
+    last: BTreeMap<Rank, Label>,
     /// Of labels given with a tool call: what the hook says that was made in. A label then finds
     /// its prompt with no call read.
     placed: Told<Placed>,
-    /// The slots a label given with a tool call may have taken since: saying the same again there is
+    /// The ranks a label given with a tool call may have taken since: saying the same again there is
     /// no repeat.
-    outdone: BTreeSet<Slot>,
+    outdone: BTreeSet<Rank>,
 }
 
 /// The labels one command gives, on any number of subjects: all of them are kept, or none.
@@ -179,6 +193,17 @@ impl Says {
     }
 }
 
+impl Rank {
+    /// Of a label of this slot that rests on this.
+    fn of(slot: Slot, evidence: &Evidence) -> Rank {
+        let grade = match (&slot, evidence.strength) {
+            (Slot::Account, Strength::Estimate) if !evidence.corrects => Grade::Estimated,
+            (Slot::Account | Slot::Tag(_), Strength::Record | Strength::Estimate) => Grade::Stated,
+        };
+        Rank { slot, grade }
+    }
+}
+
 impl Label {
     /// A label as it was kept.
     #[no_contract = "it was decided when it was given; what is read back is not judged again"]
@@ -197,7 +222,15 @@ impl Label {
     #[no_contract = "a field as it is"]
     pub fn replaces(&self) -> Option<LabelId> { self.replaces }
 
-    /// What decides between two that no chain orders.
+    fn rank(&self) -> Rank { Rank::of(self.says.slot(), &self.evidence) }
+
+    /// What it weighs against another of its slot.
+    pub fn grade(&self) -> Grade
+        ensures result == Grade::Stated || self.says.slot() == Slot::Account
+        covers result == Grade::Estimated
+    { self.rank().grade }
+
+    /// What decides between two of one grade that no chain orders.
     pub fn later(&self) -> (Moment, LabelId)
         ensures result == (self.evidence.at, self.id)
     {
@@ -215,19 +248,84 @@ impl Label {
     }
 }
 
-/// The label that holds of each slot where all of these sets come to one place: the later one, in
-/// whatever order the sets are read.
+/// The label that holds of each slot where all of these sets come to one place: of those of the
+/// higher grade the later one, in whatever order the sets are read.
 pub fn holding<'a>(sets: impl Iterator<Item = &'a LabelSet>) -> BTreeMap<Slot, &'a Label>
     ensures result.iter().all(|(slot, label)| label.says.slot() == *slot)
 {
     let mut holds: BTreeMap<Slot, &'a Label> = BTreeMap::new();
     for label in sets.flat_map(LabelSet::holding) {
         let held = holds.entry(label.says.slot()).or_insert(label);
-        if label.later() > held.later() {
+        let (grade, of_held) = (label.grade(), held.grade());
+        if grade < of_held || grade == of_held && label.later() > held.later() {
             *held = label;
         }
     }
     holds
+}
+
+/// The label that holds of each slot on one subject, by its own labels and by those `given` with a
+/// tool call that the hook places there. One that is placed elsewhere too is on neither.
+pub fn holding_on<'a>(on: &'a LabelSet, given: &'a [LabelSet]) -> BTreeMap<Slot, &'a Label>
+    requires given.iter().all(|set| matches!(set.subject, Subject::MadeWith(_)))
+    ensures result.len() >= on.holding().count()
+{
+    let place = on.subject.place();
+    let here = given.iter().filter(|set| place.is_some() && set.placed() == place.as_ref());
+    holding(std::iter::once(on).chain(here))
+}
+
+/// Whether an account is among what is asked for, and rests on an estimate alone.
+pub fn estimates_an_account(asked: &[Asked], evidence: &Evidence) -> bool
+    ensures !result || !asked.is_empty()
+{
+    let mut ranks = asked.iter().map(|asked| Rank::of(asked.clone().says().slot(), evidence));
+    ranks.any(|rank| rank.grade == Grade::Estimated)
+}
+
+/// Whether an account that is asked for would not hold on the subject, since another was stated
+/// there: by a label of its own, or by one `given` with a tool call that was made in it.
+pub fn is_outweighed(on: &LabelSet, given: &[LabelSet], asked: &[Asked], evidence: &Evidence) -> bool
+    requires given.iter().all(|set| matches!(set.subject, Subject::MadeWith(_)))
+    ensures !result || estimates_an_account(asked, evidence)
+{
+    let holds = holding_on(on, given);
+    let Some(held) = holds.get(&Slot::Account) else { return false };
+    // The same account in another version of the chart is the same one.
+    let account = |says: &Says| match says {
+        Says::Gives(at) => Some(at.account),
+        Says::TakesBack | Says::Tag(_) | Says::NoTag(_) => None,
+    };
+    let mut says = asked.iter().map(|asked| asked.clone().says());
+    says.any(|says| {
+        let rank = Rank::of(says.slot(), evidence);
+        rank.slot == Slot::Account && held.grade() < rank.grade && account(&held.says) != account(&says)
+    })
+}
+
+/// Those that another one of their rank takes the place of. A chain can go through labels of the
+/// other grade, as an earlier tokenprobe gave them: what stands before these is replaced as well.
+fn replaced(labels: &[Label]) -> BTreeSet<LabelId> {
+    let each: BTreeMap<LabelId, &Label> = labels.iter().map(|label| (label.id, label)).collect();
+    let mut replaced = BTreeSet::new();
+    for label in labels {
+        let mut come_by = BTreeSet::from([label.id]);
+        let mut next = label.replaces;
+        while let Some(id) = next {
+            // Each step comes to another label, so the way ends.
+            if !come_by.insert(id) {
+                break;
+            }
+            next = match each.get(&id) {
+                Some(before) if before.rank() != label.rank() => before.replaces,
+                Some(_) | None => {
+                    replaced.insert(id);
+                    None
+                }
+            };
+        }
+    }
+    replaced
 }
 
 impl LabelSet {
@@ -235,22 +333,22 @@ impl LabelSet {
     pub fn of(subject: Subject, labels: Vec<Label>, placed: Told<Placed>) -> LabelSet
         requires labels.iter().all(|label| label.subject == subject)
         requires matches!(subject, Subject::MadeWith(_)) || placed.each().next().is_none()
-        ensures result.holds.len() <= old(labels.len())
-        ensures result.holds.is_empty() == old(labels.is_empty())
+        ensures result.last.len() <= old(labels.len())
+        ensures result.last.is_empty() == old(labels.is_empty())
     {
-        let replaced: BTreeSet<LabelId> = labels.iter().filter_map(|label| label.replaces).collect();
-        let mut holds: BTreeMap<Slot, Label> = BTreeMap::new();
+        let replaced = replaced(&labels);
+        let mut last: BTreeMap<Rank, Label> = BTreeMap::new();
         for label in labels {
-            let slot = label.says.slot();
+            let rank = label.rank();
             let first = |label: &Label| (!replaced.contains(&label.id), label.later());
-            match holds.get(&slot) {
+            match last.get(&rank) {
                 Some(held) if first(held) >= first(&label) => {}
                 Some(_) | None => {
-                    holds.insert(slot, label);
+                    last.insert(rank, label);
                 }
             }
         }
-        LabelSet { subject, holds, placed, outdone: BTreeSet::new() }
+        LabelSet { subject, last, placed, outdone: BTreeSet::new() }
     }
 
     #[no_contract = "a field as it is"]
@@ -261,24 +359,30 @@ impl LabelSet {
         ensures result.is_none() || matches!(self.subject, Subject::MadeWith(_))
     { self.placed.agreed() }
 
-    /// The labels that hold, one of each slot, those that take back among them.
+    /// The labels that hold, one of each slot, those that take back among them: the last that was
+    /// stated, else the last that was estimated.
     #[no_contract = "the values as they are held"]
-    pub fn holding(&self) -> impl Iterator<Item = &Label> { self.holds.values() }
+    pub fn holding(&self) -> impl Iterator<Item = &Label> {
+        let is_stated = |slot: &Slot| self.last.contains_key(&Rank { slot: slot.clone(), grade: Grade::Stated });
+        let holds = move |rank: &Rank| rank.grade == Grade::Stated || !is_stated(&rank.slot);
+        self.last.iter().filter(move |(rank, _)| holds(rank)).map(|(_, label)| label)
+    }
 
     /// The moment from which on a label given with a tool call can have taken a slot that is asked for:
     /// that of the earliest label held there. None when none can: nothing is held there, or no such
     /// label is ever on this subject.
     pub fn outdone_since(&self, asked: &[Asked]) -> Option<Moment>
         ensures result.is_none() || self.subject.place().is_some()
-        ensures result.is_none() || self.holds.values().any(|label| Some(label.evidence.at) == result)
+        ensures result.is_none() || self.last.values().any(|label| Some(label.evidence.at) == result)
     {
         self.subject.place()?;
-        let held = asked.iter().filter_map(|asked| self.holds.get(&asked.clone().says().slot()));
-        held.map(|label| label.evidence.at).min()
+        let slots: BTreeSet<Slot> = asked.iter().map(|asked| asked.clone().says().slot()).collect();
+        let held = self.last.iter().filter(|(rank, _)| slots.contains(&rank.slot));
+        held.map(|(_, label)| label.evidence.at).min()
     }
 
     /// Hears of the labels of a tool call that may be on this subject too: one that was made in it, or
-    /// of which nothing says where. Those given later take the slots they are of.
+    /// of which nothing says where. Those given later take the ranks they are of.
     pub fn hears_of(&mut self, given: &LabelSet)
         requires matches!(given.subject, Subject::MadeWith(_))
         ensures self.outdone.len() >= old(self.outdone.len())
@@ -287,42 +391,69 @@ impl LabelSet {
         if place.is_none() || given.placed().is_some_and(|placed| Some(placed) != place.as_ref()) {
             return;
         }
-        for (slot, label) in &given.holds {
-            if self.holds.get(slot).is_some_and(|held| held.later() < label.later()) {
-                self.outdone.insert(slot.clone());
+        for (rank, label) in &given.last {
+            if self.last.get(rank).is_some_and(|held| held.later() < label.later()) {
+                self.outdone.insert(rank.clone());
             }
         }
     }
 
-    /// Gives one label; none when it would add nothing: the last of its slot says the same, is of
-    /// the same writer and is as sure, or takes back the same.
+    /// Gives one label; none when it would add nothing: the last of its rank, or of the one that
+    /// holds over it, says the same, is of the same writer and is as sure, or takes back the same.
+    /// That a label corrects is said of an account alone.
     ///
     /// Taking back what this subject was not given here is kept: a label given with a tool call can
     /// be on it, and only the rows know.
     pub fn give(&mut self, id: LabelId, asked: Asked, evidence: Evidence) -> Option<Label>
-        ensures result.as_ref().is_none_or(|label| self.holds.get(&label.says.slot()) == Some(label))
+        ensures result.as_ref().is_none_or(|label| self.last.get(&label.rank()) == Some(label))
         ensures result.as_ref().is_none_or(|label| label.subject == self.subject)
-        ensures result.is_some() || self.holds.len() == old(self.holds.len())
+        ensures result.is_some() || self.last.len() == old(self.last.len())
         covers result.is_none()
         covers result.as_ref().is_some_and(|label| label.replaces.is_some())
     {
         let says = asked.says();
         let takes_back = matches!(says, Says::TakesBack | Says::NoTag(_));
-        let slot = says.slot();
-        let last = self.holds.get(&slot);
+        let corrects = evidence.corrects && says.slot() == Slot::Account;
+        let evidence = Evidence { corrects, ..evidence };
+        let rank = Rank::of(says.slot(), &evidence);
         let same = |last: &Label| {
             last.says == says
                 && (takes_back
                     || last.evidence.by == evidence.by && evidence.strength >= last.evidence.strength)
         };
-        if last.is_some_and(same) && !self.outdone.contains(&slot) {
+        let mut over = self.last.iter().filter(|(at, _)| at.slot == rank.slot && at.grade <= rank.grade);
+        if over.any(|(at, last)| same(last) && !self.outdone.contains(at)) {
             return None;
         }
-        let replaces = last.map(|last| last.id);
+        let replaces = self.before(&rank);
         let label = Label { id, subject: self.subject.clone(), says, evidence, replaces };
-        self.outdone.remove(&slot);
-        self.holds.insert(slot, label.clone());
+        self.outdone.remove(&rank);
+        self.last.insert(rank, label.clone());
         Some(label)
+    }
+
+    /// The one a label of this rank takes the place of: the last of the rank or, for the first
+    /// account that is stated, the estimate that held until then.
+    fn before(&self, rank: &Rank) -> Option<LabelId> {
+        let last = self.last.get(rank).or_else(|| match rank.grade {
+            Grade::Stated => self.last.get(&Rank { slot: rank.slot.clone(), grade: Grade::Estimated }),
+            Grade::Estimated => None,
+        });
+        last.map(|label| label.id)
+    }
+
+    /// Takes in a label that was given from what this subject held then. False, and nothing is
+    /// changed, when another came since to the place it takes.
+    pub fn follows(&mut self, label: &Label) -> bool
+        requires label.subject == self.subject
+        ensures !result || self.last.get(&label.rank()) == Some(label)
+    {
+        let rank = label.rank();
+        let follows = self.before(&rank) == label.replaces;
+        if follows {
+            self.last.insert(rank, label.clone());
+        }
+        follows
     }
 }
 
@@ -355,8 +486,10 @@ impl Batch {
     pub fn already(&self) -> usize { self.already }
 }
 
-/// Two processes give labels to one subject, each from what it read last, and the clock may go back:
-/// the labels read in any order hold the same, and one process alone reads back what it held.
+/// Two processes give labels of either grade to one subject, each from what it read last, and the clock
+/// may go back: the labels read in any order hold the same, also when they are cut into two sets that
+/// come to one place; an estimate never holds where an account was stated; and one process alone
+/// reads back what it held.
 #[cfg(test)]
 #[property(cases = 2000, seed = 1)]
 fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> bool
@@ -378,7 +511,10 @@ fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> b
             }
             let tag = if what % 2 == 0 { a.clone() } else { b.clone() };
             let asked = if what % 3 == 0 { Asked::TakeBack } else { Asked::Tag(tag) };
-            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at % 4)), strength: Strength::Record };
+            // What it says, when and how sure it is are read out of the two numbers apart.
+            let strength = if at / 4 % 3 == 0 { Strength::Record } else { Strength::Estimate };
+            let corrects = at / 4 % 3 == 1;
+            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at % 4)), strength, corrects };
             all.extend(set.give(LabelId::of(number as u128), asked, evidence));
         }
         (all, sets)
@@ -391,7 +527,14 @@ fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> b
     turned.rotate_left(half);
     let alone: Vec<(bool, u8, u8)> = given.iter().map(|one| (false, one.1, one.2)).collect();
     let (of_one, [held, _]) = run(&alone);
-    of(turned) == read && of(of_one) == held
+    let parts = [of(all[..half].to_vec()), of(all[half..].to_vec())];
+    let together = holding(parts.iter()) == holding(parts.iter().rev());
+    let is_stated = |label: &Label| label.says.slot() == Slot::Account && label.grade() == Grade::Stated;
+    let holds = |sets: &[LabelSet]| {
+        let holds = holding(sets.iter());
+        holds.get(&Slot::Account).is_none_or(|label| label.grade() == Grade::Stated) || !all.iter().any(is_stated)
+    };
+    of(turned) == read && of(of_one) == held && together && holds(&parts) && holds(&[read])
 }
 
 impl std::fmt::Display for BatchRefused {
@@ -420,11 +563,12 @@ impl std::error::Error for NotASubject {}
 mod tests {
     use super::*;
 
-    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`. The last number
+    /// says one of two moments, and one of the three ways a label is given.
     #[test]
     fn the_property_holds_for_every_three_labels() {
         let each: Vec<(bool, u8, u8)> =
-            (0..24).map(|n| (n % 2 == 0, n / 2 % 6, n / 12)).collect();
+            (0..36).map(|n| (n % 2 == 0, [0, 1, 2][n as usize / 2 % 3], n / 6 % 2 + n / 12 * 4)).collect();
         for one in &each {
             for two in &each {
                 assert!(each.iter().all(|three| {
@@ -435,7 +579,7 @@ mod tests {
     }
 
     fn evidence(by: &'static str, strength: Strength) -> Evidence {
-        Evidence { by: Writer::known(by), at: Moment::at(0), strength }
+        Evidence { by: Writer::known(by), at: Moment::at(0), strength, corrects: false }
     }
 
     fn subject(session: &'static str) -> Subject {
@@ -560,12 +704,113 @@ mod tests {
         assert_eq!(give(2, "me", Strength::Estimate), None);
         assert_eq!(give(3, "me", Strength::Record).unwrap().replaces(), Some(LabelId::of(1)));
         assert_eq!(give(4, "me", Strength::Estimate), None);
-        assert_eq!(give(5, "you", Strength::Estimate).unwrap().replaces(), Some(LabelId::of(3)));
+        // An estimate goes on from the last estimate, and not from the record that holds.
+        assert_eq!(give(5, "you", Strength::Estimate).unwrap().replaces(), Some(LabelId::of(1)));
         let back = held.give(LabelId::of(6), Asked::TakeBack, evidence("me", Strength::Record));
-        assert_eq!(back.unwrap().replaces(), Some(LabelId::of(5)));
+        assert_eq!(back.unwrap().replaces(), Some(LabelId::of(3)));
         assert!(!gives_account(&held));
         // There is nothing to take back twice, whoever asks.
         assert_eq!(held.give(LabelId::of(7), Asked::TakeBack, evidence("you", Strength::Record)), None);
+    }
+
+    /// The label that holds of the account of a set.
+    fn held_of(set: &LabelSet) -> Option<LabelId> {
+        holding([set].into_iter()).get(&Slot::Account).map(|label| label.id())
+    }
+
+    /// Not even when it takes the account back; a correction does, and an estimate holds where nothing
+    /// was stated.
+    #[test]
+    fn an_estimate_takes_no_place_of_what_was_stated_and_a_correction_does() {
+        let on = subject("a");
+        let mut held = set(&on, &[]);
+        let estimate = || evidence("later", Strength::Estimate);
+        let correction = || Evidence { corrects: true, ..estimate() };
+        let mut give = |id, asked, evidence| {
+            assert!(held.give(LabelId::of(id), asked, evidence).is_some());
+            held_of(&held)
+        };
+        assert_eq!(give(1, Asked::Give(account()), estimate()), Some(LabelId::of(1)));
+        assert_eq!(give(2, Asked::Give(account()), evidence("me", Strength::Record)), Some(LabelId::of(2)));
+        assert_eq!(give(3, Asked::TakeBack, estimate()), Some(LabelId::of(2)));
+        assert_eq!(give(4, Asked::TakeBack, correction()), Some(LabelId::of(4)));
+        assert_eq!(give(5, Asked::Give(account()), estimate()), Some(LabelId::of(4)));
+        // Tags are of one grade: one given later takes its place, whatever it rests on.
+        let tag = || Tag::known("x");
+        let mut held = set(&on, &[]);
+        for (id, asked, evidence) in [
+            (1, Asked::Tag(tag()), evidence("me", Strength::Record)),
+            (2, Asked::NoTag(tag()), correction()),
+        ] {
+            let label = held.give(LabelId::of(id), asked, evidence).unwrap();
+            assert!(label.grade() == Grade::Stated && !label.evidence().corrects);
+        }
+        assert_eq!(held.holding().map(Label::id).collect::<Vec<_>>(), [LabelId::of(2)]);
+    }
+
+    /// An earlier tokenprobe put an estimate in the place of a record, and a record in that of the
+    /// estimate, by a clock that went back meanwhile.
+    #[test]
+    fn a_chain_that_goes_through_the_other_grade_is_read_through() {
+        let on = subject("a");
+        let label = |id: u128, at, strength, replaces: Option<u128>| {
+            let evidence = Evidence { at: Moment::at(at), ..evidence("me", strength) };
+            Label::kept(LabelId::of(id), on.clone(), Says::TakesBack, evidence, replaces.map(LabelId::of))
+        };
+        let first = label(1, 9, Strength::Record, None);
+        let second = label(2, 8, Strength::Estimate, Some(1));
+        let third = label(3, 1, Strength::Record, Some(2));
+        assert_eq!(held_of(&set(&on, &[first.clone(), second.clone()])), Some(LabelId::of(1)));
+        let mut all = [first, second, third];
+        assert_eq!(held_of(&set(&on, &all)), Some(LabelId::of(3)));
+        all.reverse();
+        assert_eq!(held_of(&set(&on, &all)), Some(LabelId::of(3)));
+    }
+
+    /// What was stated on the subject, by a label of its own or with a tool call made in it, is
+    /// known before an estimate is given; what was given elsewhere is not looked at.
+    #[test]
+    fn an_estimate_is_outweighed_by_what_was_stated_on_its_subject() {
+        let on = Subject::Prompt(PromptId::known("p"));
+        let with = Subject::MadeWith(ToolCallId::known("t"));
+        let stated = |subject: &Subject| {
+            Label::kept(LabelId::of(1), subject.clone(), Says::TakesBack, evidence("me", Strength::Record), None)
+        };
+        let given = |at: &'static str| {
+            let placed = Placed::InPrompt(PromptId::known(at));
+            [LabelSet::of(with.clone(), vec![stated(&with)], [placed].into_iter().collect())]
+        };
+        let (asked, estimate) = ([Asked::Give(account())], evidence("me", Strength::Estimate));
+        let empty = set(&on, &[]);
+        assert!(is_outweighed(&empty, &given("p"), &asked, &estimate));
+        assert!(!is_outweighed(&empty, &given("q"), &asked, &estimate));
+        let own = set(&on, &[stated(&on)]);
+        assert!(is_outweighed(&own, &[], &asked, &estimate));
+        assert!(!is_outweighed(&own, &[], &[Asked::TakeBack], &estimate));
+        assert!(!is_outweighed(&own, &[], &asked, &Evidence { corrects: true, ..estimate.clone() }));
+        assert!(!is_outweighed(&own, &[], &[Asked::Tag(Tag::known("x"))], &estimate));
+    }
+
+    /// The place is that of the grade: an estimate that came meanwhile keeps back no record that
+    /// follows another. The first that is stated follows the estimate that held, so it is decided anew.
+    #[test]
+    fn a_label_follows_the_last_of_its_grade() {
+        let on = subject("a");
+        let before = set(&on, &[]);
+        let give = |set: &LabelSet, id: u128, strength| {
+            set.clone().give(LabelId::of(id), Asked::Give(account()), evidence("me", strength)).unwrap()
+        };
+        let (record, estimate) = (give(&before, 1, Strength::Record), give(&before, 2, Strength::Estimate));
+        let mut held = before.clone();
+        assert!(held.follows(&record) && held.follows(&estimate));
+        let late = give(&before, 3, Strength::Record);
+        assert!(!held.follows(&late));
+        assert_eq!(held_of(&held), Some(LabelId::of(1)));
+        let next = set(&on, std::slice::from_ref(&record)).give(LabelId::of(4), Asked::TakeBack, evidence("me", Strength::Record));
+        assert!(held.follows(&next.unwrap()));
+
+        let mut held = before;
+        assert!(held.follows(&estimate) && !held.follows(&record));
     }
 
     #[test]

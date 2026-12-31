@@ -9,6 +9,10 @@
 //! the calls are being written, or cannot be read. An id nothing told of yet is no reason to refuse:
 //! the label waits for it. Afterwards the ids given with `--call` that nothing told of are named, so
 //! that a slip is seen; a label given while the work happens (`--record`) always comes before.
+//!
+//! An account that does not hold, since another was stated on the same subject, is kept and said, with
+//! what to do. One that was stated on what the subject belongs to, such as the prompt of a call, is not
+//! looked for: that takes the calls.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -71,6 +75,11 @@ pub struct LabelArgs {
     /// that nothing told of yet are named: their label waits for them.
     #[arg(long)]
     record: bool,
+    /// The account puts right one that was given by mistake: it holds also where another was given
+    /// while the work happened. Without it, and without `--record`, an account gives way to such a
+    /// one. An account says what the work was meant to be; what came of it is a tag (`--tag`).
+    #[arg(long, conflicts_with = "record")]
+    correct: bool,
 }
 
 pub fn run(ledger: &Path, args: LabelArgs) -> Outcome<()> {
@@ -102,11 +111,19 @@ pub fn run(ledger: &Path, args: LabelArgs) -> Outcome<()> {
     let account = match args.account {
         Some(name) => AccountAsked::Name(name),
         None if args.no_account => AccountAsked::TakeBack,
+        None if args.correct => {
+            return Err(
+                "--correct puts an account right: give it with --account, or take it back with \
+                 --no-account; nothing was kept"
+                    .into(),
+            );
+        }
         None => AccountAsked::Nothing,
     };
     let wanted = Wanted {
         on,
         account,
+        corrects: args.correct,
         tags,
         no_tags,
     };
@@ -119,6 +136,16 @@ pub fn run(ledger: &Path, args: LabelArgs) -> Outcome<()> {
     let store = system::store(ledger);
     let given = give(&store, &wanted, &by, strength)?;
     writeln!(io::stdout(), "{}", said_of(given))?;
+    if given.outweighed > 0 {
+        // The label is kept: that no one reads this is no reason to fail.
+        let _ = writeln!(
+            io::stderr(),
+            "tokenprobe: the account is kept and does not hold on {} of the subjects: another one \
+             was given there while the work happened, or to put one right. If that one is a mistake, \
+             give the account again with --correct; to say what came of the work, give a tag (--tag)",
+            given.outweighed
+        );
+    }
     if !args.record && !calls.is_empty() {
         name_the_unheard(&store, &calls);
     }
@@ -150,7 +177,7 @@ pub fn give(
 
 /// What is said of labels that were given.
 pub fn said_of(given: Labelled) -> String {
-    let Labelled { new, already } = given;
+    let Labelled { new, already, .. } = given;
     format!("labels: {new} new, {already} held already")
 }
 

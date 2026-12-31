@@ -1,10 +1,10 @@
 //! The labels that hold, each on what it reaches in a scope. A label given with a tool call is on what
 //! that was made in: as the call that asked for it says, else as the hook does; when the two differ
-//! it waits. So two sets can come to one subject, and the later label holds.
+//! it waits. So two sets can come to one subject, and `label::holding` says which label holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::label::{holding, Label, LabelSet, Placed, Says, Slot, Subject};
+use super::label::{holding, Grade, Label, LabelSet, Placed, Says, Slot, Subject};
 use super::route::made_with;
 use super::scope::Scope;
 use super::tag::Tag;
@@ -74,12 +74,20 @@ impl<'a> Standing<'a> {
         Standing { on, reached }
     }
 
-    /// The account given to this subject, with its label; none when it was taken back.
-    pub fn account(&self, subject: &Subject) -> Option<(AccountAt, &'a Label)>
-        ensures result.is_none() || self.on.contains_key(subject)
+    /// The account that holds for what stands on these subjects, the nearest first, with the subject
+    /// it is on and its label: that of the nearest one where an account was stated, else that of the
+    /// nearest one where it was estimated. A subject it was taken back from has none.
+    pub fn account<'s>(&self, on: &'s [Subject]) -> Option<(&'s Subject, AccountAt, &'a Label)>
+        ensures result.as_ref().is_none_or(|(subject, ..)| on.contains(subject) && self.on.contains_key(*subject))
     {
+        let each = || on.iter().filter_map(|subject| self.account_on(subject));
+        each().find(|(_, _, label)| label.grade() == Grade::Stated).or_else(|| each().next())
+    }
+
+    /// The account given to this subject, with its label; none when it was taken back.
+    fn account_on<'s>(&self, subject: &'s Subject) -> Option<(&'s Subject, AccountAt, &'a Label)> {
         let label = *self.on.get(subject)?.get(&Slot::Account)?;
-        label.account().map(|account| (account, label))
+        label.account().map(|account| (subject, account, label))
     }
 
     /// The tags given to this subject, each with its label.

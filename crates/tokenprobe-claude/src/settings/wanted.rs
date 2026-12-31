@@ -122,6 +122,8 @@ pub enum Work<'a> {
     Prompt(&'a PromptId),
     /// That of a subagent.
     Agent(&'a AgentId),
+    /// What the user asked for before that, which is over by now.
+    Earlier(&'a PromptId),
 }
 
 /// Everything to set.
@@ -178,11 +180,15 @@ impl Wanted {
 
     /// The command an agent gives its work an account with, up to the name of the account.
     pub fn label_command(&self, work: Work<'_>) -> String {
-        let on = match work {
-            Work::Prompt(id) => ["--prompt", id.as_str()],
-            Work::Agent(id) => ["--agent", id.as_str()],
+        // What is said of work that is over is an estimate (REQ-46).
+        let (on, happens) = match work {
+            Work::Prompt(id) => (["--prompt", id.as_str()], true),
+            Work::Agent(id) => (["--agent", id.as_str()], true),
+            Work::Earlier(id) => (["--prompt", id.as_str()], false),
         };
-        let rest = [on[0], on[1], "--by", "agent", "--record", "--account"].map(String::from);
+        let record = happens.then_some("--record");
+        let rest = on.into_iter().chain(["--by", "agent"]).chain(record);
+        let rest: Vec<String> = rest.chain(["--account"]).map(String::from).collect();
         format!("{} {}", labelling(&self.line), typed(&rest))
     }
 

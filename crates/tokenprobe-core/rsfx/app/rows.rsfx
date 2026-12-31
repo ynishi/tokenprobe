@@ -9,19 +9,21 @@
 //! What is told of tool calls beside the calls that asked for them is little, and is read once: each
 //! family takes out what is of its calls, and the last one has what is left.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Unasked, Unread};
+use crate::domain::label::{LabelSet, Placed, Subject};
 use crate::domain::row::{owed, rows, Desk, Row};
 use crate::domain::scope::{families, Family, Scope};
 use crate::domain::standing::{Given, Standing, Waiting};
 use crate::domain::subagent::Subagent;
-use crate::domain::words::SessionId;
+use crate::domain::words::{Moment, PromptId, SessionId};
 use crate::ports::{
     CallRepository, ChartRepository, End, GroupRepository, LabelRepository, PriceRepository, RowOutput,
     RulesRepository, SubagentRepository,
 };
 
+use super::label::has_account;
 use super::reading::{reading, ruling};
 use super::stopped::Stopped;
 
@@ -81,6 +83,66 @@ fn write_scope(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>, giv
     }
     waiting.without(&standing);
     Ok(())
+}
+
+/// The prompts a session itself made a call in since a moment and that have no account, the last one
+/// first and `most` of them. `but` is the one that is being worked on.
+///
+/// The labels on a prompt are looked at first. Where they give none, the rows of the calls the session
+/// itself made in it say it, by their own rules. No call of another prompt is read whole: a prompt that goes on from an earlier one is told by its own labels, those of its
+/// session and its calls, and the rules, though its rows can take the account of the earlier one.
+pub fn without_an_account(session: &SessionId, since: Moment, but: Option<&PromptId>, most: usize) -> Result<Vec<PromptId>, Stopped>
+    with { ChartRepository, RulesRepository, LabelRepository, CallRepository }
+    ensures result.as_ref().map_or(true, |prompts| prompts.len() <= most)
+    ensures result.as_ref().map_or(true, |prompts| prompts.iter().all(|prompt| Some(prompt) != but))
+{
+    let mut without = Vec::new();
+    let mut read = None;
+    for prompt in CallRepository::prompts_since(session, since)? {
+        if without.len() >= most {
+            break;
+        }
+        if Some(&prompt) == but || has_account(&prompt)? {
+            continue;
+        }
+        let desk = match read.take() {
+            Some(desk) => desk,
+            None => {
+                let reading = reading()?;
+                let ruling = ruling(&reading)?;
+                // Neither a price nor a group has a say in the account.
+                Desk { reading, ruling, prices: Vec::new(), groups: Vec::new() }
+            }
+        };
+        if has_a_row_without(session, &prompt, &desk)? {
+            without.push(prompt);
+        }
+        read = Some(desk);
+    }
+    Ok(without)
+}
+
+/// Whether a call the session itself made in a prompt has a row with no account.
+fn has_a_row_without(session: &SessionId, prompt: &PromptId, desk: &Desk) -> Result<bool, Stopped>
+    with { LabelRepository, CallRepository }
+{
+    let calls = CallRepository::made_in(session, prompt)?;
+    let scope = Scope::of(calls, Unasked::default(), Vec::new());
+    let subjects = scope.subjects();
+    let places: BTreeSet<Placed> = subjects.iter().filter_map(Subject::place).collect();
+    let mut sets: BTreeMap<Subject, LabelSet> = BTreeMap::new();
+    for set in LabelRepository::of(&subjects)?.into_iter().chain(LabelRepository::placed_in(&places)?) {
+        sets.insert(set.subject().clone(), set);
+    }
+    let given = Given::of(sets.into_values().collect());
+    let mut without = false;
+    for row in rows(owed(&scope), &scope, &Standing::of(&given, &scope), desk) {
+        match row.write() {
+            Row::Call(row) => without |= row.prompt_without_an_account() == Some(prompt),
+            Row::ToolCall(_) => {}
+        }
+    }
+    Ok(without)
 }
 
 /// The inputs that could not be read.

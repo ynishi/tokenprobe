@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676566398,
+  "expires": null,
+  "frame": [
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "0ec74e7f53637d91d100ca73751dff9b8ff92673",
+      "hash": "sha256:781a70aea05a66ffd7a465251f92e0c436f14023be28d64a3f7dd387ee84e930",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "after",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb00a02e53de"
+    }
+  ],
+  "id": "01a2c97a-59ca-70b4-aaa5-f30c17769ece",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "The maintainer approved this text: what was given while the work happened and what puts it right hold over an estimate, and of those that weigh the same the nearer one holds.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+  "seen_address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+  "subject": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23",
+  "v": 1,
+  "verb": "approve"
+}

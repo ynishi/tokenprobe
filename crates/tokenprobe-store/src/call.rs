@@ -8,6 +8,9 @@
 //! To take a call in is to add the rows that are not held, so nothing is read before, and the order
 //! and the number of times change nothing. What is told of a tool call beside the call that asked for
 //! it (`unasked`) is a row of its own, whether that call is held or not.
+//!
+//! An input that could not be read stays in `unread`. That it was read since is a row of `read_since`,
+//! and one that has it is told no more, in whatever order the two came.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +30,7 @@ use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
 use crate::db::File;
 use crate::fact::Fact;
 use crate::failed::Fault;
-use crate::value::{list, maybe, no, word};
+use crate::value::{insert, list, maybe, no, text, word};
 
 /// The calls of a store.
 pub struct CallStore(pub(crate) File);
@@ -45,12 +48,17 @@ impl CallRepository for CallStore {
         calls: Vec<Call>,
         unasked: Unasked,
         unread: Vec<Unread>,
+        read_since: BTreeSet<Digest>,
     ) -> Result<(), RepositoryFailed> {
-        if calls.is_empty() && unasked.is_empty() && unread.is_empty() {
+        if calls.is_empty() && unasked.is_empty() && unread.is_empty() && read_since.is_empty() {
             return self.0.let_go();
         }
-        self.0
-            .write(|db| each_fact(&calls, &unasked, &unread, &mut |fact| fact.keep(db)))
+        self.0.write(|db| {
+            each_fact(&calls, &unasked, &unread, &mut |fact| fact.keep(db))?;
+            read_since
+                .iter()
+                .try_for_each(|digest| insert(db, "read_since", vec![("digest", text(digest))]))
+        })
     }
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
@@ -62,6 +70,38 @@ impl CallRepository for CallStore {
                 .collect()
         })?;
         Ok(sessions.unwrap_or_default())
+    }
+
+    fn prompts_since(
+        &self,
+        session: &SessionId,
+        at: Moment,
+    ) -> Result<Vec<PromptId>, RepositoryFailed> {
+        let prompts = self.0.read_on(|db| {
+            let mut read = db.prepare_cached(PROMPTS_SINCE)?;
+            let prompts = read.query_map((session.as_str(), at.nanos()), |row| {
+                row.get::<_, String>(0)
+            })?;
+            prompts
+                .map(|prompt| word(prompt?, PromptId::kept))
+                .collect()
+        })?;
+        Ok(prompts.unwrap_or_default())
+    }
+
+    fn made_in(
+        &self,
+        session: &SessionId,
+        prompt: &PromptId,
+    ) -> Result<Vec<Call>, RepositoryFailed> {
+        let calls = self.0.read_on(|db| {
+            let mut read_ids = db.prepare_cached(MADE_IN)?;
+            let of = (session.as_str(), prompt.as_str());
+            let ids = read_ids.query_map(of, |row| row.get::<_, String>(0))?;
+            let ids = ids.collect::<Result<Vec<_>, _>>()?;
+            read(db, ids.iter().map(String::as_str))
+        })?;
+        Ok(calls.unwrap_or_default())
     }
 
     fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed> {
@@ -145,6 +185,16 @@ impl CallRepository for CallStore {
     }
 }
 
+/// The prompts the session itself made a call in at a moment or later, the last one first. The index is
+/// named, so that no way through the calls of other sessions is ever taken.
+const PROMPTS_SINCE: &str = "SELECT prompt FROM statement INDEXED BY statement_in
+     WHERE session = ?1 AND agent IS NULL AND prompt IS NOT NULL AND at_unix_nanos >= ?2
+     GROUP BY prompt ORDER BY MAX(at_unix_nanos) DESC, prompt";
+
+/// The calls the session itself made in a prompt, by the same index.
+const MADE_IN: &str = "SELECT DISTINCT call FROM statement INDEXED BY statement_in
+     WHERE session = ?1 AND prompt = ?2 AND agent IS NULL";
+
 /// What is told of tool calls without the call that asked for them.
 pub(crate) fn read_unasked(db: &Connection) -> Result<Unasked, Fault> {
     let mut read = db.prepare_cached("SELECT tool_call, hash, how FROM unasked")?;
@@ -157,10 +207,12 @@ pub(crate) fn read_unasked(db: &Connection) -> Result<Unasked, Fault> {
     Ok(all)
 }
 
-/// The inputs that could not be read, in the order of their digests.
+/// The inputs that could not be read and were not read since, in the order of their digests.
 pub(crate) fn read_unread(db: &Connection) -> Result<Vec<Unread>, Fault> {
     let mut read = db.prepare_cached(
-        "SELECT digest, size, path, why, at_unix_nanos FROM unread ORDER BY digest",
+        "SELECT digest, size, path, why, at_unix_nanos FROM unread
+         WHERE NOT EXISTS (SELECT 1 FROM read_since WHERE read_since.digest = unread.digest)
+         ORDER BY digest",
     )?;
     let mut rows = read.query([])?;
     let mut each = Vec::new();

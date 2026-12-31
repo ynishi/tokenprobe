@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798676577201,
+  "expires": null,
+  "frame": [
+    {
+      "address": "965761905d9193962c8e21395ec83a104611b228",
+      "hash": "sha256:00f5714da9d504d6318a6c9bf9983bd884d3c397deae337355fff5cd7de3c74f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa0a1fd38cb"
+    },
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "0e78307defa4c0a822688da56302c5b9aaf56e70",
+      "hash": "sha256:0cb8b0c72428fc663f92a529291c7175e18018ed4ad209c899f68e7c25c885bd",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "60"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb1310b0f8de"
+    }
+  ],
+  "id": "01a2c97a-87af-7506-846b-5d5c3caace38",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Read again after REQ-59 and REQ-60 changed. What ADR-148 and ADR-172 say of the last label and of the nearest subject is amended by ADR-177; the others say nothing the change touches.",
+  "revision": "87c87bd11a010cfe5095fd6b484977cbacf13149",
+  "seen": "sha256:8aeadd212b9a20ec699b7504cc698bdef89d33f928a6ae88aab9e52a7d1faa89",
+  "seen_address": "0cffed0536891075ff1249195f2d3e71ccd71c46",
+  "subject": "01a2c5dc-1614-74b0-8670-f2f30fbda719",
+  "v": 1,
+  "verb": "approve"
+}

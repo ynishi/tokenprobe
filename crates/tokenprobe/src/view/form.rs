@@ -300,6 +300,8 @@ forms! {
         on: &'static str => [],
         on_id: Owned<&'a str> => [],
         made_with [is_some]: Option<&'a str> => [ToolCall],
+        /// There, and true, when the label was given afterwards to put an account right.
+        corrects [is_some]: Option<bool> => [],
     }
 
     /// A rule gave it.

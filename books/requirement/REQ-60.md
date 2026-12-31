@@ -10,4 +10,4 @@ title: "An account or a tag can be given by hand afterwards, to one subject or a
 
 - A person or an agent can give an account or a tag afterwards to a call, a tool call, a subagent, a prompt or a session.
 - A batch is checked as a whole, and is kept whole or refused whole; the same batch sent twice is kept once.
-- A label given by hand is a record of its own that follows the last label of its subject; nothing earlier is removed.
+- A label given by hand is a record of its own that follows the last label of its subject that weighs the same; nothing earlier is removed.

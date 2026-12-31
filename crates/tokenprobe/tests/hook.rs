@@ -1,12 +1,19 @@
 //! The command `hook` as Claude Code runs it: an event on standard input, an answer on standard
 //! output.
 
+mod common;
+
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use tokenprobe_core::domain::call::{Call, Run, Source, Statement, Tokens, Unasked};
+use tokenprobe_core::domain::words::{CallId, Moment, PromptId, SessionId};
+use tokenprobe_core::ports::CallRepository;
 
 /// The place of a ledger that is not there yet, in a directory that is.
 fn ledger(test: &str) -> PathBuf {
@@ -267,6 +274,96 @@ fn the_command_that_is_told_labels_the_work_without_the_tool() {
     assert!(of_subagent.contains(" --agent a1 "), "{of_subagent}");
     run(&of_subagent);
     assert!(is_held(&ledger, "p3"));
+}
+
+/// Keeps a call the session of the events made in a prompt, so many hours ago.
+fn made(ledger: &Path, call: &str, in_prompt: &str, hours: i64) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_nanos()).unwrap();
+    let mut made = Call::named(CallId::new(call).unwrap());
+    made.says(Statement {
+        from: Source::Record,
+        session: SessionId::new("session-a").unwrap(),
+        run: Run::Main,
+        prompt: Some(PromptId::new(in_prompt).unwrap()),
+        model: None,
+        at: Some(Moment::at(now - hours * 60 * 60 * 1_000_000_000)),
+        tokens: Tokens {
+            input: 1,
+            output: 1,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_split: None,
+        },
+    });
+    let (mut calls, unasked) = (common::store(ledger).calls(), Unasked::default());
+    calls
+        .take(vec![made], unasked, Vec::new(), BTreeSet::new())
+        .unwrap();
+}
+
+/// A message that was interrupted before its label comes to no stop: the next one asks for it.
+#[test]
+fn a_message_before_that_has_no_account_is_asked_for_at_the_next_one() {
+    let ledger = ledger("before");
+    let at = |prompt: &str| told(hook(&ledger, event("UserPromptSubmit", prompt), None));
+    let named = |text: &str| -> Vec<String> {
+        let commands = text.split('`').filter(|part| part.ends_with(" ACCOUNT"));
+        let prompts = commands.map(|command| {
+            let (_, after) = command.split_once(" --prompt ").unwrap();
+            after.split(' ').next().unwrap().to_string()
+        });
+        prompts.collect()
+    };
+    assert_eq!(named(&at("p9")), ["p9"]);
+    for (call, prompt, hours) in [
+        ("c0", "yesterday", 25),
+        ("c1", "p1", 6),
+        ("c2", "p2", 5),
+        ("c3", "p3", 4),
+        ("c4", "p4", 3),
+        ("c5", "p5", 2),
+        ("c9", "p9", 0),
+    ] {
+        made(&ledger, call, prompt, hours);
+    }
+    let label = labelled("p4", json!({ "account": "fix" }));
+    assert_eq!(label_by_tool(&ledger, "toolu_1", label), None);
+    // The last three, without the one that is asked and the one that has its label.
+    let text = at("p9");
+    assert_eq!(named(&text), ["p9", "p5", "p3", "p2"]);
+    // Their work is over, so what is said of it now is no record.
+    let of_before = text.split('`').find(|part| part.contains("--prompt p5"));
+    assert!(!of_before.unwrap().contains("--record"), "{text}");
+    assert!(text.contains("Accounts: "), "{text}");
+
+    // One that is labelled so is not asked for again.
+    let label = |prompt: &str| {
+        let on = ["label", "--by", "agent", "--prompt", prompt];
+        let given = [&on[..], &["--account", "docs"]].concat();
+        ran(&ledger, &given, b"", None);
+    };
+    named(&text).iter().for_each(|prompt| label(prompt));
+    assert_eq!(named(&at("p9")), ["p9", "p1"]);
+
+    // One the agent passed over is asked for at the stop, though the message itself has its label.
+    let stop = |person| hook(&ledger, event("Stop", "p9"), person);
+    let held = stop(Some("1")).expect("an answer");
+    assert_eq!(held["decision"], "block");
+    assert_eq!(named(held["reason"].as_str().unwrap()), ["p1"]);
+    assert_eq!(stop(None), None);
+    label("p1");
+    assert_eq!(stop(Some("1")), None);
+
+    // What is before cannot be told: the message is answered all the same, and one line says why.
+    damage(&ledger, "call.db");
+    let args = ["hook", "--port", &free_port()];
+    let input = event("UserPromptSubmit", "p9").to_string();
+    let out = ran(&ledger, &args, input.as_bytes(), None);
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(why.contains("call.db") && why.lines().count() == 1, "{why}");
+    let answer = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(named(&told(Some(answer))), ["p9"]);
 }
 
 /// A `listen` that is stopped when the test is done with it.

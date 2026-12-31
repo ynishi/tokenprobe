@@ -538,8 +538,11 @@ fn the_last_label_holds_whichever_way_it_was_given() {
     shelf.ok(&["chart", "add", "docs"]);
     shelf.import(&records_after_labels());
     let account = || shelf.row("req_main_second")["account"]["path"][0].clone();
-    let by_hand =
-        |name: &str| shelf.ok(&["label", "--by", "me", "--prompt", SECOND, "--account", name]);
+    // It puts right what the agent gave: an estimate would not hold over that (ADR-177).
+    let by_hand = |name: &str| {
+        let given = ["label", "--by", "me", "--prompt", SECOND, "--account", name];
+        shelf.ok(&[&given[..], &["--correct"]].concat())
+    };
     by_hand("fix");
     shelf.mcp(&[call(
         1,
