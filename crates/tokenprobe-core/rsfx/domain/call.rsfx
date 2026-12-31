@@ -556,22 +556,6 @@ impl Call {
         (told, copied_in)
     }
 
-    /// Where it was made: what two records say differently is left unsaid.
-    pub fn site(&self) -> Site
-        ensures result.branch.is_none() || self.sites.iter().all(|said| said.branch.is_none() || said.branch == result.branch)
-        ensures result.worktree.is_none() || self.sites.iter().all(|said| said.worktree.is_none() || said.worktree == result.worktree)
-        ensures result.repo.is_none() || self.sites.iter().all(|said| said.repo.is_none() || said.repo == result.repo)
-    {
-        let agreed = |said: Told<&RepoName>| said.agreed().copied().cloned();
-        let branches: Told<&BranchName> = self.sites.iter().filter_map(|site| site.branch.as_ref()).collect();
-        let worktrees: Told<&WorktreeName> = self.sites.iter().filter_map(|site| site.worktree.as_ref()).collect();
-        Site {
-            branch: branches.agreed().copied().cloned(),
-            worktree: worktrees.agreed().copied().cloned(),
-            repo: agreed(self.sites.iter().filter_map(|site| site.repo.as_ref()).collect()),
-        }
-    }
-
     /// The skill it was made in: none when two records name others.
     pub fn skill(&self) -> Option<Ran>
         ensures result.as_ref().is_none_or(|ran| self.ran.iter().all(|said| said.name == ran.name))
@@ -784,8 +768,8 @@ fn prop_a_call_is_the_same_in_any_order(facts: Vec<(u8, u8)>, cut: u8) -> bool
         && there.whole() == back.whole()
 }
 
-/// A branch, a skill and the tool call that loaded it are told when all that say one say the same,
-/// and else are not.
+/// A skill and the tool call that loaded it are told when all that say one say the same, and else are
+/// not.
 #[cfg(test)]
 #[property(cases = 1000, seed = 1)]
 fn prop_what_all_agree_on_is_told(facts: Vec<(bool, u8)>) -> bool
@@ -794,13 +778,10 @@ fn prop_what_all_agree_on_is_told(facts: Vec<(bool, u8)>) -> bool
 {
     let facts: Vec<(u8, u8)> = facts.iter().map(|(site, value)| (if *site { 4 } else { 5 }, *value)).collect();
     let call = told_by(&facts);
-    let branches: BTreeSet<&BranchName> = call.sites().iter().filter_map(|site| site.branch.as_ref()).collect();
     let names: BTreeSet<&SkillName> = call.runs_of_skills().iter().map(|ran| &ran.name).collect();
     let tools: BTreeSet<&ToolCallId> = call.runs_of_skills().iter().filter_map(|ran| ran.by.as_ref()).collect();
     let skill = call.skill();
-    call.site().branch.is_some() == (branches.len() == 1)
-        && skill.is_some() == (names.len() == 1)
-        && skill.is_none_or(|ran| ran.by.is_some() == (tools.len() == 1))
+    skill.is_some() == (names.len() == 1) && skill.is_none_or(|ran| ran.by.is_some() == (tools.len() == 1))
 }
 
 #[cfg(test)]

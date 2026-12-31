@@ -19,6 +19,7 @@ use tokenprobe_core::domain::price::{Price, PriceTable, Priced, Rates, Sound};
 use tokenprobe_core::domain::row::{Desk, Row, Unwritten};
 use tokenprobe_core::domain::rules::{Placing, Rules, Wanted, When};
 use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
@@ -272,7 +273,13 @@ fn a_commit_told_without_its_call_is_held_once_and_read_back() {
     let mut calls = store.calls();
     for _ in 0..2 {
         calls
-            .take(Vec::new(), told.clone(), Vec::new(), BTreeSet::new())
+            .take(
+                Vec::new(),
+                told.clone(),
+                Vec::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            )
             .unwrap();
         assert_eq!(store.calls().unasked().unwrap(), told);
     }
@@ -320,6 +327,7 @@ fn what_is_read_piece_by_piece_is_of_one_state_until_the_reader_writes() {
             vec![told("e", "a")],
             Unasked::default(),
             Vec::new(),
+            BTreeSet::new(),
             BTreeSet::new(),
         )
         .unwrap();
@@ -400,7 +408,13 @@ fn an_input_that_could_not_be_read_is_held_once() {
         let mut calls = store.calls();
         let one = vec![unread(at)];
         calls
-            .take(Vec::new(), Unasked::default(), one, BTreeSet::new())
+            .take(
+                Vec::new(),
+                Unasked::default(),
+                one,
+                BTreeSet::new(),
+                BTreeSet::new(),
+            )
             .unwrap();
     }
     assert_eq!(store.calls().unread().unwrap(), [unread(1)]);
@@ -426,7 +440,13 @@ fn an_input_that_was_read_since_is_told_no_more_in_either_order() {
         for (unread, read_since) in order {
             let mut calls = store.calls();
             calls
-                .take(Vec::new(), Unasked::default(), unread, read_since)
+                .take(
+                    Vec::new(),
+                    Unasked::default(),
+                    unread,
+                    read_since,
+                    BTreeSet::new(),
+                )
                 .unwrap();
         }
         assert_eq!(store.calls().unread().unwrap(), [unread("e")], "{test}");
@@ -958,7 +978,129 @@ fn everything() -> Told {
         }],
         // An import alone tells of one.
         read_since: BTreeSet::new(),
+        seen: looks("s"),
     }
+}
+
+/// A look of each kind in a session: at a place that has each name, that has none, and of which none
+/// could be told.
+fn looks(in_session: &str) -> BTreeSet<Sighting> {
+    let named = Stand {
+        branch: Say::Is(BranchName::new("main").unwrap()),
+        worktree: Say::Is(WorktreeName::new("tree").unwrap()),
+        repo: Some(RepoName::new("acme/demo").unwrap()),
+    };
+    let without = Stand {
+        branch: Say::Isnt,
+        worktree: Say::Isnt,
+        repo: None,
+    };
+    let untold = Stand {
+        branch: Say::Unsaid,
+        worktree: Say::Unsaid,
+        repo: None,
+    };
+    let in_agent = Look::Asked {
+        tool_call: tool("t"),
+        within: Some(Placed::InAgent(agent("a"))),
+    };
+    let in_no_run = Look::Asked {
+        tool_call: tool("u"),
+        within: None,
+    };
+    let ended = Look::Ended(Placed::InPrompt(prompt("p")));
+    let all = [(in_agent, named), (in_no_run, without), (ended, untold)];
+    let all = all.into_iter().map(|(look, stand)| Sighting {
+        session: session(in_session),
+        look,
+        stand,
+    });
+    all.collect()
+}
+
+/// Takes in what was seen, and nothing else.
+fn see(store: &Store, seen: BTreeSet<Sighting>) {
+    let mut calls = store.calls();
+    calls
+        .take(
+            Vec::new(),
+            Unasked::default(),
+            Vec::new(),
+            BTreeSet::new(),
+            seen,
+        )
+        .unwrap();
+}
+
+#[test]
+fn what_was_seen_is_given_for_the_sessions_asked_for_alone() {
+    let ledger = ledger("seen_in");
+    let store = store(&ledger);
+    // The same again adds nothing.
+    for of in ["s", "other", "s"] {
+        see(&store, looks(of));
+    }
+    let seen_in = |sessions: &[&str]| {
+        let sessions = sessions.iter().map(|id| session(id)).collect();
+        store.calls().seen_in(&sessions).unwrap()
+    };
+    assert_eq!(seen_in(&["s"]), looks("s"));
+    assert_eq!(seen_in(&["other", "none"]), looks("other"));
+    let both: BTreeSet<Sighting> = looks("s").into_iter().chain(looks("other")).collect();
+    assert_eq!(seen_in(&["s", "other"]), both);
+    assert!(seen_in(&["none"]).is_empty() && seen_in(&[]).is_empty());
+}
+
+/// As a program of another version, or a hand, could have written them.
+#[test]
+fn columns_of_a_look_that_do_not_go_together_are_refused() {
+    let ledger = ledger("seen_refused");
+    let store = store(&ledger);
+    see(&store, looks("s"));
+    let db = rusqlite::Connection::open(store.path().join("call.db")).unwrap();
+    let put = |in_session: &str, columns: &str, values: &str| {
+        let add =
+            format!("INSERT INTO seen (said, session, {columns}) VALUES (x'00', ?1, {values})");
+        db.execute(&add, [in_session]).unwrap();
+        store
+            .calls()
+            .seen_in(&BTreeSet::from([session(in_session)]))
+    };
+    for (what, columns, values) in [
+        (
+            "two runs",
+            "tool_call, agent, prompt, look",
+            "'t', 'a', 'p', 'asked'",
+        ),
+        ("asked for no tool call", "prompt, look", "'p', 'asked'"),
+        ("the end of no run", "look", "'ended'"),
+        (
+            "the end of a tool call",
+            "tool_call, prompt, look",
+            "'t', 'p', 'ended'",
+        ),
+        ("another look", "tool_call, look", "'t', 'later'"),
+        (
+            "another head",
+            "tool_call, look, head",
+            "'t', 'asked', 'later'",
+        ),
+        (
+            "a branch and none",
+            "tool_call, look, head, branch",
+            "'t', 'asked', 'none', 'main'",
+        ),
+        (
+            "another tree",
+            "tool_call, look, tree",
+            "'t', 'asked', 'later'",
+        ),
+    ] {
+        let refused = put(what, columns, values).expect_err(what).why.to_string();
+        assert!(refused.contains("no sighting"), "{what}: {refused}");
+    }
+    let right = put("right", "tool_call, look", "'t', 'asked'").unwrap();
+    assert_eq!(right.len(), 1);
 }
 
 /// That a session made a call of this id.
@@ -971,8 +1113,24 @@ fn one_call(id: &str) -> Told {
     }
 }
 
-fn parts(told: Told) -> (Vec<Call>, Unasked, Vec<Subagent>, Vec<Unread>) {
-    (told.calls, told.unasked, told.subagents, told.unread)
+type Parts = (
+    Vec<Call>,
+    Unasked,
+    Vec<Subagent>,
+    Vec<Unread>,
+    BTreeSet<Sighting>,
+);
+
+fn parts(told: Told) -> Parts {
+    let Told {
+        calls,
+        unasked,
+        subagents,
+        unread,
+        read_since: _,
+        seen,
+    } = told;
+    (calls, unasked, subagents, unread, seen)
 }
 
 /// Puts an event into the log as another program could.

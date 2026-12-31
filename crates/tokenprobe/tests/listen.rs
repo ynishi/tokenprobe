@@ -75,7 +75,16 @@ impl Listener {
     }
 
     fn start_with(ledger: &Path, stderr: Stdio) -> Listener {
-        let mut child = program(ledger)
+        Listener::of(program(ledger), stderr)
+    }
+
+    /// With the settings of this directory in the place of none.
+    fn start_under(ledger: &Path, config: &Path, stderr: Stdio) -> Listener {
+        Listener::of(under(ledger, config), stderr)
+    }
+
+    fn of(mut command: Command, stderr: Stdio) -> Listener {
+        let mut child = command
             .args(["listen", "--port", "0"])
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -90,6 +99,17 @@ impl Listener {
 
     /// The status the request is answered with.
     fn send(&self, path: &str, headers: &str, body: &str) -> String {
+        let answer = self.answered(path, headers, body);
+        answer.split(' ').nth(1).unwrap().to_string()
+    }
+
+    /// The status a hook of a place is answered with.
+    fn hooked(&self, body: &str) -> String {
+        self.send(HOOKS, "Content-Type: application/json\r\n", body)
+    }
+
+    /// The whole answer to the request.
+    fn answered(&self, path: &str, headers: &str, body: &str) -> String {
         let mut stream = TcpStream::connect(format!("127.0.0.1:{}", self.port)).unwrap();
         let (port, length) = (&self.port, body.len());
         write!(
@@ -100,7 +120,7 @@ impl Listener {
         .unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        answer.split(' ').nth(1).unwrap().to_string()
+        answer
     }
 
     fn events(&self, body: &str) -> String {
@@ -924,5 +944,277 @@ fn a_tool_result_ties_by_its_ids_alone_and_one_without_both_is_counted() {
     );
     for out in [&kept, &said, &complained, &ok(&ledger, &["rows"])] {
         assert!(!out.contains(TEXT) && !out.contains("mcp_tool"), "{out}");
+    }
+}
+
+/// The path the hooks of a place are sent to.
+const HOOKS: &str = "/v1/hooks/claude-code";
+
+/// The program with the settings of this directory, wherever its platform looks for them.
+fn under(ledger: &Path, config: &Path) -> Command {
+    let mut command = program(ledger);
+    command.env("XDG_CONFIG_HOME", config).env("HOME", config);
+    command
+}
+
+/// Has the settings of this directory name `acme/demo` as the repository in `path`.
+fn name_repository(config: &Path, path: &str) {
+    let below = if cfg!(target_os = "macos") {
+        "Library/Application Support/tokenprobe"
+    } else {
+        "tokenprobe"
+    };
+    let directory = config.join(below);
+    std::fs::create_dir_all(&directory).unwrap();
+    let text = format!("[[repos]]\nrepo = \"acme/demo\"\npath = '{path}'\n");
+    std::fs::write(directory.join("settings.toml"), text).unwrap();
+}
+
+fn git(directory: &Path, args: &[&str]) {
+    let mut git = Command::new("git");
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+        git.env_remove(name);
+    }
+    let status = git.arg("-C").arg(directory).args(args).status().unwrap();
+    assert!(status.success(), "{args:?}");
+}
+
+fn check_out(directory: &Path, branch: &str) {
+    let name = format!("refs/heads/{branch}");
+    git(directory, &["symbolic-ref", "HEAD", &name]);
+}
+
+/// The directory of a test, and in it a repository on `branch` for its hooks. The name of its
+/// worktree is `wt` wherever the test is run.
+fn repository(test: &str, branch: &str) -> (PathBuf, PathBuf) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("listen_place_{test}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let worktree = root.join("demo/.worktrees/wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "--quiet"]);
+    check_out(&worktree, branch);
+    (root, worktree)
+}
+
+/// A text that stands where a hook holds what was said and run.
+const SAID: &str = "text-of-a-hook-7c2b";
+
+/// The input of a hook of the session of [`call_event`] in `cwd`.
+fn place_hook(event: &str, cwd: &Path, tool_call: Option<&str>) -> String {
+    let mut hook = json!({
+        "hook_event_name": event,
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": cwd,
+        "prompt": SAID,
+        "tool_input": { "command": SAID },
+        "last_assistant_message": SAID,
+    });
+    if let Some(tool_call) = tool_call {
+        hook["tool_use_id"] = json!(tool_call);
+    }
+    hook.to_string()
+}
+
+/// The branch, the worktree and the repository on the row of a call.
+fn stood(ledger: &Path, call: &str) -> [Value; 3] {
+    let rows = rows(ledger);
+    let row = rows.iter().find(|row| row["call"] == call).unwrap();
+    ["branch", "worktree", "repo"].map(|field| row[field].clone())
+}
+
+#[test]
+fn a_hook_of_a_place_tells_the_agent_nothing_and_keeps_names_alone() {
+    let (root, worktree) = repository("answer", "feat/x");
+    let ledger = ledger("place_answer");
+    let listener = Listener::start_under(&ledger, &root.join("config"), Stdio::inherit());
+    let asked = place_hook("PreToolUse", &worktree, Some("toolu_a"));
+    let json = "Content-Type: application/json\r\n";
+    let origin = format!("{json}Origin: http://example.test\r\n");
+    assert_eq!(listener.send(HOOKS, &origin, &asked), "403");
+    for body in [
+        asked.as_str(),
+        &place_hook("UserPromptSubmit", &worktree, None),
+        "no json",
+    ] {
+        let answer = listener.answered(HOOKS, json, body);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(answer.split_once("\r\n\r\n").unwrap().1, "{}");
+    }
+    let said = listener.stop();
+    for line in [
+        "places seen: 1\n",
+        "hooks of a place that could not be read: 1\n",
+        "places whose branch git could not be asked: 0\n",
+        "requests refused for an Origin, which a page of a browser sends: 1\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    let kept = kept(&ledger);
+    assert!(kept.contains("feat/x") && kept.contains("toolu_a"));
+    // The path of the ledger begins as that of the test does, so the repository is looked for.
+    let demo = root.join("demo");
+    for text in [SAID, demo.to_str().unwrap()] {
+        assert!(!kept.contains(text) && !said.contains(text), "{text}");
+    }
+}
+
+#[test]
+fn a_hook_that_cannot_be_kept_is_answered_as_not_received() {
+    let (root, worktree) = repository("locked", "feat/x");
+    let ledger = ledger("place_locked");
+    let listener = Listener::start_under(&ledger, &root.join("config"), Stdio::inherit());
+    let asked = |tool_call: &str| place_hook("PreToolUse", &worktree, Some(tool_call));
+    assert_eq!(listener.hooked(&asked("toolu_a")), "200");
+    let other = rusqlite::Connection::open(store_of(&ledger).join("events.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(listener.hooked(&asked("toolu_b")), "503");
+    other.execute_batch("ROLLBACK").unwrap();
+    let said = listener.stop();
+    assert!(
+        said.contains("places seen: 1\n") && said.contains("deliveries that were not kept: 1\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_branch_is_on_the_row_with_no_import_and_corrected_settings_count_from_the_next_hook() {
+    let (root, worktree) = repository("corrected", "feat/x");
+    let ledger = ledger("place_corrected");
+    let config = root.join("config");
+    // No directory: the settings cannot be used.
+    name_repository(&config, "demo");
+    let mut listener = Listener::start_under(&ledger, &config, Stdio::piped());
+    let mut stderr = listener.child.stderr.take().unwrap();
+    let asked = |tool_call: &str| place_hook("PreToolUse", &worktree, Some(tool_call));
+    assert_eq!(listener.hooked(&asked("toolu_a")), "200");
+    name_repository(&config, root.join("demo").to_str().unwrap());
+    check_out(&worktree, "fix/y");
+    assert_eq!(listener.hooked(&asked("toolu_b")), "200");
+    let events = delivery(&[
+        call_event("req_a", None),
+        call_event("req_b", None),
+        result_event("toolu_a", Some("req_a"), &[]),
+        result_event("toolu_b", Some("req_b"), &[]),
+    ]);
+    assert_eq!(listener.events(&events), "200");
+    listener.stop();
+    let mut complained = String::new();
+    stderr.read_to_string(&mut complained).unwrap();
+    assert_eq!(
+        complained.matches("no repository is named").count(),
+        1,
+        "{complained}"
+    );
+    let row = |branch: &str, repo: Value| [json!(branch), json!("wt"), repo];
+    assert_eq!(stood(&ledger, "req_a"), row("feat/x", Value::Null));
+    assert_eq!(stood(&ledger, "req_b"), row("fix/y", json!("acme/demo")));
+    // The first line says so of the field: no record names these branches.
+    let written = ok(&ledger, &["rows"]);
+    let first: Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+    let said = &first["tokenprobe_rows"]["conventions"]["branch"];
+    let said = said.as_str().unwrap();
+    assert!(said.contains("seen while it was made"), "{said}");
+}
+
+/// The session records of two calls of [`call_event`], written in `cwd` on `main`: one that asks
+/// for a tool, and one that ends the answer.
+fn placed_records(root: &Path, cwd: &Path) -> PathBuf {
+    let id = |n: u32| format!("c5000000-0000-4000-8000-{n:012x}");
+    let line = |uuid: u32, parent: Option<u32>, more: Value| {
+        let mut line = json!({
+            "type": "user",
+            "uuid": id(uuid),
+            "parentUuid": parent.map(id),
+            "promptId": PROMPT,
+            "sessionId": SESSION,
+            "timestamp": "2026-12-02T05:00:00.000Z",
+            "cwd": cwd,
+            "gitBranch": "main",
+            "message": { "role": "user", "content": "placeholder" },
+        });
+        for (name, value) in more.as_object().unwrap() {
+            line[name] = value.clone();
+        }
+        line
+    };
+    let response = |request: &str, block: Value| {
+        json!({ "type": "assistant", "requestId": request, "message": {
+            "id": format!("msg_{request}"), "model": "model-a", "role": "assistant",
+            "content": [block], "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 2,
+                "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4 },
+        }})
+    };
+    let tool = json!({ "type": "tool_use", "id": "toolu_a", "name": "Bash", "input": {} });
+    let text = json!({ "type": "text", "text": "placeholder" });
+    let lines = [
+        line(1, None, json!({})),
+        line(2, Some(1), response("req_a", tool)),
+        line(3, Some(2), response("req_b", text)),
+    ];
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let records = root.join("records");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join(format!("{SESSION}.jsonl")), lines).unwrap();
+    records
+}
+
+#[test]
+fn hooks_events_and_records_make_the_same_rows_in_every_order() {
+    let (root, worktree) = repository("order", "feat/x");
+    let config = root.join("config");
+    name_repository(&config, root.join("demo").to_str().unwrap());
+    let records = placed_records(&root, &worktree);
+    let events = delivery(&[
+        call_event("req_a", None),
+        call_event("req_b", None),
+        result_event("toolu_a", Some("req_a"), &[]),
+    ]);
+    let hooks = [
+        place_hook("PreToolUse", &worktree, Some("toolu_a")),
+        place_hook("Stop", &worktree, None),
+    ];
+    let mut first: Option<Vec<Value>> = None;
+    for order in [
+        ["hook", "event", "import"],
+        ["hook", "import", "event"],
+        ["event", "hook", "import"],
+        ["event", "import", "hook"],
+        ["import", "hook", "event"],
+        ["import", "event", "hook"],
+    ] {
+        let ledger = ledger(&format!("place_{}", order.join("_")));
+        let listener = Listener::start_under(&ledger, &config, Stdio::inherit());
+        for step in order {
+            match step {
+                "hook" => {
+                    for hook in &hooks {
+                        assert_eq!(listener.hooked(hook), "200");
+                    }
+                }
+                "event" => assert_eq!(listener.events(&events), "200"),
+                _ => {
+                    let import = under(&ledger, &config)
+                        .arg("import")
+                        .arg(&records)
+                        .output()
+                        .unwrap();
+                    assert!(import.status.success(), "{import:?}");
+                }
+            }
+        }
+        listener.stop();
+        // The record says `main`; what was seen counts before it, also on the response with no tool.
+        for call in ["req_a", "req_b"] {
+            let expected = [json!("feat/x"), json!("wt"), json!("acme/demo")];
+            assert_eq!(stood(&ledger, call), expected, "{order:?} {call}");
+        }
+        let made = rows(&ledger);
+        assert_eq!(
+            *first.get_or_insert_with(|| made.clone()),
+            made,
+            "{order:?}"
+        );
     }
 }

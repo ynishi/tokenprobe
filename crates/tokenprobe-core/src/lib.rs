@@ -5386,68 +5386,6 @@ pub mod domain {
                 (told, copied_in)
             }
 
-            /// Where it was made: what two records say differently is left unsaid.
-            pub fn site(&self) -> Site {
-                #[allow(clippy::let_unit_value)]
-                let result = self.__rsfx_body_site();
-                #[cfg(debug_assertions)]
-                {
-                    assert!(
-                        result.branch.is_none()
-                            || self
-                                .sites
-                                .iter()
-                                .all(|said| said.branch.is_none() || said.branch == result.branch),
-                        "{}",
-                        "rsfx ensures failed: result.branch.is_none() || self.sites.iter().all(|said| said.branch.is_none() || said.branch == result.branch)"
-                    );
-                    assert!(
-                        result.worktree.is_none()
-                            || self
-                                .sites
-                                .iter()
-                                .all(|said| said.worktree.is_none()
-                                    || said.worktree == result.worktree),
-                        "{}",
-                        "rsfx ensures failed: result.worktree.is_none() || self.sites.iter().all(|said| said.worktree.is_none() || said.worktree == result.worktree)"
-                    );
-                    assert!(
-                        result.repo.is_none()
-                            || self
-                                .sites
-                                .iter()
-                                .all(|said| said.repo.is_none() || said.repo == result.repo),
-                        "{}",
-                        "rsfx ensures failed: result.repo.is_none() || self.sites.iter().all(|said| said.repo.is_none() || said.repo == result.repo)"
-                    );
-                }
-                result
-            }
-            #[allow(dead_code, clippy::all)]
-            fn __rsfx_body_site(&self) -> Site {
-                let agreed = |said: Told<&RepoName>| said.agreed().copied().cloned();
-                let branches: Told<&BranchName> = self
-                    .sites
-                    .iter()
-                    .filter_map(|site| site.branch.as_ref())
-                    .collect();
-                let worktrees: Told<&WorktreeName> = self
-                    .sites
-                    .iter()
-                    .filter_map(|site| site.worktree.as_ref())
-                    .collect();
-                Site {
-                    branch: branches.agreed().copied().cloned(),
-                    worktree: worktrees.agreed().copied().cloned(),
-                    repo: agreed(
-                        self.sites
-                            .iter()
-                            .filter_map(|site| site.repo.as_ref())
-                            .collect(),
-                    ),
-                }
-            }
-
             /// The skill it was made in: none when two records name others.
             pub fn skill(&self) -> Option<Ran> {
                 #[allow(clippy::let_unit_value)]
@@ -5745,8 +5683,8 @@ pub mod domain {
                 && there.whole() == back.whole()
         }
 
-        /// A branch, a skill and the tool call that loaded it are told when all that say one say the same,
-        /// and else are not.
+        /// A skill and the tool call that loaded it are told when all that say one say the same, and else are
+        /// not.
         #[cfg(test)]
         fn prop_what_all_agree_on_is_told(facts: Vec<(bool, u8)>) -> bool {
             #[allow(clippy::let_unit_value)]
@@ -5765,11 +5703,6 @@ pub mod domain {
                 .map(|(site, value)| (if *site { 4 } else { 5 }, *value))
                 .collect();
             let call = told_by(&facts);
-            let branches: BTreeSet<&BranchName> = call
-                .sites()
-                .iter()
-                .filter_map(|site| site.branch.as_ref())
-                .collect();
             let names: BTreeSet<&SkillName> =
                 call.runs_of_skills().iter().map(|ran| &ran.name).collect();
             let tools: BTreeSet<&ToolCallId> = call
@@ -5778,8 +5711,7 @@ pub mod domain {
                 .filter_map(|ran| ran.by.as_ref())
                 .collect();
             let skill = call.skill();
-            call.site().branch.is_some() == (branches.len() == 1)
-                && skill.is_some() == (names.len() == 1)
+            skill.is_some() == (names.len() == 1)
                 && skill.is_none_or(|ran| ran.by.is_some() == (tools.len() == 1))
         }
 
@@ -8565,6 +8497,625 @@ pub mod domain {
         }
     }
 
+    /// What was looked at of a place while the work went on, and where a call was made by it.
+    pub mod seen {
+        //! What was looked at of a place while the work went on, and where a call was made by all that
+        //! counts.
+        //!
+        //! ```text
+        //! Sighting ─> Sightings ── sight(call, its run) ──> Sight ┐
+        //! what the records say of the call ───────────────────────┴─> Stood ─> the row, the estimate
+        //!
+        //! a tool call of the call was seen ──> OfCall: all that was seen there counts, and a record fills
+        //!                                      what is not said of the same place
+        //! it has none, all of its run seen ──> OfRun: one of these, and the directory of the record says
+        //!                                      which
+        //! else ──────────────────────────────> Unseen: the records alone
+        //! ```
+        //!
+        //! What always holds:
+        //!
+        //! - Neither a time nor an order is read.
+        //! - What was seen counts before what a record says.
+        //! - One place decides whether a field is one (`Stood`), and the row and the estimate both ask it.
+
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use super::call::{Call, Site};
+
+        use super::label::Placed;
+
+        use super::told::{Told, Unsure};
+
+        use super::words::{BranchName, RepoName, SessionId, ToolCallId, WorktreeName};
+
+        /// What is said of one thing of a place. That there is none is said, and is not that nothing is said.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Say<T> {
+            Is(T),
+            Isnt,
+            Unsaid,
+        }
+
+        /// Where something stood, by names alone.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Stand {
+            pub branch: Say<BranchName>,
+            pub worktree: Say<WorktreeName>,
+            pub repo: Option<RepoName>,
+        }
+
+        /// What was looked at: a tool call before it ran, or a run at its end.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Look {
+            Asked {
+                tool_call: ToolCallId,
+                within: Option<Placed>,
+            },
+            Ended(Placed),
+        }
+
+        /// One look at a place while the work went on. A union of these is held, and none is refused.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Sighting {
+            pub session: SessionId,
+            pub look: Look,
+            pub stand: Stand,
+        }
+
+        /// The session itself in one prompt, or a subagent.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct RunKey {
+            pub session: SessionId,
+            pub within: Placed,
+        }
+
+        /// What was seen that can say where a call was made.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum Sight {
+            /// At its own tool calls. `all`: every one of them was seen.
+            OfCall {
+                stands: BTreeSet<Stand>,
+                all: bool,
+            },
+            /// In its run, all of which was seen. One of these is where it was made.
+            OfRun(BTreeSet<Stand>),
+            Unseen,
+        }
+
+        /// The sightings of a scope, found by the tool call and by the run.
+        #[derive(Clone, Debug, Default)]
+        pub struct Sightings {
+            asked: BTreeMap<ToolCallId, BTreeSet<Stand>>,
+            within: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
+            ended: BTreeMap<RunKey, BTreeSet<Stand>>,
+        }
+
+        /// Where a call was made, by all that counts. The row and the estimate read this and nothing else.
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct Stood {
+            stands: BTreeSet<Stand>,
+        }
+
+        impl Sightings {
+            /// All of these.
+            pub fn of(all: BTreeSet<Sighting>) -> Sightings {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = all.len();
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of(all);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.asked.len() + result.ended.len() <= __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: result.asked.len() + result.ended.len() <= old(all.len())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of(all: BTreeSet<Sighting>) -> Sightings {
+                let mut of = Sightings::default();
+                for one in all {
+                    let Sighting {
+                        session,
+                        look,
+                        stand,
+                    } = one;
+                    match look {
+                        Look::Asked { tool_call, within } => {
+                            if let Some(within) = within {
+                                let run = RunKey { session, within };
+                                of.within.entry(run).or_default().insert(tool_call.clone());
+                            }
+                            of.asked.entry(tool_call).or_default().insert(stand);
+                        }
+                        Look::Ended(within) => {
+                            of.ended
+                                .entry(RunKey { session, within })
+                                .or_default()
+                                .insert(stand);
+                        }
+                    }
+                }
+                of
+            }
+
+            /// What says where the call was made. `asked` are the tool calls its run is told to have asked
+            /// for.
+            pub fn sight(
+                &self,
+                call: &Call,
+                run: Option<&RunKey>,
+                asked: &BTreeSet<ToolCallId>,
+            ) -> Sight {
+                #[cfg(debug_assertions)]
+                let __rsfx_kept1 = run.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_sight(call, run, asked);
+                #[cfg(debug_assertions)]
+                {
+                    let run = __rsfx_kept1;
+                    assert!(
+                        !matches!(result, Sight::OfCall { .. })
+                            || call
+                                .tool_calls()
+                                .keys()
+                                .any(|id| self.asked.contains_key(id)),
+                        "{}",
+                        "rsfx ensures failed: !matches!(result, Sight::OfCall { .. }) || call.tool_calls().keys().any(|id| self.asked.contains_key(id))"
+                    );
+                    assert!(
+                        !matches!(result, Sight::OfRun(_))
+                            || call.tool_calls().is_empty()
+                                && run.is_some_and(|run| self.ended.contains_key(run)),
+                        "{}",
+                        "rsfx ensures failed: !matches!(result, Sight::OfRun(_)) || call.tool_calls().is_empty() && run.is_some_and(|run| self.ended.contains_key(run))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_sight(
+                &self,
+                call: &Call,
+                run: Option<&RunKey>,
+                asked: &BTreeSet<ToolCallId>,
+            ) -> Sight {
+                let own = call.tool_calls();
+                if !own.is_empty() {
+                    let seen = own.keys().filter_map(|id| self.asked.get(id));
+                    let stands: BTreeSet<Stand> = seen.flatten().cloned().collect();
+                    let all = own.keys().all(|id| self.asked.contains_key(id));
+                    return if stands.is_empty() {
+                        Sight::Unseen
+                    } else {
+                        Sight::OfCall { stands, all }
+                    };
+                }
+                // A response with no tool call was looked at by no hook of its own: it was made at one of the
+                // places of its run, which says nothing unless each of them was seen.
+                let Some(run) = run else { return Sight::Unseen };
+                let Some(ended) = self.ended.get(run) else {
+                    return Sight::Unseen;
+                };
+                let looked = self.within.get(run).into_iter().flatten();
+                let of_run: BTreeSet<&ToolCallId> = asked.iter().chain(looked).collect();
+                let mut stands = ended.clone();
+                for id in of_run {
+                    let Some(seen) = self.asked.get(id) else {
+                        return Sight::Unseen;
+                    };
+                    stands.extend(seen.iter().cloned());
+                }
+                Sight::OfRun(stands)
+            }
+        }
+
+        impl Stood {
+            /// What was seen, then what the records say.
+            pub fn of(sight: Sight, said: &BTreeSet<Site>) -> Stood {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = match &sight {
+                    Sight::OfCall { stands, .. } => Some(stands.clone()),
+                    Sight::OfRun(_) | Sight::Unseen => None,
+                };
+                #[cfg(debug_assertions)]
+                let __rsfx_old_1 = matches!(&sight, Sight::OfRun(_));
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of(sight, said);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        __rsfx_old_0.is_none_or(|seen| seen
+                            .iter()
+                            .all(|of| result.stands.iter().any(|one| keeps(one, of)))
+                            && result
+                                .stands
+                                .iter()
+                                .all(|one| seen.iter().any(|of| keeps(one, of)))),
+                        "{}",
+                        "rsfx ensures failed: old(match &sight { Sight::OfCall { stands, .. } => Some(stands.clone()), Sight::OfRun(_) | Sight::Unseen => None }).is_none_or(|seen| seen.iter().all(|of| result.stands.iter().any(|one| keeps(one, of))) && result.stands.iter().all(|one| seen.iter().any(|of| keeps(one, of))))"
+                    );
+                    assert!(
+                        !__rsfx_old_1
+                            || said.is_empty()
+                            || result
+                                .stands
+                                .iter()
+                                .all(|one| said.iter().any(|site| agrees(site, one))),
+                        "{}",
+                        "rsfx ensures failed: !old(matches!(&sight, Sight::OfRun(_))) || said.is_empty() || result.stands.iter().all(|one| said.iter().any(|site| agrees(site, one)))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of(sight: Sight, said: &BTreeSet<Site>) -> Stood {
+                let stands = match sight {
+                    Sight::Unseen => said.iter().map(said_by).collect(),
+                    Sight::OfCall { stands, all } => at_its_tool_calls(stands, all, said),
+                    Sight::OfRun(stands) => in_its_run(stands, said),
+                };
+                Stood { stands }
+            }
+
+            /// The branch; `Ok(None)`: that there is none is said.
+            pub fn branch(&self) -> Result<Option<&BranchName>, Unsure> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_branch();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_err()
+                            || self.stands.iter().all(|one| one.branch == Say::Unsaid
+                                || Ok(name_of(&one.branch)) == result),
+                        "{}",
+                        "rsfx ensures failed: result.is_err() || self.stands.iter().all(|one| one.branch == Say::Unsaid || Ok(name_of(&one.branch)) == result)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_branch(&self) -> Result<Option<&BranchName>, Unsure> {
+                one_of(self.stands.iter().map(|one| &one.branch))
+            }
+
+            /// The worktree; `Ok(None)`: that there is none is said.
+            pub fn worktree(&self) -> Result<Option<&WorktreeName>, Unsure> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_worktree();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_err()
+                            || self.stands.iter().all(|one| one.worktree == Say::Unsaid
+                                || Ok(name_of(&one.worktree)) == result),
+                        "{}",
+                        "rsfx ensures failed: result.is_err() || self.stands.iter().all(|one| one.worktree == Say::Unsaid || Ok(name_of(&one.worktree)) == result)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_worktree(&self) -> Result<Option<&WorktreeName>, Unsure> {
+                one_of(self.stands.iter().map(|one| &one.worktree))
+            }
+
+            /// The repository. One that is not told says nothing of it.
+            pub fn repo(&self) -> Result<&RepoName, Unsure> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_repo();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.as_ref().map_or(true, |repo| self
+                            .stands
+                            .iter()
+                            .all(|one| one.repo.as_ref().is_none_or(|said| said == *repo))),
+                        "{}",
+                        "rsfx ensures failed: result.as_ref().map_or(true, |repo| self.stands.iter().all(|one| one.repo.as_ref().is_none_or(|said| said == *repo)))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_repo(&self) -> Result<&RepoName, Unsure> {
+                let told: Told<&RepoName> = self
+                    .stands
+                    .iter()
+                    .filter_map(|one| one.repo.as_ref())
+                    .collect();
+                told.one().copied()
+            }
+
+            /// The three fields of the row: each that is one, and else none.
+            pub fn site(&self) -> Site {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_site();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.branch.is_none() || self.branch() == Ok(result.branch.as_ref()),
+                        "{}",
+                        "rsfx ensures failed: result.branch.is_none() || self.branch() == Ok(result.branch.as_ref())"
+                    );
+                    assert!(
+                        result.worktree.is_none()
+                            || self.worktree() == Ok(result.worktree.as_ref()),
+                        "{}",
+                        "rsfx ensures failed: result.worktree.is_none() || self.worktree() == Ok(result.worktree.as_ref())"
+                    );
+                    assert!(
+                        result.repo.is_none()
+                            || self.repo() == result.repo.as_ref().ok_or(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: result.repo.is_none() || self.repo() == result.repo.as_ref().ok_or(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_site(&self) -> Site {
+                let repo = match self.repo() {
+                    Ok(repo) => Some(repo.clone()),
+                    Err(Unsure::NotSeen | Unsure::Disputed) => None,
+                };
+                Site {
+                    branch: the_name(self.branch()),
+                    worktree: the_name(self.worktree()),
+                    repo,
+                }
+            }
+
+            /// Each stand that names something, for the estimate.
+            pub fn stands(&self) -> impl Iterator<Item = &Stand> {
+                self.stands.iter().filter(|one| {
+                    matches!(one.branch, Say::Is(_))
+                        || matches!(one.worktree, Say::Is(_))
+                        || one.repo.is_some()
+                })
+            }
+        }
+
+        /// The name that is said, if one is.
+        fn name_of<T>(say: &Say<T>) -> Option<&T> {
+            match say {
+                Say::Is(name) => Some(name),
+                Say::Isnt | Say::Unsaid => None,
+            }
+        }
+
+        /// The one thing said of a field. That there is none is one thing, and what says nothing disputes
+        /// nothing.
+        fn one_of<'a, T: Ord>(
+            said: impl Iterator<Item = &'a Say<T>>,
+        ) -> Result<Option<&'a T>, Unsure> {
+            let told: Told<Option<&T>> = said
+                .filter(|say| !matches!(say, Say::Unsaid))
+                .map(name_of)
+                .collect();
+            told.one().copied()
+        }
+
+        fn the_name<T: Clone>(one: Result<Option<&T>, Unsure>) -> Option<T> {
+            match one {
+                Ok(name) => name.cloned(),
+                Err(Unsure::NotSeen | Unsure::Disputed) => None,
+            }
+        }
+
+        /// A name a record says; one it does not name is not said.
+        fn said<T>(name: Option<T>) -> Say<T> {
+            name.map_or(Say::Unsaid, Say::Is)
+        }
+
+        /// What a record says of a place, as a stand.
+        fn said_by(site: &Site) -> Stand {
+            Stand {
+                branch: said(site.branch.clone()),
+                worktree: said(site.worktree.clone()),
+                repo: site.repo.clone(),
+            }
+        }
+
+        /// Whether a record disputes neither the worktree nor the repository of what was seen.
+        fn agrees(site: &Site, stand: &Stand) -> bool {
+            let worktree = match &stand.worktree {
+                Say::Is(name) => site.worktree.as_ref() == Some(name),
+                Say::Isnt => site.worktree.is_none(),
+                Say::Unsaid => true,
+            };
+            let repo = match (&site.repo, &stand.repo) {
+                (Some(one), Some(other)) => one == other,
+                (None, _) | (_, None) => true,
+            };
+            worktree && repo
+        }
+
+        /// Whether one says all that was seen.
+        fn keeps(one: &Stand, seen: &Stand) -> bool {
+            one.worktree == seen.worktree
+                && (seen.branch == Say::Unsaid || one.branch == seen.branch)
+                && (seen.repo.is_none() || one.repo == seen.repo)
+        }
+
+        /// What was seen, with the branch and the repository it does not say taken from these records, where
+        /// they say one thing.
+        fn filled(stand: &Stand, from: &[&Site]) -> Stand {
+            let branch: Told<&BranchName> = from
+                .iter()
+                .filter_map(|site| site.branch.as_ref())
+                .collect();
+            let repo: Told<&RepoName> = from.iter().filter_map(|site| site.repo.as_ref()).collect();
+            Stand {
+                branch: if stand.branch == Say::Unsaid {
+                    said(branch.agreed().copied().cloned())
+                } else {
+                    stand.branch.clone()
+                },
+                worktree: stand.worktree.clone(),
+                repo: stand
+                    .repo
+                    .clone()
+                    .or_else(|| repo.agreed().copied().cloned()),
+            }
+        }
+
+        /// All that was seen at the tool calls stands. A record fills in what is not said only where it is of
+        /// the same place: it names the same worktree, or one place alone was seen at every tool call, which
+        /// is then where the directory of the record is.
+        fn at_its_tool_calls(
+            seen: BTreeSet<Stand>,
+            all: bool,
+            records: &BTreeSet<Site>,
+        ) -> BTreeSet<Stand> {
+            let alone = all && seen.len() == 1;
+            let complete = |stand: &Stand| {
+                let same_place = |site: &&Site| {
+                    let is_of_it = match &stand.worktree {
+                        Say::Is(name) => site.worktree.as_ref() == Some(name),
+                        Say::Isnt | Say::Unsaid => alone,
+                    };
+                    is_of_it && agrees(site, stand)
+                };
+                let from: Vec<&Site> = records.iter().filter(same_place).collect();
+                filled(stand, &from)
+            };
+            seen.iter().map(complete).collect()
+        }
+
+        /// One of the places seen in the run is that of the call. The record names the directory it was
+        /// received in, so its worktree and repository pick among them, and stay.
+        fn in_its_run(seen: BTreeSet<Stand>, records: &BTreeSet<Site>) -> BTreeSet<Stand> {
+            if records.is_empty() {
+                return if seen.len() == 1 {
+                    seen
+                } else {
+                    BTreeSet::new()
+                };
+            }
+            let of_record = |site: &Site| {
+                let fits: Vec<&Stand> = seen.iter().filter(|stand| agrees(site, stand)).collect();
+                match (fits.len(), fits.first()) {
+                    (0, _) | (_, None) => said_by(site),
+                    (1, Some(one)) => {
+                        let mut stand = filled(one, &[site]);
+                        if stand.worktree == Say::Unsaid {
+                            stand.worktree = said(site.worktree.clone());
+                        }
+                        stand
+                    }
+                    (_, Some(_)) => among(site, &fits),
+                }
+            };
+            records.iter().map(of_record).collect()
+        }
+
+        /// Several places fit the record. Its branch is dropped only where it is known to be wrong: each of
+        /// them says a branch, or that there is none, and none says this one.
+        fn among(site: &Site, fits: &[&Stand]) -> Stand {
+            let mut stand = said_by(site);
+            let is_wrong = fits
+                .iter()
+                .all(|one| one.branch != Say::Unsaid && one.branch != stand.branch);
+            if is_wrong {
+                stand.branch = Say::Unsaid;
+            }
+            stand
+        }
+
+        /// With nothing seen, the row has of each field what all the records that say it agree on.
+        #[cfg(test)]
+        fn prop_with_nothing_seen_the_row_has_what_all_records_agree_on(
+            records: Vec<(u8, u8, u8)>,
+        ) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result =
+                __rsfx_body_prop_with_nothing_seen_the_row_has_what_all_records_agree_on(records);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        #[cfg(test)]
+        fn __rsfx_body_prop_with_nothing_seen_the_row_has_what_all_records_agree_on(
+            records: Vec<(u8, u8, u8)>,
+        ) -> bool {
+            let site = |(branch, worktree, repo): &(u8, u8, u8)| Site {
+                branch: [
+                    None,
+                    Some(BranchName::known("one")),
+                    Some(BranchName::known("two")),
+                ][usize::from(branch % 3)]
+                .clone(),
+                worktree: [
+                    None,
+                    Some(WorktreeName::known("a")),
+                    Some(WorktreeName::known("b")),
+                ][usize::from(worktree % 3)]
+                .clone(),
+                repo: [
+                    None,
+                    Some(RepoName::known("r/a")),
+                    Some(RepoName::known("r/b")),
+                ][usize::from(repo % 3)]
+                .clone(),
+            };
+            let records: BTreeSet<Site> = records
+                .iter()
+                .map(site)
+                .filter(|site| *site != Site::default())
+                .collect();
+            let row = Stood::of(Sight::Unseen, &records).site();
+            let branches: BTreeSet<&BranchName> = records
+                .iter()
+                .filter_map(|site| site.branch.as_ref())
+                .collect();
+            let worktrees: BTreeSet<&WorktreeName> = records
+                .iter()
+                .filter_map(|site| site.worktree.as_ref())
+                .collect();
+            let repos: BTreeSet<&RepoName> = records
+                .iter()
+                .filter_map(|site| site.repo.as_ref())
+                .collect();
+            row.branch.is_some() == (branches.len() == 1)
+                && row.worktree.is_some() == (worktrees.len() == 1)
+                && row.repo.is_some() == (repos.len() == 1)
+                && row.branch.as_ref().is_none_or(|one| branches.contains(one))
+                && row
+                    .worktree
+                    .as_ref()
+                    .is_none_or(|one| worktrees.contains(one))
+                && row.repo.as_ref().is_none_or(|one| repos.contains(one))
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            #[test]
+            fn the_property_holds_for_every_two_records() {
+                let records: Vec<(u8, u8, u8)> =
+                    (0..27).map(|n| (n / 9, n / 3 % 3, n % 3)).collect();
+                for one in &records {
+                    for two in &records {
+                        assert!(
+                            prop_with_nothing_seen_the_row_has_what_all_records_agree_on(vec![
+                                *one, *two
+                            ])
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The calls and subagents of sessions that hang together, found by id.
     pub mod scope {
         //! The calls and subagents of sessions that hang together, with what finds them by id. It is made,
@@ -8580,7 +9131,9 @@ pub mod domain {
 
         use super::call::{Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace};
 
-        use super::label::Subject;
+        use super::label::{Placed, Subject};
+
+        use super::seen::{RunKey, Sightings, Stood};
 
         use super::subagent::{Parent, Subagent};
 
@@ -8590,11 +9143,12 @@ pub mod domain {
             AgentKey, CallId, CommitHash, PromptId, SessionId, ToolCallId, ToolName,
         };
 
-        /// A call with what it comes to, worked out once.
+        /// A call with what it comes to, and where it was made, worked out once.
         #[derive(Clone, Debug)]
         pub struct Settled {
             pub call: Call,
             pub whole: Whole,
+            pub stood: Stood,
         }
 
         /// The root of the read side for these sessions.
@@ -8611,6 +9165,8 @@ pub mod domain {
             begun: BTreeMap<(SessionId, PromptId), Told<ToolCallId>>,
             /// The tool calls that sent each subagent a message.
             messages: BTreeMap<AgentKey, BTreeSet<ToolCallId>>,
+            /// The tool calls the calls of each run asked for.
+            asked_in: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
         }
 
         /// What was told, or the reason of the one who asks for each way there is none.
@@ -8799,7 +9355,12 @@ pub mod domain {
 
         impl Scope {
             /// Each call and each subagent once, everything told of it joined.
-            pub fn of(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>) -> Scope {
+            pub fn of(
+                calls: Vec<Call>,
+                unasked: Unasked,
+                subagents: Vec<Subagent>,
+                seen: Sightings,
+            ) -> Scope {
                 #[cfg(debug_assertions)]
                 let __rsfx_old_0 = calls.iter().map(Call::id).collect::<BTreeSet<_>>().len();
                 #[cfg(debug_assertions)]
@@ -8809,7 +9370,7 @@ pub mod domain {
                 #[cfg(debug_assertions)]
                 let __rsfx_kept1 = subagents.clone();
                 #[allow(clippy::let_unit_value)]
-                let result = Self::__rsfx_body_of(calls, unasked, subagents);
+                let result = Self::__rsfx_body_of(calls, unasked, subagents, seen);
                 #[cfg(debug_assertions)]
                 {
                     let calls = __rsfx_kept0;
@@ -8832,6 +9393,7 @@ pub mod domain {
                 calls: Vec<Call>,
                 unasked: Unasked,
                 subagents: Vec<Subagent>,
+                seen: Sightings,
             ) -> Scope {
                 let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
                 for call in calls {
@@ -8856,16 +9418,26 @@ pub mod domain {
                         }
                     }
                 }
+                let mut with_a_row = Vec::new();
                 for (id, call) in each {
                     scope.takes_ways(&call);
                     match call.whole() {
-                        Some(whole) => {
-                            scope.calls.insert(id, Settled { call, whole });
-                        }
+                        Some(whole) => with_a_row.push((id, call, whole)),
                         None => {
                             scope.only_named.insert(id, call);
                         }
                     }
+                }
+                // Where each was made is worked out once, when every way by an id is taken in.
+                for (id, call, whole) in with_a_row {
+                    let run = run_of(&call, &whole);
+                    let none = BTreeSet::new();
+                    let asked = run
+                        .as_ref()
+                        .and_then(|run| scope.asked_in.get(run))
+                        .unwrap_or(&none);
+                    let stood = Stood::of(seen.sight(&call, run.as_ref(), asked), call.sites());
+                    scope.calls.insert(id, Settled { call, whole, stood });
                 }
                 scope
             }
@@ -8897,6 +9469,18 @@ pub mod domain {
                 for notice in call.notices() {
                     let begun = (notice.session.clone(), notice.prompt.clone());
                     self.begun.entry(begun).or_default().say(notice.of.clone());
+                }
+                for said in call.statements() {
+                    if let Some(within) = placed(&said.run, said.prompt.as_ref()) {
+                        let run = RunKey {
+                            session: said.session.clone(),
+                            within,
+                        };
+                        self.asked_in
+                            .entry(run)
+                            .or_default()
+                            .extend(call.tool_calls().keys().cloned());
+                    }
                 }
             }
 
@@ -9174,19 +9758,68 @@ pub mod domain {
             }
         }
 
+        /// Where in its session a run is: a subagent, whatever prompt is told with it, or the session itself in
+        /// this prompt; none without one.
+        fn placed(run: &Run, prompt: Option<&PromptId>) -> Option<Placed> {
+            #[cfg(debug_assertions)]
+            let __rsfx_kept1 = prompt.clone();
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_placed(run, prompt);
+            #[cfg(debug_assertions)]
+            {
+                let prompt = __rsfx_kept1;
+                assert!(
+                    matches!(result, Some(Placed::InAgent(_))) == !matches!(run, Run::Main),
+                    "{}",
+                    "rsfx ensures failed: matches!(result, Some(Placed::InAgent(_))) == !matches!(run, Run::Main)"
+                );
+                assert!(
+                    result.is_none() == (matches!(run, Run::Main) && prompt.is_none()),
+                    "{}",
+                    "rsfx ensures failed: result.is_none() == (matches!(run, Run::Main) && prompt.is_none())"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_placed(run: &Run, prompt: Option<&PromptId>) -> Option<Placed> {
+            match run {
+                Run::Main => prompt.cloned().map(Placed::InPrompt),
+                Run::Agent { id, .. } => Some(Placed::InAgent(id.clone())),
+            }
+        }
+
+        /// The run a call is of, when it is one. Of the session itself it is the one prompt the statements of
+        /// its session name.
+        fn run_of(call: &Call, whole: &Whole) -> Option<RunKey> {
+            let own = call
+                .statements()
+                .filter(|said| said.session == whole.session && said.run == Run::Main);
+            let prompts: Told<&PromptId> = own.filter_map(|said| said.prompt.as_ref()).collect();
+            let within = placed(&whole.run, prompts.agreed().copied())?;
+            Some(RunKey {
+                session: whole.session.clone(),
+                within,
+            })
+        }
+
         #[cfg(test)]
         use super::call::{Answers, Notice, Path, Site, Source, Statement, Tokens};
 
         #[cfg(test)]
-        use super::words::{AgentId, Model};
+        use super::seen::{Look, Say, Sighting, Stand};
 
-        /// What the tests of the read side tell of calls: each a record of its own, joined by the scope. All
-        /// of it is of the session `s`.
+        #[cfg(test)]
+        use super::words::{AgentId, BranchName, Model, RepoName, WorktreeName};
+
+        /// What the tests of the read side tell of calls: each a record of its own, joined by the scope, and
+        /// what was seen while the work went on. All of it is of the session `s`, but where one says another.
         #[cfg(test)]
         pub(super) struct Records {
             pub calls: Vec<Call>,
             pub unasked: Unasked,
             pub subagents: Vec<Subagent>,
+            pub seen: Vec<Sighting>,
         }
 
         #[cfg(test)]
@@ -9196,15 +9829,53 @@ pub mod domain {
                     calls: Vec::new(),
                     unasked: Unasked::default(),
                     subagents: Vec::new(),
+                    seen: Vec::new(),
                 }
             }
 
             pub(super) fn scope(&self) -> Scope {
+                let seen = Sightings::of(self.seen.iter().cloned().collect());
                 Scope::of(
                     self.calls.clone(),
                     self.unasked.clone(),
                     self.subagents.clone(),
+                    seen,
                 )
+            }
+
+            /// A hook saw where the tool call stood before it ran.
+            pub(super) fn saw(
+                mut self,
+                tool_call: &'static str,
+                prompt: Option<&'static str>,
+                stand: Stand,
+            ) -> Records {
+                let within = prompt.map(|id| Placed::InPrompt(PromptId::known(id)));
+                let look = Look::Asked {
+                    tool_call: ToolCallId::known(tool_call),
+                    within,
+                };
+                self.seen.push(Sighting {
+                    session: SessionId::known("s"),
+                    look,
+                    stand,
+                });
+                self
+            }
+
+            /// A hook saw where a run of this session stood at its end.
+            pub(super) fn ended(
+                mut self,
+                session: &'static str,
+                within: Placed,
+                stand: Stand,
+            ) -> Records {
+                self.seen.push(Sighting {
+                    session: SessionId::known(session),
+                    look: Look::Ended(within),
+                    stand,
+                });
+                self
             }
 
             /// A record tells of a commit of the tool call, and not which call asked for it.
@@ -9379,18 +10050,98 @@ pub mod domain {
                     .collect();
                 let mut unasked = self.unasked.clone();
                 unasked.join(self.unasked.clone());
+                let subagents = self
+                    .subagents
+                    .iter()
+                    .rev()
+                    .chain(&self.subagents)
+                    .cloned()
+                    .collect();
+                let seen = self.seen.iter().rev().chain(&self.seen).cloned().collect();
                 Records {
                     calls,
                     unasked,
-                    subagents: self
-                        .subagents
-                        .iter()
-                        .rev()
-                        .chain(&self.subagents)
-                        .cloned()
-                        .collect(),
+                    subagents,
+                    seen,
                 }
             }
+        }
+
+        /// Where a test says something stood: `-` for one that there is none of, `?` for one that could not
+        /// be told.
+        #[cfg(test)]
+        pub(super) fn stand(
+            branch: &'static str,
+            worktree: &'static str,
+            repo: Option<&'static str>,
+        ) -> Stand {
+            let branch = match branch {
+                "-" => Say::Isnt,
+                "?" => Say::Unsaid,
+                name => Say::Is(BranchName::known(name)),
+            };
+            let worktree = match worktree {
+                "-" => Say::Isnt,
+                "?" => Say::Unsaid,
+                name => Say::Is(WorktreeName::known(name)),
+            };
+            Stand {
+                branch,
+                worktree,
+                repo: repo.map(RepoName::known),
+            }
+        }
+
+        /// Where each call was made is the same whatever the order and the number of times the records and
+        /// the sightings come in.
+        #[cfg(test)]
+        fn prop_where_a_call_was_made_is_the_same_in_any_order(told: Vec<(u8, u8)>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_where_a_call_was_made_is_the_same_in_any_order(told);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        #[cfg(test)]
+        fn __rsfx_body_prop_where_a_call_was_made_is_the_same_in_any_order(
+            told: Vec<(u8, u8)>,
+        ) -> bool {
+            let tell = |told: &mut dyn Iterator<Item = &(u8, u8)>| {
+                told.fold(
+                    Records::new()
+                        .call("c", None, Some("p"))
+                        .call("last", None, Some("p")),
+                    |records, (kind, n)| {
+                        let name = ["-", "main", "f"][usize::from(n % 3)];
+                        let place = stand(name, ["-", "w"][usize::from(n / 3 % 2)], None);
+                        match kind % 4 {
+                            0 => records.asked("c", "t"),
+                            1 => records.made_at(
+                                "last",
+                                Site {
+                                    branch: Some(BranchName::known(
+                                        ["main", "f"][usize::from(n % 2)],
+                                    )),
+                                    ..Site::default()
+                                },
+                            ),
+                            2 => records.saw("t", Some("p"), place),
+                            _ => records.ended("s", Placed::InPrompt(PromptId::known("p")), place),
+                        }
+                    },
+                )
+            };
+            let of = |records: &Records| -> Vec<Stood> {
+                records
+                    .scope()
+                    .calls()
+                    .map(|settled| settled.stood.clone())
+                    .collect()
+            };
+            of(&tell(&mut told.iter())) == of(&tell(&mut told.iter().rev()).turned())
         }
 
         /// A commit that is told without the call is one of the tool call all the same, whether a call that
@@ -9549,6 +10300,21 @@ pub mod domain {
                     prompt("first"),
                 ]);
                 assert_eq!(scope.subjects(), expected);
+            }
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            #[test]
+            fn where_a_call_was_made_is_the_same_for_every_two_facts_and_one_more() {
+                let facts: Vec<(u8, u8)> = (0..24).map(|n| (n / 6, n % 6)).collect();
+                for one in &facts {
+                    for two in &facts {
+                        assert!(prop_where_a_call_was_made_is_the_same_in_any_order(vec![
+                            *one,
+                            *two,
+                            (0, 0)
+                        ]));
+                    }
+                }
             }
 
             /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
@@ -10646,15 +11412,19 @@ pub mod domain {
 
         use std::collections::{BTreeMap, BTreeSet};
 
-        use super::call::{Call, Named, Site, WorkPlace};
+        use super::call::{Call, Named, WorkPlace};
 
         use super::evidence::Strength;
 
         use super::route::Served;
 
-        use super::scope::Scope;
+        use super::scope::{Scope, Settled};
+
+        use super::seen::{Say, Stand, Stood};
 
         use super::tag::Tag;
+
+        use super::told::Unsure;
 
         use super::words::{BranchName, CallId, PromptId, RepoName, ToolCallId};
 
@@ -10804,18 +11574,22 @@ pub mod domain {
                 .collect()
         }
 
-        /// Every place a record says the call was made in: more than one when they differ.
-        fn made_in(call: &Call) -> BTreeSet<WorkPlace> {
-            call.sites()
-                .iter()
-                .filter_map(|site| WorkPlace::of(site.repo.clone(), site.worktree.clone()))
-                .collect()
+        /// Every place the call may have been made in: more than one when what counts differs.
+        fn made_in(stood: &Stood) -> BTreeSet<WorkPlace> {
+            let place = |stand: &Stand| {
+                let worktree = match &stand.worktree {
+                    Say::Is(name) => Some(name.clone()),
+                    Say::Isnt | Say::Unsaid => None,
+                };
+                WorkPlace::of(stand.repo.clone(), worktree)
+            };
+            stood.stands().filter_map(place).collect()
         }
 
         /// The steps in order, the nearest first. The first that names a worktree or a branch decides. One
         /// that tells of a repository alone leaves the name to the later ones, and they can name only what
         /// is of that repository: a name of another one is not what was worked on.
-        fn on_the_steps(steps: Vec<(Step<'_>, BTreeSet<WorkPlace>)>, call: Option<&Call>) -> Aim {
+        fn on_the_steps(steps: Vec<(Step<'_>, BTreeSet<WorkPlace>)>, stood: Option<&Stood>) -> Aim {
             let mut alone: Option<(RepoName, Aim)> = None;
             for (step, mut places) in steps {
                 if let Some((repo, _)) = &alone {
@@ -10836,26 +11610,33 @@ pub mod domain {
                 }
             }
             let repo = alone.as_ref().map(|(repo, _)| repo);
-            call.and_then(|call| of_branch(call, repo))
+            stood
+                .and_then(|stood| of_branch(stood, repo))
                 .or_else(|| alone.map(|(_, aim)| aim))
                 .unwrap_or(Aim::Untold)
         }
 
-        /// The work the branch names, in this repository when one is given.
-        fn of_branch(call: &Call, repo: Option<&RepoName>) -> Option<Aim> {
-            let named = |site: &Site| {
-                Some(Named {
-                    name: site.branch.clone()?,
-                    repo: site.repo.clone(),
-                })
+        /// The work the branch names, in this repository when one is given. One candidate tells nothing where
+        /// the branch of the call is told two ways, so no tag names a branch that its row leaves unsaid.
+        fn of_branch(stood: &Stood, repo: Option<&RepoName>) -> Option<Aim> {
+            let named = |stand: &Stand| match &stand.branch {
+                Say::Is(name) => Some(Named {
+                    name: name.clone(),
+                    repo: stand.repo.clone(),
+                }),
+                Say::Isnt | Say::Unsaid => None,
             };
             let mut candidates: BTreeSet<Named<BranchName>> =
-                call.sites().iter().filter_map(named).collect();
+                stood.stands().filter_map(named).collect();
             candidates.retain(|branch| {
                 !NO_WORK.contains(&branch.name.as_str())
                     && (repo.is_none() || branch.repo.as_ref() == repo)
             });
-            decided(told_most(candidates), One::Branch, Several::Branch)
+            let candidates = told_most(candidates);
+            if candidates.len() == 1 && matches!(stood.branch(), Err(Unsure::Disputed)) {
+                return None;
+            }
+            decided(candidates, One::Branch, Several::Branch)
         }
 
         /// What all the calls of each prompt worked on, together.
@@ -10906,12 +11687,12 @@ pub mod domain {
             /// The steps of a call.
             fn steps<'p>(
                 &self,
-                call: &Call,
+                settled: &Settled,
                 served: &'p Served,
             ) -> Vec<(Step<'p>, BTreeSet<WorkPlace>)> {
                 let mut steps = vec![
-                    (Step::WorkedOn, worked_on(call)),
-                    (Step::MadeIn, made_in(call)),
+                    (Step::WorkedOn, worked_on(&settled.call)),
+                    (Step::MadeIn, made_in(&settled.stood)),
                 ];
                 if let Some(prompt) = served.prompt() {
                     steps.extend(
@@ -10924,9 +11705,9 @@ pub mod domain {
             }
 
             /// The work the call served.
-            pub fn of_call(&self, call: &Call, served: &Served) -> Aim {
+            pub fn of_call(&self, settled: &Settled, served: &Served) -> Aim {
                 #[allow(clippy::let_unit_value)]
-                let result = self.__rsfx_body_of_call(call, served);
+                let result = self.__rsfx_body_of_call(settled, served);
                 #[cfg(debug_assertions)]
                 {
                     assert!(
@@ -10934,19 +11715,24 @@ pub mod domain {
                         "{}",
                         "rsfx ensures failed: !matches!(&result, Aim::One(One::Prompt { id, .. }) if served.prompt() != Some(id))"
                     );
+                    assert!(
+                        !matches!(&result, Aim::One(One::Branch(named)) if settled.stood.site().branch.as_ref() != Some(&named.name)),
+                        "{}",
+                        "rsfx ensures failed: !matches!(&result, Aim::One(One::Branch(named)) if settled.stood.site().branch.as_ref() != Some(&named.name))"
+                    );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
-            fn __rsfx_body_of_call(&self, call: &Call, served: &Served) -> Aim {
-                on_the_steps(self.steps(call, served), Some(call))
+            fn __rsfx_body_of_call(&self, settled: &Settled, served: &Served) -> Aim {
+                on_the_steps(self.steps(settled, served), Some(&settled.stood))
             }
 
             /// The work the tool call served: what it worked on itself, else what its call served.
             pub fn of_tool_call(
                 &self,
                 tool_call: &ToolCallId,
-                asked_by: Option<(&Call, &Served)>,
+                asked_by: Option<(&Settled, &Served)>,
             ) -> Aim {
                 #[cfg(debug_assertions)]
                 let __rsfx_kept0 = asked_by.clone();
@@ -10971,31 +11757,35 @@ pub mod domain {
             fn __rsfx_body_of_tool_call(
                 &self,
                 tool_call: &ToolCallId,
-                asked_by: Option<(&Call, &Served)>,
+                asked_by: Option<(&Settled, &Served)>,
             ) -> Aim {
                 let own = match asked_by {
-                    Some((call, _)) => call
+                    Some((settled, _)) => settled
+                        .call
                         .tool_calls()
                         .get(tool_call)
                         .map(|tool_call| tool_call.places().clone()),
                     None => self.of_no_call.get(tool_call).cloned(),
                 };
                 let mut steps = vec![(Step::WorkedOn, own.unwrap_or_default())];
-                if let Some((call, served)) = asked_by {
-                    steps.extend(self.steps(call, served));
+                if let Some((settled, served)) = asked_by {
+                    steps.extend(self.steps(settled, served));
                 }
-                on_the_steps(steps, asked_by.map(|(call, _)| call))
+                on_the_steps(steps, asked_by.map(|(settled, _)| &settled.stood))
             }
         }
 
         #[cfg(test)]
-        use super::call::Answers;
+        use super::call::{Answers, Site};
 
         #[cfg(test)]
-        use super::scope::Records;
+        use super::label::Placed;
 
         #[cfg(test)]
-        use super::words::WorktreeName;
+        use super::scope::{Records, stand};
+
+        #[cfg(test)]
+        use super::words::{AgentId, WorktreeName};
 
         /// What tests write of a place: the repository, then the worktree.
         #[cfg(test)]
@@ -11077,7 +11867,7 @@ pub mod domain {
             let scope = records.scope();
             let settled = scope.call(&CallId::known("c"))?;
             let served = served(&scope, &settled.whole);
-            Some(Aims::of(&scope, &BTreeMap::new()).of_call(&settled.call, &served))
+            Some(Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served))
         }
 
         #[cfg(test)]
@@ -11184,7 +11974,10 @@ pub mod domain {
                     .collect()
             };
             let mut branches = of_kind(2);
-            branches.remove("main");
+            // Of `main` and one other, told of one call, the other is no candidate that stands alone.
+            if branches.remove("main") && branches.len() == 1 {
+                branches.clear();
+            }
             let steps = [of_kind(0), of_kind(1), branches];
             let expected = steps
                 .into_iter()
@@ -11223,13 +12016,13 @@ pub mod domain {
                 let aims = Aims::of(&scope, &served);
                 let calls = scope.calls().map(|settled| {
                     let id = &settled.whole.id;
-                    (id.to_string(), aims.of_call(&settled.call, &served[id]))
+                    (id.to_string(), aims.of_call(settled, &served[id]))
                 });
                 let tool_calls = scope.tool_calls().map(|tool_call| {
                     let id = scope.asked_by(tool_call).unwrap();
                     let of = scope
                         .call(id)
-                        .map(|settled| (&settled.call, &served[&settled.whole.id]));
+                        .map(|settled| (settled, &served[&settled.whole.id]));
                     (tool_call.to_string(), aims.of_tool_call(tool_call, of))
                 });
                 Worked {
@@ -11502,6 +12295,283 @@ pub mod domain {
                     ("prompt", vec![(None, Some("w"))])
                 );
                 assert_eq!(made.calls["later"], Aim::Untold);
+            }
+
+            /// The fields of the row of a call, `""` for one left unsaid, and the tags of its work.
+            fn placed(records: &Records, call: &'static str) -> ([String; 3], Vec<String>) {
+                let scope = records.scope();
+                let settled = scope.call(&CallId::known(call)).unwrap();
+                let site = settled.stood.site();
+                let row = [
+                    site.branch.map(|name| name.to_string()),
+                    site.worktree.map(|name| name.to_string()),
+                    site.repo.map(|name| name.to_string()),
+                ];
+                let served = served(&scope, &settled.whole);
+                let aim = Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served);
+                (row.map(Option::unwrap_or_default), tags(&aim))
+            }
+
+            const R: Option<&str> = Some("acme/r");
+
+            /// The call `c` of the prompt `p`, with tool calls seen where these say.
+            fn asking(
+                seen: &[(
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    Option<&'static str>,
+                )],
+            ) -> Records {
+                seen.iter().fold(
+                    Records::new().call("c", None, Some("p")),
+                    |records, &(tool_call, branch, worktree, repo)| {
+                        records.asked("c", tool_call).saw(
+                            tool_call,
+                            Some("p"),
+                            stand(branch, worktree, repo),
+                        )
+                    },
+                )
+            }
+
+            /// The call `c` without a tool call, in a run whose other call asked for those seen here.
+            fn after(
+                seen: &[(
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    Option<&'static str>,
+                )],
+            ) -> Records {
+                seen.iter().fold(
+                    Records::new()
+                        .call("o", None, Some("p"))
+                        .call("c", None, Some("p")),
+                    |records, &(tool_call, branch, worktree, repo)| {
+                        records.asked("o", tool_call).saw(
+                            tool_call,
+                            Some("p"),
+                            stand(branch, worktree, repo),
+                        )
+                    },
+                )
+            }
+
+            fn end(
+                records: Records,
+                branch: &'static str,
+                worktree: &'static str,
+                repo: Option<&'static str>,
+            ) -> Records {
+                records.ended(
+                    "s",
+                    Placed::InPrompt(PromptId::known("p")),
+                    stand(branch, worktree, repo),
+                )
+            }
+
+            fn record(
+                records: Records,
+                branch: &'static str,
+                worktree: Option<&'static str>,
+                repo: Option<&'static str>,
+            ) -> Records {
+                records.stood("c", (repo, worktree), Some(branch))
+            }
+
+            fn check(case: u8, records: &Records, row: [&str; 3], expected: &[&str]) {
+                let (there, tags) = placed(records, "c");
+                assert_eq!(there.each_ref().map(String::as_str), row, "case {case}");
+                assert_eq!(tags, expected, "case {case}");
+                assert_eq!(placed(&records.turned(), "c"), (there, tags), "case {case}");
+            }
+
+            /// REQ-70: at the tool calls of the call, what was seen counts before the record.
+            #[test]
+            fn a_call_has_what_was_seen_at_its_tool_calls() {
+                let one = asking(&[("t1", "feat/x", "wt", R)]);
+                check(
+                    1,
+                    &record(one, "main", Some("wt"), R),
+                    ["feat/x", "wt", "acme/r"],
+                    &["worktree:wt", "repo:acme/r"],
+                );
+                let two = asking(&[
+                    ("t1", "main", "-", Some("acme/a")),
+                    ("t2", "fix", "-", None),
+                ]);
+                check(
+                    7,
+                    &record(two, "main", None, Some("acme/a")),
+                    ["", "", "acme/a"],
+                    &["repo:acme/a"],
+                );
+                let two = asking(&[("t1", "fa", "-", Some("acme/a")), ("t2", "fix", "-", None)]);
+                check(
+                    8,
+                    &record(two, "fa", None, Some("acme/a")),
+                    ["", "", "acme/a"],
+                    &["repo:acme/a"],
+                );
+                let detached = asking(&[("t1", "-", "-", R), ("t2", "feat", "-", R)]);
+                check(
+                    12,
+                    &record(detached, "feat", None, R),
+                    ["", "", "acme/r"],
+                    &["repo:acme/r"],
+                );
+                let moved = asking(&[("t1", "main", "-", R), ("t2", "feat", "wt", R)]);
+                check(
+                    13,
+                    &record(moved, "main", None, R),
+                    ["", "", "acme/r"],
+                    &["worktree:wt", "repo:acme/r"],
+                );
+                let unasked = asking(&[("t1", "?", "wt", None)]);
+                check(
+                    16,
+                    &record(unasked, "f", Some("wt"), R),
+                    ["f", "wt", "acme/r"],
+                    &["worktree:wt", "repo:acme/r"],
+                );
+                let detached = asking(&[("t1", "-", "-", R)]);
+                check(
+                    17,
+                    &record(detached, "old", None, R),
+                    ["", "", "acme/r"],
+                    &["repo:acme/r"],
+                );
+                let elsewhere = asking(&[("t1", "f", "wt", None)]);
+                check(
+                    18,
+                    &record(elsewhere, "f", Some("other"), R),
+                    ["f", "wt", ""],
+                    &["worktree:wt"],
+                );
+                let no_prompt = Records::new()
+                    .call("c", None, Some("p"))
+                    .asked("c", "t1")
+                    .saw("t1", None, stand("f", "-", R));
+                check(
+                    21,
+                    &record(no_prompt, "main", None, R),
+                    ["f", "", "acme/r"],
+                    &["branch:f", "repo:acme/r"],
+                );
+                let records = record(
+                    record(Records::new().call("c", None, Some("p")), "main", None, R),
+                    "f",
+                    None,
+                    R,
+                );
+                check(22, &records, ["", "", "acme/r"], &["repo:acme/r"]);
+            }
+
+            /// REQ-70: a response with no tool call was made at one of the places of its run.
+            #[test]
+            fn a_call_without_a_tool_call_has_a_place_of_its_run() {
+                let went = || {
+                    end(
+                        after(&[("t1", "main", "-", R), ("t2", "feat/x", "wt", R)]),
+                        "feat/x",
+                        "wt",
+                        R,
+                    )
+                };
+                check(
+                    2,
+                    &record(went(), "main", Some("wt"), R),
+                    ["feat/x", "wt", "acme/r"],
+                    &["worktree:wt", "repo:acme/r"],
+                );
+                check(3, &went(), ["", "", ""], &[]);
+                let twice = end(
+                    after(&[
+                        ("t1", "main", "-", R),
+                        ("t2", "b2", "wt", R),
+                        ("t3", "b3", "wt", R),
+                    ]),
+                    "b3",
+                    "wt",
+                    R,
+                );
+                check(
+                    4,
+                    &record(twice, "main", Some("wt"), R),
+                    ["", "wt", "acme/r"],
+                    &["worktree:wt", "repo:acme/r"],
+                );
+                let switched = end(
+                    after(&[("t1", "main", "-", R), ("t2", "f", "-", R)]),
+                    "f",
+                    "-",
+                    R,
+                );
+                check(
+                    5,
+                    &record(switched, "f", None, R),
+                    ["f", "", "acme/r"],
+                    &["branch:f", "repo:acme/r"],
+                );
+                let one = end(after(&[("t1", "f", "-", R)]), "f", "-", R);
+                check(6, &one, ["f", "", "acme/r"], &["branch:f", "repo:acme/r"]);
+            }
+
+            /// The records alone count where not all of the run was seen.
+            #[test]
+            fn a_run_of_which_a_hook_was_lost_says_nothing() {
+                let g = ["g", "", "acme/r"];
+                let tags = ["branch:g", "repo:acme/r"];
+                let lost = end(
+                    after(&[("t1", "f", "-", R)]).asked("o", "lost"),
+                    "f",
+                    "-",
+                    R,
+                );
+                check(9, &record(lost, "g", None, R), g, &tags);
+                check(
+                    10,
+                    &record(after(&[("t1", "f", "-", R)]), "g", None, R),
+                    g,
+                    &tags,
+                );
+                let own = end(after(&[("t1", "f", "-", R)]), "f", "-", R).asked("c", "lost");
+                check(11, &record(own, "g", None, R), g, &tags);
+                // The prompt of the call is told two ways.
+                let two = end(after(&[]), "f", "-", R).call("c", None, Some("q"));
+                check(19, &record(two, "g", None, R), g, &tags);
+                let other = after(&[]).ended(
+                    "z",
+                    Placed::InPrompt(PromptId::known("p")),
+                    stand("f", "-", R),
+                );
+                check(20, &record(other, "g", None, R), g, &tags);
+            }
+
+            /// A subagent with a worktree of its own has that, and not what its parent stands in.
+            #[test]
+            fn a_subagent_has_the_place_of_its_own_hooks() {
+                let records = Records::new()
+                    .call("sub", Some("a"), Some("p"))
+                    .stood("sub", (R, Some("agent-1")), Some("main"))
+                    .call("c", None, Some("p"))
+                    .asked("c", "t1")
+                    .saw("t1", Some("p"), stand("main", "-", R))
+                    .stood("c", (R, None), Some("main"))
+                    .ended(
+                        "s",
+                        Placed::InAgent(AgentId::known("a")),
+                        stand("agent-b", "agent-1", None),
+                    );
+                let (row, tags) = placed(&records, "sub");
+                assert_eq!(
+                    row.each_ref().map(String::as_str),
+                    ["agent-b", "agent-1", "acme/r"],
+                    "case 14"
+                );
+                assert_eq!(tags, ["worktree:agent-1", "repo:acme/r"], "case 14");
+                check(15, &records, ["main", "", "acme/r"], &["repo:acme/r"]);
             }
 
             #[test]
@@ -12105,13 +13175,13 @@ pub mod domain {
         impl Making<'_> {
             fn call_row(&self, settled: Settled) -> Row {
                 let served = self.served(&settled);
-                let work = self.aims.of_call(&settled.call, &served);
+                let work = self.aims.of_call(&settled, &served);
                 let marks = self.marks(Vec::new(), Some((&settled, &served)), &work);
-                let Settled { call, whole } = settled;
+                let Settled { call, whole, stood } = settled;
                 Row::Call(Box::new(CallRow {
                     carried: carried(&whole).cloned(),
                     started_by: started_by(self.scope, &whole).cloned(),
-                    site: call.site(),
+                    site: stood.site(),
                     skill: call.skill(),
                     costs: costs(&whole, &self.desk.prices),
                     whole,
@@ -12132,9 +13202,7 @@ pub mod domain {
                 let of = asked_by
                     .as_ref()
                     .map(|(settled, served)| (*settled, served));
-                let work = self
-                    .aims
-                    .of_tool_call(&id, of.map(|(settled, served)| (&settled.call, served)));
+                let work = self.aims.of_tool_call(&id, of);
                 let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
                 let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
                 let asked_by = asked_by.map(|(settled, served)| {
@@ -12460,6 +13528,9 @@ pub mod domain {
         use super::scope::{Family, Records, families};
 
         #[cfg(test)]
+        use super::seen::Sightings;
+
+        #[cfg(test)]
         use super::standing::{Given, Waiting};
 
         #[cfg(test)]
@@ -12514,7 +13585,7 @@ pub mod domain {
             desk: &Desk,
             waiting: &mut Waiting,
         ) -> Vec<String> {
-            let scope = Scope::of(calls, unasked, Vec::new());
+            let scope = Scope::of(calls, unasked, Vec::new(), Sightings::default());
             let standing = Standing::of(given, &scope);
             waiting.without(&standing);
             rows(owed(&scope), &scope, &standing, desk)
@@ -13382,6 +14453,8 @@ pub mod ports {
 
     use crate::domain::scope::Family;
 
+    use crate::domain::seen::Sighting;
+
     use crate::domain::subagent::Subagent;
 
     use crate::domain::unkept::Unkept;
@@ -13529,7 +14602,13 @@ pub mod ports {
             unasked: Unasked,
             unread: Vec<Unread>,
             read_since: BTreeSet<Digest>,
+            seen: BTreeSet<Sighting>,
         ) -> Result<(), RepositoryFailed>;
+        /// What was seen while the work of these sessions went on.
+        fn seen_in(
+            &self,
+            sessions: &BTreeSet<SessionId>,
+        ) -> Result<BTreeSet<Sighting>, RepositoryFailed>;
         /// Every session a call is told in.
         fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
         /// The prompts a session itself made a call in at this moment or later, the one of the last call
@@ -14235,6 +15314,8 @@ pub mod app {
 
         use crate::domain::call::{Call, Came, Unasked, Unread};
 
+        use crate::domain::seen::Sighting;
+
         use crate::domain::subagent::Subagent;
 
         use crate::domain::words::{AgentKey, CallId, Digest, PromptId};
@@ -14256,6 +15337,8 @@ pub mod app {
             pub unread: Vec<Unread>,
             /// The inputs that could not be read once, and that it was read of now.
             pub read_since: BTreeSet<Digest>,
+            /// What was seen of places while the work went on.
+            pub seen: BTreeSet<Sighting>,
         }
 
         impl Told {
@@ -14267,12 +15350,14 @@ pub mod app {
                     subagents,
                     unread,
                     read_since,
+                    seen,
                 } = self;
                 calls.is_empty()
                     && unasked.is_empty()
                     && subagents.is_empty()
                     && unread.is_empty()
                     && read_since.is_empty()
+                    && seen.is_empty()
             }
         }
 
@@ -14323,6 +15408,7 @@ pub mod app {
                 subagents,
                 unread,
                 read_since,
+                seen,
             } = told;
             let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
             for call in calls {
@@ -14344,7 +15430,13 @@ pub mod app {
             let taken = count(&held, &each);
             // The subagents first: a call of one then never stands without what is told of its start.
             __eff_SubagentRepository.take(subagents)?;
-            __eff_CallRepository.take(each.into_values().collect(), unasked, unread, read_since)?;
+            __eff_CallRepository.take(
+                each.into_values().collect(),
+                unasked,
+                unread,
+                read_since,
+                seen,
+            )?;
             Ok(taken)
         }
 
@@ -14532,6 +15624,8 @@ pub mod app {
 
         use crate::domain::scope::{Family, Scope, families};
 
+        use crate::domain::seen::Sightings;
+
         use crate::domain::standing::{Given, Standing, Waiting};
 
         use crate::domain::subagent::Subagent;
@@ -14605,10 +15699,12 @@ pub mod app {
                     unasked.asked_by(&calls)
                 };
                 let subagents = __eff_SubagentRepository.of_sessions(&family.sessions)?;
+                let seen = Sightings::of(__eff_CallRepository.seen_in(&family.sessions)?);
                 write_scope(
                     calls,
                     ours,
                     subagents,
+                    seen,
                     &given,
                     &desk,
                     &mut waiting,
@@ -14625,13 +15721,14 @@ pub mod app {
             calls: Vec<Call>,
             unasked: Unasked,
             subagents: Vec<Subagent>,
+            seen: Sightings,
             given: &Given,
             desk: &Desk,
             waiting: &mut Waiting,
             end: &mut End,
             __eff_RowOutput: &mut dyn RowOutput,
         ) -> Result<(), Stopped> {
-            let scope = Scope::of(calls, unasked, subagents);
+            let scope = Scope::of(calls, unasked, subagents, seen);
             let standing = Standing::of(given, &scope);
             for row in rows(owed(&scope), &scope, &standing, desk) {
                 match row.look() {
@@ -14754,7 +15851,8 @@ pub mod app {
             __eff_LabelRepository: &dyn LabelRepository,
         ) -> Result<bool, Stopped> {
             let calls = __eff_CallRepository.made_in(session, prompt)?;
-            let scope = Scope::of(calls, Unasked::default(), Vec::new());
+            // Where a call was made has no say in its account.
+            let scope = Scope::of(calls, Unasked::default(), Vec::new(), Sightings::default());
             let subjects = scope.subjects();
             let places: BTreeSet<Placed> = subjects.iter().filter_map(Subject::place).collect();
             let mut sets: BTreeMap<Subject, LabelSet> = BTreeMap::new();

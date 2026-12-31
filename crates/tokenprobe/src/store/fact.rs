@@ -191,6 +191,19 @@ facts! {
         why: String,
         at_unix_nanos: i64,
     }
+    /// What was looked at of a place while the work went on. It is of no one call.
+    Seen = "seen" of Call {
+        session: String,
+        tool_call: Option<String>,
+        agent: Option<String>,
+        prompt: Option<String>,
+        look: String,
+        head: Option<String>,
+        branch: Option<String>,
+        tree: Option<String>,
+        worktree: Option<String>,
+        repo: Option<String>,
+    }
     /// That there is a subagent.
     Subagent = "subagent" of Subagent {
         session: String,
@@ -264,7 +277,8 @@ pub(crate) mod samples {
     use super::Fact;
 
     /// Facts that together have a value in every column of every table. Each is with its digest, as
-    /// it was before facts were written to an event log; an unread input has none.
+    /// it was before facts were written to an event log; an unread input has none, and what was seen
+    /// came after that.
     pub(crate) fn every() -> Vec<(Fact, Option<&'static str>)> {
         let text = |text: &str| text.to_string();
         let some = |text: &str| Some(text.to_string());
@@ -387,6 +401,36 @@ pub(crate) mod samples {
                     path: text("event"),
                     why: text("no JSON"),
                     at_unix_nanos: 7,
+                },
+                None,
+            ),
+            (
+                Fact::Seen {
+                    session: text("s"),
+                    tool_call: some("t"),
+                    agent: some("a"),
+                    prompt: None,
+                    look: text("asked"),
+                    head: None,
+                    branch: some("main"),
+                    tree: None,
+                    worktree: some("tree"),
+                    repo: some("repo"),
+                },
+                None,
+            ),
+            (
+                Fact::Seen {
+                    session: text("s"),
+                    tool_call: None,
+                    agent: None,
+                    prompt: some("p"),
+                    look: text("ended"),
+                    head: some("none"),
+                    branch: None,
+                    tree: some("none"),
+                    worktree: None,
+                    repo: None,
                 },
                 None,
             ),

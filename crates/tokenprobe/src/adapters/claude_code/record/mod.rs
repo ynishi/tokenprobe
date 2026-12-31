@@ -84,6 +84,9 @@ use placement::{AgentsIn, Placement, agents_in, dir_of_workflow, is_journal};
 use skill::{Lines, SkillWays};
 use walk::{Chain, FileShape, Found, Start, Walks};
 
+// The same directory names the same worktree and repository, whether a line or a hook gives it.
+pub(super) use site::{repo_of, worktree_in};
+
 use crate::adapters::claude_code::facts::{Telling, UnreadBefore, Unused, count};
 use crate::adapters::claude_code::json::Member;
 use crate::adapters::claude_code::repos::Repos;

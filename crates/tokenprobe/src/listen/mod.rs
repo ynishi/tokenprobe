@@ -10,6 +10,9 @@
 //!                    └─ refused        └─ refused                          └─ not kept: sent again
 //! what is kept, in the event log ─> taker ─> the calls, the subagents
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
+//! POST /v1/hooks/claude-code ─> guard ─> body, as of the logs ─> what it says of a place
+//!      ├─ a hook of no place, or one that cannot be read ─> counted if it cannot ─> received
+//!      └─ the branch of its directory (git), the repositories (the settings) ─> keeper, as above
 //! GET /v1/who ─> where it comes from alone is guarded ─> which program, and for which store
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
@@ -52,10 +55,14 @@
 //! - Every refusal is counted by its reason. A reason is written when it first comes and, with its
 //!   count, when the command stops.
 //! - No delivery waits for a process that writes the calls, such as an import.
+//! - The answer to a hook tells the agent nothing. A hook is not sent again: one that is not kept is
+//!   counted among the deliveries that were not, and its place is left to the record.
+//! - The directory a hook names is used to ask for the branch and to name the repository, and is not
+//!   kept (ADR-180).
 //! - The stop ends: an append to the event log waits for its lock for [`LOCK_WAIT`] at most, and a
-//!   delivery that waited that long behind others is not kept, to be sent again. Then what waits in
-//!   the event log is taken in for as long at most; what was begun by then is finished, and the rest
-//!   stays there for the next start.
+//!   delivery that waited that long behind others is not kept; events are sent again. Then what
+//!   waits in the event log is taken in for as long at most; what was begun by then is finished, and
+//!   the rest stays there for the next start.
 //! - That what it says cannot be written is no reason to stop receiving.
 //! - The counts said at the stop are of two kinds. Those of what was received are of the deliveries,
 //!   added up. Those of the calls that are new, held or differ, and of the tool calls that are newly
@@ -99,6 +106,8 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::claude_code::stand;
 use crate::store::Store;
 use axum::Router;
 use axum::body::Bytes;
@@ -116,7 +125,7 @@ use self::head::{Head, Heads};
 use self::keeper::{Counts, Message};
 use self::program::{Followed, Identity};
 use self::who::Who;
-use crate::{system, update};
+use crate::{branch, system, update};
 
 /// The port an exporter of OTLP over HTTP sends to when it is given none.
 pub const PORT: u16 = 4318;
@@ -132,9 +141,11 @@ const LOOK: Duration = Duration::from_secs(5);
 const CHECK_WAIT: Duration = Duration::from_secs(60);
 /// The longest the requests that came are answered before another program goes on: the headers and
 /// the body of one, then its turn behind the deliveries before it, and its own append to the event
-/// log. What is taken into the calls after that keeps no request waiting.
+/// log; of a hook of a place also the wait for git. What is taken into the calls after that keeps no
+/// request waiting.
 const GRACE: Duration = HEAD_WAIT
     .saturating_add(BODY_WAIT)
+    .saturating_add(branch::WAIT)
     .saturating_add(system::LOCK_WAIT.saturating_mul(2));
 
 /// How long is waited for what.
@@ -231,6 +242,38 @@ impl Shared {
         let delivery = Message::Delivery { body, since, kept };
         self.keeper.send(delivery).is_ok() && is_kept.recv().unwrap_or(false)
     }
+
+    /// Looks at the place a hook tells of, and hands over what is seen there. Whether the hook is
+    /// answered as received: one of no place is, and one that cannot be read, which would be no
+    /// better when sent again. It waits for git and reads the settings.
+    fn look(&self, body: &[u8]) -> bool {
+        let noticed = match stand::read(body) {
+            Ok(Some(noticed)) => noticed,
+            Ok(None) => return true,
+            Err(_) => {
+                // Without a keeper the stop says that it is gone.
+                let _ = self.keeper.send(Message::UnreadHook);
+                return true;
+            }
+        };
+        let branch = branch::at(noticed.directory());
+        // Read at each hook, so that a correction counts from the next one.
+        let (repos, no_repos) = match system::repos() {
+            Ok(repos) => (repos, None),
+            Err(why) => (Repos::default(), Some(why)),
+        };
+        let mut unused = 0;
+        let sighting = Box::new(noticed.sighting(branch, &repos, &mut unused));
+        let (kept, is_kept) = mpsc::channel();
+        let place = Message::Place {
+            sighting,
+            unused,
+            no_repos,
+            since: Instant::now(),
+            kept,
+        };
+        self.keeper.send(place).is_ok() && is_kept.recv().unwrap_or(false)
+    }
 }
 
 /// Says something to who watches the command; that no one does is no reason to stop.
@@ -268,7 +311,7 @@ pub fn run(ledger: &Path, port: u16) -> Result<(), Box<dyn Error>> {
             }
         }
         // It is still this program: it goes on with the same socket. A ledger that cannot be read by
-        // now ends nothing: what comes is not kept, and is sent again.
+        // now ends nothing: what comes is not kept, and events are sent again.
         store = system::store(ledger);
     }
 }
@@ -392,6 +435,23 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
     )?;
     writeln!(out, "records that could not be read: {}", tally.unreadable)?;
     writeln!(out, "deliveries that were not kept: {}", tally.failed)?;
+    for (what, count) in [
+        ("places seen", tally.places),
+        (
+            "hooks of a place that could not be read",
+            tally.unread_hooks,
+        ),
+        (
+            "places whose branch git could not be asked",
+            tally.branches_unsaid,
+        ),
+        (
+            "names of worktrees that could not be used",
+            tally.unused_worktrees,
+        ),
+    ] {
+        writeln!(out, "{what}: {count}")?;
+    }
     let unused = tally.unused;
     for (what, count) in [
         ("subagent names", unused.agent_names),
@@ -485,6 +545,7 @@ async fn receive(
     let router = Router::new()
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics))
+        .route(stand::PATH, post(hooked))
         .route(who::PATH, get(who))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(head::served))
@@ -593,6 +654,18 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
     };
     let since = Instant::now();
     match tokio::task::spawn_blocking(move || shared.keep(body, since)).await {
+        Ok(true) => taken(),
+        Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+/// A hook of a place. The answer is that of what is received, and tells the agent nothing.
+async fn hooked(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -> Response {
+    let body = match body_of(&shared, request).await {
+        Ok(body) => body,
+        Err(why) => return shared.refuse(why).into_response(),
+    };
+    match tokio::task::spawn_blocking(move || shared.look(&body)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }

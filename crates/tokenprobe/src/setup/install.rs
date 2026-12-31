@@ -37,7 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::adapters::claude_code::settings::client::{self, ClientError, Registered};
 use crate::adapters::claude_code::settings::file::{self, Edit, Settings};
 use crate::adapters::claude_code::settings::wanted::{
-    Owner, SERVER, Wanted, WantedHook, add, event, owner, remove, typed,
+    Handler, Owner, SERVER, Wanted, WantedHook, add, event, owner, remove, typed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,8 +52,11 @@ const RECORD: &str = "tokenprobe-installed.json";
 pub struct Record {
     /// The variables, with the values put in.
     env: BTreeMap<String, String>,
-    /// The hooks.
+    /// The hooks that run a command.
     hooks: Vec<RecordedHook>,
+    /// The hooks that send to an address. The record of an earlier version has none.
+    #[serde(default)]
+    http: Vec<RecordedHttp>,
     /// The rules of what may be used without asking. The record of an earlier version has none.
     #[serde(default)]
     permissions: BTreeSet<String>,
@@ -68,6 +71,47 @@ pub struct Record {
 struct RecordedHook {
     event: String,
     command: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RecordedHttp {
+    event: String,
+    url: String,
+}
+
+impl Record {
+    /// The hooks put in, each with its event.
+    fn put_hooks(&self) -> impl Iterator<Item = (&str, Handler)> {
+        let commands = self.hooks.iter().map(|held| {
+            let command = held.command.clone();
+            (held.event.as_str(), Handler::Command { command })
+        });
+        let sent = self.http.iter().map(|held| {
+            let url = held.url.clone();
+            (held.event.as_str(), Handler::Http { url })
+        });
+        commands.chain(sent)
+    }
+
+    /// Takes this for the hook of its kind that was put in for an event.
+    fn put_hook(&mut self, event: &str, handler: &Handler) {
+        match handler {
+            Handler::Command { command } => {
+                self.hooks.retain(|held| held.event != event);
+                self.hooks.push(RecordedHook {
+                    event: event.to_string(),
+                    command: command.clone(),
+                });
+            }
+            Handler::Http { url } => {
+                self.http.retain(|held| held.event != event);
+                self.http.push(RecordedHttp {
+                    event: event.to_string(),
+                    url: url.clone(),
+                });
+            }
+        }
+    }
 }
 
 /// The record as it is found.
@@ -105,8 +149,8 @@ pub enum HookStep {
     Add,
     /// It is there as wanted.
     There,
-    /// Old ones of tokenprobe's are there, with these commands.
-    Replace(Vec<String>),
+    /// Old ones of tokenprobe's are there, that do this.
+    Replace(Vec<Handler>),
 }
 
 /// What becomes of a permission.
@@ -163,9 +207,9 @@ impl Plan<'_> {
             match step {
                 HookStep::Add => edits.push(Edit::AddHook(hook)),
                 HookStep::Replace(old) => {
-                    edits.extend(old.iter().map(|command| Edit::RemoveHook {
+                    edits.extend(old.iter().map(|handler| Edit::RemoveHook {
                         event: hook.event(),
-                        command,
+                        handler,
                     }));
                     edits.push(Edit::AddHook(hook));
                 }
@@ -219,26 +263,27 @@ pub fn plan<'a>(
     });
     let hooks = wanted.hooks.iter().map(|hook| {
         let held = settings.hooks(hook.event());
+        // One event can have a hook of each kind, and each is planned by itself.
         let ours: Vec<_> = held
             .iter()
-            .filter(|held| {
-                held.command()
-                    .is_some_and(|command| owner(command, wanted) == Owner::Ours)
+            .filter_map(|held| Some((held, held.handler()?)))
+            .filter(|(_, handler)| {
+                handler.member().0 == hook.handler.member().0
+                    && owner(handler, wanted) == Owner::Ours
             })
             .collect();
         let step = match ours.as_slice() {
             [] => HookStep::Add,
-            [one]
-                if one.command() == Some(hook.command.as_str())
+            [(one, handler)]
+                if *handler == hook.handler
                     && one.matcher == hook.matcher()
                     && one.hook.get("timeout").and_then(Value::as_u64) == Some(hook.timeout) =>
             {
                 HookStep::There
             }
             old => {
-                let commands: BTreeSet<&str> =
-                    old.iter().filter_map(|held| held.command()).collect();
-                HookStep::Replace(commands.into_iter().map(String::from).collect())
+                let handlers: BTreeSet<&Handler> = old.iter().map(|(_, handler)| handler).collect();
+                HookStep::Replace(handlers.into_iter().cloned().collect())
             }
         };
         (hook, step)
@@ -334,11 +379,7 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
     }
     for (hook, step) in &plan.hooks {
         if matches!(step, HookStep::Add | HookStep::Replace(_)) {
-            record.hooks.retain(|held| held.event != hook.event());
-            record.hooks.push(RecordedHook {
-                event: hook.event().to_string(),
-                command: hook.command.clone(),
-            });
+            record.put_hook(hook.event(), &hook.handler);
         }
     }
     if old.is_some() {
@@ -413,15 +454,19 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
     let settings = Settings::read(&file::place()?)?;
     let at = settings.path.with_file_name(RECORD);
     let found = found(&at)?;
-    let ours: BTreeSet<(&str, String)> = event::ALL
+    let ours: BTreeSet<(&str, Handler)> = event::ALL
         .into_iter()
         .flat_map(|event| {
             let held = settings.hooks(event);
-            let ours = held.iter().filter_map(|held| held.command());
-            let ours = ours.filter(|command| owner(command, wanted) == Owner::Ours);
-            ours.map(|command| (event, command.to_string()))
-                .collect::<Vec<_>>()
+            let ours = held.iter().filter_map(|held| held.handler());
+            let ours = ours.filter(|handler| owner(handler, wanted) == Owner::Ours);
+            ours.map(|handler| (event, handler)).collect::<Vec<_>>()
         })
+        .collect();
+    let recorded_hooks: Vec<(&str, Handler)> = found
+        .record()
+        .into_iter()
+        .flat_map(Record::put_hooks)
         .collect();
     let mut removals = Vec::new();
     let mut shown = Vec::new();
@@ -444,22 +489,22 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
                 removals.push(Edit::RemoveAllow(rule));
             }
         }
-        for RecordedHook { event, command } in &record.hooks {
+        for (event, handler) in &recorded_hooks {
             let held = settings.hooks(event);
             if held
                 .iter()
-                .any(|held| held.command() == Some(command.as_str()))
+                .any(|held| held.handler().as_ref() == Some(handler))
             {
-                shown.push(format!("  hook {event}: take out {command}"));
-                removals.push(Edit::RemoveHook { event, command });
+                let (_, does) = handler.member();
+                shown.push(format!("  hook {event}: take out {does}"));
+                removals.push(Edit::RemoveHook { event, handler });
             }
         }
-        for (event, command) in &ours {
-            let is_recorded =
-                |held: &RecordedHook| held.event == *event && held.command == *command;
-            if !record.hooks.iter().any(is_recorded) {
+        for one in &ours {
+            if !recorded_hooks.contains(one) {
+                let (event, (_, does)) = (one.0, one.1.member());
                 shown.push(format!(
-                    "  hook {event}: changed or put in by hand since, so it stays: {command}"
+                    "  hook {event}: changed or put in by hand since, so it stays: {does}"
                 ));
             }
         }
@@ -486,9 +531,10 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
             shown.push(format!("MCP server {SERVER}: {becomes}"));
         }
     } else {
-        for (event, command) in &ours {
-            shown.push(format!("  hook {event}: take out {command}"));
-            removals.push(Edit::RemoveHook { event, command });
+        for (event, handler) in &ours {
+            let (_, does) = handler.member();
+            shown.push(format!("  hook {event}: take out {does}"));
+            removals.push(Edit::RemoveHook { event, handler });
         }
     }
 
@@ -605,7 +651,10 @@ fn show_plan(
         let step = match step {
             HookStep::Add => "add".to_string(),
             HookStep::There => "there".to_string(),
-            HookStep::Replace(old) => format!("replace {}", old.join(", ")),
+            HookStep::Replace(old) => {
+                let old: Vec<&str> = old.iter().map(|handler| handler.member().1).collect();
+                format!("replace {}", old.join(", "))
+            }
         };
         let matcher = hook.matcher().map(|matcher| format!(" of {matcher}"));
         writeln!(
@@ -613,7 +662,7 @@ fn show_plan(
             "  hook {}{}: {step}\n    {} (timeout {})",
             hook.event(),
             matcher.unwrap_or_default(),
-            hook.command,
+            hook.handler.member().1,
             hook.timeout
         )?;
     }

@@ -68,8 +68,12 @@ pub mod reading;
 #[deps(words, chart, rules, reading)]
 #[require_contracts]
 pub mod ruling;
+/// What was looked at of a place while the work went on, and where a call was made by it.
+#[deps(words, told, label, call)]
+#[require_contracts]
+pub mod seen;
 /// The calls and subagents of sessions that hang together, found by id.
-#[deps(words, told, label, call, subagent)]
+#[deps(words, told, label, call, subagent, seen)]
 #[require_contracts]
 pub mod scope;
 /// The prompt a call served. It alone may read what a line of a subagent says of a prompt.
@@ -78,7 +82,7 @@ pub mod scope;
 #[require_contracts]
 pub mod route;
 /// The piece of work a row served.
-#[deps(words, tag, evidence, call, scope, route)]
+#[deps(words, tag, told, evidence, label, call, scope, route, seen)]
 #[require_contracts]
 pub mod aim;
 /// The labels that hold, each on what it reaches.
@@ -86,6 +90,6 @@ pub mod aim;
 #[require_contracts]
 pub mod standing;
 /// The rows.
-#[deps(words, tag, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing)]
+#[deps(words, tag, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen)]
 #[require_contracts]
 pub mod row;

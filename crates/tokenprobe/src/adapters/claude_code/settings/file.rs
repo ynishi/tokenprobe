@@ -21,7 +21,7 @@ use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstInputValue, CstNode, CstObject, CstRootNode};
 use serde_json::{Map, Value};
 
-use super::wanted::{WantedHook, event};
+use super::wanted::{Handler, WantedHook, event};
 
 /// How many links are followed to the file.
 const LINKS: usize = 40;
@@ -63,12 +63,12 @@ pub enum Edit<'a> {
     RemoveEnv(&'a str),
     /// A group with this hook follows those of its event.
     AddHook(&'a WantedHook),
-    /// The hooks of this command go, and the groups that are then empty.
+    /// The hooks that do this go, and the groups that are then empty.
     RemoveHook {
         /// The event they are of.
         event: &'a str,
-        /// The command.
-        command: &'a str,
+        /// What they do.
+        handler: &'a Handler,
     },
     /// A rule follows those of `permissions.allow`.
     Allow(&'a str),
@@ -87,9 +87,17 @@ pub struct HeldHook<'a> {
 }
 
 impl<'a> HeldHook<'a> {
-    /// The command it runs, when it runs one.
-    pub fn command(&self) -> Option<&'a str> {
-        self.hook.get("command").and_then(Value::as_str)
+    /// What it does, when it runs a command or sends to an address.
+    pub fn handler(&self) -> Option<Handler> {
+        let text = |name| self.hook.get(name).and_then(Value::as_str);
+        match text("type") {
+            Some("http") => text("url").map(|url| Handler::Http {
+                url: url.to_string(),
+            }),
+            _ => text("command").map(|command| Handler::Command {
+                command: command.to_string(),
+            }),
+        }
     }
 }
 
@@ -393,7 +401,8 @@ fn made(top: &CstObject, edit: &Edit, created: &mut BTreeSet<String>) -> Option<
         Edit::AddHook(hook) => {
             list_of(top, "hooks", hook.event(), created)?.append(input(&hook.group()));
         }
-        Edit::RemoveHook { event, command } => {
+        Edit::RemoveHook { event, handler } => {
+            let (member, text) = handler.member();
             let groups = top
                 .object_value("hooks")
                 .and_then(|hooks| hooks.array_value(event));
@@ -405,13 +414,13 @@ fn made(top: &CstObject, edit: &Edit, created: &mut BTreeSet<String>) -> Option<
                     continue;
                 };
                 let held = hooks.elements().into_iter();
-                let of_command: Vec<CstNode> = held
-                    .filter(|hook| command_of(hook).as_deref() == Some(*command))
+                let doing_it: Vec<CstNode> = held
+                    .filter(|hook| member_of(hook, member).as_deref() == Some(text))
                     .collect();
-                if of_command.is_empty() {
+                if doing_it.is_empty() {
                     continue;
                 }
-                of_command.into_iter().for_each(CstNode::remove);
+                doing_it.into_iter().for_each(CstNode::remove);
                 if hooks.elements().is_empty() {
                     group.remove();
                 }
@@ -454,8 +463,8 @@ fn text_in(node: &CstNode) -> Option<String> {
     node.as_string_lit()?.decoded_value().ok()
 }
 
-fn command_of(hook: &CstNode) -> Option<String> {
-    text_in(&hook.as_object()?.get("command")?.value()?)
+fn member_of(hook: &CstNode, member: &str) -> Option<String> {
+    text_in(&hook.as_object()?.get(member)?.value()?)
 }
 
 fn drop_if_empty(top: &CstObject, member: &str) {

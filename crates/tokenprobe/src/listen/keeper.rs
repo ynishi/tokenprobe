@@ -4,7 +4,8 @@
 //! ```text
 //! a delivery ─> waited too long? ─> read ─> the event log ─> counted ─> whether it is kept
 //!                                              └─ taker ─> the calls, the subagents
-//! a refusal ──> counted, and said when it is the first of its reason
+//! a place seen ─> the event log ─> counted ─> whether it is kept     as of a delivery
+//! a refusal, a hook that cannot be read ──> counted, and said when it is the first of its reason
 //! every sender is gone ─> what was handed over is finished ─> the taker ends ─> the counts
 //! ```
 //!
@@ -15,8 +16,10 @@
 //!   whether that database is still the one in the store: so a store that is put in the place of
 //!   another while this runs is the one that is written to, and none is written to that was taken
 //!   away. What the other one had not taken in went away with it.
-//! - While the clock of this machine cannot be read, no delivery is kept: each is sent again.
+//! - While the clock of this machine cannot be read, no delivery of events is kept: each is sent
+//!   again. A place is kept without a time, so it does not ask for one.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -27,6 +30,7 @@ use crate::adapters::claude_code::facts::Unused;
 use crate::store::{Received, Store};
 use axum::body::Bytes;
 use tokenprobe_core::app::intake::Told;
+use tokenprobe_core::domain::seen::{Say, Sighting};
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::Clock;
 
@@ -44,6 +48,20 @@ pub(super) enum Message {
         /// Where to say whether it is kept.
         kept: Sender<bool>,
     },
+    /// What a hook said of a place.
+    Place {
+        sighting: Box<Sighting>,
+        /// The names of a worktree in it that could not be used.
+        unused: u64,
+        /// Why no repository could be named.
+        no_repos: Option<String>,
+        /// When it was handed over.
+        since: Instant,
+        /// Where to say whether it is kept.
+        kept: Sender<bool>,
+    },
+    /// A hook of a place that could not be read.
+    UnreadHook,
     /// A request that was refused.
     Refused(Refusal),
 }
@@ -64,6 +82,14 @@ pub(super) struct Tally {
     pub(super) unused: Unused,
     /// The requests refused, by reason.
     pub(super) refused: [u64; Refusal::ALL.len()],
+    /// The places seen that are kept.
+    pub(super) places: u64,
+    /// The hooks of a place that could not be read.
+    pub(super) unread_hooks: u64,
+    /// The places kept whose branch git could not be asked.
+    pub(super) branches_unsaid: u64,
+    /// The names of worktrees of places kept that could not be used.
+    pub(super) unused_worktrees: u64,
 }
 
 /// What is counted from the start to the end.
@@ -91,6 +117,21 @@ pub(super) fn run(store: Store, from: &Receiver<Message>) -> Counts {
                     let _ = came.send(());
                 }
             }
+            Message::Place {
+                sighting,
+                unused,
+                no_repos,
+                since,
+                kept,
+            } => {
+                let is_kept = keeper.see(*sighting, unused, no_repos, since);
+                // As of a delivery.
+                let _ = kept.send(is_kept);
+                if is_kept {
+                    let _ = came.send(());
+                }
+            }
+            Message::UnreadHook => keeper.unread_hook(),
             Message::Refused(why) => keeper.refuse(why),
         }
     }
@@ -118,6 +159,8 @@ struct Keeper {
     events: Received,
     clock: Now,
     tally: Tally,
+    /// Why no repository could be named when the last place was seen.
+    no_repos: Option<String>,
 }
 
 impl Keeper {
@@ -127,6 +170,46 @@ impl Keeper {
             events: store.received(),
             clock,
             tally: Tally::default(),
+            no_repos: None,
+        }
+    }
+
+    /// Keeps a place that was seen at `since`. Whether the event log took it. Why no repository
+    /// could be named is said each time it is another reason than before.
+    fn see(
+        &mut self,
+        sighting: Sighting,
+        unused: u64,
+        no_repos: Option<String>,
+        since: Instant,
+    ) -> bool {
+        if no_repos != self.no_repos {
+            if let Some(why) = &no_repos {
+                say(&format!("no repository is named: {why}"));
+            }
+            self.no_repos = no_repos;
+        }
+        let branch_unsaid = sighting.stand.branch == Say::Unsaid;
+        let told = Told {
+            seen: BTreeSet::from([sighting]),
+            ..Told::default()
+        };
+        match self.keep(&told, since) {
+            Ok(()) => {
+                self.tally.places += 1;
+                self.tally.branches_unsaid += u64::from(branch_unsaid);
+                self.tally.unused_worktrees += unused;
+                true
+            }
+            Err(error) => self.not_kept(&error.to_string()),
+        }
+    }
+
+    /// Counts a hook of a place that could not be read, and says it when it first comes.
+    fn unread_hook(&mut self) {
+        self.tally.unread_hooks += 1;
+        if self.tally.unread_hooks == 1 {
+            say("a hook of a place could not be read");
         }
     }
 
@@ -172,8 +255,8 @@ impl Keeper {
         }
     }
 
-    /// Says and counts a delivery that is not kept. The one who sent it is answered so, and sends it
-    /// again.
+    /// Says and counts a delivery of events, or a place, that is not kept. The one who sent it is
+    /// answered so. Events are then sent again; a hook is not, and its place is left to the record.
     fn not_kept(&mut self, why: &str) -> bool {
         say(&format!("a delivery was not kept: {why}"));
         self.tally.failed += 1;

@@ -1,5 +1,6 @@
 //! `setup`: writes what to set, for the user to set by hand. It changes nothing.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -38,8 +39,9 @@ pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {
     writeln!(
         out,
         "
-# Hooks have the agent label every message, and the permissions let it do so without asking. Add
-# these to the settings.json of Claude Code, and take them out to undo it:
+# Hooks have the agent label every message, and the permissions let it do so without asking; the
+# hooks of the type `http` tell `listen` where each tool call runs. Add these to the settings.json of
+# Claude Code, and take them out to undo it:
 {}
 
 # `{line} setup --port {port} install` sets all of this but `listen`, after it has shown it and asked;
@@ -51,9 +53,14 @@ pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {
 
 /// The hooks and the permissions as the settings file holds them.
 fn settings(wanted: &Wanted) -> Value {
-    let hooks = wanted.hooks.iter();
-    let events: Map<String, Value> = hooks
-        .map(|hook| (hook.event().to_string(), json!([hook.group()])))
+    // An event can have more than one hook: each is a group of its own.
+    let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for hook in &wanted.hooks {
+        groups.entry(hook.event()).or_default().push(hook.group());
+    }
+    let events: Map<String, Value> = groups
+        .into_iter()
+        .map(|(event, groups)| (event.to_string(), groups.into()))
         .collect();
     json!({ "hooks": events, "permissions": { "allow": wanted.permissions } })
 }

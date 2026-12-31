@@ -10,14 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::{Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace};
-use super::label::Subject;
+use super::label::{Placed, Subject};
+use super::seen::{RunKey, Sightings, Stood};
 use super::subagent::{Parent, Subagent};
 use super::told::{Told, Unsure};
 use super::words::{AgentKey, CallId, CommitHash, PromptId, SessionId, ToolCallId, ToolName};
 
-/// A call with what it comes to, worked out once.
+/// A call with what it comes to, and where it was made, worked out once.
 #[derive(Clone, Debug)]
-pub struct Settled { pub call: Call, pub whole: Whole }
+pub struct Settled { pub call: Call, pub whole: Whole, pub stood: Stood }
 
 /// The root of the read side for these sessions.
 #[derive(Clone, Debug, Default)]
@@ -33,6 +34,8 @@ pub struct Scope {
     begun: BTreeMap<(SessionId, PromptId), Told<ToolCallId>>,
     /// The tool calls that sent each subagent a message.
     messages: BTreeMap<AgentKey, BTreeSet<ToolCallId>>,
+    /// The tool calls the calls of each run asked for.
+    asked_in: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
 }
 
 /// What was told, or the reason of the one who asks for each way there is none.
@@ -128,7 +131,7 @@ fn prop_the_families_are_the_same_in_any_order(pairs: Vec<(u8, u8)>) -> bool
 
 impl Scope {
     /// Each call and each subagent once, everything told of it joined.
-    pub fn of(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>) -> Scope
+    pub fn of(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>, seen: Sightings) -> Scope
         ensures result.calls.len() + result.only_named.len() == old(calls.iter().map(Call::id).collect::<BTreeSet<_>>().len())
         ensures result.subagents.len() <= old(subagents.len())
     {
@@ -152,16 +155,23 @@ impl Scope {
                 }
             }
         }
+        let mut with_a_row = Vec::new();
         for (id, call) in each {
             scope.takes_ways(&call);
             match call.whole() {
-                Some(whole) => {
-                    scope.calls.insert(id, Settled { call, whole });
-                }
+                Some(whole) => with_a_row.push((id, call, whole)),
                 None => {
                     scope.only_named.insert(id, call);
                 }
             }
+        }
+        // Where each was made is worked out once, when every way by an id is taken in.
+        for (id, call, whole) in with_a_row {
+            let run = run_of(&call, &whole);
+            let none = BTreeSet::new();
+            let asked = run.as_ref().and_then(|run| scope.asked_in.get(run)).unwrap_or(&none);
+            let stood = Stood::of(seen.sight(&call, run.as_ref(), asked), call.sites());
+            scope.calls.insert(id, Settled { call, whole, stood });
         }
         scope
     }
@@ -180,6 +190,12 @@ impl Scope {
         for notice in call.notices() {
             let begun = (notice.session.clone(), notice.prompt.clone());
             self.begun.entry(begun).or_default().say(notice.of.clone());
+        }
+        for said in call.statements() {
+            if let Some(within) = placed(&said.run, said.prompt.as_ref()) {
+                let run = RunKey { session: said.session.clone(), within };
+                self.asked_in.entry(run).or_default().extend(call.tool_calls().keys().cloned());
+            }
         }
     }
 
@@ -299,26 +315,66 @@ impl Scope {
     }
 }
 
+/// Where in its session a run is: a subagent, whatever prompt is told with it, or the session itself in
+/// this prompt; none without one.
+fn placed(run: &Run, prompt: Option<&PromptId>) -> Option<Placed>
+    ensures matches!(result, Some(Placed::InAgent(_))) == !matches!(run, Run::Main)
+    ensures result.is_none() == (matches!(run, Run::Main) && prompt.is_none())
+{
+    match run {
+        Run::Main => prompt.cloned().map(Placed::InPrompt),
+        Run::Agent { id, .. } => Some(Placed::InAgent(id.clone())),
+    }
+}
+
+/// The run a call is of, when it is one. Of the session itself it is the one prompt the statements of
+/// its session name.
+fn run_of(call: &Call, whole: &Whole) -> Option<RunKey> {
+    let own = call.statements().filter(|said| said.session == whole.session && said.run == Run::Main);
+    let prompts: Told<&PromptId> = own.filter_map(|said| said.prompt.as_ref()).collect();
+    let within = placed(&whole.run, prompts.agreed().copied())?;
+    Some(RunKey { session: whole.session.clone(), within })
+}
+
 #[cfg(test)]
 use super::call::{Answers, Notice, Path, Site, Source, Statement, Tokens};
 #[cfg(test)]
-use super::words::{AgentId, Model};
-
-/// What the tests of the read side tell of calls: each a record of its own, joined by the scope. All
-/// of it is of the session `s`.
+use super::seen::{Look, Say, Sighting, Stand};
 #[cfg(test)]
-pub(super) struct Records { pub calls: Vec<Call>, pub unasked: Unasked, pub subagents: Vec<Subagent> }
+use super::words::{AgentId, BranchName, Model, RepoName, WorktreeName};
+
+/// What the tests of the read side tell of calls: each a record of its own, joined by the scope, and
+/// what was seen while the work went on. All of it is of the session `s`, but where one says another.
+#[cfg(test)]
+pub(super) struct Records { pub calls: Vec<Call>, pub unasked: Unasked, pub subagents: Vec<Subagent>, pub seen: Vec<Sighting> }
 
 #[cfg(test)]
 impl Records {
     #[no_contract = "made for tests"]
     pub(super) fn new() -> Records {
-        Records { calls: Vec::new(), unasked: Unasked::default(), subagents: Vec::new() }
+        Records { calls: Vec::new(), unasked: Unasked::default(), subagents: Vec::new(), seen: Vec::new() }
     }
 
     #[no_contract = "made for tests"]
     pub(super) fn scope(&self) -> Scope {
-        Scope::of(self.calls.clone(), self.unasked.clone(), self.subagents.clone())
+        let seen = Sightings::of(self.seen.iter().cloned().collect());
+        Scope::of(self.calls.clone(), self.unasked.clone(), self.subagents.clone(), seen)
+    }
+
+    /// A hook saw where the tool call stood before it ran.
+    #[no_contract = "made for tests"]
+    pub(super) fn saw(mut self, tool_call: &'static str, prompt: Option<&'static str>, stand: Stand) -> Records {
+        let within = prompt.map(|id| Placed::InPrompt(PromptId::known(id)));
+        let look = Look::Asked { tool_call: ToolCallId::known(tool_call), within };
+        self.seen.push(Sighting { session: SessionId::known("s"), look, stand });
+        self
+    }
+
+    /// A hook saw where a run of this session stood at its end.
+    #[no_contract = "made for tests"]
+    pub(super) fn ended(mut self, session: &'static str, within: Placed, stand: Stand) -> Records {
+        self.seen.push(Sighting { session: SessionId::known(session), look: Look::Ended(within), stand });
+        self
     }
 
     /// A record tells of a commit of the tool call, and not which call asked for it.
@@ -430,8 +486,51 @@ impl Records {
         let calls = self.calls.iter().rev().chain(&self.calls).cloned().collect();
         let mut unasked = self.unasked.clone();
         unasked.join(self.unasked.clone());
-        Records { calls, unasked, subagents: self.subagents.iter().rev().chain(&self.subagents).cloned().collect() }
+        let subagents = self.subagents.iter().rev().chain(&self.subagents).cloned().collect();
+        let seen = self.seen.iter().rev().chain(&self.seen).cloned().collect();
+        Records { calls, unasked, subagents, seen }
     }
+}
+
+/// Where a test says something stood: `-` for one that there is none of, `?` for one that could not
+/// be told.
+#[cfg(test)]
+#[no_contract = "made for tests"]
+pub(super) fn stand(branch: &'static str, worktree: &'static str, repo: Option<&'static str>) -> Stand {
+    let branch = match branch {
+        "-" => Say::Isnt,
+        "?" => Say::Unsaid,
+        name => Say::Is(BranchName::known(name)),
+    };
+    let worktree = match worktree {
+        "-" => Say::Isnt,
+        "?" => Say::Unsaid,
+        name => Say::Is(WorktreeName::known(name)),
+    };
+    Stand { branch, worktree, repo: repo.map(RepoName::known) }
+}
+
+/// Where each call was made is the same whatever the order and the number of times the records and
+/// the sightings come in.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_where_a_call_was_made_is_the_same_in_any_order(told: Vec<(u8, u8)>) -> bool
+    with {}
+    ensures result
+    covers told.len() >= 4
+{
+    let tell = |told: &mut dyn Iterator<Item = &(u8, u8)>| told.fold(Records::new().call("c", None, Some("p")).call("last", None, Some("p")), |records, (kind, n)| {
+        let name = ["-", "main", "f"][usize::from(n % 3)];
+        let place = stand(name, ["-", "w"][usize::from(n / 3 % 2)], None);
+        match kind % 4 {
+            0 => records.asked("c", "t"),
+            1 => records.made_at("last", Site { branch: Some(BranchName::known(["main", "f"][usize::from(n % 2)])), ..Site::default() }),
+            2 => records.saw("t", Some("p"), place),
+            _ => records.ended("s", Placed::InPrompt(PromptId::known("p")), place),
+        }
+    });
+    let of = |records: &Records| -> Vec<Stood> { records.scope().calls().map(|settled| settled.stood.clone()).collect() };
+    of(&tell(&mut told.iter())) == of(&tell(&mut told.iter().rev()).turned())
 }
 
 /// A commit that is told without the call is one of the tool call all the same, whether a call that
@@ -534,6 +633,17 @@ mod tests {
             prompt("first"),
         ]);
         assert_eq!(scope.subjects(), expected);
+    }
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+    #[test]
+    fn where_a_call_was_made_is_the_same_for_every_two_facts_and_one_more() {
+        let facts: Vec<(u8, u8)> = (0..24).map(|n| (n / 6, n % 6)).collect();
+        for one in &facts {
+            for two in &facts {
+                assert!(prop_where_a_call_was_made_is_the_same_in_any_order(vec![*one, *two, (0, 0)]));
+            }
+        }
     }
 
     /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.

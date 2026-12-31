@@ -113,15 +113,15 @@ fn conventions() -> BTreeMap<&'static str, String> {
         ),
         (
             "branch",
-            "of a call, the one its record names, which can be the one the session was on before; null when no record names one or two name others".to_string(),
+            "of a call, the one seen while it was made, else the one its record names, which can be the one the session was on before; null when none was checked out, when neither says one, or when two that count the same differ".to_string(),
         ),
         (
             "worktree",
-            "of a call, the name of the directory of the worktree it was made in, without the path; null when it was in none that is known, or two records name others".to_string(),
+            "of a call, the name of the directory of the worktree it was made in, without the path: as seen while it was made, else as its record says; null when it was in none that is known, or when two that count the same differ".to_string(),
         ),
         (
             "repo",
-            "of a call, the repository of the directory it was made in, by the name the user gave it at the import; null when the user named none that holds the directory, or two records name others. It is where the call was made, and `work` says what it was for".to_string(),
+            "of a call, the repository of the directory it was made in, by the name the user gave it in the settings or at the import: as seen while the call was made, else as its record says; null when the user named none that holds the directory, or when two that count the same differ. It is where the call was made, and `work` says what it was for".to_string(),
         ),
         (
             "run",
@@ -165,7 +165,7 @@ fn conventions() -> BTreeMap<&'static str, String> {
         (
             "work",
             format!(
-                "the piece of work the row served: `worktree` or `branch` names it and `repo` its repository, by the name the user gave it at the import; `repo` alone says no piece of work, and is left out when it is not known. `rests_on` is the first step that told of any: `{WORKED_ON}`, what the tool calls of the call worked on; `{MADE_IN}`, where the call was made; `{PROMPT}`, what the calls of the same prompt (`prompt`) worked on; `{BRANCH}`, the branch, {} aside. It is worked out when the rows are written, and `strength` is always `{}`. `several`, with `rests_on`, lists them in the same form when that step had more than one: none is chosen. A step that tells of one repository alone leaves the name to the later ones, which can name only what is of that repository. null when nothing tells of it. Of a tool call, what it worked on itself comes before the work of its call. Whether the work counts as an outcome is not said",
+                "the piece of work the row served: `worktree` or `branch` names it and `repo` its repository, by the name the user gave it in the settings or at the import; `repo` alone says no piece of work, and is left out when it is not known. `rests_on` is the first step that told of any: `{WORKED_ON}`, what the tool calls of the call worked on; `{MADE_IN}`, where the call was made; `{PROMPT}`, what the calls of the same prompt (`prompt`) worked on; `{BRANCH}`, the branch, {} aside. It is worked out when the rows are written, and `strength` is always `{}`. `several`, with `rests_on`, lists them in the same form when that step had more than one: none is chosen. A step that tells of one repository alone leaves the name to the later ones, which can name only what is of that repository. null when nothing tells of it. Of a tool call, what it worked on itself comes before the work of its call. Whether the work counts as an outcome is not said",
                 NO_WORK.map(|branch| format!("`{branch}`")).join(" and "),
                 Strength::Estimate.word(),
             ),

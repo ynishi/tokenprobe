@@ -1,4 +1,5 @@
-//! The settings of the user: which fields each tool is handed.
+//! The settings of the user: which fields each tool is handed, and which directory is which
+//! repository.
 //!
 //! ```toml
 //! [export.default]
@@ -6,7 +7,15 @@
 //!
 //! [export.dashboard]
 //! allow = ["call", "session", "at", "account", "cost*"]
+//!
+//! [[repos]]
+//! repo = "acme/demo"
+//! path = "/work/demo"
 //! ```
+//!
+//! `listen` and `import` read `repos` ([`Settings::repos`]), whose names and paths are checked as
+//! those of `import --repos` are; `rows` and `spans` do not, so what is wrong with a name or a path
+//! there does not stop them (ADR-181).
 //!
 //! ```text
 //! settings.toml ─┬─ not there ─> nothing is limited
@@ -26,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::adapters::claude_code::repos::{self, BadRepos, Named, Repos};
 use crate::view::handed::{Handed, NoField};
 
 /// The destination that is meant when none is named.
@@ -39,6 +49,8 @@ pub enum Unusable {
     #[error("the settings {} are not in their form: {why}", .path.display())]
     Form {
         path: PathBuf,
+        /// The line and the column, when the reader of the form says where.
+        at: Option<(usize, usize)>,
         why: Box<toml::de::Error>,
     },
     #[error("the settings {} have no [export.{name}]", .path.display())]
@@ -51,12 +63,40 @@ pub enum Unusable {
     },
 }
 
+impl Unusable {
+    /// Why, with nothing of what the file holds: a line of it that is quoted can name a directory.
+    pub fn unquoted(&self) -> String {
+        match self {
+            Unusable::Form { path, at, .. } => {
+                let says = format!("the settings {} are not in their form", path.display());
+                match at {
+                    Some((line, column)) => format!("{says}, at line {line}, column {column}"),
+                    None => says,
+                }
+            }
+            other @ (Unusable::Unread { .. }
+            | Unusable::NoDestination { .. }
+            | Unusable::Field { .. }) => other.to_string(),
+        }
+    }
+}
+
 /// The file as the user writes it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
     #[serde(default)]
     export: BTreeMap<String, Lists>,
+    #[serde(default)]
+    repos: Vec<Listed>,
+}
+
+/// A repository and its directory.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listed {
+    repo: String,
+    path: String,
 }
 
 /// The fields of a destination.
@@ -95,9 +135,20 @@ impl Settings {
             Ok(written) => Ok(Settings { path, written }),
             Err(why) => Err(Unusable::Form {
                 path,
+                at: why.span().and_then(|span| place_of(text, span.start)),
                 why: Box::new(why),
             }),
         }
+    }
+
+    /// Which directory is which repository; none are named when the settings hold none.
+    pub fn repos(&self) -> Result<Repos, BadRepos> {
+        let listed = self.written.repos.iter();
+        repos::of(
+            listed
+                .map(|one| Named::new(one.repo.clone(), one.path.clone()))
+                .collect(),
+        )
     }
 
     /// What is handed to the destination of this name, or to the one meant when none is named.
@@ -133,6 +184,12 @@ pub struct Destination {
     pub handed: Handed,
     /// Which of the settings say it, for the user to read.
     pub says: String,
+}
+
+/// The line and the column of this byte of a text, both counted from one.
+fn place_of(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let (lines, last) = text.get(..byte)?.split('\n').enumerate().last()?;
+    Some((lines + 1, last.chars().count() + 1))
 }
 
 /// Whether a file that is not found was put there by a link that leads nowhere now, of its own or of
@@ -201,6 +258,23 @@ mod tests {
         let slip = "[export.default]\ndeny = [\"worktre\"]\n";
         let refused = left_out(slip, None);
         assert!(matches!(refused, Err(Unusable::Field { .. })));
+    }
+
+    #[test]
+    fn the_repositories_are_checked_and_what_is_wrong_with_them_alone_stops_no_export() {
+        use crate::adapters::claude_code::repos::Dir;
+        let one = "[[repos]]\nrepo = \"acme/demo\"\npath = \"/work/demo\"\n";
+        let repos = of(one).expect("settings").repos().expect("repositories");
+        let held = repos.holding(&Dir::absolute("/work/demo/src").expect("a path"));
+        assert_eq!(held.map(|name| name.as_str()), Some("acme/demo"));
+        let relative = "[[repos]]\nrepo = \"acme/demo\"\npath = \"demo\"\n";
+        let settings = of(relative).expect("in their form");
+        assert!(matches!(settings.repos(), Err(BadRepos::Relative(_))));
+        assert!(settings.destination(None).is_ok());
+        let slip = "[[repos]]\nrepo = \"acme/demo\"\npath = \"/srv/secret\"\nother = 1\n";
+        let refused = of(slip).expect_err("a member that is not known").unquoted();
+        assert!(!refused.contains("secret"), "{refused}");
+        assert!(refused.ends_with(", at line 4, column 1"), "{refused}");
     }
 
     #[test]

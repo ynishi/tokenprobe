@@ -12,6 +12,7 @@ use tokenprobe_core::domain::call::{Answers, Call, How, Run, Source, Unasked};
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::provided;
+use tokenprobe_core::domain::seen::{Sight, Stood};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{
     AccountId, ChartId, CommitHash, GroupName, RulesId, VersionId,
@@ -171,7 +172,8 @@ fn every_fact_of_a_call_and_a_subagent_comes_in_where_it_belongs() {
     assert_eq!(calls.len(), 2);
     let main = of("main");
     assert_eq!(main.statements().next().unwrap().run, Run::Main);
-    assert_eq!(main.site().branch.unwrap().as_str(), "main");
+    let row = Stood::of(Sight::Unseen, main.sites()).site();
+    assert_eq!(row.branch.unwrap().as_str(), "main");
     assert_eq!(main.skill().unwrap().by, Some(tool("start")));
     let notices: Vec<_> = main.notices().iter().map(|notice| &notice.of).collect();
     assert_eq!(notices, [&tool("before")]);

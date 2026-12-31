@@ -309,7 +309,13 @@ fn made(ledger: &Path, call: &str, in_prompt: &str, hours: i64) {
     });
     let (mut calls, unasked) = (common::store(ledger).calls(), Unasked::default());
     calls
-        .take(vec![made], unasked, Vec::new(), BTreeSet::new())
+        .take(
+            vec![made],
+            unasked,
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        )
         .unwrap();
 }
 
@@ -405,6 +411,8 @@ impl Listening {
             .arg("--ledger")
             .arg(ledger)
             .args(["listen", "--port", "0"])
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

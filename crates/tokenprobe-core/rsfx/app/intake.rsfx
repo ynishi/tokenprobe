@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Came, Unasked, Unread};
+use crate::domain::seen::Sighting;
 use crate::domain::subagent::Subagent;
 use crate::domain::words::{AgentKey, CallId, Digest, PromptId};
 use crate::ports::{CallRepository, SubagentRepository};
@@ -24,6 +25,8 @@ pub struct Told {
     pub unread: Vec<Unread>,
     /// The inputs that could not be read once, and that it was read of now.
     pub read_since: BTreeSet<Digest>,
+    /// What was seen of places while the work went on.
+    pub seen: BTreeSet<Sighting>,
 }
 
 impl Told {
@@ -31,8 +34,8 @@ impl Told {
     pub fn is_empty(&self) -> bool
         with {}
     {
-        let Told { calls, unasked, subagents, unread, read_since } = self;
-        calls.is_empty() && unasked.is_empty() && subagents.is_empty() && unread.is_empty() && read_since.is_empty()
+        let Told { calls, unasked, subagents, unread, read_since, seen } = self;
+        calls.is_empty() && unasked.is_empty() && subagents.is_empty() && unread.is_empty() && read_since.is_empty() && seen.is_empty()
     }
 }
 
@@ -57,7 +60,7 @@ pub fn take(told: Told) -> Result<Taken, Stopped>
     with { mut CallRepository[2], mut SubagentRepository[1] }
     ensures result.as_ref().map_or(true, |taken| taken.differing <= taken.new + taken.joined + taken.again)
 {
-    let Told { calls, unasked, subagents, unread, read_since } = told;
+    let Told { calls, unasked, subagents, unread, read_since, seen } = told;
     let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
     for call in calls {
         match each.get_mut(call.id()) {
@@ -75,7 +78,7 @@ pub fn take(told: Told) -> Result<Taken, Stopped>
     let taken = count(&held, &each);
     // The subagents first: a call of one then never stands without what is told of its start.
     SubagentRepository::take(subagents)?;
-    CallRepository::take(each.into_values().collect(), unasked, unread, read_since)?;
+    CallRepository::take(each.into_values().collect(), unasked, unread, read_since, seen)?;
     Ok(taken)
 }
 

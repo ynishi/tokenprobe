@@ -21,11 +21,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::call::{Call, Named, Site, WorkPlace};
+use super::call::{Call, Named, WorkPlace};
 use super::evidence::Strength;
 use super::route::Served;
-use super::scope::Scope;
+use super::scope::{Scope, Settled};
+use super::seen::{Say, Stand, Stood};
 use super::tag::Tag;
+use super::told::Unsure;
 use super::words::{BranchName, CallId, PromptId, RepoName, ToolCallId};
 
 /// The branches that name no piece of work.
@@ -128,15 +130,22 @@ fn worked_on(call: &Call) -> BTreeSet<WorkPlace> {
     call.tool_calls().values().flat_map(|tool_call| tool_call.places()).cloned().collect()
 }
 
-/// Every place a record says the call was made in: more than one when they differ.
-fn made_in(call: &Call) -> BTreeSet<WorkPlace> {
-    call.sites().iter().filter_map(|site| WorkPlace::of(site.repo.clone(), site.worktree.clone())).collect()
+/// Every place the call may have been made in: more than one when what counts differs.
+fn made_in(stood: &Stood) -> BTreeSet<WorkPlace> {
+    let place = |stand: &Stand| {
+        let worktree = match &stand.worktree {
+            Say::Is(name) => Some(name.clone()),
+            Say::Isnt | Say::Unsaid => None,
+        };
+        WorkPlace::of(stand.repo.clone(), worktree)
+    };
+    stood.stands().filter_map(place).collect()
 }
 
 /// The steps in order, the nearest first. The first that names a worktree or a branch decides. One
 /// that tells of a repository alone leaves the name to the later ones, and they can name only what
 /// is of that repository: a name of another one is not what was worked on.
-fn on_the_steps(steps: Vec<(Step<'_>, BTreeSet<WorkPlace>)>, call: Option<&Call>) -> Aim {
+fn on_the_steps(steps: Vec<(Step<'_>, BTreeSet<WorkPlace>)>, stood: Option<&Stood>) -> Aim {
     let mut alone: Option<(RepoName, Aim)> = None;
     for (step, mut places) in steps {
         if let Some((repo, _)) = &alone {
@@ -157,17 +166,25 @@ fn on_the_steps(steps: Vec<(Step<'_>, BTreeSet<WorkPlace>)>, call: Option<&Call>
         }
     }
     let repo = alone.as_ref().map(|(repo, _)| repo);
-    call.and_then(|call| of_branch(call, repo)).or_else(|| alone.map(|(_, aim)| aim)).unwrap_or(Aim::Untold)
+    stood.and_then(|stood| of_branch(stood, repo)).or_else(|| alone.map(|(_, aim)| aim)).unwrap_or(Aim::Untold)
 }
 
-/// The work the branch names, in this repository when one is given.
-fn of_branch(call: &Call, repo: Option<&RepoName>) -> Option<Aim> {
-    let named = |site: &Site| Some(Named { name: site.branch.clone()?, repo: site.repo.clone() });
-    let mut candidates: BTreeSet<Named<BranchName>> = call.sites().iter().filter_map(named).collect();
+/// The work the branch names, in this repository when one is given. One candidate tells nothing where
+/// the branch of the call is told two ways, so no tag names a branch that its row leaves unsaid.
+fn of_branch(stood: &Stood, repo: Option<&RepoName>) -> Option<Aim> {
+    let named = |stand: &Stand| match &stand.branch {
+        Say::Is(name) => Some(Named { name: name.clone(), repo: stand.repo.clone() }),
+        Say::Isnt | Say::Unsaid => None,
+    };
+    let mut candidates: BTreeSet<Named<BranchName>> = stood.stands().filter_map(named).collect();
     candidates.retain(|branch| {
         !NO_WORK.contains(&branch.name.as_str()) && (repo.is_none() || branch.repo.as_ref() == repo)
     });
-    decided(told_most(candidates), One::Branch, Several::Branch)
+    let candidates = told_most(candidates);
+    if candidates.len() == 1 && matches!(stood.branch(), Err(Unsure::Disputed)) {
+        return None;
+    }
+    decided(candidates, One::Branch, Several::Branch)
 }
 
 /// What all the calls of each prompt worked on, together.
@@ -199,8 +216,8 @@ impl Aims {
     }
 
     /// The steps of a call.
-    fn steps<'p>(&self, call: &Call, served: &'p Served) -> Vec<(Step<'p>, BTreeSet<WorkPlace>)> {
-        let mut steps = vec![(Step::WorkedOn, worked_on(call)), (Step::MadeIn, made_in(call))];
+    fn steps<'p>(&self, settled: &Settled, served: &'p Served) -> Vec<(Step<'p>, BTreeSet<WorkPlace>)> {
+        let mut steps = vec![(Step::WorkedOn, worked_on(&settled.call)), (Step::MadeIn, made_in(&settled.stood))];
         if let Some(prompt) = served.prompt() {
             steps.extend(self.prompts.get(prompt).map(|places| (Step::Prompt(prompt), places.clone())));
         }
@@ -208,32 +225,35 @@ impl Aims {
     }
 
     /// The work the call served.
-    pub fn of_call(&self, call: &Call, served: &Served) -> Aim
+    pub fn of_call(&self, settled: &Settled, served: &Served) -> Aim
         ensures !matches!(&result, Aim::One(One::Prompt { id, .. }) if served.prompt() != Some(id))
-    { on_the_steps(self.steps(call, served), Some(call)) }
+        ensures !matches!(&result, Aim::One(One::Branch(named)) if settled.stood.site().branch.as_ref() != Some(&named.name))
+    { on_the_steps(self.steps(settled, served), Some(&settled.stood)) }
 
     /// The work the tool call served: what it worked on itself, else what its call served.
-    pub fn of_tool_call(&self, tool_call: &ToolCallId, asked_by: Option<(&Call, &Served)>) -> Aim
+    pub fn of_tool_call(&self, tool_call: &ToolCallId, asked_by: Option<(&Settled, &Served)>) -> Aim
         ensures asked_by.is_some() || !matches!(result, Aim::One(One::MadeIn(_) | One::Prompt { .. } | One::Branch(_)))
     {
         let own = match asked_by {
-            Some((call, _)) => call.tool_calls().get(tool_call).map(|tool_call| tool_call.places().clone()),
+            Some((settled, _)) => settled.call.tool_calls().get(tool_call).map(|tool_call| tool_call.places().clone()),
             None => self.of_no_call.get(tool_call).cloned(),
         };
         let mut steps = vec![(Step::WorkedOn, own.unwrap_or_default())];
-        if let Some((call, served)) = asked_by {
-            steps.extend(self.steps(call, served));
+        if let Some((settled, served)) = asked_by {
+            steps.extend(self.steps(settled, served));
         }
-        on_the_steps(steps, asked_by.map(|(call, _)| call))
+        on_the_steps(steps, asked_by.map(|(settled, _)| &settled.stood))
     }
 }
 
 #[cfg(test)]
-use super::call::Answers;
+use super::call::{Answers, Site};
 #[cfg(test)]
-use super::scope::Records;
+use super::label::Placed;
 #[cfg(test)]
-use super::words::WorktreeName;
+use super::scope::{stand, Records};
+#[cfg(test)]
+use super::words::{AgentId, WorktreeName};
 
 /// What tests write of a place: the repository, then the worktree.
 #[cfg(test)]
@@ -294,7 +314,7 @@ fn aim_of_c(records: &Records) -> Option<Aim> {
     let scope = records.scope();
     let settled = scope.call(&CallId::known("c"))?;
     let served = served(&scope, &settled.whole);
-    Some(Aims::of(&scope, &BTreeMap::new()).of_call(&settled.call, &served))
+    Some(Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served))
 }
 
 #[cfg(test)]
@@ -372,7 +392,10 @@ fn prop_one_is_the_only_candidate_of_its_step(said: Vec<(u8, u8)>) -> bool
         said.iter().filter(|(kind, _)| kind % 3 == wanted).map(|(_, n)| name(*n)).collect()
     };
     let mut branches = of_kind(2);
-    branches.remove("main");
+    // Of `main` and one other, told of one call, the other is no candidate that stands alone.
+    if branches.remove("main") && branches.len() == 1 {
+        branches.clear();
+    }
     let steps = [of_kind(0), of_kind(1), branches];
     let expected = steps.into_iter().find(|step| !step.is_empty()).unwrap_or_default();
     let Some(there) = aim_of_c(&records) else { return false };
@@ -399,11 +422,11 @@ mod tests {
         let aims = Aims::of(&scope, &served);
         let calls = scope.calls().map(|settled| {
             let id = &settled.whole.id;
-            (id.to_string(), aims.of_call(&settled.call, &served[id]))
+            (id.to_string(), aims.of_call(settled, &served[id]))
         });
         let tool_calls = scope.tool_calls().map(|tool_call| {
             let id = scope.asked_by(tool_call).unwrap();
-            let of = scope.call(id).map(|settled| (&settled.call, &served[&settled.whole.id]));
+            let of = scope.call(id).map(|settled| (settled, &served[&settled.whole.id]));
             (tool_call.to_string(), aims.of_tool_call(tool_call, of))
         });
         Worked { calls: calls.collect(), tool_calls: tool_calls.collect() }
@@ -612,6 +635,125 @@ mod tests {
             .answered("sub", "a", Answers::Opening));
         assert_eq!(told(&made.calls["asks"]), ("prompt", vec![(None, Some("w"))]));
         assert_eq!(made.calls["later"], Aim::Untold);
+    }
+
+    /// The fields of the row of a call, `""` for one left unsaid, and the tags of its work.
+    fn placed(records: &Records, call: &'static str) -> ([String; 3], Vec<String>) {
+        let scope = records.scope();
+        let settled = scope.call(&CallId::known(call)).unwrap();
+        let site = settled.stood.site();
+        let row = [
+            site.branch.map(|name| name.to_string()),
+            site.worktree.map(|name| name.to_string()),
+            site.repo.map(|name| name.to_string()),
+        ];
+        let served = served(&scope, &settled.whole);
+        let aim = Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served);
+        (row.map(Option::unwrap_or_default), tags(&aim))
+    }
+
+    const R: Option<&str> = Some("acme/r");
+
+    /// The call `c` of the prompt `p`, with tool calls seen where these say.
+    fn asking(seen: &[(&'static str, &'static str, &'static str, Option<&'static str>)]) -> Records {
+        seen.iter().fold(Records::new().call("c", None, Some("p")), |records, &(tool_call, branch, worktree, repo)| {
+            records.asked("c", tool_call).saw(tool_call, Some("p"), stand(branch, worktree, repo))
+        })
+    }
+
+    /// The call `c` without a tool call, in a run whose other call asked for those seen here.
+    fn after(seen: &[(&'static str, &'static str, &'static str, Option<&'static str>)]) -> Records {
+        seen.iter().fold(Records::new().call("o", None, Some("p")).call("c", None, Some("p")), |records, &(tool_call, branch, worktree, repo)| {
+            records.asked("o", tool_call).saw(tool_call, Some("p"), stand(branch, worktree, repo))
+        })
+    }
+
+    fn end(records: Records, branch: &'static str, worktree: &'static str, repo: Option<&'static str>) -> Records {
+        records.ended("s", Placed::InPrompt(PromptId::known("p")), stand(branch, worktree, repo))
+    }
+
+    fn record(records: Records, branch: &'static str, worktree: Option<&'static str>, repo: Option<&'static str>) -> Records {
+        records.stood("c", (repo, worktree), Some(branch))
+    }
+
+    fn check(case: u8, records: &Records, row: [&str; 3], expected: &[&str]) {
+        let (there, tags) = placed(records, "c");
+        assert_eq!(there.each_ref().map(String::as_str), row, "case {case}");
+        assert_eq!(tags, expected, "case {case}");
+        assert_eq!(placed(&records.turned(), "c"), (there, tags), "case {case}");
+    }
+
+    /// REQ-70: at the tool calls of the call, what was seen counts before the record.
+    #[test]
+    fn a_call_has_what_was_seen_at_its_tool_calls() {
+        let one = asking(&[("t1", "feat/x", "wt", R)]);
+        check(1, &record(one, "main", Some("wt"), R), ["feat/x", "wt", "acme/r"], &["worktree:wt", "repo:acme/r"]);
+        let two = asking(&[("t1", "main", "-", Some("acme/a")), ("t2", "fix", "-", None)]);
+        check(7, &record(two, "main", None, Some("acme/a")), ["", "", "acme/a"], &["repo:acme/a"]);
+        let two = asking(&[("t1", "fa", "-", Some("acme/a")), ("t2", "fix", "-", None)]);
+        check(8, &record(two, "fa", None, Some("acme/a")), ["", "", "acme/a"], &["repo:acme/a"]);
+        let detached = asking(&[("t1", "-", "-", R), ("t2", "feat", "-", R)]);
+        check(12, &record(detached, "feat", None, R), ["", "", "acme/r"], &["repo:acme/r"]);
+        let moved = asking(&[("t1", "main", "-", R), ("t2", "feat", "wt", R)]);
+        check(13, &record(moved, "main", None, R), ["", "", "acme/r"], &["worktree:wt", "repo:acme/r"]);
+        let unasked = asking(&[("t1", "?", "wt", None)]);
+        check(16, &record(unasked, "f", Some("wt"), R), ["f", "wt", "acme/r"], &["worktree:wt", "repo:acme/r"]);
+        let detached = asking(&[("t1", "-", "-", R)]);
+        check(17, &record(detached, "old", None, R), ["", "", "acme/r"], &["repo:acme/r"]);
+        let elsewhere = asking(&[("t1", "f", "wt", None)]);
+        check(18, &record(elsewhere, "f", Some("other"), R), ["f", "wt", ""], &["worktree:wt"]);
+        let no_prompt = Records::new().call("c", None, Some("p")).asked("c", "t1").saw("t1", None, stand("f", "-", R));
+        check(21, &record(no_prompt, "main", None, R), ["f", "", "acme/r"], &["branch:f", "repo:acme/r"]);
+        let records = record(record(Records::new().call("c", None, Some("p")), "main", None, R), "f", None, R);
+        check(22, &records, ["", "", "acme/r"], &["repo:acme/r"]);
+    }
+
+    /// REQ-70: a response with no tool call was made at one of the places of its run.
+    #[test]
+    fn a_call_without_a_tool_call_has_a_place_of_its_run() {
+        let went = || end(after(&[("t1", "main", "-", R), ("t2", "feat/x", "wt", R)]), "feat/x", "wt", R);
+        check(2, &record(went(), "main", Some("wt"), R), ["feat/x", "wt", "acme/r"], &["worktree:wt", "repo:acme/r"]);
+        check(3, &went(), ["", "", ""], &[]);
+        let twice = end(after(&[("t1", "main", "-", R), ("t2", "b2", "wt", R), ("t3", "b3", "wt", R)]), "b3", "wt", R);
+        check(4, &record(twice, "main", Some("wt"), R), ["", "wt", "acme/r"], &["worktree:wt", "repo:acme/r"]);
+        let switched = end(after(&[("t1", "main", "-", R), ("t2", "f", "-", R)]), "f", "-", R);
+        check(5, &record(switched, "f", None, R), ["f", "", "acme/r"], &["branch:f", "repo:acme/r"]);
+        let one = end(after(&[("t1", "f", "-", R)]), "f", "-", R);
+        check(6, &one, ["f", "", "acme/r"], &["branch:f", "repo:acme/r"]);
+    }
+
+    /// The records alone count where not all of the run was seen.
+    #[test]
+    fn a_run_of_which_a_hook_was_lost_says_nothing() {
+        let g = ["g", "", "acme/r"];
+        let tags = ["branch:g", "repo:acme/r"];
+        let lost = end(after(&[("t1", "f", "-", R)]).asked("o", "lost"), "f", "-", R);
+        check(9, &record(lost, "g", None, R), g, &tags);
+        check(10, &record(after(&[("t1", "f", "-", R)]), "g", None, R), g, &tags);
+        let own = end(after(&[("t1", "f", "-", R)]), "f", "-", R).asked("c", "lost");
+        check(11, &record(own, "g", None, R), g, &tags);
+        // The prompt of the call is told two ways.
+        let two = end(after(&[]), "f", "-", R).call("c", None, Some("q"));
+        check(19, &record(two, "g", None, R), g, &tags);
+        let other = after(&[]).ended("z", Placed::InPrompt(PromptId::known("p")), stand("f", "-", R));
+        check(20, &record(other, "g", None, R), g, &tags);
+    }
+
+    /// A subagent with a worktree of its own has that, and not what its parent stands in.
+    #[test]
+    fn a_subagent_has_the_place_of_its_own_hooks() {
+        let records = Records::new()
+            .call("sub", Some("a"), Some("p"))
+            .stood("sub", (R, Some("agent-1")), Some("main"))
+            .call("c", None, Some("p"))
+            .asked("c", "t1")
+            .saw("t1", Some("p"), stand("main", "-", R))
+            .stood("c", (R, None), Some("main"))
+            .ended("s", Placed::InAgent(AgentId::known("a")), stand("agent-b", "agent-1", None));
+        let (row, tags) = placed(&records, "sub");
+        assert_eq!(row.each_ref().map(String::as_str), ["agent-b", "agent-1", "acme/r"], "case 14");
+        assert_eq!(tags, ["worktree:agent-1", "repo:acme/r"], "case 14");
+        check(15, &records, ["main", "", "acme/r"], &["repo:acme/r"]);
     }
 
     #[test]

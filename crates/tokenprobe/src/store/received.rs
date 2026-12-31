@@ -461,6 +461,7 @@ fn facts_of(told: &Told) -> Result<Vec<Value>, Fault> {
         unread,
         // An import alone looks at what could not be read before, and takes in what it finds itself.
         read_since: _,
+        seen,
     } = told;
     let mut facts = Vec::new();
     let mut write = |fact: Fact| -> Result<(), Fault> {
@@ -471,6 +472,9 @@ fn facts_of(told: &Told) -> Result<Vec<Value>, Fault> {
         subagent::each_fact(subagent, &mut write)?;
     }
     call::each_fact(calls, unasked, unread, &mut write)?;
+    for one in seen {
+        write(call::sighting_fact(one))?;
+    }
     Ok(facts)
 }
 
@@ -490,6 +494,7 @@ fn batch_of(at: Position, events: Vec<Recorded>) -> Result<Batch, Fault> {
         batch.told.unasked.join(told.unasked);
         batch.told.subagents.extend(told.subagents);
         batch.told.unread.extend(told.unread);
+        batch.told.seen.extend(told.seen);
         batch.last = position;
         if !(all_read && all_known) {
             batch.unknown += 1;
@@ -574,10 +579,15 @@ impl Memory {
         let calls = Transaction::new_unchecked(&self.calls, TransactionBehavior::Deferred)?;
         let subagents = Transaction::new_unchecked(&self.subagents, TransactionBehavior::Deferred)?;
         let (mut ids, mut sessions) = (Vec::new(), Vec::new());
+        // What was seen is of no call: it is read by its session.
+        let mut looked_in = Vec::new();
         for fact in facts {
             match fact.of() {
                 Of::Call => {
                     ids.extend(fact.text("call"));
+                    if let Fact::Seen { session, .. } = fact {
+                        looked_in.push(session.as_str());
+                    }
                     fact.clone().keep(&calls)?;
                 }
                 Of::Subagent => {
@@ -595,6 +605,7 @@ impl Memory {
             unasked: call::read_unasked(&calls)?,
             subagents: subagent::read(&subagents, &sessions)?,
             unread: call::read_unread(&calls)?,
+            seen: call::read_seen(&calls, looked_in.into_iter())?,
             ..Told::default()
         })
     }

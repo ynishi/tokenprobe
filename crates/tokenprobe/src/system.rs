@@ -11,6 +11,7 @@ use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::{Clock, Ids};
 
+use crate::adapters::claude_code::repos::Repos;
 use crate::settings::Settings;
 
 /// Which tokenprobe this is. `build.rs` says how it is told: a build that is no release names the
@@ -93,14 +94,30 @@ pub fn ledger_of(named: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
+/// Why the settings cannot be found.
+const NO_PLACE: &str = "no directory for the settings of programs is set; set HOME";
+
 /// The settings of the user, from their place on this platform. Where no place can be told it is an
 /// error and not none: there could be some, which limit what is handed over.
 pub fn settings() -> Result<Settings, Box<dyn Error>> {
-    let place = settings_of(|name| env::var_os(name).map(PathBuf::from));
-    let place = place.ok_or("no directory for the settings of programs is set; set HOME")?;
-    Ok(Settings::read(
-        &place.join("tokenprobe").join("settings.toml"),
-    )?)
+    Ok(Settings::read(&settings_file().ok_or(NO_PLACE)?)?)
+}
+
+/// The repositories the settings name, or why they cannot be told, in words that hold nothing of
+/// what the file holds.
+pub fn repos() -> Result<Repos, String> {
+    let file = settings_file().ok_or(NO_PLACE)?;
+    let settings = Settings::read(&file).map_err(|why| why.unquoted())?;
+    settings.repos().map_err(|why| {
+        let file = file.display();
+        format!("the repositories of the settings {file} cannot be used: {why}")
+    })
+}
+
+/// Where the settings of the user are; none when no directory for them is set.
+fn settings_file() -> Option<PathBuf> {
+    let place = settings_of(|name| env::var_os(name).map(PathBuf::from))?;
+    Some(place.join("tokenprobe").join("settings.toml"))
 }
 
 /// The directory this platform keeps the data of programs in, by its variables.
