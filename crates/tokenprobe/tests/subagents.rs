@@ -846,16 +846,24 @@ fn a_provided_row_in_the_rules_of_a_user_is_asked_as_a_provided_one() {
 fn a_rule_that_asks_for_the_type_custom_is_refused() {
     let shelf = Shelf::of("custom_type", &records(AGENT));
     let file = shelf.ledger.with_file_name("rules.json");
-    let rules = json!([{"name": "own", "agent": "custom", "account": "fix"}]);
-    std::fs::write(&file, rules.to_string()).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
-        .arg("--ledger")
-        .arg(&shelf.ledger)
-        .args(["rules", "set", file.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let set = |agent: &str| {
+        let rules = json!([{"name": "own", "agent": agent, "account": "fix"}]);
+        std::fs::write(&file, rules.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_tokenprobe"))
+            .arg("--ledger")
+            .arg(&shelf.ledger)
+            .args(["rules", "set", file.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let out = set("custom");
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("custom"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = "the rule own: `custom` is what the events say of every agent of a user's own, \
+               not the name of a type";
+    assert!(said.contains(why), "{said}");
+    let out = set("Explore");
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]

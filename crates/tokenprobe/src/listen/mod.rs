@@ -19,6 +19,10 @@
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
+//! Which agent's a request is, its path says: there is a path of a hook of a place for each
+//! ([`Agent::place_path`]), and that of the log export is one, whose deliveries are those of
+//! [`Agent::of_logs`].
+//!
 //! After an update it goes over to the new program by itself (ADR-169, ADR-183):
 //!
 //! ```text
@@ -115,9 +119,9 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::adapters::Agent;
 use crate::adapters::claude_code::record::follow;
 use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::claude_code::stand;
 use crate::store::Store;
 use axum::Router;
 use axum::body::Bytes;
@@ -266,18 +270,23 @@ impl Shared {
         why.status()
     }
 
-    /// Hands over a delivery that came at `since`, and waits for whether it is kept.
-    fn keep(&self, body: Bytes, since: Instant) -> bool {
+    /// Hands over a delivery of `from` that came at `since`, and waits for whether it is kept.
+    fn keep(&self, from: Agent, body: Bytes, since: Instant) -> bool {
         let (kept, is_kept) = mpsc::channel();
-        let delivery = Message::Delivery { body, since, kept };
+        let delivery = Message::Delivery {
+            from,
+            body,
+            since,
+            kept,
+        };
         self.keeper.send(delivery).is_ok() && is_kept.recv().unwrap_or(false)
     }
 
     /// Looks at the place a hook tells of, and hands over what is seen there. Whether the hook is
     /// answered as received: one of no place is, and one that cannot be read, which would be no
     /// better when sent again. It waits for git and reads the settings.
-    fn look(&self, body: &[u8]) -> bool {
-        let noticed = match stand::read(body) {
+    fn look(&self, from: Agent, body: &[u8]) -> bool {
+        let noticed = match from.notice(body) {
             Ok(Some(noticed)) => noticed,
             Ok(None) => return true,
             Err(_) => {
@@ -623,10 +632,16 @@ async fn receive(
     head_wait: Duration,
     leaving: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let router = Router::new()
+    let mut router = Router::new()
         .route("/v1/logs", post(logs))
-        .route("/v1/metrics", post(metrics))
-        .route(stand::PATH, post(hooked))
+        .route("/v1/metrics", post(metrics));
+    for from in Agent::ALL {
+        let of_places = move |state: State<Arc<Shared>>, guarded: Guarded, request: Request| {
+            hooked(from, state, guarded, request)
+        };
+        router = router.route(from.place_path(), post(of_places));
+    }
+    let router = router
         .route(who::PATH, get(who))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(head::served))
@@ -733,20 +748,25 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
         Ok(body) => body,
         Err(why) => return shared.refuse(why).into_response(),
     };
-    let since = Instant::now();
-    match tokio::task::spawn_blocking(move || shared.keep(body, since)).await {
+    let (from, since) = (Agent::of_logs(), Instant::now());
+    match tokio::task::spawn_blocking(move || shared.keep(from, body, since)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
-/// A hook of a place. The answer is that of what is received, and tells the agent nothing.
-async fn hooked(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -> Response {
+/// A hook of a place of `from`. The answer is that of what is received, and tells the agent nothing.
+async fn hooked(
+    from: Agent,
+    State(shared): State<Arc<Shared>>,
+    _: Guarded,
+    request: Request,
+) -> Response {
     let body = match body_of(&shared, request).await {
         Ok(body) => body,
         Err(why) => return shared.refuse(why).into_response(),
     };
-    match tokio::task::spawn_blocking(move || shared.look(&body)).await {
+    match tokio::task::spawn_blocking(move || shared.look(from, &body)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }

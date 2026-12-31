@@ -238,7 +238,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use crate::adapters::claude_code::event::decode;
+    use crate::adapters::Agent;
     use rusqlite::Connection;
     use tokenprobe_core::app::intake::Told;
     use tokenprobe_core::domain::words::Moment;
@@ -272,7 +272,9 @@ mod tests {
     fn told(call: &str) -> Told {
         let events = include_str!("../tests/fixtures/claude_code_events/two_prompts_events.json");
         let events = events.replace("req_", &format!("req_{call}_"));
-        decode(events.as_bytes(), Moment::at(7)).told
+        Agent::ClaudeCode
+            .decode(events.as_bytes(), Moment::at(7))
+            .told
     }
 
     fn receive(store: &Store, call: &str) {

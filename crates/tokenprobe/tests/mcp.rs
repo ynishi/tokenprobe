@@ -168,6 +168,31 @@ fn an_argument_that_cannot_be_taken_is_named_in_the_result() {
 }
 
 #[test]
+fn an_id_of_the_tool_call_that_cannot_be_used_is_told_from_one_that_is_not_sent() {
+    let ledger = ledger("tool_call");
+    let member = "claudecode/toolUseId";
+    let none = "the client sent no id of this tool call";
+    let no_text = format!("{member}: the id of this tool call is not a text");
+    let no_word = format!("{member}: it is empty");
+    for (meta, why) in [
+        (json!({}), none),
+        (json!({ member: null }), none),
+        (json!({ member: 1 }), no_text.as_str()),
+        (json!({ member: "" }), no_word.as_str()),
+    ] {
+        let params = json!({ "name": "label", "arguments": { "account": "fix" }, "_meta": meta });
+        let answers = served(&ledger, request(1, "tools/call", params).as_bytes());
+        let result = &answers[0]["result"];
+        let said = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            result["isError"] == true && said.starts_with(why),
+            "{meta}: {said}"
+        );
+    }
+    assert!(!common::store(&ledger).path().exists());
+}
+
+#[test]
 fn a_tag_given_and_taken_back_at_once_is_refused() {
     let ledger = ledger("both");
     let (done, said) = labelled(&ledger, json!({ "tags": ["#a"], "no_tags": ["a"] }));

@@ -16,7 +16,7 @@
 //! | [`record`] | the session records, read one file at a time, or on as they grow |
 //! | [`event`] | one body of the log export |
 //! | [`facts`] | what one source told, put together as calls and subagents |
-//! | [`provider`] | what is known of Claude Code and stands in none of these |
+//! | [`provider`] | the words and the lists that more than one part asks |
 //! | [`hook`] | the input and the answer of a hook |
 //! | [`stand`] | what a hook that is sent to `listen` says of a place |
 //! | [`settings`] | what is wanted in Claude Code, and the changing of it |

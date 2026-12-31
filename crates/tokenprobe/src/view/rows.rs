@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::adapters::claude_code::provider::is_never_recorded;
+use crate::adapters::Agent;
 use crate::adapters::claude_code::time::time_text;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -288,8 +288,11 @@ fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
                 Paths::EventsAlone => "events",
                 Paths::RecordsAlone => "records",
             },
-            never_recorded: events_alone
-                .then(|| whole.purpose.as_ref().is_some_and(is_never_recorded)),
+            never_recorded: events_alone.then(|| {
+                let agent = Agent::of_calls();
+                let purpose = whole.purpose.as_ref();
+                purpose.is_some_and(|purpose| agent.never_records(purpose))
+            }),
             differences: whole.differences.iter().map(difference).collect(),
             copied_in: whole.copied_in.iter().map(|id| id.as_str()).collect(),
         },

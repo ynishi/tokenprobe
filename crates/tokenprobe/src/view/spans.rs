@@ -28,6 +28,7 @@
 //! - Neither how long a call took nor when a tool call was made is known: a span starts and ends at
 //!   the time of its call, and a tool call is none.
 
+use crate::adapters::Agent;
 use crate::adapters::claude_code::time::time_text;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -260,7 +261,8 @@ fn span<'a>(
     let whole = &row.whole;
     let mut attributes = Attributes::of(handed);
     attributes.add(&[], text("gen_ai.operation.name", "chat"));
-    attributes.add(&[], text("gen_ai.provider.name", "anthropic"));
+    let provider = Agent::of_calls().provider();
+    attributes.add(&[], text("gen_ai.provider.name", provider));
     attributes.add(
         &[Field::Session],
         text("gen_ai.conversation.id", whole.session.as_str()),

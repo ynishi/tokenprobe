@@ -22,6 +22,8 @@ use tokenprobe_core::domain::words::{
     AgentKey, AgentName, CallId, Digest, MOST_BYTES, Moment, NotAWord, Reason, ToolCallId,
 };
 
+use crate::adapters::claude_code::provider::names_no_type;
+
 /// Values that were there and could not be used, by kind. What held one was read all the same,
 /// without it: its tokens are kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -218,13 +220,10 @@ fn shortened(text: &str) -> &str {
     &text[..end]
 }
 
-/// What the events say of the type of every subagent they do not name.
-const NO_NAME: &str = "custom";
-
 /// The type of a subagent, as an event or a meta file gives it: none when that says nothing, and an
 /// error when it is no word.
 pub(crate) fn agent_name(text: &str) -> Result<Option<AgentName>, NotAWord> {
-    if text == NO_NAME {
+    if names_no_type(text) {
         Ok(None)
     } else {
         AgentName::new(text).map(Some)

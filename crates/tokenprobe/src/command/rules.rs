@@ -12,8 +12,8 @@ use tokenprobe_core::domain::reading::Reading;
 use tokenprobe_core::domain::rules::{Rule, Wanted, When};
 use tokenprobe_core::domain::words::{AgentName, ChartId, Model, Purpose, RuleName, Writer};
 
-use crate::Outcome;
 use crate::system::{self, NewIds, SystemClock, tried};
+use crate::{Outcome, adapters};
 
 #[derive(Args)]
 pub struct RulesArgs {
@@ -43,9 +43,6 @@ impl RulesArgs {
         }
     }
 }
-
-/// The type the events give every agent a user defined.
-const NO_TYPE: &str = "custom";
 
 /// A rule as the user writes it.
 #[derive(Serialize, Deserialize)]
@@ -101,9 +98,10 @@ pub fn run(ledger: &Path, args: RulesArgs) -> Outcome<()> {
 
 fn wanted(written: Written, chart: &Chart) -> Outcome<Wanted> {
     let refused = |why: String| format!("the rule {}: {why}", written.name);
-    if written.agent.as_deref() == Some(NO_TYPE) {
+    let asked = written.agent.as_deref();
+    if let Some(word) = asked.filter(|word| adapters::names_no_type(word)) {
         let why = format!(
-            "`{NO_TYPE}` is what the events say of every agent of a user's own, not the name of a type"
+            "`{word}` is what the events say of every agent of a user's own, not the name of a type"
         );
         return Err(refused(why).into());
     }

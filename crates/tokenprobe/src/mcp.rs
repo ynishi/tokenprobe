@@ -17,6 +17,10 @@
 //! a ledger is there, they are those of the provided chart; the first label makes its files.
 //! Neither asks anything of the calls, so a long ledger makes no label wait.
 //!
+//! The server does not know which agent it serves. The member of `_meta` the id of the tool call
+//! is in ([`tool_call_in`](crate::adapters::tool_call_in)) and the accounts it does not offer
+//! ([`around_the_work`](crate::adapters::around_the_work)) are asked of all of them.
+//!
 //! What the tool could not do is its result, marked as an error, with what to do about it; so is
 //! an argument it cannot take, named. An error of the protocol is only for a message it cannot
 //! take.
@@ -26,7 +30,7 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use crate::adapters::claude_code::provider;
+use crate::adapters;
 use crate::adapters::claude_code::settings::wanted::{LABEL, SERVER};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -41,8 +45,6 @@ use crate::system;
 
 /// The versions of the protocol that are spoken, the latest first.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
-/// The member of `_meta` Claude Code puts the id of the tool call in.
-const TOOL_CALL: &str = "claudecode/toolUseId";
 /// Who a label is by when the client does not name itself.
 const UNNAMED: &str = "agent";
 
@@ -162,7 +164,7 @@ fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
                 return Some(failed(id, INVALID_PARAMS, "the server has no such tool"));
             }
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            let tool_call = params["_meta"][TOOL_CALL].as_str();
+            let tool_call = adapters::tool_call_in(&params["_meta"]);
             let done = parsed(arguments).and_then(|asked| label(ledger, asked, tool_call, writer));
             let (text, is_error) = match done {
                 Ok(text) => (text, false),
@@ -209,8 +211,8 @@ fn tool(ledger: &Path) -> Value {
 /// The accounts offered of the chart in use: the provided one while there is no ledger.
 fn accounts(ledger: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let store = system::store(ledger);
-    let never_recorded = provider::never_recorded();
-    let offered = app::label::offered(&never_recorded, &store.charts(), &store.rules())?;
+    let around = adapters::around_the_work();
+    let offered = app::label::offered(&around, &store.charts(), &store.rules())?;
     Ok(offered.iter().map(said).collect())
 }
 
@@ -229,16 +231,19 @@ fn parsed(arguments: Value) -> Result<Arguments, Box<dyn Error>> {
 fn label(
     ledger: &Path,
     arguments: Arguments,
-    tool_call: Option<&str>,
+    tool_call: Option<(&str, &Value)>,
     writer: &str,
 ) -> Result<String, Box<dyn Error>> {
     let subject = match (&arguments.agent, tool_call) {
         (Some(agent), _) => {
             Subject::Agent(AgentId::new(agent).map_err(|error| format!("agent: {error}"))?)
         }
-        (None, Some(tool_call)) => Subject::MadeWith(
-            ToolCallId::new(tool_call).map_err(|error| format!("{TOOL_CALL}: {error}"))?,
-        ),
+        (None, Some((member, id))) => {
+            let id = id
+                .as_str()
+                .ok_or_else(|| format!("{member}: the id of this tool call is not a text"))?;
+            Subject::MadeWith(ToolCallId::new(id).map_err(|error| format!("{member}: {error}"))?)
+        }
         (None, None) => {
             return Err(
                 "the client sent no id of this tool call, so what it was made in cannot \

@@ -1,8 +1,23 @@
-//! What is known of Claude Code and stands in none of what it writes.
+//! What is known of Claude Code and is asked by more than one part, within this adapter or through
+//! the list of the agents.
 
 use std::collections::BTreeSet;
 
 use tokenprobe_core::domain::words::Purpose;
+
+/// The provider of its calls, as the GenAI conventions name it.
+pub const PROVIDER: &str = "anthropic";
+
+/// The member of `_meta` Claude Code puts the id of the tool call in.
+pub const TOOL_CALL: &str = "claudecode/toolUseId";
+
+/// What the events say of the type of every subagent they do not name.
+const NO_NAME: &str = "custom";
+
+/// Whether this is what Claude Code says of a subagent whose type it does not name.
+pub fn names_no_type(word: &str) -> bool {
+    word == NO_NAME
+}
 
 /// The purposes of the calls Claude Code does not write in its session records, as measured with it.
 /// A purpose not listed is taken for one it writes, so that a new one is seen as missing.
