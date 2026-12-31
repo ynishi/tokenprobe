@@ -6,17 +6,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokenprobe::store::Store;
 use tokenprobe_core::ports::{
     CallRepository, ChartRepository, GroupRepository, LabelRepository, PriceRepository,
     RulesRepository, SubagentRepository,
 };
-use tokenprobe_store::Store;
 
 /// The records the tests of the adapter are made with.
-pub const RECORDS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../tokenprobe-claude/tests/fixtures/claude_code"
-);
+pub const RECORDS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude_code");
 
 /// The files of a ledger.
 pub fn store(ledger: &Path) -> Store {

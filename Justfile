@@ -30,8 +30,10 @@ rust-test:
     cargo test --workspace
 
 # The rustdoc is the documentation, so a warning in it (a broken link) fails.
+# That of the program has its private modules: most of it is there.
 rust-doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc -p tokenprobe-core --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc -p tokenprobe --no-deps --document-private-items
 
 deny:
     cargo deny check

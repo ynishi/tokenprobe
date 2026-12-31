@@ -6,10 +6,10 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::store::Store;
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::{Clock, Ids};
-use tokenprobe_store::Store;
 
 use crate::settings::Settings;
 

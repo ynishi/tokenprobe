@@ -3,8 +3,8 @@
 use std::error::Error;
 use std::io::{self, Write};
 
+use crate::adapters::claude_code::settings::wanted::{Wanted, add, remove, typed};
 use serde_json::{Map, Value, json};
-use tokenprobe_claude::settings::wanted::{Wanted, add, remove, typed};
 
 /// Writes the settings.
 pub fn run(wanted: &Wanted, port: u16) -> Result<(), Box<dyn Error>> {

@@ -123,7 +123,7 @@ pub fn run(ledger: &Path, args: ChartArgs) -> Outcome<()> {
             return shown(lines.into_iter());
         }
         Action::Export => {
-            let text = tokenprobe_store::file_of(&used()?.carried())?;
+            let text = crate::store::file_of(&used()?.carried())?;
             return shown(std::iter::once(text));
         }
         Action::New { name } => Asked::Open(ChartName::new(&name)?),
@@ -136,7 +136,7 @@ pub fn run(ledger: &Path, args: ChartArgs) -> Outcome<()> {
         Action::Import { file } => {
             let failed = |why: String| format!("{}: {why}", file.display());
             let text = std::fs::read_to_string(&file).map_err(|error| failed(error.to_string()))?;
-            let carried = tokenprobe_store::of_file(&text);
+            let carried = crate::store::of_file(&text);
             Asked::Take(carried.map_err(|error| failed(error.to_string()))?)
         }
         Action::Account(action) => Asked::Change(vec![change(&used()?, action)?]),

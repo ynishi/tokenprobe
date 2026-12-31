@@ -11,6 +11,14 @@ homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 
+# Its documentation is for who reads the program, so it has the private modules too.
+[package.metadata.docs.rs]
+rustdoc-args = ["--document-private-items"]
+
+# The examples in it are of settings and of the shell.
+[lib]
+doctest = false
+
 [[bin]]
 name = "tokenprobe"
 path = "src/main.rs"
@@ -18,22 +26,22 @@ path = "src/main.rs"
 [dependencies]
 axum.workspace = true
 clap = { workspace = true, features = ["env"] }
+eventsdb.workspace = true
+jsonc-parser.workspace = true
+memchr.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
+serde_ignored.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokenprobe-claude.workspace = true
 tokenprobe-core.workspace = true
-tokenprobe-store.workspace = true
 tokio.workspace = true
 toml.workspace = true
-uuid = { workspace = true, features = ["v7", "std"] }
+uuid = { workspace = true, features = ["v7", "std", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
 listenfd.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
 
-[dev-dependencies]
-rusqlite.workspace = true
-serde_json.workspace = true

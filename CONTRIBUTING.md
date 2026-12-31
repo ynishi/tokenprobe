@@ -120,7 +120,7 @@ warnings denied, so a broken link fails it.
 
 What goes where:
 
-- **Crate doc** of the command (`crates/tokenprobe/src/main.rs`): what the
+- **Crate doc** of the command (`crates/tokenprobe/src/lib.rs`): what the
   project is, a glossary of its words, one worked
   example of use from start to end, a map of which crate and module holds which
   topic, a diagram of the layers and of the dependencies between the crates,

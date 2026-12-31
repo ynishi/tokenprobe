@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::adapters::claude_code::provider::is_never_recorded;
+use crate::adapters::claude_code::time::time_text;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokenprobe_claude::provider::is_never_recorded;
-use tokenprobe_claude::time::time_text;
 use tokenprobe_core::domain::aim::{Aim, NO_WORK, One, Several};
 use tokenprobe_core::domain::call::{
     Commit, Difference, How, Named, Path, Paths, Ran, Run, Tokens, Whole, WorkPlace,

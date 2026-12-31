@@ -25,10 +25,10 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+use crate::adapters::claude_code::provider;
+use crate::adapters::claude_code::settings::wanted::{LABEL, SERVER};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokenprobe_claude::provider;
-use tokenprobe_claude::settings::wanted::{LABEL, SERVER};
 use tokenprobe_core::app;
 use tokenprobe_core::app::label::{AccountAsked, Wanted};
 use tokenprobe_core::domain::evidence::Strength;

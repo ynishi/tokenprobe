@@ -14,7 +14,7 @@
 //! | `install` | `install` and `uninstall`, and the record of what was put in |
 //!
 //! The values to set, the settings file and the MCP server as Claude Code has it are in
-//! [`tokenprobe_claude::settings`].
+//! [`crate::adapters::claude_code::settings`].
 
 mod install;
 mod show;
@@ -22,8 +22,8 @@ mod show;
 use std::error::Error;
 use std::path::Path;
 
+use crate::adapters::claude_code::settings::wanted::Wanted;
 use clap::Subcommand;
-use tokenprobe_claude::settings::wanted::Wanted;
 
 use crate::{listen, system};
 

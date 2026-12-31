@@ -20,6 +20,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Instant;
 
+use crate::store::{Step, Store};
 use clap::Args;
 use tokenprobe_core::app;
 use tokenprobe_core::app::label::{AccountAsked, Labelled, Wanted};
@@ -32,7 +33,6 @@ use tokenprobe_core::domain::words::{
     AgentId, CallId, NotAWord, PromptId, SessionId, ToolCallId, Writer,
 };
 use tokenprobe_core::ports::CallRepository;
-use tokenprobe_store::{Step, Store};
 
 use crate::Outcome;
 use crate::system::{self, LOCK_WAIT, NewIds, SystemClock, tried};

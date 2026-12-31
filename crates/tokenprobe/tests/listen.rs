@@ -10,10 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../tokenprobe-claude/tests/fixtures"
-);
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
 fn program(ledger: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tokenprobe"));

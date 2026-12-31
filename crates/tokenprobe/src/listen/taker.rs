@@ -21,8 +21,8 @@ use std::io::ErrorKind;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crate::store::{Migration, Step, Store};
 use tokenprobe_core::ports::Aggregate;
-use tokenprobe_store::{Migration, Step, Store};
 
 use super::say;
 use crate::system::LOCK_WAIT;

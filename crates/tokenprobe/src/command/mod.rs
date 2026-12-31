@@ -22,9 +22,9 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::store::{CallStore, Store};
 use tokenprobe_core::app::{self, stopped::Stopped};
 use tokenprobe_core::ports::{Aggregate, End, RowOutput};
-use tokenprobe_store::{CallStore, Store};
 
 use crate::view::rows::PassedOver;
 use crate::{system, taking};

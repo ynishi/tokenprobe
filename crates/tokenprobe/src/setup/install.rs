@@ -34,13 +34,13 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokenprobe_claude::settings::client::{self, ClientError, Registered};
-use tokenprobe_claude::settings::file::{self, Edit, Settings};
-use tokenprobe_claude::settings::wanted::{
+use crate::adapters::claude_code::settings::client::{self, ClientError, Registered};
+use crate::adapters::claude_code::settings::file::{self, Edit, Settings};
+use crate::adapters::claude_code::settings::wanted::{
     Owner, SERVER, Wanted, WantedHook, add, event, owner, remove, typed,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::listen::who;
 

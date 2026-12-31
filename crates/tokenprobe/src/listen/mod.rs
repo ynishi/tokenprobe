@@ -99,6 +99,7 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::store::Store;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
@@ -109,7 +110,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::ports::{CallRepository, SubagentRepository};
-use tokenprobe_store::Store;
 use tokio::net::TcpListener;
 
 use self::head::{Head, Heads};
@@ -774,9 +774,7 @@ mod tests {
     }
 
     fn events() -> &'static str {
-        include_str!(
-            "../../../tokenprobe-claude/tests/fixtures/claude_code_events/two_prompts_events.json"
-        )
+        include_str!("../../tests/fixtures/claude_code_events/two_prompts_events.json")
     }
 
     #[test]

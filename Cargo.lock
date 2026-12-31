@@ -805,54 +805,27 @@ version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
+ "eventsdb",
+ "jsonc-parser",
  "listenfd",
+ "memchr",
  "rusqlite",
  "rustix",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2",
  "signal-hook",
  "thiserror",
- "tokenprobe-claude",
  "tokenprobe-core",
- "tokenprobe-store",
  "tokio",
  "toml",
  "uuid",
 ]
 
 [[package]]
-name = "tokenprobe-claude"
-version = "0.3.0"
-dependencies = [
- "jsonc-parser",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokenprobe-core",
-]
-
-[[package]]
 name = "tokenprobe-core"
 version = "0.3.0"
-
-[[package]]
-name = "tokenprobe-store"
-version = "0.3.0"
-dependencies = [
- "eventsdb",
- "memchr",
- "rusqlite",
- "serde",
- "serde_ignored",
- "serde_json",
- "sha2",
- "thiserror",
- "tokenprobe-core",
- "tokio",
- "uuid",
-]
 
 [[package]]
 name = "tokio"

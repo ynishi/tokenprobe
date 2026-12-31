@@ -326,16 +326,14 @@ This limits what tokenprobe writes out. A program that reads the files of the le
 itself finds everything they hold.
 
 The documentation of the code and the known limits is the crate documentation
-(`cargo doc --open -p tokenprobe`).
+(`cargo doc --open -p tokenprobe --document-private-items`).
 
 ## Crates
 
 | crate | role |
 |---|---|
-| `tokenprobe` | The command: what is asked on the command line, by an agent, by the hooks and by the events, and what is written out. |
+| `tokenprobe` | The program: the commands, what is known of each agent (`adapters`), and how the ledger is kept (`store`). |
 | `tokenprobe-core` | What a call, an account, a label and a row are, and the use cases on them. It touches no file, no clock and no network. |
-| `tokenprobe-claude` | What Claude Code writes, sends and is set to: the one crate that knows its words. |
-| `tokenprobe-store` | How the ledger is kept: a file for each kind of thing, the log of what was received, and the way out of the ledger of before. |
 
 The core is written in rsfx, a language that extends Rust, under
 `crates/tokenprobe-core/rsfx`. The Rust made from it is in the repository, so
