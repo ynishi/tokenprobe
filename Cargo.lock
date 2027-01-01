@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "tokenprobe"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "clap",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "tokenprobe-core"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "tokio"

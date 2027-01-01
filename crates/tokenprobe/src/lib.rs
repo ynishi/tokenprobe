@@ -136,7 +136,8 @@
 //!
 //! Without the hooks its agent labels its work with the tool `label` and is not told to, the rows
 //! have no branch, worktree or repository, and a label reaches the calls of its prompt or of its
-//! subagent, not those of the subagents it started. Either way a label it gives is an estimate.
+//! subagent, not those of the subagents it started. Either way a label it gives its own work is an
+//! estimate, and one it gives a subagent it names is a record.
 //!
 //! # Which account holds
 //!
