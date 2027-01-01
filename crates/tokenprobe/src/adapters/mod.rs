@@ -30,7 +30,9 @@
 //!   it by the path ([`Hooked::place_path`]);
 //! - whose a part of a delivery of the log export is: [`decode_logs`], which reads it and tells it
 //!   by the service its resource names;
-//! - whose a call of the ledger is: [`agent_of`], by the client kept with it;
+//! - whose a call of the ledger is: [`agent_of`], by the client kept with it ([`Agent::client`]);
+//! - what each offers of the things a row can tell: [`Agent::offers`], which [`Known`] gives the
+//!   core;
 //! - whose a record is that `import` is given: [`Recorded::of_first_line`];
 //! - whether an agent writes session records, and whether it runs hooks: [`Agent::recorded`] and
 //!   [`Agent::hooked`];
@@ -42,7 +44,8 @@
 //! # Adding an agent
 //!
 //! It gets a module here and a line in the list of [`Agent`]. The build then stops at every `match`
-//! on an agent. An agent whose sessions `import` and `listen` read is one of [`Recorded`], which
+//! on an agent, and its module does not build until it says of every thing whether it offers it.
+//! An agent whose sessions `import` and `listen` read is one of [`Recorded`], which
 //! says where its records are ([`Kept`]) and what a line means ([`Reading`]): its module has the
 //! `files`, or the places, that make [`shared::found::Looked`], and a `Reading` whose `line` takes
 //! each line and whose `told` gives [`shared::read::Read`]. One that has hooks is one of [`Hooked`]:
@@ -62,7 +65,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tokenprobe_core::domain::call::Client;
-use tokenprobe_core::domain::words::{ClientName, Moment, Purpose, SessionId};
+use tokenprobe_core::domain::offer::{Offering, Offers};
+use tokenprobe_core::domain::words::{ClientName, Moment, NotAWord, Purpose, SessionId};
+use tokenprobe_core::ports::Agents;
 
 use self::antigravity::{
     event as antigravity_event, hook as antigravity_hook, provider as antigravity_provider,
@@ -198,13 +203,9 @@ pub fn agent_of(client: Option<&Client>) -> Option<Agent> {
 
 /// The same, by the name alone, as it is kept with where a tool call was asked for.
 fn agent_named(client: Option<&ClientName>) -> Option<Agent> {
-    match client {
-        // The calls of Claude Code are told with no client.
-        None => Some(Agent::ClaudeCode),
-        Some(name) => Agent::ALL
-            .into_iter()
-            .find(|agent| agent.name() == name.as_str()),
-    }
+    Agent::ALL
+        .into_iter()
+        .find(|agent| agent.client().is_ok_and(|own| own.as_ref() == client))
 }
 
 /// The name a row writes for the program that made a call or asked for a tool call: that of the
@@ -242,6 +243,24 @@ impl Agent {
         }
     }
 
+    /// The client its calls are kept with: here alone is that said. Those of Claude Code are told
+    /// with none.
+    pub fn client(self) -> Result<Option<ClientName>, NotAWord> {
+        match self {
+            Agent::ClaudeCode => Ok(None),
+            Agent::Codex | Agent::Antigravity => ClientName::new(self.name()).map(Some),
+        }
+    }
+
+    /// What it offers of the things a row can tell.
+    pub fn offers(self) -> Offers {
+        match self {
+            Agent::ClaudeCode => provider::OFFERS,
+            Agent::Codex => codex_provider::OFFERS,
+            Agent::Antigravity => antigravity_provider::OFFERS,
+        }
+    }
+
     /// What it is as one whose session records are read; none when none of it are. Here alone is
     /// that said.
     pub fn recorded(self) -> Option<Recorded> {
@@ -266,6 +285,19 @@ impl Agent {
     pub fn never_records(self, purpose: Option<&Purpose>) -> bool {
         self.recorded()
             .is_none_or(|of| purpose.is_some_and(|one| of.never_records(one)))
+    }
+}
+
+/// What each agent offers, as the core asks it.
+pub struct Known;
+
+impl Agents for Known {
+    fn offering(&self) -> Offering {
+        // The name of each is a word, which a test asks.
+        let each = Agent::ALL
+            .into_iter()
+            .filter_map(|agent| Some((agent.client().ok()?, agent.offers())));
+        Offering::new(each.collect())
     }
 }
 
@@ -589,6 +621,20 @@ mod tests {
         assert_eq!(provider_of(Some(&client)), None);
         assert_eq!(agent_of(None), Some(Agent::ClaudeCode));
         assert_eq!(client_name(None), Agent::ClaudeCode.name());
+    }
+
+    #[test]
+    fn what_each_agent_offers_is_found_by_the_client_its_calls_are_kept_with() {
+        let offering = Known.offering();
+        for agent in Agent::ALL {
+            let client = agent.client().expect("a word");
+            assert_eq!(
+                offering.of(client.as_ref()),
+                Some(&agent.offers()),
+                "{agent:?}"
+            );
+            assert_eq!(agent_named(client.as_ref()), Some(agent));
+        }
     }
 
     #[test]

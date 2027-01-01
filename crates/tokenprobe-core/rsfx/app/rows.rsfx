@@ -2,7 +2,7 @@
 //! more than one is held.
 //!
 //! ```text
-//! charts, rules, prices, groups, labels ─> once
+//! charts, rules, prices, groups, labels, what the agents offer ─> once
 //! for each family: its calls and subagents ─> Scope ─> Standing ─> rows ─> out ─> let go
 //! ```
 //!
@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::Unread;
 use crate::domain::label::{LabelSet, Placed, Subject};
+use crate::domain::offer::Offering;
 use crate::domain::row::{owed, rows, Desk, Row};
 use crate::domain::scope::{families, Family, Scope};
 use crate::domain::standing::{Given, Standing, Waiting};
@@ -22,7 +23,7 @@ use crate::domain::strand::{Resolved, Strands};
 use crate::domain::subagent::Subagent;
 use crate::domain::words::{Moment, PromptId, SessionId};
 use crate::ports::{
-    CallRepository, ChartRepository, End, GroupRepository, LabelRepository, PriceRepository, RowOutput,
+    Agents, CallRepository, ChartRepository, End, GroupRepository, LabelRepository, PriceRepository, RowOutput,
     RulesRepository, SubagentRepository,
 };
 
@@ -38,19 +39,20 @@ pub type Reading = {
 
 /// What the rows are made with, beside the calls.
 pub fn desk() -> Result<Desk, Stopped>
-    with { ChartRepository, RulesRepository, PriceRepository, GroupRepository }
+    with { ChartRepository, RulesRepository, PriceRepository, GroupRepository, Agents }
 {
     let reading = reading()?;
     let ruling = ruling(&reading)?;
     let mut prices = vec![crate::domain::provided::prices()];
     prices.extend(PriceRepository::all()?);
     let groups = GroupRepository::all()?;
-    Ok(Desk { reading, ruling, prices, groups })
+    let offering = Agents::offering();
+    Ok(Desk { reading, ruling, prices, groups, offering })
 }
 
 /// Writes every row, and how many labels reached none.
 pub fn write() -> Result<End, Stopped>
-    with { ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, mut RowOutput }
+    with { ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, Agents, mut RowOutput }
 {
     // The labels before the charts they name: a chart that is named is then always there.
     let given = Given::of(LabelRepository::all()?);
@@ -120,8 +122,9 @@ pub fn without_an_account(session: &SessionId, since: Moment, but: Option<&Promp
             None => {
                 let reading = reading()?;
                 let ruling = ruling(&reading)?;
-                // Neither a price nor a group has a say in the account.
-                Desk { reading, ruling, prices: Vec::new(), groups: Vec::new() }
+                // Neither a price nor a group has a say in the account, nor what an agent offers.
+                let offering = Offering::new(BTreeMap::new());
+                Desk { reading, ruling, prices: Vec::new(), groups: Vec::new(), offering }
             }
         };
         if has_a_row_without(session, &prompt, &desk)? {

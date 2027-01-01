@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use tokenprobe::adapters::Agent;
 
 use common::{bytes, cleared, store};
 
@@ -97,7 +98,12 @@ struct Listener {
 
 impl Listener {
     fn start(ledger: &Path) -> Listener {
-        let mut child = program(ledger)
+        Listener::of(program(ledger))
+    }
+
+    /// The same, of a command that is set up further.
+    fn of(mut command: Command) -> Listener {
+        let mut child = command
             .args(["listen", "--port", "0"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -313,6 +319,11 @@ fn the_calls_of_the_session_and_of_a_subagent_are_rows_of_one_session() {
     assert_eq!(child["run"]["agent"], CHILD, "{child}");
     let asked = row(&rows, "tool_call", "tool-1");
     assert_eq!(asked["session"], ROOT, "{asked}");
+    assert_eq!(child["not_offered"]["prompt"], "not_told", "{child}");
+    assert_eq!(child["not_offered"]["run.name"], "not_read", "{child}");
+    assert_eq!(main["not_offered"]["prompt"], Value::Null, "{main}");
+    assert_eq!(asked["not_offered"]["asked_by"], "no_id", "{asked}");
+    common::lacks_hold(&rows);
 
     // Nothing of the user or of the conversation is kept or said.
     let kept = bytes(&ledger);
@@ -480,7 +491,9 @@ fn the_tool_says_what_a_label_covers_for_the_client_that_asks() {
     let listed = |client: &str| mcp(&ledger, client, "tools/list", json!({}))["tools"][0].clone();
     let (own, other) = (listed("antigravity-client"), listed("some-client"));
     let said = |tool: &Value| tool["description"].as_str().unwrap().to_string();
-    assert!(said(&own).contains("Where the hooks of tokenprobe are set, it covers the subagents"));
+    assert!(
+        said(&own).contains("Where the hooks of tokenprobe are set, it covers what the subagents")
+    );
     assert!(said(&other).contains("and the subagents you start"));
     assert_eq!(own["inputSchema"], other["inputSchema"]);
     cleared(&ledger);
@@ -706,6 +719,7 @@ fn hooks_and_events_give_rows_their_place_what_started_the_subagent_and_the_labe
     assert_eq!(child["run"]["started_by_strength"], "estimate", "{child}");
     assert_eq!(child["serves"]["prompt"], "go-1", "{child}");
     assert_eq!(child["serves"]["way"], "form", "{child}");
+    common::lacks_hold(&rows);
 
     // Nothing that is not read is kept or said, and no path is.
     let kept = bytes(&ledger);
@@ -714,6 +728,41 @@ fn hooks_and_events_give_rows_their_place_what_started_the_subagent_and_the_labe
         assert!(!kept.contains(private), "{private} is kept");
         assert!(!errors.contains(private), "{private} is said");
     }
+    cleared(&ledger);
+}
+
+/// Its hooks give the places, and the settings the name of the repository the places are in.
+#[test]
+fn what_the_antigravity_cli_offers_is_what_its_rows_show() {
+    let ledger = ledger("offers");
+    let directory = worktree("offers");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("antigravity_offers_home");
+    let below = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".config"
+    };
+    let settings = home.join(below).join("tokenprobe");
+    std::fs::create_dir_all(&settings).unwrap();
+    let repository = directory.parent().and_then(Path::parent).unwrap();
+    let named = format!(
+        "[[repos]]\nrepo = \"acme/demo\"\npath = '{}'\n",
+        repository.display()
+    );
+    std::fs::write(settings.join("settings.toml"), named).unwrap();
+
+    let mut listening = program(&ledger);
+    listening
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(below));
+    let listener = Listener::of(listening);
+    for input in hooks_of_it(&directory) {
+        hook(&ledger, &listener.port, &input);
+    }
+    listener.send(&delivery(&a_session_with_a_subagent()));
+    listener.stop();
+
+    common::offers_hold(Agent::Antigravity, &rows(&ledger));
     cleared(&ledger);
 }
 

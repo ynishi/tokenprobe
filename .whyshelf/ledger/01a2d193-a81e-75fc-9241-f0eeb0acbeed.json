@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798812444490,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "1e36e7c79d7f5222c7c27bbdc79069f6e5ffd561",
+      "hash": "sha256:29a52dcb80adc359e1963609a9735463de419a2680c7188743ccd9b2ad712e66",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "49"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0842400d0e"
+    },
+    {
+      "address": "b7684c1b348c38d5192b7b8cc65368c02cee1c68",
+      "hash": "sha256:0cdda4da989cbbd42148872bbf89de5ba9331725739d7e06877a6d198b0f0df5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    },
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    }
+  ],
+  "id": "01a2d193-a81e-75fc-9241-f0eeb0acbeed",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #272. The maintainer agreed on 2027-01-01 that an adapter says what its agent does not offer, and that which prompt a later instruction of a subagent of the Antigravity CLI served is no longer worked out from the number of messages, having seen what is lost by it. Reviewed by an agent that did not write it, and its findings put right",
+  "revision": "4cbb7f6718c78b111bba9fee4985c592bb6f871a",
+  "seen": "sha256:2f10f84813fe21d348c867bb01a38b562aa066747ea1f57f122b985a6c621603",
+  "seen_address": "4524daaae55655c8cfcff75cd909bcccf05f7b12",
+  "subject": "01a2d165-07ff-767c-922e-f36966d2842c",
+  "v": 1,
+  "verb": "approve"
+}

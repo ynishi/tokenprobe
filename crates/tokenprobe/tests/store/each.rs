@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::common::*;
+use tokenprobe::adapters::Known;
 use tokenprobe::store::{Mark, Position, Store};
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::app::rows;
@@ -385,6 +386,7 @@ fn a_call_has_one_row_whatever_is_written_while_the_rows_are_made() {
         calls: Vec::new(),
     };
     rows::write(
+        &Known,
         &store.calls(),
         &store.charts(),
         &store.groups(),

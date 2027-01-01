@@ -126,9 +126,13 @@
 //! agent is told to label, and a subagent is while it has no account. After a tool call that started
 //! a subagent or sent one a message the ids alone go to `listen`. A call has of the place what every
 //! sighting of its run says alike, once as many model calls were seen as calls are told. What started
-//! a subagent is an estimate, and so is every label that comes by it. A later part of the work of a
-//! subagent serves the prompt every message it can answer leads to, and says `several_prompts` where
-//! they lead to more than one.
+//! a subagent is an estimate, and so is every label that comes by it.
+//!
+//! The first go of a subagent serves the prompt it was started in, as an estimate. Which prompt a
+//! later one served is not offered, since no id says it: its rows say `not_offered` in `serves`, and
+//! take no label of a prompt. A label of the subagent covers all its goes. Where a row has no value
+//! for a thing its agent does not offer, `not_offered` names it with why, on the rows of every
+//! agent.
 //!
 //! Without the hooks its agent labels its work with the tool `label` and is not told to, the rows
 //! have no branch, worktree or repository, and a label reaches the calls of its prompt or of its
@@ -310,10 +314,11 @@
 //!
 //! # Limitations
 //!
-//! - Claude Code, Codex and the Antigravity CLI are the agents read. Of the last two no events say
-//!   what their calls cost.
-//! - No row of a tool call of the Antigravity CLI says which call asked for it. Without its hooks no
-//!   row of it has a branch, a worktree or a repository, and no subagent is tied to what started it.
+//! - Claude Code, Codex and the Antigravity CLI are the agents read. Codex does not tell what its
+//!   calls cost, and tokenprobe reads a cost of no output of the Antigravity CLI.
+//! - No row of a tool call of the Antigravity CLI says which call asked for it. Of the later goes of
+//!   a subagent of it no prompt is told. Without its hooks no row of it has a branch, a worktree or a
+//!   repository, and no subagent is tied to what started it.
 //!   With them a run that lost a hook has no place, and when nothing receives what they send the
 //!   user is not told.
 //! - Without the hooks of Codex, or while the user does not trust them there, a session that is at
@@ -440,6 +445,8 @@ mod system;
 mod taking;
 mod update;
 mod view;
+
+pub use view::rows::member_key;
 
 use std::error::Error;
 use std::io;
@@ -604,7 +611,7 @@ enum Command {
     /// - client: the program that made the call, or asked for the tool call
     /// - at, model, purpose: when the call was made, with which model, and what for
     /// - serves: the `prompt` it was made for, the `way` that led to it (the `records`; the `start`
-    ///   of the subagent while no record of its calls is read; or a `form` no one promises),
+    ///   of the subagent while no record of its calls is read; or a `form` that is no record),
     ///   `through` which subagents, the prompts that one is `continued` from, and the `strength` of
     ///   that; or why it is not told (`stopped`), and `at` which subagent
     /// - run: main, or the subagent: its id (`agent`), its `name`, and the tool call it was
@@ -629,6 +636,8 @@ enum Command {
     /// - received: told of `by` events, records or both; whether records never tell of such a call
     ///   (`never_recorded`); the `differences`, each with its `field`, and what was `said` on which
     ///   `path`, with the `value`; and the other sessions it is `copied_in`
+    /// - not_offered: by the member, why the agent of the row does not offer what the row has no
+    ///   value for there: not_told, no_id or not_read; left out where there is nothing to say
     ///
     /// `from` is what gave an account or a tag, `by` whom and `at` what time: a `label`, with what it
     /// is `on` (`on_id`), the tool call it was `made_with`, and that it `corrects` an account that was

@@ -39,7 +39,7 @@ macro_rules! fields {
 fields! {
     Call, "call", "the id of a call; also in `asked_by` and what gave a label";
     ToolCall, "tool_call", "the id of a tool call; also in `run`, `skill` and what gave a label";
-    Client, "client", "the program that made the call, or asked for the tool call";
+    Client, "client", "the program that made the call, or asked for the tool call; which agent it is can be told by what `not_offered` holds too";
     Session, "session", "the id of the session; also in `received` and what gave a label";
     Prompt, "prompt", "the ids of prompts; also in `serves`, `work` and what gave a label";
     At, "at", "when the call was made; `spans` cannot do without it";

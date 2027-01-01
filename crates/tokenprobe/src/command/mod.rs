@@ -27,7 +27,7 @@ use tokenprobe_core::app::{self, stopped::Stopped};
 use tokenprobe_core::ports::{Aggregate, End, RowOutput};
 
 use crate::view::rows::PassedOver;
-use crate::{system, taking};
+use crate::{adapters, system, taking};
 
 /// Every aggregate: each has a file, and each file passes over what it cannot read.
 const ALL: [Aggregate; 7] = [
@@ -111,6 +111,7 @@ impl Whole {
     fn write(&self, out: &mut dyn RowOutput) -> Result<End, Stopped> {
         let store = &self.store;
         app::rows::write(
+            &adapters::Known,
             &self.calls,
             &store.charts(),
             &store.groups(),

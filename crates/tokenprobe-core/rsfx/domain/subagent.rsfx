@@ -58,8 +58,9 @@ impl Subagent {
         ensures self.starter() != Err(Unsure::NotSeen)
     { self.by.entry(tool_call).or_default().insert(known); }
 
-    /// A tool call sent it a message, as a hook tells it. Which run asked for that is told apart.
-    /// It takes an id the provider wrote as a value alone: `route` says how sure that tie is by that.
+    /// A tool call sent it a message, as a hook tells it. It is kept, and no way up reads it: which
+    /// instruction a go answers is not said by it.
+    /// It takes an id the provider wrote as a value alone.
     pub fn was_sent(&mut self, tool_call: ToolCallId)
         ensures self.messages.contains(&old(tool_call.clone()))
     { self.messages.insert(tool_call); }
@@ -143,7 +144,7 @@ impl Subagent {
     pub fn every_starter(&self) -> impl Iterator<Item = (&ToolCallId, KnownBy)> {
         self.by.iter().flat_map(|(tool_call, ways)| ways.iter().map(move |known| (tool_call, *known)))
     }
-    /// Every tool call that sent it a message, as a hook told, for the repository and the scope.
+    /// Every tool call that sent it a message, as a hook told, for the repository.
     #[no_contract = "the values as they are held"]
     pub fn every_message(&self) -> &BTreeSet<ToolCallId> { &self.messages }
     /// Every run it is said to be under, for the repository.

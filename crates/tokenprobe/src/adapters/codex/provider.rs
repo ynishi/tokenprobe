@@ -3,6 +3,7 @@
 use serde_json::Value;
 use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::offer::{Lack, Offer, Offers};
 use tokenprobe_core::domain::words::{PromptId, SessionId};
 
 use super::run::run_of;
@@ -10,6 +11,32 @@ use crate::adapters::shared::request::Requested;
 
 /// The name its calls and its tool calls are kept and written with.
 pub const CLIENT: &str = "codex";
+
+/// What Codex offers of the things a row can tell. `NotTold` and `NoId` are what was checked with
+/// the client (ADR-185); `NotRead` says nothing of whether it tells one.
+pub const OFFERS: Offers = Offers {
+    model: Offer::Offered,
+    at: Offer::Offered,
+    purpose: Offer::Not(Lack::NotRead),
+    reported_cost: Offer::Not(Lack::NotTold),
+    cache_lifetime: Offer::Not(Lack::NotRead),
+    skill: Offer::Not(Lack::NotRead),
+    skill_loader: Offer::Not(Lack::NotRead),
+    branch: Offer::Offered,
+    worktree: Offer::Offered,
+    repo: Offer::Offered,
+    prompt: Offer::Offered,
+    prompt_of_subagent: Offer::Offered,
+    agent_name: Offer::Offered,
+    started_by: Offer::Offered,
+    later_instruction: Offer::Offered,
+    continued: Offer::Not(Lack::NotRead),
+    tool: Offer::Offered,
+    asked_by: Offer::Not(Lack::NoId),
+    worked_on: Offer::Offered,
+    made: Offer::Not(Lack::NotRead),
+    made_how: Offer::Not(Lack::NotRead),
+};
 
 /// The member of `_meta` Codex puts the id of the tool call in: that of the item in its record.
 pub const TOOL_CALL: &str = "callId";

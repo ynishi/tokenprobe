@@ -18,6 +18,7 @@ use crate::domain::call::{Call, Unasked, Unread};
 use crate::domain::chart::{Chart, InUse};
 use crate::domain::group::Group;
 use crate::domain::label::{Batch, LabelSet, Placed, Subject};
+use crate::domain::offer::Offering;
 use crate::domain::price::{PriceTable, Sound};
 use crate::domain::row::{Desk, Unwritten};
 use crate::domain::rules::Rules;
@@ -206,6 +207,13 @@ pub trait GroupRepository {
     fn all(&self) -> Result<Vec<Group>, RepositoryFailed>;
     /// Puts a group in place of the one of its name.
     fn put(&mut self, group: Unkept<Group>) -> Result<(), RepositoryFailed>;
+}
+
+/// What each agent is said to offer. Its adapter says it, and nothing of it is kept.
+#[effect]
+pub trait Agents {
+    /// Every agent that is known, by the client its calls are kept with.
+    fn offering(&self) -> Offering;
 }
 
 /// Tells the time.

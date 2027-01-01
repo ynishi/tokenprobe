@@ -11,10 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tokenprobe::adapters::Recorded;
 use tokenprobe::adapters::codex::hook::LIMIT;
 use tokenprobe::adapters::shared::repos::Repos;
 use tokenprobe::adapters::shared::unread::UnreadBefore;
+use tokenprobe::adapters::{Agent, Recorded};
 use tokenprobe::records::{Following, ReadOn, Records, read_file};
 use tokenprobe_core::domain::words::{Moment, SessionId, ToolCallId};
 use tokenprobe_core::ports::LabelRepository;
@@ -332,6 +332,17 @@ fn a_session_is_rows_with_its_subagent_its_places_and_the_label_of_its_prompt() 
     }
     assert_eq!(row(&all, "tool_call", "spawn1")["run"], "main");
     assert_eq!(row(&all, "tool_call", "cmd2")["run"]["agent"], CHILD);
+    // What Codex does not offer is named with why, and a row a run asked for has no member for the
+    // prompt the record names or for the name of the subagent.
+    assert_eq!(main["not_offered"]["purpose"], "not_read", "{main:#}");
+    assert_eq!(main["not_offered"]["reported_cost"], "not_told", "{main:#}");
+    let asked = &row(&all, "tool_call", "cmd2")["not_offered"];
+    assert_eq!(asked["asked_by"], "no_id", "{asked}");
+    assert_eq!(
+        (&asked["prompt"], &asked["run.name"]),
+        (&Value::Null, &Value::Null)
+    );
+    common::lacks_hold(&all);
 
     let (report, _) = run(&ledger, &["report"]);
     assert!(report.contains("sessions: 1\n"), "{report}");
@@ -481,12 +492,9 @@ fn neither_the_order_of_the_lines_nor_the_pieces_change_what_a_record_tells() {
     assert_eq!(last, Some(whole));
 }
 
-/// The session sends its subagent a later instruction, the subagent starts one of its own and sends
-/// the session a message.
-#[test]
-fn a_later_instruction_goes_up_from_the_session_and_a_subagent_of_a_subagent_from_its_own() {
-    let place = place("later");
-    let records = place.join("records");
+/// Writes the records of a session that sends its subagent a later instruction, the subagent
+/// starting one of its own and sending the session a message: the file of the subagent.
+fn later_instruction(records: &Path) -> PathBuf {
     let mut main = main_record();
     main.extend([
         started("t2", None),
@@ -505,9 +513,17 @@ fn a_later_instruction_goes_up_from_the_session_and_a_subagent_of_a_subagent_fro
         started("g1", Some("c1")),
         usage(GRANDCHILD, "g1", "r5"),
     ];
-    write(&records, "sessions", &name(SESSION), &main);
-    let file = write(&records, "sessions", &name(CHILD), &child);
-    write(&records, "sessions", &name(GRANDCHILD), &grandchild);
+    write(records, "sessions", &name(SESSION), &main);
+    let file = write(records, "sessions", &name(CHILD), &child);
+    write(records, "sessions", &name(GRANDCHILD), &grandchild);
+    file
+}
+
+#[test]
+fn a_later_instruction_goes_up_from_the_session_and_a_subagent_of_a_subagent_from_its_own() {
+    let place = place("later");
+    let records = place.join("records");
+    let file = later_instruction(&records);
     let ledger = place.join("ledger.jsonl");
     let (out, _) = import(&ledger, &records);
     let counted = "values of records of Codex that could not be used: 0";
@@ -778,11 +794,11 @@ fn rows_with(ledger: &Path, calls: &[&str]) -> Vec<Value> {
     }
 }
 
-#[test]
-fn the_hooks_of_a_session_at_work_give_its_calls_their_branch() {
-    let place = place("hooks");
+/// A session at work with a subagent, told by its records and its hooks below `place`: the ledger,
+/// the directory it worked in, and the rows once both of its calls are there.
+fn at_work(place: &Path) -> (PathBuf, PathBuf, Vec<Value>) {
     let (ledger, codex) = (place.join("ledger.jsonl"), place.join("codex"));
-    let directory = worktree(&place);
+    let directory = worktree(place);
     let cwd = directory.to_str().unwrap();
     let listening = Listening::start(&ledger, &codex);
     let port = listening.1.as_str();
@@ -819,6 +835,13 @@ fn the_hooks_of_a_session_at_work_give_its_calls_their_branch() {
     label(&ledger, CHILD, "c1", "label1", "fix");
 
     let rows = rows_with(&ledger, &["r1", "r2"]);
+    drop(listening);
+    (ledger, directory, rows)
+}
+
+#[test]
+fn the_hooks_of_a_session_at_work_give_its_calls_their_branch() {
+    let (ledger, directory, rows) = at_work(&place("hooks"));
     for call in ["r1", "r2"] {
         let row = row(&rows, "call", call);
         assert_eq!(row["branch"], BRANCH, "{row}");
@@ -827,11 +850,29 @@ fn the_hooks_of_a_session_at_work_give_its_calls_their_branch() {
     }
     // The record, the request to the MCP server and the hook name one subagent by the same id.
     assert_eq!(account(row(&rows, "call", "r2")), Some("fix"));
-    drop(listening);
     let kept = common::bytes(&ledger);
+    let cwd = directory.to_str().unwrap();
     for private in ["words-of-the-conversation", "command-that-was-run", cwd] {
         assert!(!kept.contains(private), "{private}");
     }
+}
+
+/// Its records give a later instruction, and a repository where the import names one; a branch
+/// comes from its hooks alone.
+#[test]
+fn what_codex_offers_is_what_its_rows_show() {
+    let (_, _, mut all) = at_work(&place("offers_at_work"));
+    let place = place("offers_later");
+    let records = place.join("records");
+    later_instruction(&records);
+    let repos = place.join("repos.json");
+    let named = json!([{ "repo": "acme/demo", "path": "/srv/hidden" }]);
+    fs::write(&repos, named.to_string()).unwrap();
+    let ledger = place.join("ledger.jsonl");
+    let (records, repos) = (records.to_str().unwrap(), repos.to_str().unwrap());
+    run(&ledger, &["import", records, "--repos", repos]);
+    all.extend(rows(&ledger));
+    common::offers_hold(Agent::Codex, &all);
 }
 
 #[test]

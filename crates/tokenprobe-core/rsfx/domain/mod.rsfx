@@ -2,7 +2,7 @@
 //! are handed in.
 //!
 //! ```text
-//! values      words   tag   told   evidence   unkept
+//! values      words   tag   told   evidence   offer   unkept
 //! aggregates  chart <── rules        label ──> chart (what it can give)
 //!             call   subagent        price ──> call (its tokens)       group
 //! read side   reading  ruling  scope  route  aim  standing  row        no aggregate names one
@@ -27,6 +27,9 @@ pub mod unkept;
 #[deps(words)]
 #[require_contracts]
 pub mod evidence;
+#[deps(words)]
+#[require_contracts]
+pub mod offer;
 
 // ---- the aggregates: one module, one root ----
 #[deps(words, tag, unkept)]
@@ -81,12 +84,12 @@ pub mod seen;
 #[require_contracts]
 pub mod scope;
 /// The prompt a call served. It alone may read what a line of a subagent says of a prompt.
-#[deps(words, told, evidence, label, call, subagent, scope, strand)]
+#[deps(words, told, evidence, offer, label, call, subagent, scope, strand)]
 #[seal_fields(super::call::Whole::carried_prompt)]
 #[require_contracts]
 pub mod route;
 /// The piece of work a row served.
-#[deps(words, tag, told, evidence, label, call, scope, route, seen)]
+#[deps(words, tag, told, evidence, offer, label, call, scope, route, seen)]
 #[require_contracts]
 pub mod aim;
 /// The labels that hold, each on what it reaches.
@@ -94,6 +97,6 @@ pub mod aim;
 #[require_contracts]
 pub mod standing;
 /// The rows.
-#[deps(words, tag, told, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen, strand)]
+#[deps(words, tag, told, evidence, offer, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen, strand)]
 #[require_contracts]
 pub mod row;

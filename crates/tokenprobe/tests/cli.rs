@@ -108,6 +108,8 @@ impl Shelf {
         let of = |kind: &str| rows.iter().filter(|row| row["row"] == kind).count();
         assert_eq!(last["end"]["calls"], of("call"));
         assert_eq!(last["end"]["tool_calls"], rows.len() - of("call"));
+        // Claude Code offers all a row can tell, so none of its rows names what is not offered.
+        assert!(rows.iter().all(|row| row.get("not_offered").is_none()));
         let calls = rows.iter().filter(|row| row["row"] == "call");
         calls.cloned().collect()
     }

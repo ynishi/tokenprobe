@@ -13,18 +13,22 @@
 //! asked for, by no call that is known, has its own alone, and says the run and the prompt. The commits
 //! it made are facts and not labels: they give no account and no tag. None says that no record names
 //! one, not that none was made.
+//!
+//! Where a row has no value for a thing its agent does not offer, it says so, with why (`lacks`): of
+//! a thing it has no member for it says nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::aim::{Aim, Aims, One};
-use super::call::{AskedIn, Commit, Paths, Ran, Run, Site, Whole};
+use super::call::{AskedIn, Asker, Commit, Paths, Ran, Run, Site, Whole};
 use super::evidence::Strength;
 use super::group::Group;
 use super::label::{Label, Subject};
+use super::offer::{Lack, Offering, Thing};
 use super::price::{Absent, Amount, PriceTable, Sound, Spent, REPORTED};
 use super::provided;
 use super::reading::Reading;
-use super::route::{asker_started_by, carried, lineage, served, served_in, started_by, without_a_run, Served};
+use super::route::{asker_started_by, carried, lineage, served, served_in, started_by, without_a_run, Served, Stop};
 use super::told::Unsure;
 use super::rules::{Field, Observed, OfRun, When};
 use super::ruling::{Gives, Ruling, Verdict};
@@ -44,6 +48,8 @@ pub struct Desk {
     pub ruling: Ruling,
     pub prices: Vec<PriceTable<Sound>>,
     pub groups: Vec<Group>,
+    /// What each agent offers, as its adapter says it.
+    pub offering: Offering,
 }
 
 /// What a source rests on.
@@ -97,6 +103,8 @@ pub struct CallRow {
     pub work: Aim,
     pub costs: BTreeMap<LineId, Result<Cost, Absent>>,
     pub marks: Marks,
+    /// Of what the row says nothing of, what its agent does not offer.
+    pub lacks: BTreeMap<Thing, Lack>,
 }
 
 /// What a row says of who asked for its tool call. `started_by` is the tool call that started the
@@ -120,6 +128,8 @@ pub struct ToolCallRow {
     pub made: Vec<Commit>,
     pub work: Aim,
     pub marks: Marks,
+    /// Of what the row says nothing of, what the agent that asked does not offer.
+    pub lacks: BTreeMap<Thing, Lack>,
 }
 
 /// A row. It is whole: whoever writes it asks no aggregate.
@@ -164,9 +174,9 @@ pub fn owed(scope: &Scope) -> Vec<Owed>
 pub fn rows(owed: Vec<Owed>, scope: &Scope, standing: &Standing<'_>, desk: &Desk) -> Vec<Unwritten>
     ensures result.len() == old(owed.len())
 {
-    let of_call = |settled: &Settled| (settled.whole.id.clone(), served(scope, &settled.whole));
+    let of_call = |settled: &Settled| (settled.whole.id.clone(), served(scope, &desk.offering, &settled.whole));
     let ways: BTreeMap<CallId, Served> = scope.calls().map(of_call).collect();
-    let aims = Aims::of(scope, &ways);
+    let aims = Aims::of(scope, &desk.offering, &ways);
     let making = Making { scope, ways: &ways, aims: &aims, standing, desk };
     let row = |owed: Owed| {
         let Owed { due } = owed;
@@ -194,7 +204,7 @@ impl Making<'_> {
         let work = self.aims.of_call(&settled, &served);
         let marks = self.marks(Vec::new(), Some((&settled, &served)), &work);
         let Settled { call, whole, stood } = settled;
-        Row::Call(Box::new(CallRow {
+        let mut row = CallRow {
             carried: carried(&whole).cloned(),
             started_by: started_by(self.scope, &whole).map(|(id, way)| (id.clone(), way)),
             site: stood.site(),
@@ -204,7 +214,11 @@ impl Making<'_> {
             served,
             work,
             marks,
-        }))
+            lacks: BTreeMap::new(),
+        };
+        let client = row.whole.client.as_ref().map(|client| &client.name);
+        row.lacks = self.lacks(Some(client), row.untold());
+        Row::Call(Box::new(row))
     }
 
     fn tool_call_row(&self, id: ToolCallId) -> Row {
@@ -226,19 +240,38 @@ impl Making<'_> {
             }
             (None, WhoAsked::Run(asked)) => {
                 let started_by = asker_started_by(self.scope, asked).map(|(id, way)| (id.clone(), way));
-                AskedBy::Run { asked: asked.clone(), served: served_in(self.scope, asked), started_by }
+                let served = served_in(self.scope, &self.desk.offering, asked);
+                AskedBy::Run { asked: asked.clone(), served, started_by }
             }
             (None, WhoAsked::Unplaced { client, why }) => {
                 AskedBy::Unplaced { client: client.cloned(), why, served: without_a_run(why) }
             }
             (None, WhoAsked::Call(_) | WhoAsked::Unknown(_)) => AskedBy::Unknown,
         };
-        Row::ToolCall(Box::new(ToolCallRow { id, tool, asked_by, made, work, marks }))
+        let mut row = ToolCallRow { id, tool, asked_by, made, work, marks, lacks: BTreeMap::new() };
+        // With no name it is the client whose calls are told so. Where none is known who asked, no
+        // agent is either.
+        let client = match &row.asked_by {
+            AskedBy::Call { whole, .. } => Some(whole.client.as_ref().map(|client| &client.name)),
+            AskedBy::Run { asked, .. } => Some(asked.client.as_ref()),
+            AskedBy::Unplaced { client, .. } => Some(client.as_ref()),
+            AskedBy::Unknown => None,
+        };
+        row.lacks = self.lacks(client, row.untold());
+        Row::ToolCall(Box::new(row))
+    }
+
+    /// Of what a row says nothing of, what the agent of this client does not offer: nothing where no
+    /// client is known.
+    fn lacks(&self, client: Option<Option<&ClientName>>, untold: BTreeSet<Thing>) -> BTreeMap<Thing, Lack> {
+        let offers = client.and_then(|client| self.desk.offering.of(client));
+        offers.map(|offers| offers.lacking(untold)).unwrap_or_default()
     }
 
     /// The prompt the call served, as it was worked out for all of them.
     fn served(&self, settled: &Settled) -> Served {
-        self.ways.get(&settled.whole.id).cloned().unwrap_or_else(|| served(self.scope, &settled.whole))
+        let way = || served(self.scope, &self.desk.offering, &settled.whole);
+        self.ways.get(&settled.whole.id).cloned().unwrap_or_else(way)
     }
 
     /// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
@@ -394,7 +427,89 @@ fn reported(whole: &Whole) -> Result<&ReportedCost, Absent>
     })
 }
 
+/// Of the prompt a row says it was made for, or why none is told: what of it is not said.
+fn untold_of_served(served: &Served) -> [(Thing, bool); 2] {
+    [
+        (Thing::Continued, matches!(served, Served::Prompt { continued, .. } if continued.is_empty())),
+        (Thing::LaterInstruction, matches!(served, Served::Stopped { why: Stop::NotOffered, .. })),
+    ]
+}
+
+impl ToolCallRow {
+    /// Of the things an agent may not tell, those the row has a member for and no value in. It has no
+    /// member for a prompt the record names, and where no call is known to have asked, the name of
+    /// a subagent is on the rows of its calls alone.
+    pub fn untold(&self) -> BTreeSet<Thing>
+        ensures result.contains(&Thing::Tool) == self.tool.is_none()
+        ensures !result.contains(&Thing::Model) && !result.contains(&Thing::Prompt) && !result.contains(&Thing::PromptOfSubagent)
+        ensures !result.contains(&Thing::AgentName) || matches!(self.asked_by, AskedBy::Call { .. })
+    {
+        let mut missing = vec![
+            (Thing::Tool, self.tool.is_none()),
+            (Thing::Made, self.made.is_empty()),
+            (Thing::MadeHow, !self.made.is_empty() && self.made.iter().all(|commit| commit.how.is_none())),
+        ];
+        match &self.asked_by {
+            AskedBy::Call { whole, served, started_by } => {
+                match &whole.run {
+                    Ok(Run::Agent { name, .. }) => {
+                        missing.extend([(Thing::AgentName, name.is_none()), (Thing::StartedBy, started_by.is_none())]);
+                    }
+                    Ok(Run::Main) | Err(Unsure::NotSeen | Unsure::Disputed) => {}
+                }
+                missing.extend(untold_of_served(served));
+            }
+            AskedBy::Run { asked, served, started_by } => {
+                missing.extend([(Thing::AskedBy, true), (Thing::WorkedOn, matches!(self.work, Aim::Untold))]);
+                let by_a_subagent = matches!(asked.by, Asker::Agent { .. });
+                missing.push((Thing::StartedBy, by_a_subagent && started_by.is_none()));
+                missing.extend(untold_of_served(served));
+            }
+            AskedBy::Unplaced { served, .. } => {
+                missing.extend([(Thing::AskedBy, true), (Thing::WorkedOn, matches!(self.work, Aim::Untold))]);
+                missing.extend(untold_of_served(served));
+            }
+            AskedBy::Unknown => {}
+        }
+        missing.into_iter().filter(|(_, is_untold)| *is_untold).map(|(thing, _)| thing).collect()
+    }
+}
+
 impl CallRow {
+    /// Of the things an agent may not tell, those the row has a member for and no value in. Of a row
+    /// of which it cannot be said which run it is of, nothing of the run and of the prompt is asked.
+    pub fn untold(&self) -> BTreeSet<Thing>
+        ensures result.contains(&Thing::Model) == self.whole.model.is_none()
+        ensures self.whole.run.is_ok() || !result.contains(&Thing::Prompt) && !result.contains(&Thing::PromptOfSubagent) && !result.contains(&Thing::StartedBy) && !result.contains(&Thing::AgentName)
+        ensures !result.contains(&Thing::Tool) && !result.contains(&Thing::AskedBy) && !result.contains(&Thing::Made)
+    {
+        let whole = &self.whole;
+        let unsplit = whole.tokens.as_ref().is_some_and(|tokens| tokens.cache_write_split.is_none());
+        let mut missing = vec![
+            (Thing::Model, whole.model.is_none()),
+            (Thing::At, whole.at.is_none()),
+            (Thing::Purpose, whole.purpose.is_none()),
+            (Thing::ReportedCost, whole.cost.is_none()),
+            (Thing::CacheLifetime, unsplit),
+            (Thing::Skill, self.skill.is_none()),
+            (Thing::SkillLoader, self.skill.as_ref().is_some_and(|skill| skill.by.is_none())),
+            (Thing::Branch, self.site.branch.is_none()),
+            (Thing::Worktree, self.site.worktree.is_none()),
+            (Thing::Repo, self.site.repo.is_none()),
+        ];
+        match &whole.run {
+            Ok(Run::Main) => missing.push((Thing::Prompt, self.carried.is_none())),
+            Ok(Run::Agent { name, .. }) => missing.extend([
+                (Thing::PromptOfSubagent, self.carried.is_none()),
+                (Thing::AgentName, name.is_none()),
+                (Thing::StartedBy, self.started_by.is_none()),
+            ]),
+            Err(Unsure::NotSeen | Unsure::Disputed) => {}
+        }
+        missing.extend(untold_of_served(&self.served));
+        missing.into_iter().filter(|(_, is_untold)| *is_untold).map(|(thing, _)| thing).collect()
+    }
+
     /// The line of what the provider reported, by itself.
     #[no_contract = "`reported` has the contract"]
     pub fn reported(&self) -> Result<&ReportedCost, Absent> { reported(&self.whole) }
@@ -413,7 +528,7 @@ impl CallRow {
 
 #[cfg(test)]
 use super::call::{
-    Answers, Asker, Call, How, Named, Path, Source as From, Statement, Tokens, ToolUse, Unasked, WorkPlace,
+    Answers, Call, How, Named, Path, Source as From, Statement, Tokens, ToolUse, Unasked, WorkPlace,
 };
 #[cfg(test)]
 use super::chart::{Carried, Change, Chart, Owner, Signed};
@@ -424,6 +539,8 @@ use super::label::{Asked, LabelSet, Placed as PlacedIn};
 #[cfg(test)]
 use super::rules::{Placing, Rules, Wanted};
 #[cfg(test)]
+use super::offer::{Offer, Offers};
+#[cfg(test)]
 use super::scope::{families, stand, Family, Records};
 #[cfg(test)]
 use super::seen::Stand;
@@ -432,7 +549,7 @@ use super::strand::Resolved;
 #[cfg(test)]
 use super::standing::{Given, Waiting};
 #[cfg(test)]
-use super::words::{AgentId, BranchName, ChartName, CommitHash, Model, Purpose, RepoName, SessionId, VersionId, WorktreeName};
+use super::words::{AgentId, BranchName, ChartName, CommitHash, Model, Purpose, RepoName, SessionId, SkillName, VersionId, WorktreeName};
 
 /// The set of what was asked for at a moment that is the id of the label, and what the hook says the
 /// tool call was made in.
@@ -461,7 +578,8 @@ fn shipped_desk() -> Option<Desk> {
     };
     let reading = Reading::of(chart);
     let ruling = Ruling::of(provided::rules(), &provided::rules(), &reading);
-    Some(Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new() })
+    let offering = Offering::of_tests();
+    Some(Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new(), offering })
 }
 
 /// The rows of a scope as texts, and what they leave waiting.
@@ -631,7 +749,8 @@ mod tests {
         let shipped = Rules::kept(placing(6), ChartId::of(1), Vec::new());
         let reading = Reading::of(chart(1, more));
         let ruling = Ruling::of(rules, &shipped, &reading);
-        Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new() }
+        let offering = Offering::of_tests();
+        Desk { reading, ruling, prices: vec![provided::prices()], groups: Vec::new(), offering }
     }
 
     fn of_model() -> When {
@@ -838,6 +957,60 @@ mod tests {
         let retire = vec![(13, vec![Change::Retire(AccountId::of(11))])];
         let row = row_with(&records, &[], &desk(retire, vec![("r", of_model(), 11)]), "c");
         assert_eq!(row.marks.placed, Placed::Unlabelled(Why::Retired(RuleName::known("r"))));
+    }
+
+    /// A row names what its agent does not offer of what it says nothing of, and nothing else: not
+    /// what it has a value for, and not what it has no member for.
+    #[test]
+    fn a_row_lacks_what_it_has_a_member_for_and_no_value_in() {
+        let nothing = BTreeMap::from([(None, Offers::every(Offer::Not(Lack::NotRead)))]);
+        let desk = Desk { offering: Offering::new(nothing), ..desk(vec![], vec![]) };
+        // Beside them: a call of a subagent of which no line carries a prompt, and no record a name
+        // or a start, and a call in a skill that no tool call is told to have loaded, which made a
+        // commit not said how.
+        let records = Records::new().call("c", None, Some("p")).asked_within("t", None, "p", |_| {});
+        let records = records.call("sub", Some("a"), None).asked("sub", "of_sub");
+        let records = records.call("skilled", None, Some("p")).tell("skilled", |call| {
+            call.ran_in(Ran { name: SkillName::known("draft"), by: None });
+            call.asked_for(tool("commits")).made(CommitHash::known("a1b2"), None);
+        });
+        let call = row_with(&records, &[], &desk, "c");
+        let of_call = |thing: Thing| call.lacks.contains_key(&thing);
+        assert_eq!([Thing::Purpose, Thing::CacheLifetime, Thing::Continued].map(of_call), [true; 3]);
+        assert_eq!([Thing::Model, Thing::Prompt, Thing::Tool, Thing::AgentName].map(of_call), [false; 4]);
+        let of_subagent = [Thing::PromptOfSubagent, Thing::AgentName, Thing::StartedBy, Thing::Prompt];
+        let sub = row_with(&records, &[], &desk, "sub").lacks;
+        assert_eq!(of_subagent.map(|thing| sub.contains_key(&thing)), [true, true, true, false]);
+        // That no tool call is said to have loaded a skill is lacked only where there is one.
+        let of_skill = [Thing::Skill, Thing::SkillLoader];
+        assert_eq!(of_skill.map(of_call), [true, false]);
+        let skilled = row_with(&records, &[], &desk, "skilled").lacks;
+        assert_eq!(of_skill.map(|thing| skilled.contains_key(&thing)), [false, true]);
+        let lacks_of = |id: &str| {
+            let found = all(&records, &[], &desk).into_iter().find_map(|row| match row {
+                Row::ToolCall(row) if row.id.as_str() == id => Some(row.lacks),
+                Row::ToolCall(_) | Row::Call(_) => None,
+            });
+            found.unwrap()
+        };
+        // One a run asked for, by no call that is known.
+        let lacks = lacks_of("t");
+        let of_tool = |thing: Thing| lacks.contains_key(&thing);
+        assert_eq!([Thing::Tool, Thing::AskedBy, Thing::WorkedOn, Thing::Made].map(of_tool), [true; 4]);
+        let no_member = [Thing::Prompt, Thing::PromptOfSubagent, Thing::AgentName, Thing::Model];
+        assert_eq!(no_member.map(of_tool), [false; 4]);
+        // Those a call asked for: one with a commit not said how, and one of a subagent.
+        let lacks = lacks_of("commits");
+        let of_tool = |thing: Thing| lacks.contains_key(&thing);
+        assert_eq!([Thing::Tool, Thing::MadeHow].map(of_tool), [true; 2]);
+        assert_eq!([Thing::Made, Thing::AskedBy, Thing::WorkedOn, Thing::AgentName].map(of_tool), [false; 4]);
+        let lacks = lacks_of("of_sub");
+        let of_tool = |thing: Thing| lacks.contains_key(&thing);
+        assert_eq!([Thing::AgentName, Thing::StartedBy, Thing::Made].map(of_tool), [true; 3]);
+        assert_eq!([Thing::MadeHow, Thing::AskedBy].map(of_tool), [false; 2]);
+        // Of a client that is not known, and where nothing says who asked, nothing is said.
+        let unknown = Desk { offering: Offering::new(BTreeMap::new()), ..desk };
+        assert!(row_with(&records, &[], &unknown, "c").lacks.is_empty());
     }
 
     #[test]
@@ -1048,7 +1221,28 @@ mod tests {
     fn by_form() -> Records {
         let main = Records::new().step("s", 0, "e1").model_call("m1", "s", "e1").step("s", 7, "e2").model_call("m2", "s", "e2");
         let a = main.asked_on("start_a", "s", "e1").seems("a", "start_a").step("a", 0, "a1").model_call("ca", "a", "a1");
-        a.asked_on("start_b", "a", "a1").seems("b", "start_b").step("b", 0, "b1").model_call("cb", "b", "b1")
+        let b = a.asked_on("start_b", "a", "a1").seems("b", "start_b").step("b", 0, "b1").model_call("cb", "b", "b1");
+        // `a` goes on in a later go.
+        b.step("a", 5, "a2").model_call("ca2", "a", "a2")
+    }
+
+    /// A label of a subagent covers all its goes. One of the prompt it was started in reaches its
+    /// first go alone: which prompt a later go served is not offered.
+    #[test]
+    fn a_later_go_takes_the_label_of_its_subagent_and_none_of_the_prompt_of_the_start() {
+        let a = || Subject::Agent(AgentId::known("a"));
+        let e1 = || Subject::Prompt(prompt("e1"));
+        for (call, is_of_the_prompt) in [("ca", true), ("ca2", false)] {
+            let marks = |set: LabelSet| row(&by_form(), &[set], call).marks;
+            let has_account = |set| matches!(marks(set).placed, Placed::Given { .. });
+            let has_tag = |set| !marks(set).tags.is_empty();
+            assert!(has_account(account_set(1, a())), "{call}");
+            assert!(has_tag(tagged(1, a(), "sub")), "{call}");
+            assert_eq!(has_account(account_set(1, e1())), is_of_the_prompt, "{call}");
+            assert_eq!(has_tag(tagged(1, e1(), "asked")), is_of_the_prompt, "{call}");
+        }
+        let stopped = row(&by_form(), &[], "ca2").served;
+        assert!(matches!(stopped, Served::Stopped { why: Stop::NotOffered, .. }), "{stopped:?}");
     }
 
     /// REQ-49, REQ-57: a label that comes by what only seems so is an estimate, from the prompt and from

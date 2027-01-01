@@ -45,6 +45,6 @@ pub mod intake;
 #[deps(domain, ports, stopped)]
 pub mod reading;
 
-#[allow_effects(ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, mut RowOutput)]
+#[allow_effects(ChartRepository, RulesRepository, LabelRepository, CallRepository, SubagentRepository, PriceRepository, GroupRepository, Agents, mut RowOutput)]
 #[deps(domain, ports, stopped, reading, label)]
 pub mod rows;

@@ -20,20 +20,19 @@
 //! session itself, and not unseen. A tool call can also be known to its client by another id
 //! (`Scope::meant_by`).
 //!
-//! A message to a subagent is also held when a hook alone told of it: who sent it is asked where it
-//! is asked of the others, so one of which that cannot be said is not lost. With the goes that strands
-//! tell of each subagent, that is what the way up reads where no id says which instruction a go
-//! answers.
+//! A message to a subagent is held when a call or a tool call says it sent one: one a hook alone
+//! tells of is read by nothing. Beside them the way up reads the go strands say each subagent was
+//! started with, which is what is left where no record says by which go an instruction was given.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::{AskedIn, Asker, Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace};
 use super::label::{Placed, Subject};
 use super::seen::{OfItsRun, RunKey, Stood};
-use super::strand::{Goes, Resolved};
+use super::strand::Resolved;
 use super::subagent::{Parent, Subagent};
 use super::told::{Told, Unsure};
-use super::words::{AgentKey, CallId, ClientName, CommitHash, PromptId, SessionId, ToolCallId, ToolName};
+use super::words::{AgentKey, CallId, ClientName, CommitHash, PromptId, SessionId, ToolCallId, ToolName, TurnId};
 
 /// A call with what it comes to, and where it was made, worked out once.
 #[derive(Clone, Debug)]
@@ -60,8 +59,8 @@ pub struct Scope {
     calls_in: BTreeMap<RunKey, BTreeSet<CallId>>,
     /// The tool calls each other id is said to be a name of.
     named: BTreeMap<ToolCallId, Told<ToolCallId>>,
-    /// The goes of each subagent that strands tell of.
-    goes: BTreeMap<AgentKey, Goes>,
+    /// The go each subagent was started with, as its strands tell.
+    opened: BTreeMap<AgentKey, Told<TurnId>>,
 }
 
 /// Who asked for a tool call: the one answer the way up, the rows, the work and the labels read.
@@ -166,7 +165,7 @@ impl Scope {
         ensures result.calls.len() + result.only_named.len() == old(told.calls.iter().map(Call::id).collect::<BTreeSet<_>>().len())
         ensures result.subagents.len() <= old(subagents.len())
     {
-        let Resolved { calls, unasked, seen, goes } = told;
+        let Resolved { calls, unasked, seen, opened } = told;
         let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
         for call in calls {
             match each.get_mut(call.id()) {
@@ -178,19 +177,13 @@ impl Scope {
                 }
             }
         }
-        let mut scope = Scope { unasked, goes, ..Scope::default() };
+        let mut scope = Scope { unasked, opened, ..Scope::default() };
         for subagent in subagents {
             match scope.subagents.get_mut(subagent.key()) {
                 Some(held) => held.join(subagent),
                 None => {
                     scope.subagents.insert(subagent.key().clone(), subagent);
                 }
-            }
-        }
-        // A message a hook alone tells of is looked at with the others.
-        for (key, subagent) in &scope.subagents {
-            if !subagent.every_message().is_empty() {
-                scope.messages.entry(key.clone()).or_default().extend(subagent.every_message().iter().cloned());
             }
         }
         let mut with_a_row = Vec::new();
@@ -338,10 +331,10 @@ impl Scope {
         ensures result.is_none_or(|agent| agent.key() == key)
     { self.subagents.get(key) }
 
-    /// The goes of the subagent, where strands tell of it.
-    pub(super) fn goes(&self, key: &AgentKey) -> Option<&Goes>
-        ensures result.is_some() == self.goes.contains_key(key)
-    { self.goes.get(key) }
+    /// The go the subagent was started with, as its strands tell; none where two are said.
+    pub(super) fn opened(&self, key: &AgentKey) -> Result<&TurnId, Unsure>
+        ensures result.is_ok() == self.opened.get(key).is_some_and(|told| told.one().is_ok())
+    { self.opened.get(key).map_or(Err(Unsure::NotSeen), Told::one) }
 
     /// The tool calls that sent it a message.
     pub fn messages_to(&self, key: &AgentKey) -> impl Iterator<Item = &ToolCallId>
@@ -475,11 +468,11 @@ use super::call::{Answers, AskedOn, Notice, OnStrand, Path, Site, Source, Statem
 #[cfg(test)]
 use super::evidence::KnownBy;
 #[cfg(test)]
-use super::seen::{Look, Say, Sighting, Stand};
+use super::seen::{Look, Say, Sighting, Stand, StepNumber};
 #[cfg(test)]
 use super::strand::{Strand, Strands};
 #[cfg(test)]
-use super::words::{AgentId, BranchName, Model, RepoName, StrandId, TurnId, WorktreeName};
+use super::words::{AgentId, BranchName, Model, RepoName, StrandId, WorktreeName};
 
 /// What the tests of the read side tell of calls: each a record of its own, joined by the scope, and
 /// what was seen while the work went on. All of it is of the session `s`, but where one says another.
@@ -669,7 +662,7 @@ impl Records {
         let mut strand = Strand::named(StrandId::known(own));
         strand.is_of(SessionId::known("s"));
         strand.is_known_as(SessionId::known(own));
-        strand.has_step(step, TurnId::known(turn));
+        strand.has_step(StepNumber::counted_from_zero(step), TurnId::known(turn));
         self.strands.push(strand);
         self
     }
@@ -704,6 +697,7 @@ impl Records {
     /// A hook saw where a conversation stood before the model call of this step.
     #[no_contract = "made for tests"]
     pub(super) fn called(mut self, own: &'static str, step: u64, stand: Stand) -> Records {
+        let step = StepNumber::counted_from_zero(step);
         let look = Look::Called { own: SessionId::known(own), step, within: None };
         self.seen.push(Sighting { session: SessionId::known("s"), look, stand });
         self

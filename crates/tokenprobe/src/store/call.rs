@@ -31,7 +31,7 @@ use tokenprobe_core::domain::call::{
 };
 use tokenprobe_core::domain::label::Placed;
 use tokenprobe_core::domain::scope::Family;
-use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
+use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand, StepNumber};
 use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::words::{
     AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest, Model,
@@ -419,7 +419,7 @@ fn strands_of(db: &Connection, wanted: &str, with: &[String]) -> Result<Vec<Stra
         let strand = strands
             .entry(id.clone())
             .or_insert_with(|| Strand::named(id));
-        strand.has_step(step, turn);
+        strand.has_step(StepNumber::counted_from_zero(step), turn);
     }
     Ok(strands.into_values().collect())
 }
@@ -581,7 +581,7 @@ pub(crate) fn each_fact(
             for turn in turns.each() {
                 give(Fact::StrandStep {
                     strand: one.id().to_string(),
-                    step: *step,
+                    step: step.number(),
                     turn: turn.to_string(),
                 })?;
             }
@@ -954,7 +954,7 @@ pub(crate) fn sighting_fact(one: &Sighting) -> Fact {
             return Fact::CalledAt {
                 session: one.session.to_string(),
                 own: own.to_string(),
-                step: *step,
+                step: step.number(),
                 head,
                 branch,
                 tree,
@@ -1024,7 +1024,7 @@ pub(crate) fn read_seen<'a>(
 fn called(row: &Row) -> Result<Sighting, Fault> {
     let look = Look::Called {
         own: word(row.get::<_, String>(1)?, SessionId::kept)?,
-        step: row.get::<_, i64>(2)?.cast_unsigned(),
+        step: StepNumber::counted_from_zero(row.get::<_, i64>(2)?.cast_unsigned()),
         within: None,
     };
     Ok(Sighting {

@@ -19,6 +19,7 @@ use tokenprobe_core::domain::call::{
 };
 use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::label::Subject;
+use tokenprobe_core::domain::offer::{Lack, Thing};
 use tokenprobe_core::domain::price::{Absent, Price, PriceTable, Priced, Rates, Sound, Spent};
 use tokenprobe_core::domain::provided;
 use tokenprobe_core::domain::route::{Served, Stop, Way};
@@ -323,6 +324,11 @@ fn call(whole: Whole, served: Served, placed: Placed, work: Aim) -> CallRow {
         ]),
         marks: marks_of(placed, &work),
         work,
+        lacks: BTreeMap::from([
+            (Thing::LaterInstruction, Lack::NoId),
+            (Thing::CacheLifetime, Lack::NotRead),
+            (Thing::Purpose, Lack::NotTold),
+        ]),
     }
 }
 
@@ -342,6 +348,7 @@ fn tool_call(asked_by: Whole, served: Served, placed: Placed, work: Aim) -> Tool
         made: vec![commit],
         marks: marks_of(placed, &work),
         work,
+        lacks: BTreeMap::from([(Thing::AskedBy, Lack::NoId)]),
     }
 }
 
@@ -560,6 +567,29 @@ fn with_no_field_allowed_a_row_says_what_it_is_of_and_no_more() {
         let written = rows::row(&row, &none);
         assert_eq!(written, serde_json::json!({ "row": of }));
     }
+}
+
+/// A member that is left out is not named as one the agent does not offer.
+#[test]
+fn what_is_left_out_is_not_named_as_not_offered() {
+    let row = call(
+        of_an_agent(),
+        served(),
+        given(label_of_the_account()),
+        Aim::Untold,
+    );
+    let row = Row::Call(Box::new(row));
+    let written = |handed: &Handed| rows::row(&row, handed)["not_offered"].clone();
+    let all = serde_json::json!({
+        "purpose": "not_told",
+        "serves.prompt": "no_id",
+        "tokens.cache_write_split": "not_read",
+    });
+    assert_eq!(written(&Handed::all()), all);
+    let two = serde_json::json!({ "serves.prompt": "no_id" });
+    assert_eq!(written(&handed(None, &["tokens", "purpose"])), two);
+    let none = handed(None, &["tokens", "purpose", "prompt"]);
+    assert_eq!(written(&none), serde_json::Value::Null);
 }
 
 /// A tag a person or an agent gave stays, whatever it names.

@@ -3,6 +3,7 @@
 use serde_json::Value;
 use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::offer::{Lack, Offer, Offers};
 
 use super::run::{RunOf, run_of};
 use crate::adapters::shared::request::Requested;
@@ -15,6 +16,32 @@ pub const SERVICE: &str = "antigravity";
 
 /// The name it gives itself to an MCP server.
 pub const MCP_CLIENT: &str = "antigravity-client";
+
+/// What the Antigravity CLI offers of the things a row can tell. `NotTold` and `NoId` are what was
+/// checked with the client (ADR-187, ADR-188); `NotRead` says nothing of whether it tells one.
+pub const OFFERS: Offers = Offers {
+    model: Offer::Offered,
+    at: Offer::Offered,
+    purpose: Offer::Not(Lack::NotTold),
+    reported_cost: Offer::Not(Lack::NotRead),
+    cache_lifetime: Offer::Not(Lack::NotRead),
+    skill: Offer::Not(Lack::NotRead),
+    skill_loader: Offer::Not(Lack::NotRead),
+    branch: Offer::Offered,
+    worktree: Offer::Offered,
+    repo: Offer::Offered,
+    prompt: Offer::Offered,
+    prompt_of_subagent: Offer::Not(Lack::NotTold),
+    agent_name: Offer::Not(Lack::NotRead),
+    started_by: Offer::Offered,
+    later_instruction: Offer::Not(Lack::NoId),
+    continued: Offer::Not(Lack::NotTold),
+    tool: Offer::Offered,
+    asked_by: Offer::Not(Lack::NoId),
+    worked_on: Offer::Not(Lack::NotRead),
+    made: Offer::Not(Lack::NotRead),
+    made_how: Offer::Not(Lack::NotRead),
+};
 
 /// The member of `_meta` that stands for the tool call. It is a member of the protocol that other
 /// clients send too, so it is read only where a member of this one is there.
@@ -30,9 +57,10 @@ const ROOT: &str = "antigravity.google/root_conversation_id";
 pub const COVERS: &str = "Say what the work you are doing is for, when you start it. It covers \
                           what you do until you end your turn: call it again when you go on after \
                           a subagent reported back. Where the hooks of tokenprobe are set, it \
-                          covers the subagents you start while they are set too; else each calls it \
-                          for itself, or you name its id in `agent`. Called by a subagent, it \
-                          covers that subagent.";
+                          covers what the subagents you start do first; when you send one a further \
+                          message, name its id in `agent`, or it calls it for itself. Where they \
+                          are not, each calls it for itself, or you name its id in `agent`. Called \
+                          by a subagent, it covers all that subagent does.";
 
 /// What a request of this client says of its tool call; none of another client. What stands for the
 /// tool call is in no document of the client: it is compared with what the trajectory and the step

@@ -15,6 +15,9 @@
 //! An enum here is one of several objects, or a text in the place of one, and has no name of its own
 //! in what is written.
 //!
+//! Each field is also a [`Member`], by which a row can name it: `not_offered` names those the agent
+//! of the row does not offer, and writes no name and no owner of its own.
+//!
 //! # Owners
 //!
 //! One value stands in several places of a row: the name of a branch in `branch`, in `work` and in a
@@ -85,6 +88,17 @@ macro_rules! forms {
                     Some(self.object(handed))
                 }
             }
+
+            // Not every field is one a row can be said to lack.
+            #[allow(non_upper_case_globals, dead_code)]
+            impl $(<$life>)? $name $(<$life>)? {
+                $(
+                    pub(super) const $field: Member = Member {
+                        name: stringify!($field),
+                        of: &[$(Field::$owner),*],
+                    };
+                )*
+            }
         )*
         /// Each object, with the names of its fields.
         #[cfg(test)]
@@ -153,6 +167,7 @@ forms! {
         tags: Vec<TagOf<'a>> => [Tags],
         groups: Vec<&'a str> => [Groups],
         received: Received<'a> => [Received],
+        not_offered: NotOffered => [],
     }
 
     /// The row of a tool call.
@@ -171,6 +186,7 @@ forms! {
         account: AccountOf<'a> => [Account],
         tags: Vec<TagOf<'a>> => [Tags],
         groups: Vec<&'a str> => [Groups],
+        not_offered: NotOffered => [],
     }
 
     /// The prompt a call served.
@@ -413,6 +429,36 @@ one_of! {
         /// A name, an id, or the word for the session itself.
         Text(&'a str),
         Agent(SaidAgent<'a>),
+    }
+}
+
+/// A field of an object of the rows: its name, and whose it is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Member {
+    pub(super) name: &'static str,
+    pub(super) of: &'static [Field],
+}
+
+/// The names of these members joined by a dot: how `not_offered` names what a path leads to.
+pub(super) fn dotted(path: &[Member]) -> String {
+    let names: Vec<&str> = path.iter().map(|one| one.name).collect();
+    names.join(".")
+}
+
+/// What the agent of a row does not offer of what the row has no value for: each by its members,
+/// from the row down, with why.
+pub(super) struct NotOffered(pub(super) Vec<(&'static [Member], &'static str)>);
+
+impl Form for NotOffered {
+    /// Each under the names of its members joined by a dot, where the fields of all of them are
+    /// handed over; none where none is left.
+    fn written(&self, handed: &Handed) -> Option<Value> {
+        let each = self.0.iter();
+        let each = each.filter(|(path, _)| path.iter().all(|one| handed.hands_all(one.of)));
+        let members: Map<String, Value> = each
+            .map(|(path, why)| (dotted(path), Value::from(*why)))
+            .collect();
+        (!members.is_empty()).then_some(Value::Object(members))
     }
 }
 
