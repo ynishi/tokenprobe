@@ -179,7 +179,7 @@ fn a_call_of_a_client_is_found_as_any_other() {
     // That of the subagent is of no prompt of the session itself.
     assert!(since("k", 6).is_empty());
     let made = |of: &str, in_prompt: &str| {
-        let made = calls.made_in(&session(of), &prompt(in_prompt)).unwrap();
+        let (made, _) = calls.made_in(&session(of), &prompt(in_prompt)).unwrap();
         let ids = made.iter().map(|made| made.id().to_string());
         ids.collect::<Vec<_>>()
     };

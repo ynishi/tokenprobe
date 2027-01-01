@@ -83,6 +83,12 @@ pub enum Happened {
         /// Its id.
         agent: Option<AgentId>,
     },
+    /// A go of a subagent begins, with a client that has no hook at its start alone: it is told to
+    /// label while it has no account.
+    SubagentGo {
+        /// Its id.
+        agent: AgentId,
+    },
     /// The tool `label` was called, and did what it was asked.
     Labelled(Labelled),
     /// The agent is about to stop.

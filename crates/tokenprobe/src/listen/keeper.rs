@@ -6,6 +6,7 @@
 //!                                              ├─ taker ─> the calls, the subagents
 //!                                              └─ follower ─> the records of its session, as above
 //! a place seen ─> the event log ─> counted ─> whether it is kept     as of a delivery
+//! what a tool call ties of a subagent ─> the event log ─> counted ─> whether it is kept     the same
 //! a refusal, a hook that cannot be read ──> counted, and said when it is the first of its reason
 //! every sender is gone ─> what was handed over is finished ─> both threads end ─> the counts
 //! ```
@@ -34,6 +35,7 @@ use crate::store::{Received, Store};
 use axum::body::Bytes;
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::seen::{Say, Sighting};
+use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::Clock;
 
@@ -66,7 +68,17 @@ pub(super) enum Message {
         /// Where to say whether it is kept.
         kept: Sender<bool>,
     },
-    /// A hook of a place that could not be read.
+    /// What a hook said that a tool call ties of a subagent.
+    Tie {
+        /// Whose hook it is.
+        from: Agent,
+        subagent: Box<Subagent>,
+        /// When it was handed over.
+        since: Instant,
+        /// Where to say whether it is kept.
+        kept: Sender<bool>,
+    },
+    /// A hook that could not be read.
     UnreadHook,
     /// A request that was refused.
     Refused(Refusal),
@@ -93,7 +105,9 @@ pub(super) struct Tally {
     pub(super) refused: [u64; Refusal::ALL.len()],
     /// The places seen that are kept.
     pub(super) places: u64,
-    /// The hooks of a place that could not be read.
+    /// What tool calls tie of subagents, as the hooks told it and it is kept.
+    pub(super) ties: u64,
+    /// The hooks that could not be read.
     pub(super) unread_hooks: u64,
     /// The places kept whose branch git could not be asked.
     pub(super) branches_unsaid: u64,
@@ -153,6 +167,18 @@ pub(super) fn run(
             } => {
                 let is_kept = keeper.see(agent, *sighting, unused, no_repos, since);
                 // As of a delivery.
+                let _ = kept.send(is_kept);
+                if is_kept {
+                    tell(std::mem::take(&mut keeper.came));
+                }
+            }
+            Message::Tie {
+                from: agent,
+                subagent,
+                since,
+                kept,
+            } => {
+                let is_kept = keeper.tie(agent, *subagent, since);
                 let _ = kept.send(is_kept);
                 if is_kept {
                     tell(std::mem::take(&mut keeper.came));
@@ -254,11 +280,28 @@ impl Keeper {
         }
     }
 
-    /// Counts a hook of a place that could not be read, and says it when it first comes.
+    /// Keeps what a hook that came at `since` said a tool call ties of a subagent. Whether the event
+    /// log took it.
+    fn tie(&mut self, from: Agent, subagent: Subagent, since: Instant) -> bool {
+        let told = Told {
+            subagents: vec![subagent],
+            ..Told::default()
+        };
+        let came = sessions_of(from, &told);
+        match self.keep(&told, came, since) {
+            Ok(()) => {
+                self.tally.ties += 1;
+                true
+            }
+            Err(error) => self.not_kept(&error.to_string()),
+        }
+    }
+
+    /// Counts a hook that could not be read, and says it when it first comes.
     fn unread_hook(&mut self) {
         self.tally.unread_hooks += 1;
         if self.tally.unread_hooks == 1 {
-            say("a hook of a place could not be read");
+            say("a hook could not be read");
         }
     }
 

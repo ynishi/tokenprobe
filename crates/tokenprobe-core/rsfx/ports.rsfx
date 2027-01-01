@@ -153,11 +153,13 @@ pub trait CallRepository {
     /// Every session a call is told in, or a tool call is told to have been asked for in, and those
     /// that strands name.
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
-    /// The prompts a session itself made a call in at this moment or later, the one of the last call
-    /// first. How many calls other sessions made costs nothing.
+    /// The prompts, and the goes of a strand that can be one, a session itself made a call in at this
+    /// moment or later, the one of the last call first. How many calls other sessions made costs
+    /// nothing.
     fn prompts_since(&self, session: &SessionId, at: Moment) -> Result<Vec<PromptId>, RepositoryFailed>;
-    /// The calls a session itself made in a prompt. How many others there are costs nothing.
-    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Result<Vec<Call>, RepositoryFailed>;
+    /// The calls a session itself made in a prompt, and the tool calls asked for on a strand in that
+    /// go. How many others there are costs nothing.
+    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Result<(Vec<Call>, Unasked), RepositoryFailed>;
     /// The calls no path told of: a tool call alone names them.
     fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed>;
     /// What one id ties: the sessions of a call that is told in more than one; those of a notice and

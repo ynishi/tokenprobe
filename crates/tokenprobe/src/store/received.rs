@@ -587,7 +587,7 @@ impl Memory {
             match fact.of() {
                 Of::Call => {
                     ids.extend(fact.text("call"));
-                    if let Fact::Seen { session, .. } = fact {
+                    if let Fact::Seen { session, .. } | Fact::CalledAt { session, .. } = fact {
                         looked_in.push(session.as_str());
                     }
                     fact.clone().keep(&calls)?;

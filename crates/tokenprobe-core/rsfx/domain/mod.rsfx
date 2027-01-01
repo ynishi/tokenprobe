@@ -45,10 +45,10 @@ pub mod label;
 #[owns(Call, ToolUse)]
 #[require_contracts]
 pub mod call;
-#[deps(words, told)]
+#[deps(words, told, evidence)]
 #[require_contracts]
 pub mod subagent;
-#[deps(words, told, call)]
+#[deps(words, told, label, call, seen)]
 #[owns(Strand)]
 #[require_contracts]
 pub mod strand;
@@ -77,11 +77,11 @@ pub mod ruling;
 #[require_contracts]
 pub mod seen;
 /// The calls and subagents of sessions that hang together, found by id.
-#[deps(words, told, label, call, subagent, seen)]
+#[deps(words, told, label, call, subagent, seen, strand)]
 #[require_contracts]
 pub mod scope;
 /// The prompt a call served. It alone may read what a line of a subagent says of a prompt.
-#[deps(words, told, evidence, label, call, subagent, scope)]
+#[deps(words, told, evidence, label, call, subagent, scope, strand)]
 #[seal_fields(super::call::Whole::carried_prompt)]
 #[require_contracts]
 pub mod route;
@@ -90,10 +90,10 @@ pub mod route;
 #[require_contracts]
 pub mod aim;
 /// The labels that hold, each on what it reaches.
-#[deps(words, tag, label, scope, route)]
+#[deps(words, tag, evidence, label, scope, route)]
 #[require_contracts]
 pub mod standing;
 /// The rows.
-#[deps(words, tag, told, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen)]
+#[deps(words, tag, told, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen, strand)]
 #[require_contracts]
 pub mod row;

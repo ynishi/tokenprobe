@@ -2,7 +2,8 @@
 
 use serde_json::Value;
 use tokenprobe_core::domain::label::Placed;
-use tokenprobe_core::domain::words::AgentId;
+
+use super::run::{RunOf, run_of};
 
 /// The name its calls and its tool calls are kept and written with.
 pub const CLIENT: &str = "antigravity";
@@ -26,9 +27,10 @@ const ROOT: &str = "antigravity.google/root_conversation_id";
 /// What the tool `label` says a label of this client covers.
 pub const COVERS: &str = "Say what the work you are doing is for, when you start it. It covers \
                           what you do until you end your turn: call it again when you go on after \
-                          a subagent reported back. It does not cover the subagents you start: \
-                          each calls it for itself, or you name its id in `agent`. Called by a \
-                          subagent, it covers that subagent.";
+                          a subagent reported back. Where the hooks of tokenprobe are set, it \
+                          covers the subagents you start while they are set too; else each calls it \
+                          for itself, or you name its id in `agent`. Called by a subagent, it \
+                          covers that subagent.";
 
 /// What stands for the tool call in the `_meta` of a request of this client, of whatever type it is.
 pub fn tool_call(meta: &Value) -> Option<&Value> {
@@ -41,11 +43,10 @@ pub fn tool_call(meta: &Value) -> Option<&Value> {
 /// or cannot be used.
 pub fn made_in(meta: &Value) -> Option<Placed> {
     let text = |member: &str| meta.get(member).and_then(Value::as_str);
-    let (own, root) = (text(CONVERSATION)?, text(ROOT)?);
-    if own == root {
-        return None;
+    match run_of(text(CONVERSATION), text(ROOT)) {
+        Ok(RunOf::Subagent(key)) => Some(Placed::InAgent(key.agent)),
+        Ok(RunOf::Itself(_)) | Err(_) => None,
     }
-    AgentId::new(own).ok().map(Placed::InAgent)
 }
 
 /// The provider as the GenAI conventions name it. One that is not known is as it was received.
@@ -62,6 +63,7 @@ pub fn convention(received: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokenprobe_core::domain::words::AgentId;
 
     use super::*;
 
@@ -79,6 +81,35 @@ mod tests {
         assert_eq!(made_in(&meta("root", "root")), None);
         assert_eq!(made_in(&json!({ CONVERSATION: "child" })), None);
         assert_eq!(tool_call(&meta("root", "root")), Some(&json!("strand-1:3")));
+    }
+
+    /// The hook and the request tell the same two conversations apart by one rule.
+    #[test]
+    fn a_request_and_a_hook_say_one_run_of_the_same_two_conversations() {
+        use crate::adapters::antigravity::hook::{Happened, heard};
+        for (own, root) in [("child", "root"), ("root", "root"), ("child", "")] {
+            let input = json!({
+                "hookEventName": "PreInvocation",
+                "conversationId": own,
+                "rootConversationId": root,
+                "invocationNum": 0,
+                "initialNumSteps": 0,
+                "cwd": "/srv/demo",
+            });
+            let of_hook = match heard(&input.to_string()).expect("an input") {
+                Happened::Call {
+                    run: RunOf::Subagent(key),
+                    ..
+                } => Some(Placed::InAgent(key.agent)),
+                Happened::Call {
+                    run: RunOf::Itself(_),
+                    ..
+                }
+                | Happened::Unread(_) => None,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(made_in(&meta(own, root)), of_hook, "{own} {root}");
+        }
     }
 
     #[test]

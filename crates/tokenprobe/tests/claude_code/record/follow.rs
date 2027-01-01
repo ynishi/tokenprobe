@@ -320,7 +320,10 @@ fn what_a_call_answers_is_not_told_while_the_copy_has_no_end() {
     for read in [&at_once, &followed] {
         assert_eq!(counts(read), (1, 0));
         assert!(calls(read)["rx"].every_answer().is_empty());
-        assert_eq!(one_subagent(read).starter(), Ok(&tool_call("t0")));
+        assert_eq!(
+            one_subagent(read).starter(),
+            Ok((&tool_call("t0"), Strength::Record))
+        );
     }
     fs::write(home.file(Some("a1")), whole(&lines)).expect("written");
     let followed = told(&mut following, &home.found(Some("a1")));
@@ -445,7 +448,10 @@ fn a_meta_file_is_waited_for_and_read_again_when_it_is_written_anew() {
         panic!("it tells")
     };
     assert_eq!(answers(&read), [("r1", Answers::Opening)]);
-    assert_eq!(one_subagent(&read).starter(), Ok(&tool_call("t0")));
+    assert_eq!(
+        one_subagent(&read).starter(),
+        Ok((&tool_call("t0"), Strength::Record))
+    );
     assert_eq!(read.told.read_since.len(), 1);
 }
 
@@ -496,7 +502,10 @@ fn the_records_of_a_workflow_that_come_after_it_was_run_change_how_the_session_s
     assert_eq!(after.stamp.size, before.stamp.size);
     assert!(after.stamp != before.stamp);
     let read = told(&mut following, &after);
-    assert_eq!(one_subagent(&read).starter(), Ok(&tool_call("t1")));
+    assert_eq!(
+        one_subagent(&read).starter(),
+        Ok((&tool_call("t1"), Strength::Record))
+    );
     // The record of the subagent itself is found where it is.
     assert!(matches!(
         read_on(&mut Following::begun(), &home.found(Some("a1"))),

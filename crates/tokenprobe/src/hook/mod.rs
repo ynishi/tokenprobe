@@ -1,11 +1,15 @@
-//! `hook`: what Claude Code and Codex run at their events, so that their agent labels every
-//! message. The settings name it (`setup`), with whose it is (`--for`); it reads one event on
-//! standard input and answers on standard output.
+//! `hook`: what Claude Code, Codex and the Antigravity CLI run at their events, so that their agent
+//! labels every message. The settings name it (`setup`), with whose it is (`--for`); it reads one
+//! event on standard input and answers on standard output.
 //!
 //! ```text
-//! the input ─> one event
+//! the input ─> what `listen` is sent, then one event
 //!   a tool call about to run, or an end, of Codex ─> its ids and its directory ─> `listen`; no answer
-//!              └─ one that lacks what tells a place ─> the name of the member ─> `listen`, which
+//!   before a model call, of the Antigravity CLI ─> the ids, the step and the directory ─> `listen`
+//!        the first one of a go ─> the agent, as at a prompt; a subagent only while it has no account
+//!   after a tool call, of the Antigravity CLI ─> what started a subagent or sent one a message
+//!                                               ─> `listen`; no answer
+//!              └─ a hook that lacks what is read ─> the name of the member ─> `listen`, which
 //!                 counts it, and a line on standard error; no answer
 //!   a prompt ────> the accounts offered ─> the agent: "this has no label yet"
 //!              ├─> the prompts before it ─> the agent: "these have no account either"
@@ -31,9 +35,10 @@
 //!
 //! What is read of the input is what the module of the agent says: no prompt and no result of a tool.
 //! What is kept is ids alone: the prompt a subagent began in, and what a tool call that gave a label
-//! was made in. A directory is read of a hook of a place alone, sent to `listen` and not kept; for one
-//! no file of the ledger is opened, and what cannot be sent is not written there instead. How `listen`
-//! is asked for, and sent to, is in `listen::who`.
+//! was made in. A directory is read of a hook of a place alone, sent to `listen` and not kept; for a
+//! hook that answers the agent nothing no file of the ledger is opened, and what cannot be sent is not
+//! written there instead. Of the Antigravity CLI the one id in the result of the tool that starts a
+//! subagent is read as well (ADR-188). How `listen` is asked for, and sent to, is in `listen::who`.
 //!
 //! The hook always exits with success and never drops a message. What it could not do (an input it
 //! cannot take, a file of the store it cannot read) is a line on standard error; the rest of the
@@ -49,13 +54,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::adapters::{
-    self, Answer, Happened, Heard, Hooked, Input, Labelled, On, ToAgent, Within,
+    self, Answer, Happened, Hooked, Input, Labelled, On, ToAgent, ToListen, Within,
 };
 use crate::labelling::{Labelling, Work};
 use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
 use tokenprobe_core::domain::chart::Account;
-use tokenprobe_core::domain::words::{Moment, PromptId};
+use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::words::{AgentId, Moment, PromptId};
 use tokenprobe_core::ports::Clock;
 
 use crate::listen::{program, who};
@@ -100,28 +106,14 @@ fn hooked(
 ) -> Outcome<()> {
     let mut text = String::new();
     from.read_to_string(&mut text)?;
-    let input = match agent.heard(&text)? {
-        Heard::Event(input) => input,
-        // Run at every tool call: neither the ledger nor a chart is read for it.
-        Heard::Place(body) => {
-            let sent = who::send(port, agent.place_path(), &body);
-            return sent.map_err(|why| {
-                format!("`listen` did not answer that it took the place: {why}").into()
-            });
-        }
-        // Codex shows no one what a hook that succeeds says, so `listen` is told as well.
-        Heard::UnreadPlace { lacks, body } => {
-            let said = format!(
-                "no place is told: `{lacks}` of the input is missing or cannot be used, at a hook of \
-                 a place"
-            );
-            return Err(match who::send(port, agent.place_path(), &body) {
-                Ok(()) => said.into(),
-                Err(why) => {
-                    format!("{said}; `listen` did not answer that it took that: {why}").into()
-                }
-            });
-        }
+    let heard = agent.heard(&text)?;
+    // What `listen` is sent goes first, and what cannot be sent stops no answer. Neither the ledger
+    // nor a chart is read for it: such a hook runs at every tool call or model call.
+    if let Some(sent) = heard.sent {
+        or_said(deliver(port, agent, sent));
+    }
+    let Some(input) = heard.event else {
+        return Ok(());
     };
     if input.happened == Happened::Other {
         return Ok(());
@@ -144,6 +136,28 @@ fn hooked(
         writeln!(to, "{answer}")?;
     }
     Ok(())
+}
+
+/// Sends `listen` what it is to have of a hook.
+fn deliver(port: u16, agent: Hooked, sent: ToListen) -> Outcome<()> {
+    let ToListen { body, lacks } = sent;
+    let answered = who::send(port, agent.place_path(), &body);
+    let Some(lacks) = lacks else {
+        // Of the other two it is a place alone that is sent.
+        let what = match agent {
+            Hooked::Antigravity => "the hook",
+            Hooked::ClaudeCode | Hooked::Codex => "the place",
+        };
+        return answered
+            .map_err(|why| format!("`listen` did not answer that it took {what}: {why}").into());
+    };
+    // A client shows no one what a hook that succeeds says, so `listen` is told as well.
+    let said =
+        format!("a hook could not be read: `{lacks}` of the input is missing or cannot be used");
+    Err(match answered {
+        Ok(()) => said.into(),
+        Err(why) => format!("{said}; `listen` did not answer that it took that: {why}").into(),
+    })
 }
 
 /// The program as it was started and the ledger, to name the commands of.
@@ -186,18 +200,20 @@ impl Hook {
                     let began = intake::began(agent, prompt, &mut self.store.subagents());
                     or_said(began.map_err(Box::from));
                 }
-                to_agent(self.accounts().map(|accounts| {
-                    let command = self.command(agent.as_ref().map(Work::Agent));
-                    let text = say::of_a_subagent(self.agent, command.as_deref(), &accounts);
-                    ToAgent::Tell(On::SubagentStart, text)
-                }))
+                to_agent(self.of_a_subagent(agent.as_ref()))
+            }
+            // A label of a subagent covers all of it, so one that has its account is asked no more.
+            Happened::SubagentGo { agent } => {
+                let work = Placed::InAgent(agent.clone());
+                let asks = self.lacks_an_account(Some(work));
+                to_agent(asks.then(|| self.of_a_subagent(Some(agent))).flatten())
             }
             Happened::Labelled(labelled) => {
                 if let Some((tool_call, made_in)) = input.placed() {
                     let placed = label::placed(tool_call, made_in, &mut self.store.labels());
                     or_said(placed.map_err(Box::from));
                 }
-                let asks = may_miss(labelled) && self.lacks_an_account(prompt);
+                let asks = may_miss(labelled) && self.lacks_an_account(of_prompt(prompt));
                 to_agent(asks.then(|| ToAgent::Tell(On::ToolDone, say::missed(labelled.agent))))
             }
             Happened::Stop { held_before } => {
@@ -209,7 +225,8 @@ impl Hook {
                     Some(_) => self.before(input),
                     None => Vec::new(),
                 };
-                let held = say::held(self.lacks_an_account(prompt), command.as_deref(), &before);
+                let lacks = self.lacks_an_account(of_prompt(prompt));
+                let held = say::held(lacks, command.as_deref(), &before);
                 to_agent(held.map(ToAgent::Hold))
             }
             Happened::Other => Answer::default(),
@@ -251,12 +268,22 @@ impl Hook {
         prompts.map(with_command).collect()
     }
 
-    /// Whether a prompt has no account and could have one. Not so when either cannot be told.
-    fn lacks_an_account(&self, prompt: Option<&PromptId>) -> bool {
-        let Some(prompt) = prompt else {
+    /// What a subagent is told; none when there are no accounts to name.
+    fn of_a_subagent(&self, agent: Option<&AgentId>) -> Option<ToAgent> {
+        self.accounts().map(|accounts| {
+            let command = self.command(agent.map(Work::Agent));
+            let text = say::of_a_subagent(self.agent, command.as_deref(), &accounts);
+            ToAgent::Tell(On::SubagentStart, text)
+        })
+    }
+
+    /// Whether a piece of work has no account and could have one. Not so when either cannot be told,
+    /// or there is no work to name.
+    fn lacks_an_account(&self, work: Option<Placed>) -> bool {
+        let Some(work) = work else {
             return false;
         };
-        let has = label::has_account(prompt, &self.store.labels());
+        let has = label::has_account(&work, &self.store.labels());
         or_said(has.map_err(Box::from)) == Some(false) && self.accounts().is_some()
     }
 
@@ -267,13 +294,18 @@ impl Hook {
 
     /// What to tell the user when nothing receives the events.
     fn notice(&self) -> Option<String> {
-        if !self.agent.loses_what_is_not_received() {
+        if !self.agent.tells_user_what_is_lost() {
             return None;
         }
         let line = self.labelling.as_ref()?.line();
         let answered = who::ask(self.port, self.store.path());
         who::notice(answered, self.port, line).map(|text| format!("tokenprobe: {text}"))
     }
+}
+
+/// The work of a prompt, where the hook names one.
+fn of_prompt(prompt: Option<&PromptId>) -> Option<Placed> {
+    prompt.cloned().map(Placed::InPrompt)
 }
 
 fn to_agent(agent: Option<ToAgent>) -> Answer {

@@ -13,13 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::call::{Call, Unasked, Unread};
+use crate::domain::call::Unread;
 use crate::domain::label::{LabelSet, Placed, Subject};
 use crate::domain::row::{owed, rows, Desk, Row};
 use crate::domain::scope::{families, Family, Scope};
-use crate::domain::seen::Sightings;
 use crate::domain::standing::{Given, Standing, Waiting};
-use crate::domain::strand::Strands;
+use crate::domain::strand::{Resolved, Strands};
 use crate::domain::subagent::Subagent;
 use crate::domain::words::{Moment, PromptId, SessionId};
 use crate::ports::{
@@ -70,20 +69,20 @@ pub fn write() -> Result<End, Stopped>
         ours.join(if family.sessions.is_empty() { std::mem::take(&mut unasked) } else { unasked.asked_by(&calls) });
         // What was told by strands is said of sessions and runs here, before anything reads it.
         let strands = Strands::of(CallRepository::strands(&family.sessions)?);
-        let (calls, ours) = strands.settled(calls, ours);
+        let seen = CallRepository::seen_in(&family.sessions)?;
+        let told = strands.settled(calls, ours, seen);
         let subagents = SubagentRepository::of_sessions(&family.sessions)?;
-        let seen = Sightings::of(CallRepository::seen_in(&family.sessions)?);
-        write_scope(calls, ours, subagents, seen, &given, &desk, &mut waiting, &mut end)?;
+        write_scope(told, subagents, &given, &desk, &mut waiting, &mut end)?;
     }
     end.labels_waiting = waiting.labels();
     RowOutput::end(begun, end)?;
     Ok(end)
 }
 
-fn write_scope(calls: Vec<Call>, unasked: Unasked, subagents: Vec<Subagent>, seen: Sightings, given: &Given, desk: &Desk, waiting: &mut Waiting, end: &mut End) -> Result<(), Stopped>
+fn write_scope(told: Resolved, subagents: Vec<Subagent>, given: &Given, desk: &Desk, waiting: &mut Waiting, end: &mut End) -> Result<(), Stopped>
     with { mut RowOutput }
 {
-    let scope = Scope::of(calls, unasked, subagents, seen);
+    let scope = Scope::of(told, subagents);
     let standing = Standing::of(given, &scope);
     for row in rows(owed(&scope), &scope, &standing, desk) {
         match row.look() {
@@ -113,7 +112,7 @@ pub fn without_an_account(session: &SessionId, since: Moment, but: Option<&Promp
     let mut read = None;
     let prompts = CallRepository::prompts_since(session, since)?;
     for prompt in prompts.into_iter().filter(|prompt| Some(prompt) != but).take(last) {
-        if has_account(&prompt)? {
+        if has_account(&Placed::InPrompt(prompt.clone()))? {
             continue;
         }
         let desk = match read.take() {
@@ -137,9 +136,11 @@ pub fn without_an_account(session: &SessionId, since: Moment, but: Option<&Promp
 fn has_a_row_without(session: &SessionId, prompt: &PromptId, desk: &Desk) -> Result<bool, Stopped>
     with { LabelRepository, CallRepository }
 {
-    let calls = CallRepository::made_in(session, prompt)?;
-    // Where a call was made has no say in its account.
-    let scope = Scope::of(calls, Unasked::default(), Vec::new(), Sightings::default());
+    let (calls, asked) = CallRepository::made_in(session, prompt)?;
+    // Whether a go a strand tells of is one of the session itself is said there alone. Where a call
+    // was made has no say in its account.
+    let strands = Strands::of(CallRepository::strands(&BTreeSet::from([session.clone()]))?);
+    let scope = Scope::of(strands.settled(calls, asked, BTreeSet::new()), Vec::new());
     let subjects = scope.subjects();
     let places: BTreeSet<Placed> = subjects.iter().filter_map(Subject::place).collect();
     let mut sets: BTreeMap<Subject, LabelSet> = BTreeMap::new();

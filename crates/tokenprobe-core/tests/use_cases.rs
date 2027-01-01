@@ -381,7 +381,7 @@ impl CallRepository for Calls {
         let left = left.filter(|one| !self.read_since.contains(&one.digest));
         Ok(left.cloned().collect())
     }
-    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Kept<Vec<Call>> {
+    fn made_in(&self, session: &SessionId, prompt: &PromptId) -> Kept<(Vec<Call>, Unasked)> {
         let made = |said: &Statement| {
             &said.session == session
                 && said.run == Run::Main
@@ -389,7 +389,7 @@ impl CallRepository for Calls {
         };
         let calls = self.held.values();
         let calls = calls.filter(|call| call.statements().any(made));
-        Ok(calls.cloned().collect())
+        Ok((calls.cloned().collect(), Unasked::default()))
     }
     fn prompts_since(&self, session: &SessionId, at: Moment) -> Kept<Vec<PromptId>> {
         let said = self.held.values().flat_map(Call::statements);
@@ -669,7 +669,9 @@ fn labels_are_given_whole_and_once() {
 #[test]
 fn a_prompt_has_an_account_by_itself_or_by_a_tool_call_made_in_it() {
     let mut ledger = Ledger::default();
-    let has = |ledger: &Ledger, id| label::has_account(&prompt(id), &ledger.labels).unwrap();
+    let has = |ledger: &Ledger, id| {
+        label::has_account(&Placed::InPrompt(prompt(id)), &ledger.labels).unwrap()
+    };
     assert!(!has(&ledger, "p"));
     let made_with = || Subject::MadeWith(tool("t"));
     ledger
@@ -685,13 +687,28 @@ fn a_prompt_has_an_account_by_itself_or_by_a_tool_call_made_in_it() {
     let on = Subject::Prompt(prompt("q"));
     ledger.give(wanted(on, AccountAsked::Name(name()))).unwrap();
     assert!(has(&ledger, "q"));
+    // A subagent has one by the same two ways.
+    let agent = |id| {
+        let work = Placed::InAgent(AgentId::new(id).unwrap());
+        label::has_account(&work, &ledger.labels).unwrap()
+    };
+    assert!(!agent("a"));
+    let on = Subject::Agent(AgentId::new("a").unwrap());
+    ledger.give(wanted(on, AccountAsked::Name(name()))).unwrap();
+    let agent = |id| {
+        let work = Placed::InAgent(AgentId::new(id).unwrap());
+        label::has_account(&work, &ledger.labels).unwrap()
+    };
+    assert!(agent("a") && !agent("b"));
 }
 
 /// The account is that of the row: of the labels that come to the prompt, the one that holds.
 #[test]
 fn an_account_a_tool_call_gave_and_a_hand_took_back_is_none() {
     let mut ledger = Ledger::default();
-    let has = |ledger: &Ledger, id| label::has_account(&prompt(id), &ledger.labels).unwrap();
+    let has = |ledger: &Ledger, id| {
+        label::has_account(&Placed::InPrompt(prompt(id)), &ledger.labels).unwrap()
+    };
     let on = || Subject::Prompt(prompt("p"));
     let made_with = || Subject::MadeWith(tool("t"));
     let place = |ledger: &mut Ledger, id| {
@@ -749,7 +766,7 @@ fn an_estimate_that_does_not_hold_is_kept_and_counted() {
     label::placed(tool("t"), Placed::InPrompt(prompt("p")), &mut ledger.labels).unwrap();
     // It is held already, and does not hold.
     assert_eq!(given(&mut ledger, back()), (0, 1));
-    assert!(label::has_account(&prompt("p"), &ledger.labels).unwrap());
+    assert!(label::has_account(&Placed::InPrompt(prompt("p")), &ledger.labels).unwrap());
     let correction = Wanted {
         corrects: true,
         ..back()

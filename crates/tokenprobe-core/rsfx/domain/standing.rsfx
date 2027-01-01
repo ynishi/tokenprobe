@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::evidence::Strength;
 use super::label::{holding, Grade, Label, LabelSet, Placed, Says, Slot, Subject};
 use super::route::made_with;
 use super::scope::Scope;
@@ -77,17 +78,18 @@ impl<'a> Standing<'a> {
     /// The account that holds for what stands on these subjects, the nearest first, with the subject
     /// it is on and its label: that of the nearest one where an account was stated, else that of the
     /// nearest one where it was estimated. A subject it was taken back from has none.
-    pub fn account<'s>(&self, on: &'s [Subject]) -> Option<(&'s Subject, AccountAt, &'a Label)>
-        ensures result.as_ref().is_none_or(|(subject, ..)| on.contains(subject) && self.on.contains_key(*subject))
+    /// Each subject comes with how sure the way to it is, which has no say in which one holds.
+    pub fn account<'s>(&self, on: &'s [(Subject, Strength)]) -> Option<(&'s (Subject, Strength), AccountAt, &'a Label)>
+        ensures result.as_ref().is_none_or(|(of, ..)| on.contains(of) && self.on.contains_key(&of.0))
     {
-        let each = || on.iter().filter_map(|subject| self.account_on(subject));
+        let each = || on.iter().filter_map(|of| self.account_on(of));
         each().find(|(_, _, label)| label.grade() == Grade::Stated).or_else(|| each().next())
     }
 
     /// The account given to this subject, with its label; none when it was taken back.
-    fn account_on<'s>(&self, subject: &'s Subject) -> Option<(&'s Subject, AccountAt, &'a Label)> {
-        let label = *self.on.get(subject)?.get(&Slot::Account)?;
-        label.account().map(|account| (subject, account, label))
+    fn account_on<'s>(&self, of: &'s (Subject, Strength)) -> Option<(&'s (Subject, Strength), AccountAt, &'a Label)> {
+        let label = *self.on.get(&of.0)?.get(&Slot::Account)?;
+        label.account().map(|account| (of, account, label))
     }
 
     /// The tags given to this subject, each with its label.

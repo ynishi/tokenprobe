@@ -2,15 +2,16 @@
 //! tool `label`, lets the agent use it without asking, has its agent label every message
 //! (`hook`), and tells `listen` by hooks of the type `http` where each tool call runs and where a
 //! run ends. With `--for codex`, the same for Codex, written out alone; with `--for antigravity`,
-//! what there is to set in the Antigravity CLI, which is the events, the tool `label` and its
-//! permission.
+//! what there is to set in the Antigravity CLI, which is the events, the tool `label`, its
+//! permission and the two hooks.
 //!
 //! ```text
 //! setup ────────────> wanted ─> written out (show); nothing is changed
 //! setup install ────> wanted + what is there ─> shown, asked ─> changed ─> is `listen` there?
 //! setup uninstall ──> what was recorded ─> shown, asked ─> taken out
 //! setup --for codex ─> the names, the commands ─> written out (show); nothing is changed
-//! setup --for antigravity ─> the endpoint, the names ─> written out (show); nothing is changed
+//! setup --for antigravity ─> the endpoint, the names, the hooks ─> written out (show); nothing is
+//!                            changed
 //! ```
 //!
 //! | module | holds |

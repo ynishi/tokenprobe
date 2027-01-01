@@ -9,6 +9,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 use tokenprobe::store::{Step, Store};
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Source, Unasked};
+use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::provided;
@@ -191,7 +192,7 @@ fn every_fact_of_a_call_and_a_subagent_comes_in_where_it_belongs() {
     let [a, b, c] = subagents.as_slice() else {
         panic!("{subagents:?}")
     };
-    assert_eq!(a.starter(), Ok(&tool("start")));
+    assert_eq!(a.starter(), Ok((&tool("start"), Strength::Record)));
     assert_eq!(a.parent(), Ok(&Parent::Main));
     assert_eq!(a.beginning(), Ok(&prompt("p")));
     assert_eq!(b.parent(), Ok(&Parent::Agent(agent("a"))));

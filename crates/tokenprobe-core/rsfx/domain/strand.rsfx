@@ -8,31 +8,98 @@
 //!                                                      else ───────────────────> not seen
 //! ```
 //!
+//! A client can also name the goes of a run by the number of a step of a strand. By it the run a model
+//! was called in is found, and the go of a subagent it was started with is told from the later ones.
+//!
 //! What always holds:
 //!
 //! - A strand is a union: the order and the number of times a source is read change nothing.
-//! - No time and no order is read.
+//! - No time and no order is read. A number of a step is looked up, and the step with the number zero
+//!   is the first one of a conversation.
 //! - What cannot be said is said with the reason, and the session itself is not taken for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::{Call, Stands, Unasked};
+use super::label::Placed;
+use super::seen::{Look, Sighting, Sightings};
 use super::told::{Told, Unsure};
-use super::words::{AgentId, AgentKey, SessionId, StrandId};
+use super::words::{AgentId, AgentKey, PromptId, SessionId, StrandId, TurnId};
 
-/// What the events of one strand say of the sessions.
+/// What the events of one strand say of the sessions, and of which go each step of it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Strand { id: StrandId, root: Told<SessionId>, own: Told<SessionId> }
+pub struct Strand {
+    id: StrandId,
+    root: Told<SessionId>,
+    own: Told<SessionId>,
+    steps: BTreeMap<u64, Told<TurnId>>,
+}
 
 /// The strands of a family, each once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Strands { each: BTreeMap<StrandId, Strand> }
 
+/// The goes of a subagent, as its strands tell them: the one it was started with, and all. Worked
+/// out, and never kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Goes { first: Told<TurnId>, all: BTreeSet<TurnId> }
+
+/// By what a go can have been instructed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instructed { ByItsStart, ByItsStartOrAMessage, ByAMessage }
+
+/// What is told of a family, its strands read: with the subagents, all a scope is made of.
+#[derive(Default)]
+pub struct Resolved {
+    pub calls: Vec<Call>,
+    pub unasked: Unasked,
+    pub seen: Sightings,
+    pub goes: BTreeMap<AgentKey, Goes>,
+}
+
+impl Goes {
+    /// By what this go can have been instructed, where so many messages to the subagent were seen.
+    /// Each go after the first one began with a message: where fewer messages than those were seen,
+    /// one is missing, and of a later go nothing is said. Where more were seen, one came while a go
+    /// was at work, and the first go can have answered it too.
+    pub fn instructed(&self, turn: &TurnId, messages: usize) -> Result<Instructed, Unsure>
+        ensures matches!(result, Ok(Instructed::ByItsStart | Instructed::ByItsStartOrAMessage)) == (self.first.one() == Ok(turn))
+        ensures !matches!(result, Ok(Instructed::ByItsStart)) || messages <= self.later()
+        ensures !matches!(result, Ok(Instructed::ByAMessage)) || messages >= self.later()
+    {
+        let first = self.first.one()?;
+        let later = self.later();
+        if first == turn {
+            return Ok(if messages <= later { Instructed::ByItsStart } else { Instructed::ByItsStartOrAMessage });
+        }
+        if messages < later {
+            return Err(Unsure::NotSeen);
+        }
+        Ok(Instructed::ByAMessage)
+    }
+
+    /// How many goes came after the first one.
+    fn later(&self) -> usize {
+        let first = self.first.one();
+        self.all.iter().filter(|turn| Ok(*turn) != first).count()
+    }
+}
+
 impl Strand {
     /// A strand of which nothing is told but that it is there.
     pub fn named(id: StrandId) -> Strand
         ensures result.root.one() == Err(Unsure::NotSeen) && result.own.one() == Err(Unsure::NotSeen)
-    { Strand { id, root: Told::default(), own: Told::default() } }
+        ensures result.steps.is_empty()
+    { Strand { id, root: Told::default(), own: Told::default(), steps: BTreeMap::new() } }
+
+    /// An event names a step of it by its number, and the go the step is of.
+    pub fn has_step(&mut self, step: u64, turn: TurnId)
+        ensures self.steps.contains_key(&step)
+    { self.steps.entry(step).or_default().say(turn); }
+
+    /// Of each step that is told, every go it is said to be of, for the repository.
+    #[no_contract = "the values as they are held"]
+    pub fn every_step(&self) -> &BTreeMap<u64, Told<TurnId>> { &self.steps }
 
     /// An event names the session all of it belongs to.
     #[no_contract = "it takes a fact in; `Told::say` has the contract"]
@@ -49,6 +116,9 @@ impl Strand {
     {
         self.root.join(other.root);
         self.own.join(other.own);
+        for (step, turn) in other.steps {
+            self.steps.entry(step).or_default().join(turn);
+        }
     }
 
     #[no_contract = "a field as it is"]
@@ -97,20 +167,82 @@ impl Strands {
         }
     }
 
-    /// What is told of calls and tool calls by their strands, said of the session and the run. Each
-    /// call is given once.
-    pub fn settled(&self, calls: Vec<Call>, unasked: Unasked) -> (Vec<Call>, Unasked)
-        ensures result.0.len() == old(calls.len())
+    /// What is told of calls, tool calls and sightings by their strands, said of the session and the
+    /// run, with the goes of each subagent. Each call is given once.
+    pub fn settled(&self, calls: Vec<Call>, unasked: Unasked, seen: BTreeSet<Sighting>) -> Resolved
+        ensures result.calls.len() == old(calls.len())
     {
+        let goes = self.goes_of(&calls, &unasked);
         let calls = calls.into_iter().map(|call| call.settled(|id| self.stands(id))).collect();
-        (calls, unasked.settled(|id| self.stands(id)))
+        let unasked = unasked.settled(|id| self.stands(id));
+        let seen = seen.into_iter().map(|one| self.placed(one)).collect();
+        Resolved { calls, unasked, seen: Sightings::of(seen), goes }
+    }
+
+    /// The goes of each subagent: the first one is that of the step with the number zero, and all are
+    /// those its steps, calls and tool calls are said to be of.
+    fn goes_of(&self, calls: &[Call], unasked: &Unasked) -> BTreeMap<AgentKey, Goes> {
+        let mut goes: BTreeMap<AgentKey, Goes> = BTreeMap::new();
+        for strand in self.each.values() {
+            let Stands::Under(key) = self.stands(&strand.id) else { continue };
+            let of = goes.entry(key).or_default();
+            for (step, told) in &strand.steps {
+                of.all.extend(told.each().cloned());
+                if *step == 0 {
+                    told.each().for_each(|turn| of.first.say(turn.clone()));
+                }
+            }
+        }
+        let on_calls = calls.iter().flat_map(|call| call.every_strand().each().flatten());
+        let on_tool_calls = unasked.tool_calls().values().flat_map(|tool| tool.every_strand().each().map(|asked| &asked.on));
+        for on in on_calls.chain(on_tool_calls) {
+            if let Stands::Under(key) = self.stands(&on.strand) {
+                goes.entry(key).or_default().all.insert(on.turn.clone());
+            }
+        }
+        goes
+    }
+
+    /// The sighting, with the run a model was called in where that can be said.
+    fn placed(&self, mut sighting: Sighting) -> Sighting {
+        if let Look::Called { own, step, within } = &mut sighting.look {
+            // One of which it cannot be said is left without a run, and counts for none.
+            match self.called_in(&sighting.session, own, *step) {
+                Ok(run) => *within = Some(run),
+                Err(Unsure::NotSeen | Unsure::Disputed) => *within = None,
+            }
+        }
+        sighting
+    }
+
+    /// The run a model was called in, from its conversation and the number of the step to come: the
+    /// subagent whose conversation it is, or, of the session itself, the prompt of the go that step is
+    /// of.
+    fn called_in(&self, session: &SessionId, own: &SessionId, step: u64) -> Result<Placed, Unsure>
+        ensures !matches!(&result, Ok(Placed::InAgent(agent)) if agent.as_str() != own.as_str())
+        ensures !matches!(&result, Ok(Placed::InPrompt(_))) || own == session && self.each.values().any(|strand| strand.steps.contains_key(&step))
+    {
+        let mut said: Told<Placed> = Told::default();
+        for strand in self.each.values().filter(|strand| strand.own.each().any(|one| one == own)) {
+            match self.stands(&strand.id) {
+                Stands::Under(key) if key.session == *session => said.say(Placed::InAgent(key.agent)),
+                Stands::Itself(of) if of == *session => {
+                    let turns = strand.steps.get(&step).into_iter().flat_map(Told::each);
+                    turns.for_each(|turn| said.say(Placed::InPrompt(PromptId::of_turn(turn))));
+                }
+                Stands::Under(_) | Stands::Itself(_) => {}
+                Stands::Undecided(Unsure::Disputed) => return Err(Unsure::Disputed),
+                Stands::Undecided(Unsure::NotSeen) => {}
+            }
+        }
+        said.one().cloned()
     }
 }
 
 #[cfg(test)]
 use super::call::{Answers, AskedIn, AskedOn, Asker, Difference, OnStrand, Path, Run, Source, Statement, Tokens};
 #[cfg(test)]
-use super::words::{CallId, ClientName, PromptId, ToolCallId, TurnId};
+use super::words::{CallId, ClientName, ToolCallId};
 
 /// What one event of a strand tells: the session of all of it, or its own.
 #[cfg(test)]
@@ -241,7 +373,78 @@ mod tests {
     }
 
     fn settled(call: Call) -> Call {
-        strands().settled(vec![call], Unasked::default()).0.remove(0)
+        strands().settled(vec![call], Unasked::default(), BTreeSet::new()).calls.remove(0)
+    }
+
+    fn with_steps(mut strand: Strand, steps: &[(u64, &'static str)]) -> Strand {
+        steps.iter().for_each(|(step, turn)| strand.has_step(*step, TurnId::known(turn)));
+        strand
+    }
+
+    /// The session itself, with a go at its first step and one at a later one, a step of two goes, a
+    /// child, a grandchild, and a conversation of which two sessions are told.
+    fn with_goes() -> Strands {
+        Strands::of(vec![
+            with_steps(strand("main", &["r"], &["r"]), &[(0, "e1"), (3, "e2"), (5, "e3"), (5, "e4")]),
+            with_steps(strand("child", &["r"], &["c"]), &[(0, "c1"), (2, "c1")]),
+            strand("grandchild", &["r"], &["g"]),
+            strand("two", &["r", "q"], &["d"]),
+        ])
+    }
+
+    #[test]
+    fn a_model_call_is_in_the_run_its_conversation_is_and_of_the_session_itself_in_the_go_of_its_step() {
+        let of = |session_id, own, step| with_goes().called_in(&session(session_id), &session(own), step);
+        let prompt = |id| Ok(Placed::InPrompt(PromptId::known(id)));
+        let agent = |id| Ok(Placed::InAgent(AgentId::known(id)));
+        assert_eq!((of("r", "r", 0), of("r", "r", 3)), (prompt("e1"), prompt("e2")));
+        // A subagent needs no step.
+        assert_eq!((of("r", "c", 99), of("r", "g", 0)), (agent("c"), agent("g")));
+        assert_eq!(of("r", "r", 4), Err(Unsure::NotSeen));
+        assert_eq!(of("r", "r", 5), Err(Unsure::Disputed));
+        assert_eq!(of("r", "d", 0), Err(Unsure::Disputed));
+        assert_eq!(of("r", "x", 0), Err(Unsure::NotSeen));
+        // The hook names another session than the events do.
+        assert_eq!((of("q", "c", 0), of("q", "r", 0)), (Err(Unsure::NotSeen), Err(Unsure::NotSeen)));
+    }
+
+    #[test]
+    fn the_goes_of_a_subagent_are_those_its_steps_calls_and_tool_calls_name() {
+        let settled = with_goes().settled(
+            vec![call("c", &[Some(on("child", "c2"))])],
+            asked(&[("child", "c3"), ("main", "e9")]),
+            BTreeSet::new(),
+        );
+        let key = |agent| AgentKey { session: session("r"), agent: AgentId::known(agent) };
+        let goes = &settled.goes[&key("c")];
+        assert_eq!(goes.first.one(), Ok(&TurnId::known("c1")));
+        assert_eq!(goes.all, ["c1", "c2", "c3"].map(TurnId::known).into_iter().collect());
+        assert_eq!(goes.later(), 2);
+        // No event of the step with the number zero: which go was the first is not seen.
+        assert_eq!(settled.goes[&key("g")].first.one(), Err(Unsure::NotSeen));
+        assert!(!settled.goes.contains_key(&key("r")));
+    }
+
+    #[test]
+    fn what_instructed_a_go_is_said_by_the_messages_seen_and_the_goes_after_the_first() {
+        for later in 0..4_usize {
+            let mut goes = Goes::default();
+            goes.first.say(TurnId::known("go0"));
+            let ids = ["go0", "go1", "go2", "go3"];
+            goes.all = ids[..=later].iter().copied().map(TurnId::known).collect();
+            for messages in 0..5 {
+                let of = |turn| goes.instructed(&TurnId::known(turn), messages);
+                let first = if messages <= later { Instructed::ByItsStart } else { Instructed::ByItsStartOrAMessage };
+                assert_eq!(of("go0"), Ok(first), "{later} {messages}");
+                let after = if messages < later { Err(Unsure::NotSeen) } else { Ok(Instructed::ByAMessage) };
+                assert_eq!(of("go1"), after, "{later} {messages}");
+            }
+        }
+        let mut two = Goes::default();
+        assert_eq!(two.instructed(&TurnId::known("go0"), 0), Err(Unsure::NotSeen));
+        two.first.say(TurnId::known("go0"));
+        two.first.say(TurnId::known("go1"));
+        assert_eq!(two.instructed(&TurnId::known("go0"), 0), Err(Unsure::Disputed));
     }
 
     /// The session itself gets the go as its prompt.
@@ -337,7 +540,7 @@ mod tests {
     }
 
     fn settled_asked(on_which: &[(&'static str, &'static str)]) -> Unasked {
-        strands().settled(Vec::new(), asked(on_which)).1
+        strands().settled(Vec::new(), asked(on_which), BTreeSet::new()).unasked
     }
 
     /// The go of the session itself is its prompt, and that of a subagent its own.

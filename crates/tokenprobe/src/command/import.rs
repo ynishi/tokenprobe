@@ -400,7 +400,7 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         &self,
         session: &SessionId,
         prompt: &PromptId,
-    ) -> Result<Vec<Call>, RepositoryFailed> {
+    ) -> Result<(Vec<Call>, Unasked), RepositoryFailed> {
         self.calls.made_in(session, prompt)
     }
 

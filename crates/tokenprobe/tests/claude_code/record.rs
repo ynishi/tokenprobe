@@ -13,6 +13,7 @@ use tokenprobe::adapters::claude_code::repos::Repos;
 use tokenprobe::adapters::{Read, Recorded, UnreadBefore};
 use tokenprobe::records::read_file;
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
+use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{AgentId, Digest, Moment, PromptId, ToolCallId};
 
@@ -579,7 +580,7 @@ fn a_call_of_a_subagent_answers_the_first_instruction_its_links_reach_in_any_ord
         assert_eq!(counts(&read), (8, 0));
         assert_eq!(answers(&read), expected);
         let subagent = one_subagent(&read);
-        assert_eq!(subagent.starter(), Ok(&tool_call("t0")));
+        assert_eq!(subagent.starter(), Ok((&tool_call("t0"), Strength::Record)));
         assert_eq!(subagent.parent(), Ok(&Parent::Main));
         lines.reverse();
     }
@@ -1312,7 +1313,7 @@ fn the_subagents_of_a_workflow_were_started_by_the_tool_call_that_ran_it() {
     let of_session = read(&session);
     let subagent = one_subagent(&of_session);
     assert_eq!(subagent.key(), one_subagent(&of_agent).key());
-    assert_eq!(subagent.starter(), Ok(&tool_call("t1")));
+    assert_eq!(subagent.starter(), Ok((&tool_call("t1"), Strength::Record)));
     assert_eq!(subagent.parent(), Ok(&Parent::Main));
 }
 
@@ -1334,7 +1335,10 @@ fn a_record_of_a_workflow_that_is_named_for_no_id_is_counted() {
     let of_session = read(&session);
     assert_eq!(of_session.unused.agent_ids, names.len() as u64);
     // The one that can be named is told of all the same.
-    assert_eq!(one_subagent(&of_session).starter(), Ok(&tool_call("t1")));
+    assert_eq!(
+        one_subagent(&of_session).starter(),
+        Ok((&tool_call("t1"), Strength::Record))
+    );
 }
 
 #[test]

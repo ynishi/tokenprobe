@@ -9,7 +9,8 @@
 //!               │                  a value not valid ──> unread input
 //!               │                  else ───────────────> the call, made on the go of its strand;
 //!               │                                        its conversation is that of the strand
-//!               ├─ a step ──────────────────────────────> the conversation all of the strand is of
+//!               ├─ a step ──────────────────────────────> the conversation all of the strand is of,
+//!               │                                        and the go of the step by its number
 //!               ├─ a tool call ─────────────────────────> the same, and the tool call asked for on
 //!               │                                        that go, with the token it is known by
 //!               └─ another name ────────────────────────> nothing else of it is read
@@ -62,8 +63,8 @@ pub struct Heard {
     /// For the use case that takes it in.
     pub told: Told,
     /// The events of a response or a step that do not say on which strand and go they are, or whose
-    /// the strand is; and those of a tool call whose tool name cannot be used, which ties the tool
-    /// call all the same and names no tool.
+    /// the strand is; those of a step that does not say its number; and those of a tool call whose
+    /// tool name cannot be used, which ties the tool call all the same and names no tool.
     pub unused_ways: u64,
     /// Events of a response without its id.
     pub without_id: u64,
@@ -101,6 +102,8 @@ struct Asked {
     root: SessionId,
     tool_call: ToolCallId,
     on: OnStrand,
+    /// The number of its step.
+    step: u64,
     tool: Option<ToolName>,
     /// Whether it names a tool in a way that cannot be used.
     unused_name: bool,
@@ -113,8 +116,8 @@ enum Kind {
     Other,
     WithoutId,
     Response(Box<Response>),
-    /// The strand is of the session.
-    Step(StrandId, SessionId),
+    /// The strand is of the session; and the number of the step with its go, where both are said.
+    Step(StrandId, SessionId, Option<(u64, TurnId)>),
     /// A step that does not say both.
     UnplacedStep,
     Asked(Box<Asked>),
@@ -173,18 +176,28 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
                 held.says(statement);
                 held.made_on(on);
             }
-            Ok(Kind::Step(strand, root)) => gathered.strand(strand).is_of(root),
+            Ok(Kind::Step(strand, root, step)) => {
+                let strand = gathered.strand(strand);
+                strand.is_of(root);
+                match step {
+                    Some((number, go)) => strand.has_step(number, go),
+                    None => heard.unused_ways += 1,
+                }
+            }
             Ok(Kind::Asked(asked)) => {
                 let Asked {
                     root,
                     tool_call,
                     on,
+                    step,
                     tool,
                     unused_name,
                     token,
                 } = *asked;
                 heard.unused_ways += u64::from(unused_name);
-                gathered.strand(on.strand.clone()).is_of(root);
+                let strand = gathered.strand(on.strand.clone());
+                strand.is_of(root);
+                strand.has_step(step, on.turn.clone());
                 let client = ClientName::new(CLIENT).ok();
                 let told = gathered.unasked.asked_on(tool_call, AskedOn { on, client });
                 told.known_as(token);
@@ -279,9 +292,19 @@ fn step_of(scanned: &Attributes<Key>) -> Kind {
     let strand = scanned.sole_word(Key::Strand, StrandId::new);
     let root = scanned.sole_word(Key::Conversation, SessionId::new);
     match (strand, root) {
-        (Some(strand), Some(root)) => Kind::Step(strand, root),
+        (Some(strand), Some(root)) => {
+            let go = scanned.sole_word(Key::Go, TurnId::new);
+            Kind::Step(strand, root, number_of_step(scanned).zip(go))
+        }
         _ => Kind::UnplacedStep,
     }
+}
+
+/// The number of the step an event is of; none when it is not there, is there twice or is no number.
+fn number_of_step(scanned: &Attributes<Key>) -> Option<u64> {
+    (!scanned.is_repeated(Key::StepIndex))
+        .then(|| scanned.count(Key::StepIndex).ok().flatten())
+        .flatten()
 }
 
 /// A tool event ties its tool call only when it says all of it: the strand, the go, the session,
@@ -291,9 +314,7 @@ fn tool_of(scanned: &Attributes<Key>) -> Kind {
     let turn = scanned.sole_word(Key::Go, TurnId::new);
     let root = scanned.sole_word(Key::Conversation, SessionId::new);
     let tool_call = scanned.sole_word(Key::ToolCallId, ToolCallId::new);
-    let step = (!scanned.is_repeated(Key::StepIndex))
-        .then(|| scanned.count(Key::StepIndex).ok().flatten())
-        .flatten();
+    let step = number_of_step(scanned);
     let (Some(strand), Some(turn), Some(root), Some(tool_call), Some(step)) =
         (strand, turn, root, tool_call, step)
     else {
@@ -312,6 +333,7 @@ fn tool_of(scanned: &Attributes<Key>) -> Kind {
         on: OnStrand { strand, turn },
         root,
         tool_call,
+        step,
         tool,
         unused_name,
         token,
@@ -486,6 +508,41 @@ mod tests {
         assert_eq!(named(&[json!("")]), (1, 0, vec![false]));
         assert_eq!(named(&[json!(7)]), (1, 0, vec![false]));
         assert_eq!(named(&[json!("run"), json!("run")]), (1, 0, vec![false]));
+    }
+
+    #[test]
+    fn a_step_and_a_tool_event_say_of_which_go_the_step_of_a_number_is() {
+        let step = [
+            ("event.name", json!(STEP_EVENT)),
+            ("antigravity.trajectory_id", json!("strand-1")),
+            ("antigravity.execution_id", json!("go-1")),
+            ("gen_ai.conversation.id", json!("conversation-1")),
+            ("antigravity.step.index", json!(0)),
+        ];
+        let tool = [
+            ("event.name", json!(TOOL_EVENT)),
+            ("antigravity.trajectory_id", json!("strand-1")),
+            ("antigravity.execution_id", json!("go-2")),
+            ("gen_ai.conversation.id", json!("conversation-1")),
+            ("gen_ai.tool.call.id", json!("tool-call-1")),
+            ("antigravity.step.index", json!(3)),
+        ];
+        let told = heard(vec![record(&step), record(&tool)]);
+        assert_eq!(told.unused_ways, 0);
+        let numbers: Vec<u64> = told.told.strands[0].every_step().keys().copied().collect();
+        assert_eq!(numbers, [0, 3]);
+
+        // One that does not say the number or the go names its session all the same, and is counted.
+        for key in ["antigravity.step.index", "antigravity.execution_id"] {
+            let left: Vec<_> = step
+                .iter()
+                .filter(|(name, _)| *name != key)
+                .cloned()
+                .collect();
+            let told = heard(vec![record(&left)]);
+            assert_eq!((told.unused_ways, told.told.strands.len()), (1, 1), "{key}");
+            assert!(told.told.strands[0].every_step().is_empty(), "{key}");
+        }
     }
 
     #[test]

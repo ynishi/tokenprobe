@@ -7,7 +7,7 @@ use crate::domain::evidence::{Evidence, Strength};
 use crate::domain::label::{estimates_an_account, holding_on, is_outweighed, Asked, Batch, Label, Placed, Slot, Subject};
 use crate::domain::ruling::offered as offered_of;
 use crate::domain::tag::Tag;
-use crate::domain::words::{LabelId, PromptId, Purpose, ToolCallId, Writer};
+use crate::domain::words::{LabelId, Purpose, ToolCallId, Writer};
 use crate::ports::{Aggregate, ChartRepository, Clock, Ids, LabelRepository, RulesRepository, Written};
 
 use super::reading::{reading, ruling, used};
@@ -107,13 +107,13 @@ pub fn offered(never_recorded: &BTreeSet<Purpose>) -> Result<Vec<Account>, Stopp
     Ok(offered_of(&reading, &ruling, never_recorded).into_iter().cloned().collect())
 }
 
-/// Whether the work of a prompt has an account: of the labels on the prompt itself and those given with
-/// a tool call that was made in it, the one that holds gives one.
-pub fn has_account(prompt: &PromptId) -> Result<bool, Stopped>
+/// Whether a piece of work, a prompt or a subagent, has an account: of the labels on it and those
+/// given with a tool call that was made in it, the one that holds gives one.
+pub fn has_account(work: &Placed) -> Result<bool, Stopped>
     with { LabelRepository }
 {
-    let on = BTreeSet::from([Subject::Prompt(prompt.clone())]);
-    let given = LabelRepository::placed_in(&BTreeSet::from([Placed::InPrompt(prompt.clone())]))?;
+    let on = BTreeSet::from([work.subject()]);
+    let given = LabelRepository::placed_in(&BTreeSet::from([work.clone()]))?;
     let own = LabelRepository::of(&on)?;
     let gives = |label: &&Label| label.account().is_some();
     Ok(own.iter().any(|own| holding_on(own, &given).get(&Slot::Account).is_some_and(gives)))

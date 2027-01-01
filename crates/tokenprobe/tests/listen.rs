@@ -1053,7 +1053,7 @@ fn a_hook_of_a_place_tells_the_agent_nothing_and_keeps_names_alone() {
     let said = listener.stop();
     for line in [
         "places seen: 1\n",
-        "hooks of a place that could not be read: 1\n",
+        "hooks that could not be read: 1\n",
         "places whose branch git could not be asked: 0\n",
         "requests refused for an Origin, which a page of a browser sends: 1\n",
     ] {
