@@ -28,15 +28,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
-use crate::adapters::{Agent, Decoded, Unused};
+use crate::adapters::{Agent, Decoded, Unused, decode_logs};
 use crate::records::Records;
 use crate::store::{Received, Store};
 use axum::body::Bytes;
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::seen::{Say, Sighting};
-use tokenprobe_core::domain::words::{Moment, SessionId};
+use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::Clock;
 
+use super::follower::Signalled;
 use super::{Refusal, follower, say, taker};
 use crate::system::{LOCK_WAIT, SystemClock};
 use crate::taking::{TakenIn, Taking};
@@ -55,6 +56,8 @@ pub(super) enum Message {
     },
     /// What a hook said of a place.
     Place {
+        /// Whose hook it is.
+        from: Agent,
         sighting: Box<Sighting>,
         /// The names of a worktree in it that could not be used.
         unused: u64,
@@ -122,7 +125,7 @@ pub(super) fn run(
     let taker = thread::spawn(move || taker::run(store, &received));
     let follower = thread::spawn(move || follower::run(followed, records, &sessions));
     // That another thread is gone is said at the end: what is received is kept.
-    let tell = |sessions: BTreeSet<SessionId>| {
+    let tell = |sessions: BTreeSet<Signalled>| {
         let _ = came.send(());
         if !sessions.is_empty() {
             let _ = of_sessions.send(sessions);
@@ -145,13 +148,14 @@ pub(super) fn run(
                 }
             }
             Message::Place {
+                from: agent,
                 sighting,
                 unused,
                 no_repos,
                 since,
                 kept,
             } => {
-                let is_kept = keeper.see(*sighting, unused, no_repos, since);
+                let is_kept = keeper.see(agent, *sighting, unused, no_repos, since);
                 // As of a delivery.
                 let _ = kept.send(is_kept);
                 if is_kept {
@@ -178,14 +182,14 @@ pub(super) fn run(
     }
 }
 
-/// The sessions something is told of: whose records are to be looked at.
-fn sessions_of(told: &Told) -> BTreeSet<SessionId> {
+/// The sessions something is told of by an agent: whose records are to be looked at.
+fn sessions_of(from: Agent, told: &Told) -> BTreeSet<Signalled> {
     let of_calls = told.calls.iter().flat_map(|call| call.statements());
     let of_calls = of_calls.map(|said| &said.session);
     let of_subagents = told.subagents.iter().map(|one| &one.key().session);
     let of_places = told.seen.iter().map(|one| &one.session);
     let all = of_calls.chain(of_subagents).chain(of_places);
-    all.cloned().collect()
+    all.map(|session| (from, session.clone())).collect()
 }
 
 /// The time now, or why it cannot be told.
@@ -200,7 +204,7 @@ struct Keeper {
     clock: Now,
     tally: Tally,
     /// The sessions of what was kept and not handed on yet.
-    came: BTreeSet<SessionId>,
+    came: BTreeSet<Signalled>,
     /// Why no repository could be named when the last place was seen.
     no_repos: Option<String>,
 }
@@ -221,6 +225,7 @@ impl Keeper {
     /// could be named is said each time it is another reason than before.
     fn see(
         &mut self,
+        from: Agent,
         sighting: Sighting,
         unused: u64,
         no_repos: Option<String>,
@@ -237,7 +242,7 @@ impl Keeper {
             seen: BTreeSet::from([sighting]),
             ..Told::default()
         };
-        match self.keep(&told, since) {
+        match self.keep(from, &told, since) {
             Ok(()) => {
                 self.tally.places += 1;
                 self.tally.branches_unsaid += u64::from(branch_unsaid);
@@ -277,14 +282,14 @@ impl Keeper {
             unused,
             without_id,
             untied,
-        } = from.decode(body, at);
+        } = decode_logs(body, at);
         for input in &told.unread {
             say(&format!("a record could not be read: {}", input.why));
         }
         self.tally.unreadable += told.unread.len() as u64;
         self.tally.without_id += without_id;
         self.tally.untied += untied;
-        match self.keep(&told, since) {
+        match self.keep(from, &told, since) {
             Ok(()) => {
                 let calls = told.calls.iter();
                 self.tally.calls += calls.clone().filter(|call| call.is_told()).count() as u64;
@@ -307,7 +312,7 @@ impl Keeper {
     }
 
     /// Puts what a delivery tells into the event log.
-    fn keep(&mut self, told: &Told, since: Instant) -> Result<(), Box<dyn Error>> {
+    fn keep(&mut self, from: Agent, told: &Told, since: Instant) -> Result<(), Box<dyn Error>> {
         if told.is_empty() {
             return Ok(());
         }
@@ -316,7 +321,7 @@ impl Keeper {
             return Err("it waited too long behind other deliveries".into());
         }
         self.events.append(told)?;
-        self.came.extend(sessions_of(told));
+        self.came.extend(sessions_of(from, told));
         Ok(())
     }
 }

@@ -59,6 +59,7 @@ fn full(id: &str) -> Call {
                 one_hour: 3,
             }),
         },
+        client: None,
     });
     for answers in [
         Answers::Opening,
@@ -1018,12 +1019,17 @@ fn a_file_of_the_calls_from_before_the_marks_gets_them() {
     let store = store(&ledger);
     take(&store, vec![full("c")]);
     let db = rusqlite::Connection::open(store.path().join("call.db")).unwrap();
-    db.execute_batch("DROP TABLE followed; DROP TABLE followed_since;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE followed; DROP TABLE followed_since;
+         DROP TABLE client_statement; DROP TABLE in_turn; DROP TABLE asked_in;
+         DROP TABLE asked_did; DROP TABLE followed_file;",
+    )
+    .unwrap();
     let form: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    db.pragma_update(None, "user_version", form - 1).unwrap();
+    // The step that made the marks, and the one after it.
+    db.pragma_update(None, "user_version", form - 2).unwrap();
     drop(db);
     assert!(store.followed().all().unwrap().is_empty());
     take_with(&store, mark(None, 5), Vec::new()).unwrap();
@@ -1425,7 +1431,7 @@ fn a_damaged_event_log_is_said_with_what_to_do_and_costs_no_aggregate() {
     assert_eq!(held(&store, "c"), [full("c")]);
 }
 
-fn rows(store: &Path, file: &str, table: &str) -> i64 {
+pub(crate) fn rows(store: &Path, file: &str, table: &str) -> i64 {
     let db = rusqlite::Connection::open(store.join(file)).unwrap();
     let count = format!("SELECT COUNT(*) FROM {table}");
     db.query_row(&count, [], |row| row.get(0)).unwrap()

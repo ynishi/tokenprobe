@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Row};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
-use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId};
+use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 use tokenprobe_core::ports::{RepositoryFailed, SubagentRepository};
 
 use crate::store::db::File;
@@ -53,6 +53,11 @@ pub(crate) fn each_fact(
     for prompt in subagent.every_beginning().each() {
         give(began_in(key, prompt))?;
     }
+    for (turn, given) in subagent.every_instruction() {
+        for in_turn in given.each() {
+            give(given_in(key, turn, in_turn))?;
+        }
+    }
     Ok(())
 }
 
@@ -90,11 +95,20 @@ pub(crate) fn began_in(key: &AgentKey, prompt: &PromptId) -> Fact {
     }
 }
 
+fn given_in(key: &AgentKey, turn: &TurnId, in_turn: &TurnId) -> Fact {
+    Fact::GivenIn {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        turn: turn.to_string(),
+        in_turn: in_turn.to_string(),
+    }
+}
+
 /// How one row of a table is told to the subagent it is of.
 type Tell = fn(&mut Subagent, &Row) -> Result<(), Fault>;
 
-/// Each table with the column that is read of it.
-const TABLES: [(&str, Tell); 4] = [
+/// Each table with the columns that are read of it.
+const TABLES: [(&str, Tell); 5] = [
     ("agent FROM subagent", |_, _| Ok(())),
     ("tool_call FROM started_by", |subagent, row| {
         subagent.started_by(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
@@ -107,6 +121,11 @@ const TABLES: [(&str, Tell); 4] = [
     }),
     ("prompt FROM began_in", |subagent, row| {
         subagent.began_in(word(row.get::<_, String>(2)?, PromptId::kept)?);
+        Ok(())
+    }),
+    ("turn, in_turn FROM given_in", |subagent, row| {
+        let turn = word(row.get::<_, String>(2)?, TurnId::kept)?;
+        subagent.was_given(turn, word(row.get::<_, String>(3)?, TurnId::kept)?);
         Ok(())
     }),
 ];

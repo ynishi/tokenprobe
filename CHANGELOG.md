@@ -8,6 +8,20 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- The session records of Codex are read: its calls with their tokens, models, sessions,
+  subagents and tool calls, and the worktree and repository they were made in. After the
+  update the next start of `listen` takes in those that changed since it began to follow
+  records for your ledger, with nothing to set; `import` reads the others.
+- It takes a version of Codex that writes the id of each response in its records. Records
+  of an earlier one give no call, and `import` and `listen` say how many there are.
+- The rows have `client`, the program that made the call, on the rows of Claude Code too.
+- The tool `label` takes a label from Codex, when `tokenprobe mcp` is registered as an MCP
+  server there.
+- An older tokenprobe on the same ledger does not show the rows of Codex.
+- Not there yet for Codex: the branch of a call, and rows while a session is at work.
+
 ### Changed
 
 - When a client hands the label tool an id of the tool call that is no text, the answer says so. It

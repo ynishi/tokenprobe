@@ -6,6 +6,10 @@
 //!   Opening ─> the tool call that started a ─> the call that asked for it ─> as above
 //!   Later(p) ─> p, when a call of the session made in p sent a message to a
 //!   Copied ─> the same call, as one of the run that started a
+//!   OfTurn(t) ─> the go P the instruction of t was given in ─> the run that asked in P for the tool
+//!                call that started a, or by which the session itself sent a a message
+//!                  ─> that run is the session ─> P is its prompt
+//!                  └> it is a subagent ───────> what its go answers, as above
 //!   not seen yet: no record of it is read ─> up through the parents to the subagent the session
 //!                 itself started ─> the prompt it began in, an estimate
 //! ```
@@ -13,6 +17,8 @@
 //! What always holds:
 //!
 //! - The prompt a line of a subagent carries is never taken for the one it serves.
+//! - A go is not believed by its id alone: a tool call of it has to have started the subagent, or to
+//!   have sent it the message.
 //! - No time and no order is read.
 //! - A way a record stops falls back to nothing. What began the subagent stands only while no record
 //!   says what the call answers, which tool call started it, or which call asked for that one, and
@@ -20,12 +26,12 @@
 
 use std::collections::BTreeSet;
 
-use super::call::{Answers, Call, Run, Whole};
+use super::call::{Answers, AskedIn, Asker, Call, Run, Whole};
 use super::evidence::Strength;
 use super::label::Subject;
-use super::scope::{told_or, Scope, Settled};
+use super::scope::{told_or, Scope, Settled, WhoAsked};
 use super::subagent::Parent;
-use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId};
+use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 
 /// Why the prompt a call served cannot be told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,16 +96,29 @@ pub fn served(scope: &Scope, whole: &Whole) -> Served
     ensures !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Run::Main))
     ensures !matches!(&result, Served::Prompt { way: Way::Start, through, .. } if through.is_empty())
     covers matches!(result, Served::Prompt { way: Way::Start, .. })
-{
+{ served_from(scope, &whole.session, Spot::Call(whole)) }
+
+/// The prompt a tool call served that a run asked for, by no call that is known.
+pub fn served_in(scope: &Scope, asked: &AskedIn) -> Served
+    ensures !matches!(result, Served::Prompt { way: Way::Start, .. })
+    ensures !matches!(asked.by, Asker::Main(_)) || result.prompt().is_some()
+{ served_from(scope, &asked.session, Spot::Asked(asked)) }
+
+/// What the way goes up from.
+#[derive(Clone, Copy)]
+enum Spot<'a> { Call(&'a Whole), Asked(&'a AskedIn) }
+
+/// The prompt a way from here leads to, and those it continues.
+fn served_from(scope: &Scope, session: &SessionId, from: Spot<'_>) -> Served {
     let mut through = Vec::new();
-    let Reached { id, way } = match follow(scope, whole, &mut through) {
+    let Reached { id, way } = match follow(scope, from, &mut through) {
         Ok(reached) => reached,
         Err(Stopped { why, at }) => return Served::Stopped { why, at },
     };
     let mut id = id;
     let mut continued = Vec::new();
     let mut come_by = BTreeSet::from([id.clone()]);
-    while let Some(before) = continued_from(scope, &whole.session, &id) {
+    while let Some(before) = continued_from(scope, session, &id) {
         // Each step adds a prompt, so the way ends.
         if !come_by.insert(before.clone()) {
             break;
@@ -115,20 +134,28 @@ struct Reached { id: PromptId, way: Way }
 /// Why a way led to none, and the subagent it stopped at; none at the session itself.
 struct Stopped { why: Stop, at: Option<AgentId> }
 
-/// The prompt this one continues: the one served by the call that asked for the tool call its notice
-/// is about. None when no single notice began it, and when the records do not lead from that call to
-/// one: a guess at a start is no ground to go on from.
+/// The prompt this one continues: the one served by what asked for the tool call its notice is about.
+/// None when no single notice began it, and when the records do not lead from there to one: a guess at
+/// a start is no ground to go on from.
 fn continued_from(scope: &Scope, session: &SessionId, prompt: &PromptId) -> Option<PromptId> {
     let Ok(tool_call) = scope.begun_by(session, prompt) else { return None };
-    let Ok(call) = asking(scope, tool_call) else { return None };
-    match follow(scope, &call.whole, &mut Vec::new()) {
+    let Ok(asking) = asking(scope, tool_call) else { return None };
+    let from = match asking {
+        Asking::Call(settled) => Spot::Call(&settled.whole),
+        Asking::Run(asked) => Spot::Asked(asked),
+    };
+    match follow(scope, from, &mut Vec::new()) {
         Ok(Reached { id, way: Way::Records }) => Some(id),
         Ok(Reached { way: Way::Start, .. }) | Err(Stopped { .. }) => None,
     }
 }
 
 /// Goes up from run to run; `through` takes the subagents on the way, the nearest first.
-fn follow(scope: &Scope, whole: &Whole, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
+fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
+    let whole = match from {
+        Spot::Call(whole) => whole,
+        Spot::Asked(asked) => return go_up(scope, asked, through),
+    };
     // The call that is followed, and the run it is followed in: another than its own of a copy.
     let mut of = whole;
     let mut place = place_of(whole);
@@ -166,10 +193,14 @@ fn follow(scope: &Scope, whole: &Whole, through: &mut Vec<AgentId>) -> Result<Re
         };
         match answers {
             Ok(Answers::Opening) => match asked_to_start(scope, &key) {
-                Ok(call) => {
+                Ok(Asking::Call(call)) => {
                     through.push(agent.clone());
                     place = started_in(scope, &key).map_err(stopped)?;
                     of = &call.whole;
+                }
+                Ok(Asking::Run(asked)) => {
+                    through.push(agent);
+                    return go_up(scope, asked, through);
                 }
                 Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => return unsaid(why, through),
                 Err(why) => return Err(stopped(why)),
@@ -182,10 +213,66 @@ fn follow(scope: &Scope, whole: &Whole, through: &mut Vec<AgentId>) -> Result<Re
             Ok(Answers::Later(_)) => return Err(stopped(Stop::NotConfirmed)),
             Ok(Answers::OtherAgent(_)) => return Err(stopped(Stop::FromOtherAgent)),
             Ok(Answers::Untold) => return Err(stopped(Stop::AnswerUntold)),
+            Ok(Answers::OfTurn(turn)) => {
+                let own = Asker::Agent { id: agent, turn: turn.clone() };
+                return go_up(scope, &AskedIn { session: key.session, client: None, by: own }, through);
+            }
             Err(Stop::AnswerNotSeen) => return unsaid(Stop::AnswerNotSeen, through),
             Err(why) => return Err(stopped(why)),
         }
     }
+}
+
+/// Goes up from the go of a run by what each go answers. It falls back to no estimate: a go names the
+/// one its instruction was given in, or the way stops.
+fn go_up<'a>(scope: &'a Scope, from: &'a AskedIn, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
+    let mut asked = from;
+    let mut seen = BTreeSet::new();
+    loop {
+        let (agent, turn) = match &asked.by {
+            Asker::Main(prompt) => return Ok(Reached { id: prompt.clone(), way: Way::Records }),
+            Asker::Agent { id, turn } => (id, turn),
+        };
+        let stopped = |why| Stopped { why, at: Some(agent.clone()) };
+        // Each step up comes to another go of a subagent, so the way ends.
+        if !seen.insert((agent, turn)) {
+            return Err(stopped(Stop::Loops));
+        }
+        let key = AgentKey { session: asked.session.clone(), agent: agent.clone() };
+        asked = gave(scope, &key, turn).map_err(stopped)?;
+        through.push(agent.clone());
+    }
+}
+
+/// Who gave the subagent the instruction of a go: the run that asked for the tool call that started
+/// it, or else the session itself that sent it a message, in the very go the instruction is told to
+/// have been given in. What another subagent sent stops the way, as does what two tell differently.
+fn gave<'a>(scope: &'a Scope, key: &AgentKey, turn: &TurnId) -> Result<&'a AskedIn, Stop>
+    ensures result.as_ref().map_or(true, |asked| scope.subagent(key).is_some_and(|told| told.given_in(turn).is_ok_and(|given_in| asked.by.is_in(given_in))))
+{
+    let subagent = scope.subagent(key).ok_or(Stop::AnswerNotSeen)?;
+    let given_in = told_or(subagent.given_in(turn), Stop::AnswerNotSeen, Stop::Disputed)?;
+    let why = match asked_to_start(scope, key) {
+        Ok(Asking::Run(asked)) if asked.by.is_in(given_in) => return Ok(asked),
+        Ok(Asking::Run(_) | Asking::Call(_)) => Stop::NotConfirmed,
+        Err(why) => why,
+    };
+    let (mut from_another, mut disputed) = (false, why == Stop::Disputed);
+    for tool_call in scope.messages_to(key) {
+        match asking(scope, tool_call) {
+            Ok(Asking::Run(asked)) if asked.by.is_in(given_in) => match asked.by {
+                Asker::Main(_) => return Ok(asked),
+                Asker::Agent { .. } => from_another = true,
+            },
+            Ok(Asking::Run(_) | Asking::Call(_)) => {}
+            Err(why) => disputed |= why == Stop::Disputed,
+        }
+    }
+    Err(match (disputed, from_another) {
+        (true, _) => Stop::Disputed,
+        (false, true) => Stop::FromOtherAgent,
+        (false, false) => why,
+    })
 }
 
 /// The run the call says it was made in.
@@ -196,26 +283,43 @@ fn place_of(whole: &Whole) -> Parent {
     }
 }
 
-/// The call that asked for the tool call.
-fn asking<'a>(scope: &'a Scope, tool_call: &ToolCallId) -> Result<&'a Settled, Stop> {
-    let id = told_or(scope.asked_by(tool_call), Stop::ToolCallNotSeen, Stop::Disputed)?;
-    scope.call(id).ok_or(Stop::ToolCallNotSeen)
+/// The run that asked.
+fn place_of_asker(by: &Asker) -> Parent {
+    match by {
+        Asker::Main(_) => Parent::Main,
+        Asker::Agent { id, .. } => Parent::Agent(id.clone()),
+    }
 }
 
-/// The call that asked for the tool call that started the subagent.
-fn asked_to_start<'a>(scope: &'a Scope, key: &AgentKey) -> Result<&'a Settled, Stop> {
+/// What asked for a tool call, where a way goes on from it: a call that has a row, or a run.
+#[derive(Clone, Copy)]
+enum Asking<'a> { Call(&'a Settled), Run(&'a AskedIn) }
+
+/// What asked for the tool call.
+fn asking<'a>(scope: &'a Scope, tool_call: &ToolCallId) -> Result<Asking<'a>, Stop> {
+    match scope.who_asked(tool_call) {
+        WhoAsked::Call(id) => scope.call(id).map(Asking::Call).ok_or(Stop::ToolCallNotSeen),
+        WhoAsked::Run(asked) => Ok(Asking::Run(asked)),
+        WhoAsked::Unknown(unsure) => told_or(Err(unsure), Stop::ToolCallNotSeen, Stop::Disputed),
+    }
+}
+
+/// What asked for the tool call that started the subagent.
+fn asked_to_start<'a>(scope: &'a Scope, key: &AgentKey) -> Result<Asking<'a>, Stop> {
     let subagent = scope.subagent(key).ok_or(Stop::StartNotSeen)?;
     asking(scope, told_or(subagent.starter(), Stop::StartNotSeen, Stop::Disputed)?)
 }
 
-/// The run that started the subagent: that of the call that asked for its start, else the one an
-/// event names. Of a call that is told by the copy this very subagent holds, the event says it, too.
+/// The run that started the subagent: the one that asked for its start, by a call or not, else the one
+/// it is told to be under. Of a call that is told by the copy this very subagent holds, that says it,
+/// too.
 fn started_in(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
     let why = match asked_to_start(scope, key) {
-        Ok(settled) if !(place_of(&settled.whole) == Parent::Agent(key.agent.clone()) && settled.call.is_copy_of(key)) => {
+        Ok(Asking::Run(asked)) => return Ok(place_of_asker(&asked.by)),
+        Ok(Asking::Call(settled)) if !(place_of(&settled.whole) == Parent::Agent(key.agent.clone()) && settled.call.is_copy_of(key)) => {
             return Ok(place_of(&settled.whole));
         }
-        Ok(_) => Stop::StartNotSeen,
+        Ok(Asking::Call(_)) => Stop::StartNotSeen,
         Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => why,
         Err(why) => return Err(why),
     };
@@ -226,7 +330,7 @@ fn started_in(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
 /// The run that started the subagent, a copy of a response taken for a call of the run it is of.
 fn above(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
     let started = started_in(scope, key)?;
-    let Ok(settled) = asked_to_start(scope, key) else { return Ok(started) };
+    let Ok(Asking::Call(settled)) = asked_to_start(scope, key) else { return Ok(started) };
     run_of(scope, &settled.call, &settled.whole).ok_or(Stop::StartNotSeen)
 }
 
@@ -251,12 +355,17 @@ fn began_in(scope: &Scope, key: &AgentKey) -> Option<(Vec<AgentId>, PromptId)> {
     }
 }
 
-/// Whether a call the session itself made in this prompt sent the subagent a message.
+/// Whether the session itself sent the subagent a message in this prompt.
 fn sent(scope: &Scope, to: &AgentKey, prompt: &PromptId) -> bool {
     scope.messages_to(to).any(|tool_call| {
-        let Ok(settled) = asking(scope, tool_call) else { return false };
-        settled.whole.carried_prompt.as_ref() == Some(prompt)
-            && run_of(scope, &settled.call, &settled.whole) == Some(Parent::Main)
+        let Ok(asking) = asking(scope, tool_call) else { return false };
+        match asking {
+            Asking::Call(settled) => {
+                settled.whole.carried_prompt.as_ref() == Some(prompt)
+                    && run_of(scope, &settled.call, &settled.whole) == Some(Parent::Main)
+            }
+            Asking::Run(asked) => asked.by == Asker::Main(prompt.clone()),
+        }
     })
 }
 
@@ -306,21 +415,40 @@ pub fn started_by<'a>(scope: &'a Scope, whole: &Whole) -> Option<&'a ToolCallId>
     ensures result.is_none() || !matches!(whole.run, Run::Main)
 {
     let Run::Agent { id, .. } = &whole.run else { return None };
-    let key = AgentKey { session: whole.session.clone(), agent: id.clone() };
+    starter(scope, &whole.session, id)
+}
+
+/// The tool call that started the subagent that asked for a tool call.
+pub fn asker_started_by<'a>(scope: &'a Scope, asked: &AskedIn) -> Option<&'a ToolCallId>
+    ensures result.is_none() || !matches!(asked.by, Asker::Main(_))
+{
+    let Asker::Agent { id, .. } = &asked.by else { return None };
+    starter(scope, &asked.session, id)
+}
+
+/// The tool call that started the subagent, when one is named and no other.
+fn starter<'a>(scope: &'a Scope, session: &SessionId, agent: &AgentId) -> Option<&'a ToolCallId> {
+    let key = AgentKey { session: session.clone(), agent: agent.clone() };
     let Ok(tool_call) = scope.subagent(&key)?.starter() else { return None };
     Some(tool_call)
 }
 
 /// What the one who made the tool call was working on: the prompt, of a session itself; the
-/// subagent, of one. None while the call that asked for it is not known.
+/// subagent, of one. None while it is not known who asked for it.
 pub fn made_with(scope: &Scope, tool_call: &ToolCallId) -> Option<Subject>
     ensures result.as_ref().is_none_or(|on| matches!(on, Subject::Prompt(_) | Subject::Agent(_)))
-    ensures result.is_none() || scope.asked_by(tool_call).is_ok()
+    ensures result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_))
 {
-    let Ok(settled) = asking(scope, tool_call) else { return None };
-    match run_of(scope, &settled.call, &settled.whole)? {
-        Parent::Main => settled.whole.carried_prompt.clone().map(Subject::Prompt),
-        Parent::Agent(id) => Some(Subject::Agent(id)),
+    let Ok(asking) = asking(scope, tool_call) else { return None };
+    match asking {
+        Asking::Call(settled) => match run_of(scope, &settled.call, &settled.whole)? {
+            Parent::Main => settled.whole.carried_prompt.clone().map(Subject::Prompt),
+            Parent::Agent(id) => Some(Subject::Agent(id)),
+        },
+        Asking::Run(asked) => Some(match &asked.by {
+            Asker::Main(prompt) => Subject::Prompt(prompt.clone()),
+            Asker::Agent { id, .. } => Subject::Agent(id.clone()),
+        }),
     }
 }
 
@@ -368,9 +496,130 @@ fn prop_the_way_is_the_same_in_any_order(told: Vec<u8>) -> bool
     holds && carried_by_a_copy_alone && of(&records.turned()).as_ref() == Some(&there)
 }
 
+/// Whatever is told of the goes, in any order and any number of times: the prompt is told only when
+/// each step up is, by one source or by several that say the same, and never by the line of the call.
+#[cfg(test)]
+#[property(cases = 1000, seed = 1)]
+fn prop_the_way_by_goes_is_the_same_in_any_order(told: Vec<u8>) -> bool
+    with {}
+    ensures result
+    covers told.len() >= 4
+{
+    let call = || Records::new().call_of_go("c", "b", "b1", Some("root"));
+    let tell = |told: &mut dyn Iterator<Item = &u8>| told.fold(call(), |records, fact| match fact % 8 {
+        0 => records.given("b", "b1", "a1"),
+        1 => records.started("b", "of_b"),
+        2 => records.asked_within("of_b", Some("a"), "a1", |_| {}),
+        3 => records.given("a", "a1", "p"),
+        4 => records.started("a", "of_a"),
+        5 => records.asked_within("of_a", None, "p", |_| {}),
+        6 => records.given("a", "a1", "q"),
+        _ => records.starts("a", |told| told.began_in(PromptId::known("begun"))),
+    });
+    let of = |records: &Records| {
+        let scope = records.scope();
+        scope.call(&CallId::known("c")).map(|settled| served(&scope, &settled.whole))
+    };
+    let there = of(&tell(&mut told.iter()));
+    let is_told = |fact: u8| told.iter().any(|one| one % 8 == fact);
+    let leads = (0..6).all(is_told) && !is_told(6);
+    let expected = match &there {
+        Some(Served::Prompt { id, way, through, .. }) => leads && id.as_str() == "p" && *way == Way::Records && through.len() == 2,
+        Some(Served::Stopped { at, .. }) => !leads && at.is_some(),
+        None => false,
+    };
+    expected && there == of(&tell(&mut told.iter().rev()).turned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rsfx test` tries the property with many more; this keeps it in `cargo test`: every set of facts.
+    #[test]
+    fn the_way_by_goes_holds_for_every_set_of_facts() {
+        for set in 0..=u8::MAX {
+            assert!(prop_the_way_by_goes_is_the_same_in_any_order((0..8).filter(|fact| set >> fact & 1 == 1).collect()));
+        }
+    }
+
+    /// The session starts `a` in the prompt `p`, and `c` is a call of the go `a1` it began with.
+    fn child() -> Records {
+        let records = Records::new().call_of_go("c", "a", "a1", Some("root")).started("a", "of_a");
+        records.asked_within("of_a", None, "p", |_| {}).given("a", "a1", "p")
+    }
+
+    /// What a go answers is told by the go it was given in and a tool call of that go.
+    #[test]
+    fn a_go_answers_the_run_that_started_the_subagent_or_the_session_that_wrote_to_it() {
+        assert_eq!(served_by(&child(), "c"), at("p", vec![agent("a")]));
+        assert_eq!(line(&child(), "c"), [agent("a")]);
+        // A subagent of it, and a call of that one.
+        let below = child().call_of_go("d", "b", "b1", Some("root")).started("b", "of_b").given("b", "b1", "a1");
+        let below = below.asked_within("of_b", Some("a"), "a1", |_| {});
+        assert_eq!(served_by(&below, "d"), at("p", vec![agent("b"), agent("a")]));
+        assert_eq!(line(&below, "d"), [agent("b"), agent("a")]);
+        // A later instruction, in the prompt it was sent in and also after the next one began.
+        let later = child().call_of_go("e", "a", "a2", Some("root")).given("a", "a2", "q");
+        assert_eq!(served_by(&later, "e"), stopped(Stop::NotConfirmed, "a"));
+        let later = later.sent_within("message", None, "q", "a").call("next", None, Some("after"));
+        assert_eq!(served_by(&later, "e"), at("q", vec![agent("a")]));
+        assert_eq!(served_by(&later, "c"), at("p", vec![agent("a")]));
+        // Started and written to in one go.
+        let both = child().sent_within("message", None, "p", "a");
+        assert_eq!(served_by(&both, "c"), at("p", vec![agent("a")]));
+    }
+
+    /// REQ-59, ADR-149: none of these is an instruction the way goes on from.
+    #[test]
+    fn what_another_subagent_sent_stops_the_way_of_a_go() {
+        // One that was started by another run.
+        let other = child().call_of_go("d", "a", "a2", None).given("a", "a2", "z1").sent_within("m", Some("z"), "z1", "a");
+        assert_eq!(served_by(&other, "d"), stopped(Stop::FromOtherAgent, "a"));
+        // `b`, which `a` started, writes to `a`.
+        let up = child().started("b", "of_b").asked_within("of_b", Some("a"), "a1", |_| {}).given("b", "b1", "a1");
+        let up = up.call_of_go("d", "a", "a2", None).given("a", "a2", "b1").sent_within("m", Some("b"), "b1", "a");
+        assert_eq!(served_by(&up, "d"), stopped(Stop::FromOtherAgent, "a"));
+    }
+
+    /// ADR-149: a way that stops says why, and takes neither the prompt on the line of the call nor the
+    /// one the subagent began in.
+    #[test]
+    fn a_go_of_which_a_step_is_missing_stops_and_says_why() {
+        let call = || Records::new().call_of_go("c", "a", "a1", Some("root")).began("a", "begun");
+        assert_eq!(served_by(&call(), "c"), stopped(Stop::AnswerNotSeen, "a"));
+        let given = || call().given("a", "a1", "p");
+        assert_eq!(served_by(&given(), "c"), stopped(Stop::StartNotSeen, "a"));
+        let started = || given().started("a", "of_a");
+        assert_eq!(served_by(&started(), "c"), stopped(Stop::ToolCallNotSeen, "a"));
+        // The record of the run above comes later.
+        let whole = || started().asked_within("of_a", None, "p", |_| {});
+        assert_eq!(served_by(&whole(), "c"), at("p", vec![agent("a")]));
+        // Two are told on a step.
+        assert_eq!(served_by(&whole().given("a", "a1", "q"), "c"), stopped(Stop::Disputed, "a"));
+        assert_eq!(served_by(&whole().started("a", "other"), "c"), stopped(Stop::Disputed, "a"));
+        let twice = whole().asked_within("of_a", None, "q", |_| {});
+        assert_eq!(served_by(&twice, "c"), stopped(Stop::Disputed, "a"));
+        // Goes that lead back to one another end.
+        let round = Records::new().call_of_go("c", "a", "a1", None).started("a", "of_a").given("a", "a1", "b1");
+        let round = round.asked_within("of_a", Some("b"), "b1", |_| {}).started("b", "of_b").given("b", "b1", "a1");
+        let round = round.asked_within("of_b", Some("a"), "a1", |_| {});
+        assert_eq!(served_by(&round, "c"), stopped(Stop::Loops, "a"));
+    }
+
+    #[test]
+    fn a_tool_call_a_run_asked_for_is_told_by_that_run() {
+        let records = child().asked_within("t", Some("a"), "a1", |_| {}).asked_within("u", None, "p", |_| {});
+        let scope = records.scope();
+        let of = |id| match scope.who_asked(&ToolCallId::known(id)) {
+            WhoAsked::Run(asked) => (served_in(&scope, asked), asker_started_by(&scope, asked).cloned()),
+            other @ (WhoAsked::Call(_) | WhoAsked::Unknown(_)) => panic!("{other:?}"),
+        };
+        assert_eq!(of("t"), (at("p", vec![agent("a")]), Some(ToolCallId::known("of_a"))));
+        assert_eq!(of("u"), (at("p", Vec::new()), None));
+        let made = |id| made_with(&scope, &ToolCallId::known(id));
+        assert_eq!((made("t"), made("u")), (Some(Subject::Agent(agent("a"))), Some(Subject::Prompt(prompt("p")))));
+    }
 
     fn agent(id: &'static str) -> AgentId {
         AgentId::known(id)

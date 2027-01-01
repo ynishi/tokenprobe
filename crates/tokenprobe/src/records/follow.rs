@@ -9,7 +9,7 @@ use tokenprobe_core::domain::words::Moment;
 
 use super::lines::ReadTo;
 use super::{Found, Stamp};
-use crate::adapters::{Read, Reading, Repos, UnreadBefore};
+use crate::adapters::{Follow, Read, Reading, Repos, UnreadBefore};
 
 /// Why a record is looked at.
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +107,7 @@ struct Part {
     reading: Reading,
     read_to: ReadTo,
     /// What it rested on beside them when it was begun.
-    beside: i64,
+    beside: Option<i64>,
     /// How the record stood when the last of its lines then was read; none while some are not.
     stands_at: Option<Stamp>,
 }
@@ -127,7 +127,8 @@ impl Part {
     /// Whether the file goes on from what was read. It does not when it was cut short or written anew,
     /// or when what its lines are read by beside them was.
     fn goes_on_in(&self, file: &mut File, found: &Found) -> io::Result<bool> {
-        if found.is_read_by_beside && self.beside != found.stamp.beside {
+        let is_read_by = matches!(&found.follow, Follow::Run(rests) if rests.is_read_by);
+        if is_read_by && self.beside != found.stamp.beside {
             return Ok(false);
         }
         self.read_to.goes_on_in(file, found.stamp.size)
@@ -169,7 +170,7 @@ mod tests {
         let stamp = |size, modified, beside| Stamp {
             size,
             modified: Moment::at(modified),
-            beside,
+            beside: Some(beside),
         };
         let now = stamp(5, 50, 1);
         let started = |since| Why::Started {

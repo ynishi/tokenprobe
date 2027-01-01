@@ -131,6 +131,7 @@ forms! {
     struct CallLine<'a> {
         row: &'static str => [],
         call: &'a str => [Call],
+        client: &'a str => [Client],
         session: &'a str => [Session],
         /// The one the record names.
         prompt: Option<&'a str> => [Prompt],
@@ -160,6 +161,7 @@ forms! {
         tool_call: &'a str => [ToolCall],
         tool: Option<&'a str> => [Tool],
         asked_by: Option<&'a str> => [AskedBy, Call],
+        client: Option<&'a str> => [Client],
         session: Option<&'a str> => [Session],
         serves: Option<Serves<'a>> => [Serves],
         run: Option<RunOf<'a>> => [Run],

@@ -158,6 +158,7 @@ fn said(dto: CallDto) -> Result<(CallId, Statement), Fault> {
                 one_hour,
             }),
         },
+        client: None,
     };
     Ok((word(dto.id, CallId::kept)?, said))
 }

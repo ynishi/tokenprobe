@@ -20,6 +20,7 @@ fn program(ledger: &Path) -> Command {
     command.env("HOME", env!("CARGO_TARGET_TMPDIR"));
     // Nor are the session records of whoever runs it read.
     command.env_remove("CLAUDE_CONFIG_DIR");
+    command.env_remove("CODEX_HOME");
     command
 }
 
@@ -1644,4 +1645,138 @@ fn a_store_put_in_the_place_of_another_gets_the_records_of_the_sessions_that_go_
         is_in("req_other") && is_in("req_more")
     });
     listener.stop();
+}
+
+#[test]
+fn a_record_of_codex_that_changed_while_no_listen_ran_is_read_at_the_next_start() {
+    let ledger = ledger("codex_start");
+    ok(
+        &ledger,
+        &["import", &format!("{FIXTURES}/claude_code/two_prompts")],
+    );
+    // Records are followed for this ledger from here on.
+    Listener::start(&ledger).stop();
+    std::thread::sleep(Duration::from_millis(100));
+
+    let session = "c0de0000-0000-4000-8000-000000000001";
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("listen_codex_home");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    let meta =
+        json!({ "type": "session_meta", "payload": { "session_id": session, "id": session } });
+    let usage = json!({
+        "type": "token_usage_record",
+        "payload": {
+            "thread_id": session,
+            "turn_id": "t1",
+            "session_id": session,
+            "response_id": "resp_codex",
+            "usage": {
+                "input_tokens": 2,
+                "cached_input_tokens": 0,
+                "cache_write_input_tokens": 0,
+                "output_tokens": 1,
+                "total_tokens": 3,
+            },
+        },
+    });
+    let file = home.join(format!(
+        "sessions/rollout-2030-01-02T03-04-05-{session}.jsonl"
+    ));
+    std::fs::write(&file, format!("{meta}\n{usage}\n")).unwrap();
+
+    let mut command = program(&ledger);
+    command.env("CODEX_HOME", &home);
+    let listener = Listener::of(command, Stdio::inherit());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !rows(&ledger).iter().any(|row| row["client"] == "codex") {
+        assert!(Instant::now() < deadline, "not read");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let said = listener.stop();
+    let older = "records with responses of an earlier version of Codex, which have no id: 0";
+    assert!(said.contains(older), "{said}");
+
+    // An import of the same records gives the same rows.
+    let imported = self::ledger("codex_import");
+    for records in [
+        format!("{FIXTURES}/claude_code/two_prompts"),
+        home.to_str().unwrap().to_string(),
+    ] {
+        ok(&imported, &["import", &records]);
+    }
+    assert_eq!(rows(&ledger), rows(&imported));
+}
+
+/// Codex sends nothing, so no event and no import is what a ledger of one who has Codex alone is
+/// followed from.
+#[test]
+fn codex_is_followed_from_the_first_start_and_a_record_that_was_moved_is_not_read_again() {
+    let ledger = ledger("codex_alone");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("listen_codex_alone_home");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    std::fs::create_dir_all(home.join("archived_sessions")).unwrap();
+    let listen = || {
+        let mut command = program(&ledger);
+        command.env("CODEX_HOME", &home);
+        // No record of another agent is counted.
+        command.env("CLAUDE_CONFIG_DIR", home.join("claude"));
+        Listener::of(command, Stdio::inherit())
+    };
+    let name = |session: &str| format!("rollout-2030-01-02T03-04-05-{session}.jsonl");
+    let write = |session: &str, response: &str| {
+        let meta =
+            json!({ "type": "session_meta", "payload": { "session_id": session, "id": session } });
+        let usage = json!({
+            "type": "token_usage_record",
+            "payload": {
+                "thread_id": session,
+                "turn_id": "t1",
+                "session_id": session,
+                "response_id": response,
+                "usage": {
+                    "input_tokens": 2,
+                    "cached_input_tokens": 0,
+                    "cache_write_input_tokens": 0,
+                    "output_tokens": 1,
+                    "total_tokens": 3,
+                },
+            },
+        });
+        let file = home.join("sessions").join(name(session));
+        std::fs::write(file, format!("{meta}\n{usage}\n")).unwrap();
+    };
+    let wait_for_rows = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rows(&ledger).len() < count {
+            assert!(Instant::now() < deadline, "not read");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    listen().stop();
+    assert!(rows(&ledger).is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+
+    let first = "c0de0000-0000-4000-8000-000000000001";
+    write(first, "resp_first");
+    // One that does not say whose it is.
+    let unsaid = "c0de0000-0000-4000-8000-000000000009";
+    std::fs::write(home.join("sessions").join(name(unsaid)), "no json\n").unwrap();
+    let listener = listen();
+    wait_for_rows(1);
+    let said = listener.stop();
+    assert!(said.contains("session records read: 1\n"), "{said}");
+    let counted = "records of Codex whose first line does not say whose they are, not read: 1";
+    assert!(said.contains(counted), "{said}");
+
+    let moved = home.join("archived_sessions").join(name(first));
+    std::fs::rename(home.join("sessions").join(name(first)), moved).unwrap();
+    // It is looked at after the one that was moved: when its row is there, that one was passed.
+    write("c0de0000-0000-4000-8000-000000000003", "resp_later");
+    let listener = listen();
+    wait_for_rows(2);
+    let said = listener.stop();
+    assert!(said.contains("session records read: 1\n"), "{said}");
 }

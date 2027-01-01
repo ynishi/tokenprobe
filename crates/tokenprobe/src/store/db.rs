@@ -9,8 +9,9 @@
 //!
 //! The form of a file is a number: its thousands say what the tables mean, and the rest how many
 //! steps under `migrations/` were done. A step only adds a table, or a column that may be empty, so
-//! a program that knows fewer steps goes on. One that changes a meaning takes the next thousand, and
-//! an older program then refuses that file alone.
+//! a program that knows fewer steps goes on. It does not look at what it does not know: where a row
+//! would say something wrong without a new column, the rows are in a new table instead. A step that
+//! changes a meaning takes the next thousand, and an older program then refuses that file alone.
 
 use std::cell::{Cell, OnceCell};
 use std::fs::{DirBuilder, OpenOptions};

@@ -51,7 +51,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `adapters` | what is known of each agent, such as Claude Code: a module for each, and the list of them that the rest asks |
+//! | `adapters` | what is known of each agent, Claude Code and Codex: a module for each, and the list of them that the rest asks |
 //! | `store` | how the ledger is kept |
 //! | `records` | a session record, read whole or read on as it grows |
 //! | `command` | the commands, one module each |
@@ -68,10 +68,10 @@
 //!
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
 //! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network. What
-//! Claude Code writes, sends and reads is known to its module of `adapters` alone, and how the ledger
-//! is kept to `store` alone; neither knows the other, nor the commands. For its events, its hooks of
-//! a place, its session records and its words the rest of the program asks `adapters::Agent`.
-//! `adapters` says what names the module itself.
+//! an agent writes, sends and reads is known to its module of `adapters` alone, and how the ledger
+//! is kept to `store` alone; neither knows the other, nor the commands. For its hooks of a place,
+//! its session records and its words the rest of the program asks `adapters::Agent`. `adapters`
+//! says what names a module itself.
 //!
 //! There is one program for all of it, with every adapter in it and no feature to choose. This crate is
 //! that program: what of it is public is so for its own tests, and changes without notice.
@@ -92,6 +92,14 @@
 //! it starts, it reads the records that changed while it did not run. `import` is for the records of
 //! another machine, and for those from before a `listen` that reads them first ran for the ledger:
 //! versions up to 0.4.1 read none, so one import is needed after an update from one of these.
+//!
+//! # Codex
+//!
+//! Of Codex the session records alone are read, by `listen` when it starts and by `import`. A call is
+//! a response that the record names by an id, which earlier versions of Codex do not write. Its
+//! agent labels its work with the tool `label`, when the MCP server `tokenprobe mcp` is set in Codex.
+//! The calls of a client that is named are in tables of their own, so an older tokenprobe shows none
+//! of them.
 //!
 //! # Which account holds
 //!
@@ -158,6 +166,12 @@
 //! files beside those of subagents. It finds them by the id of the session, which has to be a UUID,
 //! and opens no path that a hook or an event names. No path of a record is kept or said.
 //!
+//! Those of Codex are below `sessions` and `archived_sessions` of its directory (`CODEX_HOME`, else
+//! `.codex` in the home directory): the files named `rollout-` with a time and ids, of each the first
+//! line to tell whose it is. No line of the conversation is read, and nothing of the account of the
+//! user. Of a command its directory is read for the names of the worktree and of the repository. The
+//! name of a file, a time and ids, is kept to say how far it was read.
+//!
 //! The settings of the user say which fields of the rows a tool is handed (`rows --help`), and
 //! `rows` and `spans` write no more than that. Settings that cannot be read, or that name a field or a
 //! destination there is none of, stop them before the first line. It limits what these commands write
@@ -193,7 +207,8 @@
 //! find `git` (`PATH`), by `hook` for whether a person is there
 //! (`CLAUDE_CODE_SESSION_ATTENDED`), by `setup install` and `setup uninstall` for the place of
 //! the settings and of the MCP servers of Claude Code and by `listen` for that of its session
-//! records (`CLAUDE_CONFIG_DIR`, else the home directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
+//! records (`CLAUDE_CONFIG_DIR`, else the home directory) and of those of Codex (`CODEX_HOME`,
+//! else the home directory), by `listen`, `mcp`, `hook`, `setup` and `update` for the path of the program (`PATH`),
 //! by `listen` for a socket that is handed to it (`LISTEN_FDS` and what goes with it), and by
 //! `listen`, `mcp` and `update` for the home directory (`HOME`)
 //! and, in a test, takes them from (`TOKENPROBE_RELEASES`). What `curl` reads of it, such as a proxy,
@@ -239,7 +254,13 @@
 //!
 //! # Limitations
 //!
-//! - Claude Code is the only agent read.
+//! - Claude Code and Codex are the agents read. Of Codex there is no hook: a session that is at work
+//!   comes into the ledger at the next start of `listen` or by an import, its calls have no branch,
+//!   its agent is not told to label, and no events say what its calls cost.
+//! - A response of a version of Codex that gives it no id is no call. `import` and `listen` say how
+//!   many records hold such responses.
+//! - The row of a tool call of Codex says the run and the prompt that asked for it, and not the call.
+//! - Records of Codex that were compressed are not read.
 //! - Of the commits tool calls made, those the session record names are known, and no other: one
 //!   made with `--quiet`, or whose output was sent elsewhere, is not named, and of several made by
 //!   one tool call the first alone is. A row that names none does not say that none was made.
@@ -388,7 +409,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Keep the calls of the session records below a path. Doing it again adds nothing.
+    /// Keep the calls of the session records below a path, those of Claude Code and of Codex.
+    /// Doing it again adds nothing.
     ///
     /// While another process holds a file of the ledger it waits, and says nothing meanwhile. It
     /// gives up after some minutes; what it took in until then stays.
@@ -408,7 +430,8 @@ enum Command {
     /// After an event it reads what was added to the session records of that session, and when it
     /// starts, what was added while it did not run. The records are those of this machine, in the
     /// directory `CLAUDE_CONFIG_DIR` names, else in `.claude` of the home directory. `import` is for
-    /// those of before.
+    /// those of before. At its start it reads the records of Codex in the same way, in the
+    /// directory `CODEX_HOME` names, else in `.codex` of the home directory.
     ///
     /// When another program is put at the path it was started by, as an update does, it goes over
     /// to that one by itself, once that one passed `--check`. One that fails it is tried again
@@ -473,6 +496,7 @@ enum Command {
     /// lines to the tools you choose. These are all the fields:
     ///
     /// - row, call, tool_call, session, prompt: what the row is of, by the ids the provider gave
+    /// - client: the program that made the call, or asked for the tool call
     /// - at, model, purpose: when the call was made, with which model, and what for
     /// - serves: the `prompt` it was made for, the `way` that led to it (the `records`, or the `start`
     ///   of the subagent while no record of its calls is read), `through` which subagents, the

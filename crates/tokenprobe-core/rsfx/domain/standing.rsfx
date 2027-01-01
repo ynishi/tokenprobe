@@ -1,5 +1,5 @@
 //! The labels that hold, each on what it reaches in a scope. A label given with a tool call is on what
-//! that was made in: as the call that asked for it says, else as the hook does; when the two differ
+//! that was made in: as who asked for it says, a call or a run, else as the hook does; when the two differ
 //! it waits. So two sets can come to one subject, and `label::holding` says which label holds.
 
 use std::collections::{BTreeMap, BTreeSet};

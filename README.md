@@ -7,7 +7,8 @@ your machine, and treats each model call as one line of it. A call gets one
 account of a chart you manage, and any number of tags. What comes out is a row
 for each call, with its labels, its tokens and the cost the provider reported,
 and another tool groups the rows and adds them up. tokenprobe adds nothing up
-and judges nothing. It reads Claude Code only.
+and judges nothing. It reads Claude Code, and the session records of
+[Codex](#codex).
 
 Which tool gets the rows, and which fields of them, is yours to choose
 ([below](#what-a-tool-is-handed)). `tokenprobe rows --help` lists every
@@ -220,6 +221,25 @@ tokenprobe does not update itself on Windows.
    several candidates, none is chosen and `work` lists them. Of the input of a
    tool call the names of the worktree and of the repository are kept, and no path
    and no command.
+
+## Codex
+
+tokenprobe reads the session records Codex keeps, below `CODEX_HOME`, else
+`.codex` in your home directory. There is nothing to set for that: after an
+update, the next start of `tokenprobe listen` takes in those that changed since
+it began to follow records for your ledger. Older ones are read with
+`tokenprobe import <the directory of the records>`.
+
+It takes a version of Codex that writes the id of each response in its records;
+of an earlier one no call is made, and how many records hold such responses is
+said. The rows say which program made each call in `client`, those of Claude Code
+too.
+
+For the agent to label its work, register the MCP server `tokenprobe mcp` with
+Codex. An older tokenprobe on the same ledger does not show the rows of Codex.
+
+Not there yet: the branch of a call, and rows while a session is at work. The
+rows come with the next start of `listen`, or by an import.
 
 ## Accounts, tags and groups
 

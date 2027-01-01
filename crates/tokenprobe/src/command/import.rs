@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! --repos, else the settings ─> which directory is which repository
-//! path ─> files ─ each ─> read ─> what it tells ─> Counting ─> the store
+//! path ─> files ─ each ─> read, as its first line says ─> what it tells ─> Counting ─> the store
 //!                          │                          └─ what was not held before
 //!                          └─ cannot be read: the path itself ─> stops   one below it ─> named
 //! ```
@@ -18,7 +18,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::adapters::claude_code::repos;
-use crate::adapters::{Agent, AsRead, Read, SourceError, Unopened, UnreadAt, UnreadBefore};
+use crate::adapters::{AsRead, Read, SourceError, Unopened, UnreadAt, UnreadBefore, record_files};
 use crate::records::read_file;
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake::Taken;
@@ -42,8 +42,7 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
         None => system::repos()?,
     };
     let at = SystemClock::started()?.now();
-    let agent = Agent::of_import();
-    let listed = agent.record_files(path)?;
+    let listed = record_files(path)?;
     let store = system::store_of_import(ledger);
     store.migration().finish().map_err(Stopped::from)?;
     // What the events told is then held from them, and is counted so.
@@ -55,7 +54,7 @@ pub fn run(ledger: &Path, path: &Path, named: Option<&Path>) -> Outcome<()> {
         ..Told::default()
     };
     for file in listed.files {
-        let read = match read_file(agent, &file, at, &repos, &before) {
+        let read = match read_file(&file, at, &repos, &before) {
             Ok(read) => read,
             // Nothing else was asked for.
             Err(error) if file == path => return Err(error.into()),
@@ -177,7 +176,9 @@ impl Told {
         }
         let no_calls = self.as_read.no_calls().into_iter();
         let gone = [("files gone before they were read", self.gone)];
-        for (what, count) in no_calls.chain(gone).chain(self.as_read.left_out()) {
+        let left_out = self.as_read.left_out().into_iter();
+        let all = no_calls.chain(gone).chain(left_out);
+        for (what, count) in all.chain(self.as_read.of_codex_alone()) {
             writeln!(out, "{what}: {count}")?;
         }
         writeln!(
@@ -262,6 +263,21 @@ impl New {
         }
     }
 
+    /// Counts what is told of tool calls that a run asked for beyond what is held so: a tool call
+    /// it is first told of, a message to a subagent, and a place it worked on.
+    fn count_asked(&mut self, told: &Unasked, held: &Unasked) {
+        let none = ToolUse::default();
+        for (id, tool) in told.tool_calls() {
+            if tool.everywhere_asked().each().next().is_none() {
+                continue;
+            }
+            let held = held.tool_calls().get(id).unwrap_or(&none);
+            let is_new = held.everywhere_asked().each().next().is_none();
+            self.links += u64::from(is_new) + count(tool.messaged().difference(held.messaged()));
+            self.worked += count(tool.places().difference(held.places()));
+        }
+    }
+
     /// Counts what is told of tool calls without their call beyond what is held so.
     fn count_unasked(&mut self, told: &Unasked, held: &Unasked) {
         let none = ToolUse::default();
@@ -270,6 +286,13 @@ impl New {
             self.commits += new_commits(tool, &[held]);
         }
     }
+}
+
+/// The sessions in which tool calls are told to have been asked for by a run.
+fn asked_sessions(told: &Unasked) -> BTreeSet<SessionId> {
+    let asked = told.tool_calls().values();
+    let asked = asked.flat_map(|tool| tool.everywhere_asked().each());
+    asked.map(|one| one.session.clone()).collect()
 }
 
 /// How many commits of a tool call are in none of what is held of it.
@@ -338,6 +361,10 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         }
         drop(held);
         new.count_unasked(&unasked, &alone);
+        let sessions = asked_sessions(&unasked);
+        if !sessions.is_empty() {
+            new.count_asked(&unasked, &self.calls.asked_in(&sessions)?);
+        }
         self.calls.take(calls, unasked, unread, read_since, seen)?;
         self.new.add(new);
         Ok(())
@@ -380,6 +407,10 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
 
     fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed> {
         self.calls.only_named()
+    }
+
+    fn asked_in(&self, sessions: &BTreeSet<SessionId>) -> Result<Unasked, RepositoryFailed> {
+        self.calls.asked_in(sessions)
     }
 
     fn unasked(&self) -> Result<Unasked, RepositoryFailed> {

@@ -15,14 +15,18 @@
 //! - A tool call belongs to the call whose response asked for it. What a source tells of one without
 //!   saying which call asked for it is [`Unasked`]: a union too, which waits for no call. It is a fact of the
 //!   tool call whether the call is told before, after or never.
+//! - A source that cannot say which call asked for a tool call can say in which run it was asked for
+//!   ([`AskedIn`]). That is a fact beside the call and never one in its place: `scope` alone says which
+//!   of the two counts.
 //! - What a call was for and what it cost is told by an event alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::told::{Told, Unsure};
 use super::words::{
-    AgentId, AgentKey, AgentName, BranchName, CallId, CommitHash, Digest, Model, Moment, PromptId, Purpose,
-    Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId, ToolName, WorktreeName,
+    AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest, Model, Moment, PromptId,
+    ProviderName, Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId, ToolName, TurnId,
+    WorktreeName,
 };
 
 /// The tokens of a call, in four kinds that do not overlap.
@@ -61,11 +65,33 @@ pub struct Statement {
     pub model: Option<Model>,
     pub at: Option<Moment>,
     pub tokens: Tokens,
+    pub client: Option<Client>,
 }
+
+/// The program that made a call, and the provider it named. The calls of the one client that is known
+/// by having none are told without it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Client { pub name: ClientName, pub provider: Option<ProviderName> }
 
 /// The instruction a call of a subagent answers. Its tool calls answer the same.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Answers { Opening, Later(Option<PromptId>), OtherAgent(AgentId), Copied, Untold }
+pub enum Answers {
+    Opening,
+    Later(Option<PromptId>),
+    OtherAgent(AgentId),
+    Copied,
+    Untold,
+    /// The instruction of this go of the subagent. `Subagent::given_in` says where it came from.
+    OfTurn(TurnId),
+}
+
+/// Where a tool call was asked for, told by a source that does not say which call did.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AskedIn { pub session: SessionId, pub client: Option<ClientName>, pub by: Asker }
+
+/// The run that asked for a tool call, and its go: that of the session itself is its prompt.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Asker { Main(PromptId), Agent { id: AgentId, turn: TurnId } }
 
 /// Where a call was made, as far as one record says.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,10 +128,12 @@ pub struct ToolUse {
     made: BTreeMap<CommitHash, Told<How>>,
     worked_on: BTreeSet<WorkPlace>,
     sent_to: BTreeSet<AgentId>,
+    asked_in: Told<AskedIn>,
 }
 
 /// What is told of tool calls by sources that do not say which call asked for them: the commits they
-/// made. A record can hold the result of a tool call and not the response that asked for it.
+/// made, or all that is told of one with the run it was asked for in. A record can hold the result of
+/// a tool call and not the response that asked for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unasked { tool_calls: BTreeMap<ToolCallId, ToolUse> }
 
@@ -152,6 +180,8 @@ pub struct Whole {
     pub paths: Paths,
     pub differences: Vec<Difference>,
     pub copied_in: BTreeSet<SessionId>,
+    /// Of the statement the tokens are taken from.
+    pub client: Option<Client>,
 }
 
 /// What joining came to, for the count of an import.
@@ -227,11 +257,60 @@ impl Statement {
     }
 }
 
+impl Asker {
+    /// Whether it was asked for in this go.
+    pub fn is_in(&self, turn: &TurnId) -> bool
+        ensures result == (self.turn_text() == turn.as_str())
+    {
+        match self {
+            Asker::Main(prompt) => prompt.as_str() == turn.as_str(),
+            Asker::Agent { turn: own, .. } => own == turn,
+        }
+    }
+
+    /// The id of the go, whichever run it is of.
+    fn turn_text(&self) -> &str {
+        match self {
+            Asker::Main(prompt) => prompt.as_str(),
+            Asker::Agent { turn, .. } => turn.as_str(),
+        }
+    }
+}
+
 impl Unasked {
     /// The tool call made a commit.
     pub fn made(&mut self, id: ToolCallId, hash: CommitHash, how: Option<How>)
         ensures !self.is_empty()
-    { self.tool_calls.entry(id).or_default().made(hash, how); }
+    { self.tells_of(id).made(hash, how); }
+
+    /// The tool call was asked for there; to say more of it.
+    pub fn asked_in(&mut self, id: ToolCallId, by: AskedIn) -> &mut ToolUse
+        ensures result.place_asked() != Err(Unsure::NotSeen)
+    {
+        let tool = self.tells_of(id);
+        tool.asked_in.say(by);
+        tool
+    }
+
+    /// The tool call of this id, for the repository, which reads one fact after the other. A source
+    /// says with [`Unasked::asked_in`] where it was asked for.
+    #[no_contract = "the value as it is held, to say more of it"]
+    pub fn tells_of(&mut self, id: ToolCallId) -> &mut ToolUse { self.tool_calls.entry(id).or_default() }
+
+    /// Takes out what is told here of the tool calls the other one tells of.
+    pub fn taken_of(&mut self, other: &Unasked) -> Unasked
+        ensures other.tool_calls.keys().all(|id| !self.tool_calls.contains_key(id))
+        ensures self.tool_calls.len() + result.tool_calls.len() == old(self.tool_calls.len())
+    { self.taken(other.tool_calls.keys()) }
+
+    /// Takes out what is told of these.
+    fn taken<'a>(&mut self, ids: impl Iterator<Item = &'a ToolCallId>) -> Unasked {
+        let mut taken = Unasked::default();
+        for id in ids {
+            taken.tool_calls.extend(self.tool_calls.remove_entry(id));
+        }
+        taken
+    }
 
     /// Takes in all another source told.
     pub fn join(&mut self, other: Unasked)
@@ -247,14 +326,10 @@ impl Unasked {
         ensures self.tool_calls.len() + result.tool_calls.len() == old(self.tool_calls.len())
         ensures calls.iter().all(|call| call.tool_calls.keys().all(|id| !self.tool_calls.contains_key(id)))
     {
-        let mut taken = Unasked::default();
         if self.is_empty() {
-            return taken;
+            return Unasked::default();
         }
-        for id in calls.iter().flat_map(|call| call.tool_calls.keys()) {
-            taken.tool_calls.extend(self.tool_calls.remove_entry(id));
-        }
-        taken
+        self.taken(calls.iter().flat_map(|call| call.tool_calls.keys()))
     }
 
     #[no_contract = "whether anything is held"]
@@ -334,6 +409,14 @@ impl ToolUse {
     #[no_contract = "the values as they are held"]
     pub fn messaged(&self) -> &BTreeSet<AgentId> { &self.sent_to }
 
+    /// Every run and go it is said to have been asked for in, for the repository: also two that differ.
+    #[no_contract = "the values as they are held"]
+    pub fn everywhere_asked(&self) -> &Told<AskedIn> { &self.asked_in }
+
+    /// The one run and go it was asked for in. Who asked for it is for `Scope::who_asked` to say.
+    #[no_contract = "`Told::one` has the contract"]
+    pub(super) fn place_asked(&self) -> Result<&AskedIn, Unsure> { self.asked_in.one() }
+
     fn join(&mut self, other: ToolUse)
         ensures self.made.len() >= old(self.made.len())
     {
@@ -343,6 +426,7 @@ impl ToolUse {
         }
         self.worked_on.extend(other.worked_on);
         self.sent_to.extend(other.sent_to);
+        self.asked_in.join(other.asked_in);
     }
 }
 
@@ -482,6 +566,7 @@ impl Call {
         ensures result.is_some() != self.said.is_empty()
         ensures result.as_ref().is_none_or(|whole| self.said.iter().any(|one| one.session == whole.session))
         ensures result.as_ref().is_none_or(|whole| !whole.copied_in.contains(&whole.session))
+        ensures result.as_ref().is_none_or(|whole| self.said.iter().any(|one| one.client == whole.client && one.session == whole.session && whole.tokens.is_none_or(|tokens| (tokens.input, tokens.output) == (one.tokens.input, one.tokens.output))))
     {
         // A copy gives way to a statement that is none: it says neither the run nor the prompt, and
         // its tokens, its model and its path count as those of any other.
@@ -524,6 +609,7 @@ impl Call {
             paths: paths_of(&told),
             differences: differences.into_iter().flatten().collect(),
             copied_in,
+            client: base.client.clone(),
         })
     }
 
@@ -731,6 +817,7 @@ fn told_by(facts: &[(u8, u8)]) -> Call {
                     cache_write: 0,
                     cache_write_split: None,
                 },
+                client: None,
             }),
             3 => {
                 let answers = [Answers::Copied, Answers::Untold, Answers::Opening][usize::from(value / 2 % 3)].clone();
@@ -815,6 +902,7 @@ mod tests {
             model: Some(Model::known("m")),
             at: None,
             tokens: Tokens { input, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None },
+            client: None,
         }
     }
 
@@ -1040,6 +1128,42 @@ mod tests {
         let ours = all.asked_by(std::slice::from_ref(&asks));
         assert_eq!((ours, &all), (of("t", Some(How::New)), &of("u", None)));
         assert!(all.asked_by(&[asks]).is_empty());
+    }
+
+    fn of_client(name: &'static str, one: Statement) -> Statement {
+        let provider = Some(ProviderName::known("p"));
+        Statement { client: Some(Client { name: ClientName::known(name), provider }), ..one }
+    }
+
+    /// The client is that of the statement the tokens are of, and none is filled in from another.
+    #[test]
+    fn the_client_is_told_by_what_tells_the_tokens() {
+        let (event, record) = (said(Path::Event, "s", 5), of_client("other", said(Path::Record, "s", 7)));
+        let made = whole(&[record.clone(), event.clone()]);
+        assert_eq!((made.tokens, made.client), (Some(event.tokens), None));
+        let made = whole(std::slice::from_ref(&record));
+        assert_eq!((made.tokens, made.client), (Some(record.tokens), record.client));
+    }
+
+    /// A commit told by itself is taken to what tells where its tool call was asked for, once.
+    #[test]
+    fn what_is_told_of_the_tool_calls_of_another_is_taken_out() {
+        let id = || ToolCallId::known("t");
+        let mut commits = Unasked::default();
+        commits.made(id(), CommitHash::known("a1b2"), None);
+        commits.made(ToolCallId::known("u"), CommitHash::known("c3d4"), None);
+        let by = Asker::Agent { id: AgentId::known("a"), turn: TurnId::known("a1") };
+        let place = AskedIn { session: SessionId::known("s"), client: None, by };
+        let mut asked = Unasked::default();
+        asked.asked_in(id(), place.clone()).is_of(ToolName::known("Bash"));
+        asked.join(commits.taken_of(&asked));
+        assert_eq!(commits.tool_calls().keys().map(ToolCallId::as_str).collect::<Vec<_>>(), ["u"]);
+        let tool = &asked.tool_calls()[&id()];
+        assert_eq!((tool.place_asked(), tool.commits().len()), (Ok(&place), 1));
+        assert!(commits.taken_of(&asked).is_empty());
+        // A second place is not chosen over the first.
+        let other = AskedIn { by: Asker::Main(PromptId::known("p")), ..place };
+        assert_eq!(asked.asked_in(id(), other).place_asked(), Err(Unsure::Disputed));
     }
 
     #[test]

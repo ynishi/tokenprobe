@@ -86,7 +86,7 @@ use skill::{Lines, SkillWays};
 use walk::{Chain, FileShape, Found, Shape, Start, Walks};
 
 // The same directory names the same worktree and repository, whether a line or a hook gives it.
-pub(super) use site::{repo_of, worktree_in};
+pub(crate) use site::{repo_of, worktree_in};
 
 use crate::adapters::claude_code::facts::{Telling, UnreadBefore, Unused, count};
 use crate::adapters::claude_code::json::Member;
@@ -177,104 +177,6 @@ pub struct Read {
     pub unused: Unused,
     /// The directories of workflows that could not be listed: what started their subagents is not told.
     pub unopened: Vec<Unopened>,
-}
-
-/// What records held beside what they told, in counts. An import and `listen` say the same of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AsRead {
-    /// Lines that could not be read.
-    pub unread: u64,
-    /// The records whose last line was still being written.
-    pub unfinished: u64,
-    /// As [`Read::without_id`].
-    pub without_id: u64,
-    /// As [`Read::error_responses`].
-    pub error_responses: u64,
-    /// As [`Read::blocks_passed_over`].
-    pub blocks_passed_over: u64,
-    /// As [`Read::unused`].
-    pub unused: Unused,
-}
-
-impl AsRead {
-    /// Of one record.
-    pub fn of(read: &Read) -> AsRead {
-        AsRead {
-            unread: read.unread_at.len() as u64,
-            unfinished: u64::from(read.unfinished),
-            without_id: read.without_id,
-            error_responses: read.error_responses,
-            blocks_passed_over: read.blocks_passed_over,
-            unused: read.unused,
-        }
-    }
-
-    /// Adds the counts of `other`.
-    pub fn add(&mut self, other: &AsRead) {
-        let AsRead {
-            unread,
-            unfinished,
-            without_id,
-            error_responses,
-            blocks_passed_over,
-            unused,
-        } = *other;
-        self.unread += unread;
-        self.unfinished += unfinished;
-        self.without_id += without_id;
-        self.error_responses += error_responses;
-        self.blocks_passed_over += blocks_passed_over;
-        self.unused.add(unused);
-    }
-
-    /// The lines that are no call, each count after what it is of.
-    pub fn no_calls(&self) -> [(&'static str, u64); 2] {
-        [
-            (
-                "response lines without an id or a usage, no call",
-                self.without_id,
-            ),
-            (
-                "lines that answer a failed request, no call",
-                self.error_responses,
-            ),
-        ]
-    }
-
-    /// What is not known or could not be used of the calls, each count after what it is of.
-    pub fn left_out(&self) -> [(&'static str, u64); 8] {
-        let Unused {
-            agent_names,
-            agent_ids,
-            addressees,
-            // An event alone tells these two.
-            costs: _,
-            purposes: _,
-            ways,
-            commits,
-            sites,
-            skills,
-        } = self.unused;
-        [
-            (
-                "blocks of responses passed over, their form not known",
-                self.blocks_passed_over,
-            ),
-            ("subagent names that could not be used", agent_names),
-            (
-                "ids of subagents of workflows that could not be used",
-                agent_ids,
-            ),
-            ("message addressees that could not be used", addressees),
-            ("calls whose way to a prompt could not be used", ways),
-            ("commits that could not be used", commits),
-            (
-                "names of branches and worktrees that could not be used",
-                sites,
-            ),
-            ("names of skills that could not be used", skills),
-        ]
-    }
 }
 
 // ---- which files ----------------------------------------------------------

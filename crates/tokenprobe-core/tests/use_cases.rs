@@ -8,7 +8,7 @@ use tokenprobe_core::app::label::{AccountAsked, Labelled, Wanted};
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::app::{chart, group, intake, label, price, rows, rules};
 use tokenprobe_core::domain::call::{
-    Call, Run, Source, Statement, Tokens, ToolUse, Unasked, Unread,
+    AskedIn, Asker, Call, Run, Source, Statement, Tokens, ToolUse, Unasked, Unread,
 };
 use tokenprobe_core::domain::chart::{Change, Chart, ChartRefused, InUse};
 use tokenprobe_core::domain::evidence::Strength;
@@ -16,7 +16,7 @@ use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Subject};
 use tokenprobe_core::domain::price::{Draft, LIST, Price, PriceTable, Priced, Rates, Sound};
 use tokenprobe_core::domain::provided;
-use tokenprobe_core::domain::row::{Desk, Placed as Account, Row, ToolCallRow, Unwritten};
+use tokenprobe_core::domain::row::{AskedBy, Desk, Placed as Account, Row, ToolCallRow, Unwritten};
 use tokenprobe_core::domain::rules::{Rules, Wanted as Rule, When};
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::seen::Sighting;
@@ -203,6 +203,12 @@ fn sessions_of(call: &Call) -> BTreeSet<SessionId> {
     call.statements().map(|said| said.session.clone()).collect()
 }
 
+/// The sessions a run of which is told to have asked for the tool call.
+fn asked_in(tool: &ToolUse) -> BTreeSet<SessionId> {
+    let runs = tool.everywhere_asked().each();
+    runs.map(|run| run.session.clone()).collect()
+}
+
 /// Puts the call where it is: in its sessions, or in none.
 fn place(family: &mut Family, call: &Call) {
     family.sessions.extend(sessions_of(call));
@@ -240,7 +246,9 @@ impl CallRepository for Calls {
         Ok(())
     }
     fn sessions(&self) -> Kept<BTreeSet<SessionId>> {
-        Ok(self.held.values().flat_map(sessions_of).collect())
+        let told = self.held.values().flat_map(sessions_of);
+        let asked = self.unasked.tool_calls().values().flat_map(asked_in);
+        Ok(told.chain(asked).collect())
     }
     fn shared(&self) -> Kept<Vec<Family>> {
         let mut shared = Vec::new();
@@ -253,6 +261,10 @@ impl CallRepository for Calls {
                 place(of_tool_calls.entry(id).or_default(), call);
             }
         }
+        for (id, tool) in self.unasked.tool_calls() {
+            let family = of_tool_calls.entry(id).or_default();
+            family.sessions.extend(asked_in(tool));
+        }
         shared.extend(of_tool_calls.into_values());
         Ok(shared)
     }
@@ -264,8 +276,32 @@ impl CallRepository for Calls {
         let named = self.held.values().filter(|call| !call.is_told());
         Ok(named.map(|call| call.id().clone()).collect())
     }
+    fn asked_in(&self, sessions: &BTreeSet<SessionId>) -> Kept<Unasked> {
+        let mut asked = Unasked::default();
+        for (id, tool) in self.unasked.tool_calls() {
+            let runs = tool.everywhere_asked().each();
+            for run in runs.filter(|run| sessions.contains(&run.session)) {
+                let told = asked.asked_in(id.clone(), run.clone());
+                let tools = tool.every_tool().each().cloned();
+                tools.for_each(|tool| told.is_of(tool));
+                let places = tool.places().iter().cloned();
+                places.for_each(|place| told.worked_on(place));
+                let to = tool.messaged().iter().cloned();
+                to.for_each(|to| told.sent(to));
+            }
+        }
+        Ok(asked)
+    }
     fn unasked(&self) -> Kept<Unasked> {
-        Ok(self.unasked.clone())
+        let mut commits = Unasked::default();
+        for (id, tool) in self.unasked.tool_calls() {
+            for (hash, ways) in tool.everything_made() {
+                commits.made(id.clone(), hash.clone(), None);
+                let ways = ways.each();
+                ways.for_each(|how| commits.made(id.clone(), hash.clone(), Some(*how)));
+            }
+        }
+        Ok(commits)
     }
     fn seen_in(&self, sessions: &BTreeSet<SessionId>) -> Kept<BTreeSet<Sighting>> {
         let seen = self.seen.iter();
@@ -525,6 +561,7 @@ fn call(id: &str, from: Source, session: &str, agent: Option<&str>, at: &str) ->
             cache_write: 0,
             cache_write_split: None,
         },
+        client: None,
     });
     call
 }
@@ -1018,11 +1055,9 @@ fn a_tool_call_two_calls_are_said_to_have_asked_for_has_one_row_with_neither() {
         .unwrap();
     let out = ledger.write();
     let rows = tool_rows(&out);
-    let asked_by = |id: &str| {
-        rows[id]
-            .asked_by
-            .as_ref()
-            .map(|(call, _, _)| call.id.as_str())
+    let asked_by = |id: &str| match &rows[id].asked_by {
+        AskedBy::Call { whole, .. } => Some(whole.id.as_str()),
+        AskedBy::Run { .. } | AskedBy::Unknown => None,
     };
     assert_eq!(
         rows.keys().copied().collect::<Vec<_>>(),
@@ -1067,10 +1102,76 @@ fn a_commit_told_without_its_call_is_on_the_row_of_its_tool_call_in_either_order
         format!("{:?}", out.rows)
     };
     let alone = rows(vec![commit(), commit()]);
-    assert!(alone.contains("asked_by: None"), "{alone}");
+    assert!(alone.contains("asked_by: Unknown"), "{alone}");
     let before = rows(vec![commit(), asks()]);
-    assert!(before.contains("asked_by: Some"), "{before}");
+    assert!(before.contains("asked_by: Call"), "{before}");
     assert_eq!(rows(vec![asks(), commit(), commit()]), before);
+}
+
+/// ADR-156: a tool call is one row also where runs of different sessions are told to have asked for
+/// it, and none is taken. One that a single run asked for says it, and has the commit told apart.
+#[test]
+fn a_tool_call_that_runs_asked_for_has_one_row_whatever_sessions_they_are_of() {
+    let told = |in_session: &str, tools: &[&str]| {
+        let mut unasked = Unasked::default();
+        for id in tools {
+            let asked = AskedIn {
+                session: SessionId::new(in_session).unwrap(),
+                client: None,
+                by: Asker::Main(prompt("p")),
+            };
+            unasked.asked_in(tool(id), asked);
+        }
+        intake::Told {
+            unasked,
+            ..intake::Told::default()
+        }
+    };
+    let commit = || {
+        let mut unasked = Unasked::default();
+        let hash = CommitHash::new("a1b2c3d").unwrap();
+        unasked.made(tool("own"), hash, None);
+        intake::Told {
+            unasked,
+            ..intake::Told::default()
+        }
+    };
+    // A call of another session names one of them.
+    let asks = || {
+        let mut asks = call("c", RECORD, "x", None, "p");
+        asks.asked_for(tool("named"));
+        intake::Told {
+            calls: vec![asks],
+            ..intake::Told::default()
+        }
+    };
+    let sources: [&dyn Fn() -> intake::Told; 4] = [
+        &|| told("s", &["both", "own", "named"]),
+        &|| told("r", &["both"]),
+        &commit,
+        &asks,
+    ];
+    let written = |order: &[usize]| {
+        let mut ledger = Ledger::default();
+        for source in order {
+            let told = sources[*source]();
+            intake::take(told, &mut ledger.calls, &mut ledger.subagents).unwrap();
+        }
+        let out = ledger.write();
+        let rows = tool_rows(&out);
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows["both"].asked_by, AskedBy::Unknown));
+        assert!(matches!(rows["named"].asked_by, AskedBy::Call { .. }));
+        let AskedBy::Run { asked, served, .. } = &rows["own"].asked_by else {
+            panic!("{:?}", rows["own"].asked_by);
+        };
+        assert_eq!(asked.session.as_str(), "s");
+        assert_eq!(served.prompt(), Some(&prompt("p")));
+        assert_eq!(rows["own"].made.len(), 1);
+        format!("{:?}", out.rows)
+    };
+    let there = written(&[0, 1, 2, 3]);
+    assert_eq!(written(&[3, 2, 1, 0, 1, 0]), there);
 }
 
 #[test]

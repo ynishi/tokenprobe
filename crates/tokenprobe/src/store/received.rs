@@ -602,7 +602,7 @@ impl Memory {
             .collect::<Result<_, _>>()?;
         Ok(Told {
             calls: call::read(&calls, ids.iter().map(String::as_str))?,
-            unasked: call::read_unasked(&calls)?,
+            unasked: call::read_beside(&calls)?,
             subagents: subagent::read(&subagents, &sessions)?,
             unread: call::read_unread(&calls)?,
             seen: call::read_seen(&calls, looked_in.into_iter())?,

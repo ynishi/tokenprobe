@@ -2,8 +2,8 @@
 //! takes what they tell into the calls and the subagents (ADR-182). No delivery waits for it.
 //!
 //! ```text
-//! something of a session was kept ─> Looks ─> its records are looked at: soon, and once more SOON
-//!                                                │                       after the last that came
+//! something of a session was kept ─> Looks ─> its records of that agent are looked at: soon, and
+//!                                                │        once more SOON after the last that came
 //! at the start: each record that changed since ──┤
 //! it was read, a file at a time                  v
 //!                              as it stood when it was read? ─ yes ─> nothing
@@ -14,6 +14,11 @@
 //! no one receives any more ─> it stops at the next line ─> what was counted
 //! ```
 //!
+//! - The mark of a record that has a name of its own is kept by that name: one thread can have
+//!   several.
+//! - Since when records are followed is kept at the start where an agent that is heard by its records
+//!   alone has its directory, also when nothing was received yet. Else the first that is kept of a
+//!   session does it.
 //! - All that a record tells is taken in each time, with how it stood then, in one write. So it is
 //!   never asked whether something of it is held already, and what another store lacks is in it with
 //!   the first record of a session that is read again.
@@ -35,14 +40,14 @@ use std::time::{Duration, Instant};
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake;
 use tokenprobe_core::domain::call::{Call, Came, Unread};
-use tokenprobe_core::domain::words::{AgentId, CallId, Moment, SessionId};
+use tokenprobe_core::domain::words::{AgentId, CallId, ClientName, Moment, SessionId};
 use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed};
 
 use super::say;
 use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{Agent, AsRead};
-use crate::records::{Following, Found, Looked, Of, ReadOn, Records, Stamp, Why, is_to_read};
-use crate::store::{Mark, Store};
+use crate::adapters::{Agent, AsRead, Follow, RecordName};
+use crate::records::{Following, Found, Of, ReadOn, Records, Stamp, Why, is_to_read};
+use crate::store::{FileMark, Mark, Marking, Store};
 use crate::system::{self, LOCK_WAIT, SystemClock};
 
 /// How long after a session was looked at it is looked at again, when something came of it.
@@ -57,14 +62,17 @@ const WAIT: Duration = match LOCK_WAIT.checked_div(2) {
     None => Duration::ZERO,
 };
 
+/// A session something came of, and whose it is.
+pub(super) type Signalled = (Agent, SessionId);
+
 /// Follows the records of the sessions that `came` names until it has no sender any more.
 pub(super) fn run(
     store: Store,
     records: Result<Records, String>,
-    came: &Receiver<BTreeSet<SessionId>>,
+    came: &Receiver<BTreeSet<Signalled>>,
 ) -> Follower {
     let mut follower = Follower::of(store.waiting(WAIT), now, system::repos);
-    let records = match records {
+    let mut records = match records {
         Ok(records) => records,
         Err(why) => {
             follower.say_once(format!("the session records are not read: {why}"));
@@ -72,6 +80,12 @@ pub(super) fn run(
             return follower;
         }
     };
+    // Before anything can end it.
+    if let Err(why) = follower.begin_unheard(&records) {
+        follower.say_once(format!(
+            "what the session records tell is not taken in yet: {why}"
+        ));
+    }
     let mut coming = Coming::of(came);
     let over = loop {
         // Also what came while a record was read.
@@ -82,7 +96,7 @@ pub(super) fn run(
         let until = follower.until(&coming.looks);
         coming.wait(until);
         if coming.over.is_none() {
-            follower.step(&records, &mut coming);
+            follower.step(&mut records, &mut coming);
         }
     };
     follower.leave(over);
@@ -106,11 +120,11 @@ struct Look {
 
 /// Which session is looked at when.
 #[derive(Default)]
-struct Looks(HashMap<SessionId, Look>);
+struct Looks(HashMap<Signalled, Look>);
 
 impl Looks {
     /// Something came of a session: it is looked at now, or SOON after the last time.
-    fn came(&mut self, session: SessionId, now: Instant) {
+    fn came(&mut self, session: Signalled, now: Instant) {
         let look = self.0.entry(session).or_insert(Look {
             looked: None,
             came: now,
@@ -124,11 +138,11 @@ impl Looks {
 
     /// The session to look at now, if there is one: that which waits the longest. It is looked at once
     /// more when what came last came less than SOON ago.
-    fn next(&mut self, now: Instant) -> Option<SessionId> {
+    fn next(&mut self, now: Instant) -> Option<Signalled> {
         self.0.retain(|_, look| {
             look.due.is_some() || look.looked.is_some_and(|looked| now < looked + SOON)
         });
-        let due = |(session, look): (&SessionId, &Look)| Some((look.due?, session.clone()));
+        let due = |(session, look): (&Signalled, &Look)| Some((look.due?, session.clone()));
         let (at, session) = self.0.iter().filter_map(due).min()?;
         if now < at {
             return None;
@@ -148,7 +162,7 @@ impl Looks {
 
 /// What the channel tells, also while a record is read.
 struct Coming<'a> {
-    from: &'a Receiver<BTreeSet<SessionId>>,
+    from: &'a Receiver<BTreeSet<Signalled>>,
     looks: Looks,
     /// When someone still received, as it was seen last.
     received: Instant,
@@ -157,7 +171,7 @@ struct Coming<'a> {
 }
 
 impl Coming<'_> {
-    fn of(from: &Receiver<BTreeSet<SessionId>>) -> Coming<'_> {
+    fn of(from: &Receiver<BTreeSet<Signalled>>) -> Coming<'_> {
         Coming {
             from,
             looks: Looks::default(),
@@ -166,7 +180,7 @@ impl Coming<'_> {
         }
     }
 
-    fn take(&mut self, sessions: BTreeSet<SessionId>) {
+    fn take(&mut self, sessions: BTreeSet<Signalled>) {
         let now = Instant::now();
         for session in sessions {
             self.looks.came(session, now);
@@ -223,10 +237,12 @@ pub(super) struct Tally {
     /// The records of subagents of a session that are named for an id that cannot be used, as it was
     /// looked at last.
     unusable: BTreeMap<SessionId, u64>,
+    /// The files named as records whose first line does not say whose they are.
+    without_owner: BTreeSet<RecordName>,
     /// The subagents whose meta file was not there when their record was looked at last.
     no_meta: BTreeSet<Of>,
     /// The sessions something came of and that had no record when they were looked at last.
-    no_record: BTreeSet<SessionId>,
+    no_record: BTreeSet<Signalled>,
 }
 
 impl Tally {
@@ -247,6 +263,11 @@ impl Tally {
         let mut all = AsRead::default();
         for one in self.read.values() {
             all.add(one);
+        }
+        // Those are not read, so none of them is among the records read.
+        if !self.without_owner.is_empty() {
+            let beyond = all.beyond.get_or_insert_default();
+            beyond.without_owner += self.without_owner.len() as u64;
         }
         all
     }
@@ -297,40 +318,74 @@ fn why(failed: &RepositoryFailed) -> String {
     failed.why.to_string()
 }
 
-/// Whose record a mark is of: a mark names the session and the run, and no agent.
-type Marked = (SessionId, Option<AgentId>);
-
-fn marked(of: &Of) -> Marked {
-    (of.session.clone(), of.run.clone())
+/// What the mark of a record is found by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Marked {
+    /// By the session and the run: the mark names no agent.
+    Run(SessionId, Option<AgentId>),
+    /// By the client and the name of its file.
+    File(ClientName, String),
 }
 
-/// How the records of these marks stood, by whose they are.
-fn stamps(marks: Vec<Mark>) -> HashMap<Marked, Stamp> {
-    let stood = marks.into_iter().map(|mark| {
-        let stamp = Stamp {
-            size: mark.size,
-            modified: mark.modified,
-            beside: mark.beside,
-        };
-        ((mark.session, mark.agent), stamp)
-    });
-    stood.collect()
+fn client_of(agent: Agent) -> Result<ClientName, String> {
+    ClientName::new(agent.name()).map_err(|why| why.to_string())
 }
 
-fn mark_of(found: &Found) -> Mark {
-    let (session, agent) = marked(&found.of);
-    let Stamp {
+/// The mark of a record as it was found. Here alone is it told by how its record is followed where
+/// the mark is kept and what it is found by.
+fn marking(found: &Found) -> Result<Marking, String> {
+    let (session, agent) = (found.of.session.clone(), found.of.run.clone());
+    let (size, modified) = (found.stamp.size, found.stamp.modified);
+    Ok(match &found.follow {
+        Follow::Run(rests) => Marking::Run(Mark {
+            session,
+            agent,
+            size,
+            modified,
+            beside: rests.number,
+        }),
+        Follow::File(name) => Marking::File(FileMark {
+            client: client_of(found.of.agent)?,
+            name: name.as_str().to_owned(),
+            session,
+            agent,
+            size,
+            modified,
+        }),
+    })
+}
+
+/// What a mark is found by, and how its record stood.
+fn stood(mark: Marking) -> (Marked, Stamp) {
+    let (at, size, modified, beside) = match mark {
+        Marking::Run(mark) => {
+            let at = Marked::Run(mark.session, mark.agent);
+            (at, mark.size, mark.modified, Some(mark.beside))
+        }
+        Marking::File(mark) => {
+            let at = Marked::File(mark.client, mark.name);
+            (at, mark.size, mark.modified, None)
+        }
+    };
+    let stamp = Stamp {
         size,
         modified,
         beside,
-    } = found.stamp;
-    Mark {
-        session,
-        agent,
-        size,
-        modified,
-        beside,
-    }
+    };
+    (at, stamp)
+}
+
+/// How the records of these marks stood, by what each mark is found by.
+fn stamps(marks: Vec<Mark>, of_files: Vec<FileMark>) -> HashMap<Marked, Stamp> {
+    let of_runs = marks.into_iter().map(Marking::Run);
+    let of_files = of_files.into_iter().map(Marking::File);
+    of_runs.chain(of_files).map(stood).collect()
+}
+
+/// How the record that was found stood when all it told was taken in, if it was.
+fn mark_held(marks: &HashMap<Marked, Stamp>, found: &Found) -> Result<Option<Stamp>, String> {
+    let (at, _) = stood(marking(found)?);
+    Ok(marks.get(&at).copied())
 }
 
 /// The calls something new is told of, beside what is held, and on which what was received differs
@@ -388,7 +443,7 @@ impl Follower {
     }
 
     /// Looks at the session that is due, else reads one of the records that changed before the start.
-    fn step(&mut self, records: &Records, coming: &mut Coming) {
+    fn step(&mut self, records: &mut Records, coming: &mut Coming) {
         let now = Instant::now();
         if self.waits.is_some_and(|until| now < until) {
             return;
@@ -417,38 +472,39 @@ impl Follower {
     /// each session: then all wait.
     fn look(
         &mut self,
-        records: &Records,
-        session: &SessionId,
+        records: &mut Records,
+        signalled: &Signalled,
         coming: &mut Coming,
     ) -> Result<(), String> {
-        let mut looked = Looked::default();
-        for agent in Agent::ALL {
-            looked.add(records.of(agent, session));
-        }
+        let (agent, session) = signalled;
+        let looked = records.of(*agent, session);
         if looked.found.is_empty() && looked.refused.is_empty() {
-            self.tally.no_record.insert(session.clone());
+            self.tally.no_record.insert(signalled.clone());
         } else {
-            self.tally.no_record.remove(session);
+            self.tally.no_record.remove(signalled);
         }
         self.tally.unusable.remove(session);
         self.tally.unusable.extend(looked.unusable);
+        self.tally.without_owner.extend(looked.without_owner);
         looked
             .refused
             .into_iter()
             .for_each(|why| self.say_once(why));
         // They are looked at here.
         if let CatchUp::Left(left) = &mut self.catch_up {
-            left.retain(|(found, _)| found.of.session != *session);
+            left.retain(|(found, _)| (found.of.agent, &found.of.session) != (*agent, session));
         }
-        let marks = self.store.followed().of(session);
-        let marks = stamps(marks.map_err(|failed| why(&failed))?);
+        let followed = self.store.followed();
+        let marks = followed.of(session).map_err(|failed| why(&failed))?;
+        let of_files = followed.files(&client_of(*agent)?);
+        let marks = stamps(marks, of_files.map_err(|failed| why(&failed))?);
         let mut with = None;
         for found in looked.found {
             let now = Instant::now();
             if let Some((_, touched)) = self.held.get_mut(&found.of) {
                 *touched = now;
             }
-            let mark = marks.get(&marked(&found.of)).copied();
+            let mark = mark_held(&marks, &found)?;
             if !is_to_read(mark, found.stamp, Why::Came) {
                 continue;
             }
@@ -472,7 +528,7 @@ impl Follower {
     }
 
     /// Reads one of the records that changed since they were read.
-    fn catch_up(&mut self, records: &Records, coming: &mut Coming) -> Result<(), String> {
+    fn catch_up(&mut self, records: &mut Records, coming: &mut Coming) -> Result<(), String> {
         let left = match &mut self.catch_up {
             CatchUp::ToFind => {
                 let left = self.changed(records)?;
@@ -496,28 +552,49 @@ impl Follower {
         taken.map(|_| ())
     }
 
+    /// Has the store say since when records are followed where nothing else would: an agent that is
+    /// heard by its records alone sends nothing that makes the ledger, and what it writes from now on
+    /// would be taken for what was before.
+    fn begin_unheard(&mut self, records: &Records) -> Result<(), String> {
+        if records.has_one_heard_by_records_alone() {
+            self.begin()
+        } else {
+            Ok(())
+        }
+    }
+
     /// The records that changed since they were read, or since records are followed; none where nothing
-    /// was ever kept.
-    fn changed(&mut self, records: &Records) -> Result<VecDeque<(Found, Following)>, String> {
+    /// was ever kept and no agent is heard by its records alone.
+    fn changed(&mut self, records: &mut Records) -> Result<VecDeque<(Found, Following)>, String> {
+        self.begin_unheard(records)?;
         let start = self.started()?;
         let followed = self.store.followed();
         let since = followed.since(start).map_err(|failed| why(&failed))?;
         let Some(since) = since else {
             return Ok(VecDeque::new());
         };
-        let marks = stamps(followed.all().map_err(|failed| why(&failed))?);
+        let marks = followed.all().map_err(|failed| why(&failed))?;
+        let mut of_files = Vec::new();
+        for agent in Agent::ALL {
+            let of_agent = followed.files(&client_of(agent)?);
+            of_files.extend(of_agent.map_err(|failed| why(&failed))?);
+        }
+        let marks = stamps(marks, of_files);
         let looked = records.all();
         self.tally.unusable.extend(looked.unusable);
+        self.tally.without_owner.extend(looked.without_owner);
         looked
             .refused
             .into_iter()
             .for_each(|why| self.say_once(why));
-        let is_changed = |found: &Found| {
-            let mark = marks.get(&marked(&found.of)).copied();
-            is_to_read(mark, found.stamp, Why::Started { since })
-        };
-        let changed = looked.found.into_iter().filter(is_changed);
-        Ok(changed.map(|found| (found, Following::begun())).collect())
+        let mut changed = VecDeque::new();
+        for found in looked.found {
+            let mark = mark_held(&marks, &found)?;
+            if is_to_read(mark, found.stamp, Why::Started { since }) {
+                changed.push_back((found, Following::begun()));
+            }
+        }
+        Ok(changed)
     }
 
     /// Reads on in a record, and takes in all it tells. False when it was to stop meanwhile.
@@ -566,7 +643,7 @@ impl Follower {
         let as_read = AsRead::of(&read);
         // What a directory that could not be listed holds is to be asked for again.
         let mut calls = if read.unopened.is_empty() {
-            self.store.calls_with(mark_of(found))
+            self.store.calls_marking(marking(found)?)
         } else {
             self.store.calls()
         };
@@ -643,6 +720,10 @@ mod tests {
         SessionId::new(id).expect("an id")
     }
 
+    fn of_claude(id: &str) -> Signalled {
+        (Agent::ClaudeCode, session(id))
+    }
+
     #[test]
     fn a_session_that_much_comes_of_is_looked_at_again_and_again_and_once_after_the_last() {
         let begin = Instant::now();
@@ -652,7 +733,7 @@ mod tests {
         for second in 0..60 {
             let now = begin + Duration::from_secs(second);
             if second <= last {
-                looks.came(session("a"), now);
+                looks.came(of_claude("a"), now);
             }
             while looks.next(now).is_some() {
                 looked.push(second);
@@ -672,12 +753,12 @@ mod tests {
     fn the_session_that_waits_the_longest_is_looked_at_first() {
         let begin = Instant::now();
         let mut looks = Looks::default();
-        looks.came(session("b"), begin);
-        looks.came(session("a"), begin + Duration::from_secs(1));
+        looks.came(of_claude("b"), begin);
+        looks.came(of_claude("a"), begin + Duration::from_secs(1));
         assert_eq!(looks.until(), Some(begin));
         let now = begin + Duration::from_secs(2);
-        assert_eq!(looks.next(now), Some(session("b")));
-        assert_eq!(looks.next(now), Some(session("a")));
+        assert_eq!(looks.next(now), Some(of_claude("b")));
+        assert_eq!(looks.next(now), Some(of_claude("a")));
         assert_eq!(looks.next(now), None);
         assert_eq!(looks.until(), Some(now + SOON));
     }
@@ -716,7 +797,7 @@ mod tests {
             let (_to, from) = mpsc::channel();
             let mut coming = Coming::of(&from);
             self.follower
-                .look(&self.records, &session(SESSION), &mut coming)
+                .look(&mut self.records, &of_claude(SESSION), &mut coming)
         }
 
         fn calls(&self) -> usize {
@@ -811,7 +892,7 @@ mod tests {
             follower, records, ..
         } = &mut place;
         follower
-            .look(records, &session(SESSION), &mut coming)
+            .look(records, &of_claude(SESSION), &mut coming)
             .expect("no error");
         assert!(coming.over.is_some());
         assert_eq!((place.calls(), place.marks().len()), (0, 0));
@@ -824,7 +905,7 @@ mod tests {
         let store = place.follower.store.clone();
         let (to, from) = mpsc::channel();
         for _ in 0..2 {
-            to.send(BTreeSet::from([session(SESSION)])).expect("sent");
+            to.send(BTreeSet::from([of_claude(SESSION)])).expect("sent");
         }
         drop(to);
         let follower = run(store, Err("no directory".to_string()), &from);
@@ -869,7 +950,10 @@ mod tests {
             place.look().expect("taken in");
             assert_eq!(place.follower.tally.unusable(), 1);
         }
-        place.follower.changed(&place.records).expect("looked at");
+        place
+            .follower
+            .changed(&mut place.records)
+            .expect("looked at");
         assert_eq!(place.follower.tally.unusable(), 1);
         fs::remove_file(nameless).expect("removed");
         place.look().expect("taken in");
@@ -880,7 +964,7 @@ mod tests {
     /// What a record stood like is the same after the store held it, or it would be read at each look.
     #[test]
     fn how_a_record_stood_comes_back_from_its_mark() {
-        let place = Place::of("marks");
+        let mut place = Place::of("marks");
         add(&place.file(), "r1");
         let run = place
             .file()
@@ -891,15 +975,15 @@ mod tests {
             fs::write(run.join(name), "{}").expect("written");
         }
         let found = place.records.of(Agent::ClaudeCode, &session(SESSION)).found;
-        let rests_on: Vec<i64> = found.iter().map(|one| one.stamp.beside).collect();
+        let rests_on: Vec<Option<i64>> = found.iter().map(|one| one.stamp.beside).collect();
         // The session has two records of a workflow; one of these has no meta file, and one has one.
         assert!(
-            matches!(rests_on[..], [2, i64::MIN, written] if written != i64::MIN),
+            matches!(rests_on[..], [Some(2), Some(i64::MIN), Some(written)] if written != i64::MIN),
             "{rests_on:?}"
         );
         for one in &found {
-            let stood = stamps(vec![mark_of(one)]);
-            assert_eq!(stood.get(&marked(&one.of)), Some(&one.stamp));
+            let (_, how) = stood(marking(one).expect("a mark"));
+            assert_eq!(how, one.stamp);
         }
     }
 

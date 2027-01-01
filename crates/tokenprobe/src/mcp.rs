@@ -3,9 +3,10 @@
 //!
 //! The agent does not know the id of the prompt it is in. The client sends the id of the tool
 //! call, the label is kept on that, and what it was made in is found when the rows are made: the
-//! prompt, when the session itself made it; the subagent, when one did. The hook says it at once,
-//! and so do an event of its result that `listen` receives and the record of the session when it is
-//! read.
+//! prompt, when the session itself made it; the subagent, when one did. A client that names the run
+//! and the prompt with the request has that placed here, before the label is kept (ADR-185). Else
+//! the hook says it at once, and so do an event of its result that `listen` receives and the record
+//! of the session when it is read.
 //!
 //! ```text
 //! a line in ─> initialize | ping | tools/list | tools/call ─> a line out
@@ -17,8 +18,8 @@
 //! a ledger is there, they are those of the provided chart; the first label makes its files.
 //! Neither asks anything of the calls, so a long ledger makes no label wait.
 //!
-//! The server does not know which agent it serves. The member of `_meta` the id of the tool call
-//! is in ([`tool_call_in`](crate::adapters::tool_call_in)) and the accounts it does not offer
+//! The server does not know which agent it serves. What `_meta` says of the tool call
+//! ([`tool_call_in`](crate::adapters::tool_call_in)) and the accounts it does not offer
 //! ([`around_the_work`](crate::adapters::around_the_work)) are asked of all of them.
 //!
 //! What the tool could not do is its result, marked as an error, with what to do about it; so is
@@ -30,8 +31,8 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use crate::adapters;
 use crate::adapters::claude_code::settings::wanted::{LABEL, SERVER};
+use crate::adapters::{self, Requested};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokenprobe_core::app;
@@ -231,18 +232,28 @@ fn parsed(arguments: Value) -> Result<Arguments, Box<dyn Error>> {
 fn label(
     ledger: &Path,
     arguments: Arguments,
-    tool_call: Option<(&str, &Value)>,
+    tool_call: Option<Requested<'_>>,
     writer: &str,
 ) -> Result<String, Box<dyn Error>> {
+    let mut within = None;
     let subject = match (&arguments.agent, tool_call) {
         (Some(agent), _) => {
             Subject::Agent(AgentId::new(agent).map_err(|error| format!("agent: {error}"))?)
         }
-        (None, Some((member, id))) => {
+        (
+            None,
+            Some(Requested {
+                member,
+                id,
+                within: said,
+            }),
+        ) => {
             let id = id
                 .as_str()
                 .ok_or_else(|| format!("{member}: the id of this tool call is not a text"))?;
-            Subject::MadeWith(ToolCallId::new(id).map_err(|error| format!("{member}: {error}"))?)
+            let id = ToolCallId::new(id).map_err(|error| format!("{member}: {error}"))?;
+            within = said.map(|placed| (id.clone(), placed));
+            Subject::MadeWith(id)
         }
         (None, None) => {
             return Err(
@@ -273,6 +284,10 @@ fn label(
     };
     let by = Writer::new(writer).or_else(|_| Writer::new(UNNAMED))?;
     let store = system::store(ledger);
+    // First, so that no label is kept whose place could not be. A place with no label is on nothing.
+    if let Some((tool_call, placed)) = within {
+        app::label::placed(tool_call, placed, &mut store.labels())?;
+    }
     Ok(said_of(give(&store, &wanted, &by, Strength::Record)?))
 }
 

@@ -6,8 +6,10 @@
 //! for each family: its calls and subagents ─> Scope ─> Standing ─> rows ─> out ─> let go
 //! ```
 //!
-//! What is told of tool calls beside the calls that asked for them is little, and is read once: each
-//! family takes out what is of its calls, and the last one has what is left.
+//! The commits that are told of tool calls beside the calls that asked for them are few, and are read
+//! once: each family takes out what is of its calls and of the tool calls its runs asked for, and the
+//! last one has what is left. What else is told of the tool calls of a run is much, and is read for each
+//! family by itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,7 +63,10 @@ pub fn write() -> Result<End, Stopped>
     for family in families(all, &CallRepository::shared()?) {
         let mut calls = CallRepository::of_sessions(&family.sessions)?;
         calls.extend(CallRepository::held(&family.only_named)?);
-        let ours = if family.sessions.is_empty() { std::mem::take(&mut unasked) } else { unasked.asked_by(&calls) };
+        let mut ours = CallRepository::asked_in(&family.sessions)?;
+        // A commit of one of these is of the same row.
+        ours.join(unasked.taken_of(&ours));
+        ours.join(if family.sessions.is_empty() { std::mem::take(&mut unasked) } else { unasked.asked_by(&calls) });
         let subagents = SubagentRepository::of_sessions(&family.sessions)?;
         let seen = Sightings::of(CallRepository::seen_in(&family.sessions)?);
         write_scope(calls, ours, subagents, seen, &given, &desk, &mut waiting, &mut end)?;
@@ -155,7 +160,7 @@ pub fn unread() -> Result<Vec<Unread>, Stopped>
     Ok(CallRepository::unread()?)
 }
 
-/// The sessions a call is told in.
+/// The sessions a call is told in, or a tool call is told to have been asked for in.
 pub fn sessions() -> Result<BTreeSet<SessionId>, Stopped>
     with { CallRepository }
 {
